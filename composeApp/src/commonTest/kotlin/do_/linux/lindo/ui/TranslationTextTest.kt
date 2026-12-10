@@ -58,4 +58,12 @@ class TranslationTextTest {
 
         assertNull(extractOpenAiTranslations("not json at all"))
     }
+
+    @Test
+    fun parseGoogleBatchResponseExtractsNestedArrays() {
+        val body = """[["Xin chào","en"],["Thế giới","zh-CN"]]"""
+        assertEquals(listOf("Xin chào", "Thế giới"), parseGoogleBatchResponse(body, 2))
+        assertNull(parseGoogleBatchResponse(body, 3))
+        assertNull(parseGoogleBatchResponse("invalid", 1))
+    }
 }

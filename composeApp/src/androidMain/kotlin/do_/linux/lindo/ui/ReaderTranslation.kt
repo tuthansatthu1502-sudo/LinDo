@@ -185,6 +185,7 @@ internal actual fun TranslationLanguagePicker() {
                         }
                     }
 
+                    Text("Ngôn ngữ nguồn: Tự động phát hiện", style = MaterialTheme.typography.labelLarge)
                     Text("Ngôn ngữ đích", style = MaterialTheme.typography.labelLarge)
                     Box {
                         TextButton(onClick = { languageMenu = true }) {
@@ -430,7 +431,8 @@ internal actual fun FeedTranslateButton(
             if (titlesOut.isNotEmpty()) {
                 onTranslated(HashMap(titlesOut), HashMap(excerptsOut))
             }
-            missing.chunked(8).forEachIndexed { batchIdx, group ->
+            val batchSize = if (settings.provider == TranslationProvider.MICROSOFT) 8 else 20
+            missing.chunked(batchSize).forEach { group ->
                 val stringsToTranslate = mutableListOf<String>()
                 val targets = mutableListOf<Pair<Int, Boolean>>() // (topicId, isExcerpt)
                 group.forEach { (id, title, excerpt) ->
@@ -730,7 +732,7 @@ private suspend fun translateHtml(html: String, settings: LiveTranslationSetting
     var chunk = mutableListOf<Int>()
     var length = 0
     segments.forEachIndexed { index, segment ->
-        if (segment.text.isNotEmpty()) {
+        if (segment.text.isNotEmpty() && segment.text.any(Char::isLetter)) {
             if (chunk.size >= 15 || (length + segment.text.length > 3000 && chunk.isNotEmpty())) {
                 chunks += chunk
                 chunk = mutableListOf()
@@ -778,7 +780,7 @@ private fun translateOpenAiBatch(texts: List<String>, settings: LiveTranslationS
             JSONObject()
                 .put("model", settings.model.trim())
                 .put("messages", JSONArray()
-                    .put(JSONObject().put("role", "system").put("content", "Translate every string in the JSON array into $targetLabel. Return only a JSON object {\"translations\":[...]} with the exact same item count. Preserve order, meaning, names, and markup-like text."))
+                    .put(JSONObject().put("role", "system").put("content", "Auto-detect the source language of every string in the JSON array and translate it into $targetLabel. Return only a JSON object {\"translations\":[...]} with the exact same item count. Preserve order, meaning, names, and markup-like text."))
                     .put(JSONObject().put("role", "user").put("content", JSONObject().put("texts", JSONArray(texts)).toString()))),
             authHeader
         )
@@ -793,7 +795,7 @@ private fun translateOpenAiBatch(texts: List<String>, settings: LiveTranslationS
             JSONObject()
                 .put("model", settings.model.trim())
                 .put("messages", JSONArray()
-                    .put(JSONObject().put("role", "system").put("content", "Translate the user's text into $targetLabel. Output only the translated text with no explanation."))
+                    .put(JSONObject().put("role", "system").put("content", "Auto-detect the source language of the user's text and translate it into $targetLabel. Output only the translated text with no explanation."))
                     .put(JSONObject().put("role", "user").put("content", item))),
             authHeader
         )
@@ -821,16 +823,39 @@ private fun extractOpenAiMessageContent(response: JSONObject): String {
 }
 
 private fun translateGoogleFree(texts: List<String>, target: String): List<String> {
+    if (texts.isEmpty()) return emptyList()
     val tl = encode(googleLanguage(target))
-    val endpoints = listOf(
+    val batchEndpoints = listOf(
+        "https://translate.googleapis.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=$tl",
+        "https://translate.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=$tl"
+    )
+    var lastError: Exception? = null
+    val batchBody = texts.joinToString("&") { "q=${encode(it)}" }
+    for (endpoint in batchEndpoints) {
+        try {
+            val raw = httpText(
+                url = endpoint,
+                method = "POST",
+                body = batchBody,
+                headers = mapOf(
+                    "User-Agent" to MOBILE_USER_AGENT,
+                    "Content-Type" to "application/x-www-form-urlencoded; charset=utf-8"
+                )
+            )
+            val parsed = parseGoogleBatchResponse(raw.body, texts.size)
+            if (parsed != null) return parsed
+        } catch (e: Exception) {
+            lastError = e
+        }
+    }
+
+    val singleEndpoints = listOf(
         "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&sl=auto&tl=$tl&dt=t",
-        "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$tl&dt=t",
-        "https://translate.google.com/translate_a/single?client=dict-chrome-ex&sl=auto&tl=$tl&dt=t"
+        "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$tl&dt=t"
     )
     return texts.map { text ->
-        var lastError: Exception? = null
         var translated: String? = null
-        for (endpoint in endpoints) {
+        for (endpoint in singleEndpoints) {
             try {
                 val raw = httpText(
                     url = endpoint,
@@ -899,35 +924,41 @@ private fun getBingSession(forceRefresh: Boolean = false): BingSession = synchro
     fresh
 }
 
-private fun translateMicrosoftFree(texts: List<String>, target: String): List<String> {
-    val to = encode(microsoftLanguage(target))
-    return texts.map { text ->
-        var lastError: Exception? = null
-        var translated: String? = null
-        for (attempt in 0..1) {
-            try {
-                val session = getBingSession(forceRefresh = attempt > 0)
-                val response = httpText(
-                    url = "${session.hostUrl}/ttranslatev3?isVertical=1&&IG=${encode(session.ig)}&IID=translator.5028",
-                    method = "POST",
-                    body = "fromLang=auto-detect&to=$to&text=${encode(text)}&token=${encode(session.token)}&key=${encode(session.key)}",
-                    headers = mapOf(
-                        "User-Agent" to MOBILE_USER_AGENT,
-                        "Content-Type" to "application/x-www-form-urlencoded; charset=utf-8",
-                        "Referer" to "${session.hostUrl}/translator",
-                        "Cookie" to session.cookies
-                    )
+private fun translateMicrosoftSingle(text: String, encodedTarget: String): String {
+    var lastError: Exception? = null
+    for (attempt in 0..1) {
+        try {
+            val session = getBingSession(forceRefresh = attempt > 0)
+            val response = httpText(
+                url = "${session.hostUrl}/ttranslatev3?isVertical=1&&IG=${encode(session.ig)}&IID=translator.5028",
+                method = "POST",
+                body = "fromLang=auto-detect&to=$encodedTarget&text=${encode(text)}&token=${encode(session.token)}&key=${encode(session.key)}",
+                headers = mapOf(
+                    "User-Agent" to MOBILE_USER_AGENT,
+                    "Content-Type" to "application/x-www-form-urlencoded; charset=utf-8",
+                    "Referer" to "${session.hostUrl}/translator",
+                    "Cookie" to session.cookies
                 )
-                val array = JSONArray(response.body)
-                translated = array.getJSONObject(0).getJSONArray("translations").getJSONObject(0).getString("text")
-                break
-            } catch (e: Exception) {
-                lastError = e
-                cachedBingSession = null
-            }
+            )
+            val array = JSONArray(response.body)
+            return array.getJSONObject(0).getJSONArray("translations").getJSONObject(0).getString("text")
+        } catch (e: Exception) {
+            lastError = e
+            cachedBingSession = null
         }
-        translated ?: throw (lastError ?: IllegalStateException("Microsoft Dịch thất bại."))
     }
+    throw (lastError ?: IllegalStateException("Microsoft Dịch thất bại."))
+}
+
+private fun translateMicrosoftFree(texts: List<String>, target: String): List<String> {
+    if (texts.isEmpty()) return emptyList()
+    val to = encode(microsoftLanguage(target))
+    if (texts.size > 1 && texts.none { '\n' in it } && texts.sumOf { it.length + 1 } <= 950) {
+        val joined = runCatching { translateMicrosoftSingle(texts.joinToString("\n"), to) }.getOrNull()
+        val lines = joined?.split('\n')
+        if (lines != null && lines.size == texts.size) return lines
+    }
+    return texts.map { translateMicrosoftSingle(it, to) }
 }
 
 private data class BaiduSession(val cookies: String, val createdAtMs: Long)
@@ -951,58 +982,64 @@ private fun getBaiduSession(forceRefresh: Boolean = false): BaiduSession = synch
     fresh
 }
 
-private fun translateBaiduFree(texts: List<String>, target: String): List<String> {
-    val to = baiduLanguage(target)
-    return texts.map { text ->
-        var result: String? = null
-        var lastError: Exception? = null
-        for (attempt in 0..1) {
-            try {
-                val session = getBaiduSession(forceRefresh = attempt > 0)
-                val langResp = httpText(
-                    url = "https://fanyi.baidu.com/langdetect",
-                    method = "POST",
-                    body = "query=${encode(text.take(200))}",
-                    headers = mapOf(
-                        "User-Agent" to DESKTOP_USER_AGENT,
-                        "Content-Type" to "application/x-www-form-urlencoded; charset=utf-8",
-                        "Origin" to "https://fanyi.baidu.com",
-                        "Referer" to "https://fanyi.baidu.com/",
-                        "Cookie" to session.cookies
-                    )
+private fun translateBaiduSingle(text: String, to: String): String {
+    var lastError: Exception? = null
+    for (attempt in 0..1) {
+        try {
+            val session = getBaiduSession(forceRefresh = attempt > 0)
+            val langResp = httpText(
+                url = "https://fanyi.baidu.com/langdetect",
+                method = "POST",
+                body = "query=${encode(text.take(200))}",
+                headers = mapOf(
+                    "User-Agent" to DESKTOP_USER_AGENT,
+                    "Content-Type" to "application/x-www-form-urlencoded; charset=utf-8",
+                    "Origin" to "https://fanyi.baidu.com",
+                    "Referer" to "https://fanyi.baidu.com/",
+                    "Cookie" to session.cookies
                 )
-                val fromLang = JSONObject(langResp.body).optString("lan", "en").ifBlank { "en" }
-                val payload = JSONObject()
-                    .put("query", text)
-                    .put("from", fromLang)
-                    .put("to", to)
-                    .put("corpusIds", JSONArray())
-                    .put("needPhonetic", false)
-                    .put("domain", "common")
-                    .put("milliTimestamp", System.currentTimeMillis())
-                    .toString()
-                val sse = httpText(
-                    url = "https://fanyi.baidu.com/ait/text/translate",
-                    method = "POST",
-                    body = payload,
-                    headers = mapOf(
-                        "User-Agent" to DESKTOP_USER_AGENT,
-                        "Content-Type" to "application/json; charset=utf-8",
-                        "Accept" to "text/event-stream",
-                        "Origin" to "https://fanyi.baidu.com",
-                        "Referer" to "https://fanyi.baidu.com/mtpe-individual/multimodal",
-                        "Cookie" to session.cookies
-                    )
+            )
+            val fromLang = JSONObject(langResp.body).optString("lan", "en").ifBlank { "en" }
+            val payload = JSONObject()
+                .put("query", text)
+                .put("from", fromLang)
+                .put("to", to)
+                .put("corpusIds", JSONArray())
+                .put("needPhonetic", false)
+                .put("domain", "common")
+                .put("milliTimestamp", System.currentTimeMillis())
+                .toString()
+            val sse = httpText(
+                url = "https://fanyi.baidu.com/ait/text/translate",
+                method = "POST",
+                body = payload,
+                headers = mapOf(
+                    "User-Agent" to DESKTOP_USER_AGENT,
+                    "Content-Type" to "application/json; charset=utf-8",
+                    "Accept" to "text/event-stream",
+                    "Origin" to "https://fanyi.baidu.com",
+                    "Referer" to "https://fanyi.baidu.com/mtpe-individual/multimodal",
+                    "Cookie" to session.cookies
                 )
-                result = parseBaiduSse(sse.body)
-                break
-            } catch (e: Exception) {
-                lastError = e
-                cachedBaiduSession = null
-            }
+            )
+            return parseBaiduSse(sse.body)
+        } catch (e: Exception) {
+            lastError = e
+            cachedBaiduSession = null
         }
-        result ?: throw (lastError ?: IllegalStateException("Baidu Dịch thất bại."))
     }
+    throw (lastError ?: IllegalStateException("Baidu Dịch thất bại."))
+}
+
+private fun translateBaiduFree(texts: List<String>, target: String): List<String> {
+    if (texts.isEmpty()) return emptyList()
+    val to = baiduLanguage(target)
+    if (texts.size > 1 && texts.none { '\n' in it } && texts.sumOf { it.length + 1 } <= 1400) {
+        val joined = runCatching { translateBaiduSingle(texts.joinToString("\n"), to) }.getOrNull()
+        val lines = joined?.split('\n')
+        if (lines != null && lines.size == texts.size) return lines
+    }
+    return texts.map { translateBaiduSingle(it, to) }
 }
 
 private fun parseBaiduSse(sseBody: String): String {
@@ -1096,8 +1133,7 @@ private fun httpText(
         val status = connection.responseCode
         val text = readBoundedResponse(connection, status)
         if (status !in 200..299) {
-            val detail = text.trim().take(160)
-            error(if (detail.isNotEmpty()) "Dịch thất bại (HTTP $status): $detail" else "Dịch thất bại (HTTP $status).")
+            error(formatHttpTranslationError(status, text))
         }
         val cookies = connection.headerFields.entries
             .firstOrNull { it.key.equals("Set-Cookie", ignoreCase = true) }
@@ -1138,13 +1174,24 @@ private fun httpJsonResponse(url: String, body: Any?, headers: Map<String, Strin
         if (status !in 200..299) {
             val apiError = runCatching {
                 JSONObject(response).optJSONObject("error")?.optString("message")
-            }.getOrNull()?.takeIf { it.isNotBlank() } ?: response.trim().take(180)
-            error(if (apiError.isNotEmpty()) "Dịch thất bại (HTTP $status): $apiError" else "Dịch thất bại (HTTP $status). Kiểm tra API key và cấu hình.")
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+            if (apiError != null) error("Dịch thất bại (HTTP $status): $apiError")
+            error(formatHttpTranslationError(status, response))
         }
         return if (response.trimStart().startsWith("[")) JSONArray(response) else JSONObject(response)
     } finally {
         connection.disconnect()
     }
+}
+
+private fun formatHttpTranslationError(status: Int, body: String): String {
+    if (status == 429) {
+        return "Dịch vụ tạm giới hạn tốc độ (HTTP 429). Hãy thử lại sau vài giây hoặc chuyển sang Microsoft / OpenAI."
+    }
+    val trimmed = body.trim()
+    if (trimmed.startsWith("<")) return "Dịch thất bại (HTTP $status)."
+    val snippet = trimmed.take(180)
+    return if (snippet.isNotEmpty()) "Dịch thất bại (HTTP $status): $snippet" else "Dịch thất bại (HTTP $status)."
 }
 
 private fun readBoundedResponse(connection: HttpURLConnection, status: Int): String {

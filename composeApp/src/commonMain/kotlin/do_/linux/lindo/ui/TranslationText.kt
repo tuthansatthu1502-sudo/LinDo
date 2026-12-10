@@ -107,3 +107,15 @@ internal fun extractOpenAiTranslations(rawContent: String): List<String>? {
     }
     return null
 }
+
+internal fun parseGoogleBatchResponse(rawJson: String, expectedCount: Int): List<String>? {
+    val arr = runCatching { Json.parseToJsonElement(rawJson) as? JsonArray }.getOrNull() ?: return null
+    if (arr.size != expectedCount) return null
+    return arr.map { item ->
+        when (item) {
+            is JsonArray -> (item.firstOrNull() as? JsonPrimitive)?.contentOrNull ?: return null
+            is JsonPrimitive -> item.contentOrNull ?: return null
+            else -> return null
+        }
+    }
+}
