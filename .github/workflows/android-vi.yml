@@ -12,9 +12,9 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle
-      - run: ./gradlew :composeApp:assembleDebug --console=plain
+      - run: ./gradlew :composeApp:assembleRelease --console=plain
       - uses: actions/upload-artifact@v4
         with:
           name: LinDo-vi
-          path: composeApp/build/outputs/apk/debug/*.apk
+          path: composeApp/build/outputs/apk/release/*.apk
           if-no-files-found: error
