@@ -1,0 +1,20 @@
+name: LinDo Android tiếng Việt
+on:
+  push:
+    branches: [android-vi]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - run: ./gradlew :composeApp:assembleDebug --console=plain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LinDo-vi
+          path: composeApp/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
