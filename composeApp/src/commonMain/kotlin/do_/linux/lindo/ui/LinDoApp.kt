@@ -11913,7 +11913,7 @@ internal fun CommunityTopicReaderPane(
                 TextButton(
                     modifier = Modifier.floatingGlass(palette, CircleShape),
                     onClick = { jumpToFloor(unreadReplies.first, exact = true) }
-                ) { Text("↓ ${unreadReplies.count} 条新回复", color = palette.inkPrimary) }
+                ) { Text(platformCopy("↓ ${unreadReplies.count} 条新回复", "↓ ${unreadReplies.count} phản hồi mới"), color = palette.inkPrimary) }
             }
         }
         if (showReaderPullOverlay || activeNotice != null) {

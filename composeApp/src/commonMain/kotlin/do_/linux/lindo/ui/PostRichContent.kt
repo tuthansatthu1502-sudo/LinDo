@@ -1582,7 +1582,7 @@ private fun NativePostPoll(
                                     }
                                 }
                                 if (votersList.size > 12) {
-                                    Text("等 ${votersList.size} 人", color = palette.inkTertiary, fontSize = 11.2.sp)
+                                    Text(platformCopy("等 ${votersList.size} 人", "Tổng cộng ${votersList.size} người"), color = palette.inkTertiary, fontSize = 11.2.sp)
                                 }
                             }
                         }
