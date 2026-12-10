@@ -69,6 +69,8 @@ pub struct UserPreferences {
     pub keep_open_topics: bool,
     #[serde(default)]
     pub nav_order: Vec<String>,
+    #[serde(default = "default_discover_section_order")]
+    pub discover_section_order: Vec<String>,
     /// "smart_auto" | "ech_priority" | "system_default"
     #[serde(default = "default_ech_routing_mode")]
     pub ech_routing_mode: String,
@@ -89,6 +91,37 @@ fn default_split_fraction() -> f32 {
 fn default_true() -> bool {
     true
 }
+pub const DEFAULT_DISCOVER_SECTION_ORDER: [&str; 4] = [
+    "hot-topics",
+    "categories",
+    "tags",
+    "ecosystem",
+];
+
+fn default_discover_section_order() -> Vec<String> {
+    DEFAULT_DISCOVER_SECTION_ORDER
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
+pub fn normalize_discover_section_order(saved: &[String]) -> Vec<String> {
+    let mut normalized = Vec::with_capacity(DEFAULT_DISCOVER_SECTION_ORDER.len());
+    for raw in saved {
+        if DEFAULT_DISCOVER_SECTION_ORDER.contains(&raw.as_str())
+            && !normalized.iter().any(|existing: &String| existing == raw)
+        {
+            normalized.push(raw.clone());
+        }
+    }
+    for &fallback in &DEFAULT_DISCOVER_SECTION_ORDER {
+        if !normalized.iter().any(|existing| existing == fallback) {
+            normalized.push(fallback.to_string());
+        }
+    }
+    normalized
+}
+
 fn default_ech_routing_mode() -> String {
     "smart_auto".to_string()
 }
@@ -107,6 +140,7 @@ impl Default for UserPreferences {
             auto_open_first_topic: false,
             keep_open_topics: false,
             nav_order: Vec::new(),
+            discover_section_order: default_discover_section_order(),
             ech_routing_mode: default_ech_routing_mode(),
         }
     }
@@ -347,6 +381,9 @@ pub fn load_or_migrate_state() -> PersistedState {
     if legacy_file.exists() {
         let _ = fs::rename(&legacy_file, legacy_file.with_extension("properties.migrated"));
     }
+    existing.preferences.discover_section_order =
+        normalize_discover_section_order(&existing.preferences.discover_section_order);
+    prune_read_floors_map(&mut existing.read_floors, MAX_PERSISTED_READ_FLOORS);
     enforce_private_file_permissions(&state_file);
     existing
 }
@@ -530,8 +567,30 @@ fn enforce_private_file_permissions(path: &Path) {
     }
 }
 
+pub const MAX_PERSISTED_READ_FLOORS: usize = 2000;
+
+/// Bounds `read_floors` so `tauri_state.json` never grows unboundedly across months of browsing.
+/// Evicts the smallest numeric Discourse topic IDs first (oldest topics) deterministically.
+pub fn prune_read_floors_map(map: &mut HashMap<String, i32>, max_entries: usize) {
+    if map.len() <= max_entries {
+        return;
+    }
+    let excess = map.len() - max_entries;
+    let mut keys: Vec<(u64, String)> = map
+        .keys()
+        .map(|k| (k.parse::<u64>().unwrap_or(0), k.clone()))
+        .collect();
+    keys.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    for (_, k) in keys.into_iter().take(excess) {
+        map.remove(&k);
+    }
+}
+
+static STATE_FILE_WRITE_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+
 pub fn save_state_to_path(state: &PersistedState, path: &Path) {
     let mut sanitized = state.clone();
+    prune_read_floors_map(&mut sanitized.read_floors, MAX_PERSISTED_READ_FLOORS);
     sanitized.raw_cookies = sanitized
         .raw_cookies
         .split(';')
@@ -549,6 +608,10 @@ pub fn save_state_to_path(state: &PersistedState, path: &Path) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
+    let _write_guard = STATE_FILE_WRITE_LOCK
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let tmp = path.with_extension("json.tmp");
     if let Ok(serialized) = serde_json::to_string_pretty(&sanitized) {
         if fs::write(&tmp, serialized).is_ok() {
@@ -723,6 +786,60 @@ mod tests {
         assert!(saved_text.contains("_t=secret_session_cookie"));
         assert!(!saved_text.contains("cf_clearance="));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prune_read_floors_map_caps_entries_and_evicts_oldest_topic_ids_first() {
+        let mut floors = HashMap::new();
+        for tid in 1..=2050 {
+            floors.insert(tid.to_string(), (tid % 50) as i32 + 1);
+        }
+        prune_read_floors_map(&mut floors, MAX_PERSISTED_READ_FLOORS);
+        assert_eq!(floors.len(), MAX_PERSISTED_READ_FLOORS);
+        // Oldest 50 topic IDs (1..=50) evicted, newest 2000 (51..=2050) retained
+        assert!(!floors.contains_key("1"));
+        assert!(!floors.contains_key("50"));
+        assert!(floors.contains_key("51"));
+        assert!(floors.contains_key("2050"));
+    }
+
+    #[test]
+    fn discover_section_order_defaults_on_legacy_json_and_normalizes_invalid_entries() {
+        // 1. Legacy tauri_state.json without `discoverSectionOrder` deserializes cleanly to Item 5 default
+        let legacy_prefs: UserPreferences = serde_json::from_str(r#"{"appearance":"dark"}"#).unwrap();
+        assert_eq!(
+            legacy_prefs.discover_section_order,
+            vec!["hot-topics", "categories", "tags", "ecosystem"]
+        );
+
+        // 2. Partial / duplicate / unknown section IDs self-heal without dropping sections
+        let repaired = normalize_discover_section_order(&[
+            "ecosystem".to_string(),
+            "obsolete".to_string(),
+            "ecosystem".to_string(),
+            "tags".to_string(),
+        ]);
+        assert_eq!(repaired, vec!["ecosystem", "tags", "hot-topics", "categories"]);
+
+        // 3. Round-trip camelCase JSON persistence via save_state_to_path
+        let dir = std::env::temp_dir().join(format!(
+            "lindo_discover_order_test_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let path = dir.join("tauri_state.json");
+        let mut st = PersistedState::default();
+        st.preferences.discover_section_order =
+            vec!["tags".into(), "hot-topics".into(), "ecosystem".into(), "categories".into()];
+        save_state_to_path(&st, &path);
+
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"discoverSectionOrder\""));
+        let reloaded: PersistedState = serde_json::from_str(&raw).unwrap();
+        assert_eq!(
+            reloaded.preferences.discover_section_order,
+            vec!["tags", "hot-topics", "ecosystem", "categories"]
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

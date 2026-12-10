@@ -50,8 +50,11 @@ internal const val VERIFICATION_CARD_EXPANDED_MAX_HEIGHT_DP = 680f
 internal object VerificationModalTestTags {
     const val SURFACE = "verify_modal_surface"
     const val CARD = "verify_modal_card"
+    const val COMPACT_SHEET = "browse_modal_compact_sheet"
     const val TOP_BAR = "verify_modal_top_bar"
     const val PROGRESS = "verify_modal_progress"
+    const val BACK_BUTTON = "verify_modal_back_button"
+    const val EXTERNAL_BUTTON = "verify_modal_external_button"
     const val REFRESH_BUTTON = "verify_modal_refresh_button"
     const val CLOSE_BUTTON = "verify_modal_close_button"
     const val HIDE_KEYBOARD_BUTTON = "verify_modal_hide_keyboard_button"
@@ -87,17 +90,18 @@ internal fun computeVerificationCardCornerRadiusDp(maxWidthDp: Float): Float {
     }
 }
 
-/** Shared presentation; verification uses a compact centered card matching desktop, while general web pages stay full-screen. */
+/** Shared presentation; verification uses a compact centered card, special mini-apps/red envelopes use a bottom sheet, while general web pages stay full-screen. */
 @Composable
 internal fun VerificationPageSurface(
     verification: Boolean,
     expanded: Boolean = false,
+    compactSheet: Boolean = false,
     onDismiss: () -> Unit,
     content: @Composable () -> Unit
 ) {
     val palette = LocalPalette.current
     val surfaceBg = verificationModalSurfaceColor(palette, verification)
-    if (!verification) {
+    if (!verification && !compactSheet) {
         Box(
             Modifier
                 .fillMaxSize()
@@ -106,6 +110,79 @@ internal fun VerificationPageSurface(
                 .windowInsetsPadding(WindowInsets.safeDrawing)
         ) {
             content()
+        }
+        return
+    }
+
+    if (!verification && compactSheet) {
+        val scrimColor = Color.Black.copy(alpha = if (palette.isDark) 0.62f else 0.44f)
+        val sheetBorder = if (palette.isDark) Color.White.copy(alpha = 0.09f) else palette.hairline
+        val sheetShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+        BoxWithConstraints(
+            Modifier
+                .fillMaxSize()
+                .testTag(VerificationModalTestTags.SURFACE)
+                .background(scrimColor)
+                .windowInsetsPadding(WindowInsets.statusBars)
+        ) {
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss
+                    )
+            )
+            val sheetHeight = (maxHeight * 0.88f).coerceAtLeast(420.dp.coerceAtMost(maxHeight))
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .widthIn(max = 520.dp)
+                    .fillMaxWidth()
+                    .height(sheetHeight)
+                    .testTag(VerificationModalTestTags.COMPACT_SHEET)
+                    .shadow(
+                        elevation = if (palette.isDark) 24.dp else 14.dp,
+                        shape = sheetShape,
+                        clip = false,
+                        ambientColor = Color.Black.copy(alpha = 0.45f),
+                        spotColor = Color.Black.copy(alpha = 0.55f)
+                    )
+                    .clip(sheetShape)
+                    .background(surfaceBg)
+                    .border(0.5.dp, sheetBorder, sheetShape)
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+            ) {
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {}
+                        .clearAndSetSemantics {}
+                )
+                Column(Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp, bottom = 2.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            Modifier
+                                .width(36.dp)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(palette.inkTertiary.copy(alpha = 0.32f))
+                        )
+                    }
+                    Box(Modifier.fillMaxWidth().weight(1f)) {
+                        content()
+                    }
+                }
+            }
         }
         return
     }
@@ -189,6 +266,10 @@ internal fun VerificationModalScaffold(
     progress: Int = 100,
     isLoading: Boolean = false,
     expanded: Boolean = false,
+    compactSheet: Boolean = false,
+    canGoBack: Boolean = false,
+    onGoBack: (() -> Unit)? = null,
+    onOpenExternal: (() -> Unit)? = null,
     showRecoveryHint: Boolean = false,
     errorMessage: String? = null,
     errorPrimaryLabel: String = "重新加载",
@@ -209,6 +290,7 @@ internal fun VerificationModalScaffold(
     VerificationPageSurface(
         verification = verifying,
         expanded = expanded,
+        compactSheet = compactSheet && !verifying,
         onDismiss = onDismiss
     ) {
         Column(
@@ -221,6 +303,9 @@ internal fun VerificationModalScaffold(
                 title = toolbarTitle,
                 host = host,
                 surfaceBg = surfaceBg,
+                canGoBack = canGoBack,
+                onGoBack = onGoBack,
+                onOpenExternal = onOpenExternal,
                 onReload = onReload,
                 onDismiss = onDismiss,
                 extraAction = topBarAction
@@ -312,6 +397,9 @@ internal fun WebModalTopBar(
     title: String,
     host: String,
     surfaceBg: Color,
+    canGoBack: Boolean = false,
+    onGoBack: (() -> Unit)? = null,
+    onOpenExternal: (() -> Unit)? = null,
     onReload: () -> Unit,
     onDismiss: () -> Unit,
     extraAction: (@Composable RowScope.() -> Unit)? = null
@@ -412,6 +500,21 @@ internal fun WebModalTopBar(
                     tint = palette.inkPrimary
                 )
             }
+            if (canGoBack && onGoBack != null) {
+                IconButton(
+                    onClick = onGoBack,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag(VerificationModalTestTags.BACK_BUTTON)
+                ) {
+                    Icon(
+                        imageVector = LinDoIcons.ArrowLeft,
+                        contentDescription = "返回上一页",
+                        modifier = Modifier.size(17.dp),
+                        tint = palette.inkPrimary
+                    )
+                }
+            }
             Text(
                 text = resolvedTitle,
                 fontSize = 13.5.sp,
@@ -427,7 +530,7 @@ internal fun WebModalTopBar(
             IconButton(
                 onClick = onReload,
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(42.dp)
                     .testTag(VerificationModalTestTags.REFRESH_BUTTON)
             ) {
                 Icon(
@@ -436,6 +539,21 @@ internal fun WebModalTopBar(
                     modifier = Modifier.size(17.dp),
                     tint = palette.inkSecondary
                 )
+            }
+            if (onOpenExternal != null) {
+                IconButton(
+                    onClick = onOpenExternal,
+                    modifier = Modifier
+                        .size(42.dp)
+                        .testTag(VerificationModalTestTags.EXTERNAL_BUTTON)
+                ) {
+                    Icon(
+                        imageVector = LinDoIcons.ExternalLink,
+                        contentDescription = "在系统浏览器中打开",
+                        modifier = Modifier.size(16.5.dp),
+                        tint = palette.inkSecondary
+                    )
+                }
             }
         }
     }

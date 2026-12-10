@@ -113,6 +113,7 @@ internal object MacBrowserTransport {
             withTimeout(15_000L) {
                 while ((web.evaluate("location.origin === 'https://linux.do' && document.readyState === 'complete'") as? JsonPrimitive)?.booleanOrNull != true) delay(150)
             }
+            quietHiddenDocument(web)
         }
     }
     private fun allowed(url: String): Boolean = runCatching {
@@ -149,8 +150,38 @@ internal object MacBrowserTransport {
             withTimeout(20_000) {
                 while ((web.evaluate(committed, isolated = true) as? JsonPrimitive)?.booleanOrNull != true) delay(150)
             }
+            quietHiddenDocument(web)
         }
         web
+    }
+
+    internal const val QUIET_HIDDEN_DOCUMENT_JS = """(() => {
+        try {
+            if (location.origin !== 'https://linux.do') return false;
+            if (location.pathname === '/login' || location.pathname === '/user-api-key/new') return false;
+            if (document.querySelector('#challenge-running, #challenge-stage, #challenge-form, .cf-turnstile, iframe[src*="challenges.cloudflare.com"]')) return false;
+            const quiet = () => {
+                try {
+                    if (window.MessageBus && typeof window.MessageBus.stop === 'function') window.MessageBus.stop();
+                    document.querySelectorAll('video, audio').forEach((m) => { try { m.pause(); } catch (_) {} });
+                    if (typeof document.getAnimations === 'function') {
+                        document.getAnimations().forEach((a) => { try { a.pause(); } catch (_) {} });
+                    }
+                } catch (_) {}
+            };
+            quiet();
+            if (!window.__lindoQuietHooked) {
+                window.__lindoQuietHooked = true;
+                window.addEventListener('load', () => { setTimeout(quiet, 1500); }, { once: true });
+            }
+            return true;
+        } catch (_) {
+            return false;
+        }
+    })()"""
+
+    private suspend fun quietHiddenDocument(web: MacWebSession) {
+        runCatching { web.evaluate(QUIET_HIDDEN_DOCUMENT_JS) }
     }
     private suspend fun seedSession(web: MacWebSession) {
         val saved = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")
@@ -324,7 +355,7 @@ internal object MacBrowserTransport {
     }
     private suspend fun finish(web: MacWebSession, resetPage: Boolean = false) {
         web.call("hide")
-        if (resetPage) readySession(forceReload = true)
+        if (resetPage) readySession(forceReload = true) else quietHiddenDocument(web)
         persist?.invoke(true)
         DesktopNetworkPolicy.verifying = false
         PlatformSessionRecovery.verifying = false

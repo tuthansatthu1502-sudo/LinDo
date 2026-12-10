@@ -49,6 +49,7 @@ import do_.linux.lindo.ui.DesktopTrayCommand
 import do_.linux.lindo.ui.LinDoApp
 import do_.linux.lindo.ui.RecentSearches
 import do_.linux.lindo.ui.CommunityCustomization
+import do_.linux.lindo.ui.DiscoverSection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -575,7 +576,8 @@ private object DesktopStateStore {
         CommunityCustomization.restore(props.getProperty("ui_show_home_motto")?.toBooleanStrictOrNull() ?: false,
             props.getProperty("ui_keep_open_topics")?.toBooleanStrictOrNull() ?: false, props.getProperty("ui_nav_order"),
             props.getProperty("ui_auto_open_first_topic")?.toBooleanStrictOrNull() ?: false,
-            props.getProperty("ui_remember_reading_floor")?.toBooleanStrictOrNull() ?: true)
+            props.getProperty("ui_remember_reading_floor")?.toBooleanStrictOrNull() ?: true,
+            props.getProperty("ui_discover_section_order"))
         UserApiKeyAuthManager.uiCompactFeed = props.getProperty("ui_compact_feed")?.toBooleanStrictOrNull() ?: true
         UserApiKeyAuthManager.uiHomeSearchExpanded = props.getProperty("ui_home_search_expanded")?.toBooleanStrictOrNull() ?: true
         UserApiKeyAuthManager.uiSplitFraction =
@@ -727,6 +729,7 @@ private object DesktopStateStore {
                 setProperty("ui_auto_open_first_topic", custom.autoOpenFirstTopic.toString())
                 setProperty("ui_remember_reading_floor", custom.rememberReadingFloor.toString())
                 setProperty("ui_nav_order", custom.navOrder.joinToString(",") { it.name })
+                setProperty("ui_discover_section_order", DiscoverSection.serialize(custom.discoverSectionOrder))
             }
         }
         UserApiKeyAuthManager.onPersistHomeSearchExpanded = { expanded ->

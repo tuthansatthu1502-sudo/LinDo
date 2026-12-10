@@ -16,6 +16,8 @@ import android.os.Environment
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.LruCache
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.MediaController
 import android.widget.VideoView
 import androidx.core.content.ContextCompat
@@ -216,18 +218,81 @@ private val firstPartyRedirectResolverClient: OkHttpClient by lazy {
 private fun isFirstPartyLinuxDoOrigin(url: HttpUrl): Boolean =
     url.isHttps && url.host.equals("linux.do", ignoreCase = true) && url.port == 443
 
+private val nonVideoPreviewHosts = setOf(
+    "credit.linux.do",
+    "cdk.linux.do",
+    "connect.linux.do",
+    "mapp.linux.do",
+    "app.linux.do"
+)
+
+private val nonVideoForumPathRegex = Regex(
+    """^/(?:apps(?:-sandbox)?|mapp|mini-?apps?|red-?envelopes?|t|c|u|users|tag|tags|challenge|login|session|my)(?:/|$)""",
+    RegexOption.IGNORE_CASE
+)
+
+private val nonVideoFileExtensions = setOf(
+    "html", "htm", "xhtml", "php", "asp", "aspx", "jsp",
+    "json", "xml", "txt", "md", "css", "js", "mjs", "wasm",
+    "svg", "png", "jpg", "jpeg", "webp", "gif", "avif", "ico",
+    "pdf", "zip", "rar", "7z", "tar", "gz", "apk", "dmg", "exe"
+)
+
 /**
- * Resolves up to 5 first-party `https://linux.do/...` redirects (such as `/uploads/short-url/...mp4`)
- * using a non-redirecting HEAD request that attaches `linux.do` cookies strictly on first-party hops
- * and stops as soon as the target leaves `linux.do`. This prevents Stagefright (`MediaMetadataRetriever`,
- * `VideoView`, `MediaPlayer`) from forwarding manual `Cookie` headers across 302 redirects to CDNs.
+ * Preflight filter that rejects web mini-app, interactive forum, and non-video document URLs
+ * BEFORE handing them to native Stagefright `MediaMetadataRetriever`.
  */
-internal fun resolveSafeMediaPlaybackUrl(rawUrl: String): String {
-    var current = rawUrl.toHttpUrlOrNull() ?: return rawUrl
-    if (!isFirstPartyLinuxDoOrigin(current)) return rawUrl
+internal fun isProbableNonVideoPreviewUrl(rawUrl: String): Boolean {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty()) return true
+    val parsed = trimmed.toHttpUrlOrNull() ?: return true
+    if (parsed.scheme != "https" && parsed.scheme != "http") return true
+    val host = parsed.host.lowercase().removePrefix("www.")
+    if (host in nonVideoPreviewHosts) return true
+    val path = parsed.encodedPath.replace(Regex("/{2,}"), "/").lowercase()
+    if (host == "linux.do" && nonVideoForumPathRegex.containsMatchIn(path)) return true
+    val lastSegment = path.substringAfterLast('/', "")
+    val dotIdx = lastSegment.lastIndexOf('.')
+    if (dotIdx > 0 && dotIdx < lastSegment.lastIndex) {
+        val ext = lastSegment.substring(dotIdx + 1)
+        if (ext in nonVideoFileExtensions) return true
+    }
+    return false
+}
+
+internal fun isAcceptableVideoPreviewContentType(rawContentType: String?): Boolean {
+    val clean = rawContentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+    if (clean.isEmpty()) return true
+    if (clean.startsWith("video/")) return true
+    return clean == "application/octet-stream" ||
+        clean == "binary/octet-stream" ||
+        clean == "application/mp4" ||
+        clean == "application/x-mpegurl" ||
+        clean == "application/vnd.apple.mpegurl"
+}
+
+internal data class ResolvedMediaPlaybackProbe(
+    val url: String,
+    val statusCode: Int? = null,
+    val contentType: String? = null
+)
+
+internal fun shouldExtractVideoPreviewFromProbe(probe: ResolvedMediaPlaybackProbe): Boolean {
+    if (isProbableNonVideoPreviewUrl(probe.url)) return false
+    val code = probe.statusCode
+    if (code != null && code >= 400) return false
+    if (code != null && code in setOf(301, 302, 303, 307, 308)) return true
+    return isAcceptableVideoPreviewContentType(probe.contentType)
+}
+
+internal fun resolveSafeMediaPlaybackUrlWithProbe(rawUrl: String): ResolvedMediaPlaybackProbe {
+    var current = rawUrl.toHttpUrlOrNull() ?: return ResolvedMediaPlaybackProbe(rawUrl)
+    if (!isFirstPartyLinuxDoOrigin(current)) return ResolvedMediaPlaybackProbe(rawUrl)
     val ua = UserApiKeyAuthManager.customUserAgent?.takeIf { it.isNotBlank() }
     repeat(5) {
-        if (!isFirstPartyLinuxDoOrigin(current)) return current.toString()
+        if (!isFirstPartyLinuxDoOrigin(current)) {
+            return ResolvedMediaPlaybackProbe(current.toString())
+        }
         val reqBuilder = Request.Builder()
             .url(current)
             .head()
@@ -246,16 +311,35 @@ internal fun resolveSafeMediaPlaybackUrl(rawUrl: String): String {
                 reqBuilder.header(chKey, chVal)
             }
         }
-        val location = runCatching {
+        val hop = runCatching {
             firstPartyRedirectResolverClient.newCall(reqBuilder.build()).execute().use { resp ->
-                if (resp.code in setOf(301, 302, 303, 307, 308)) resp.header("Location") else null
+                Triple(
+                    resp.code,
+                    resp.header("Content-Type"),
+                    if (resp.code in setOf(301, 302, 303, 307, 308)) resp.header("Location") else null
+                )
             }
-        }.getOrNull() ?: return current.toString()
-        val next = current.resolve(location)?.takeIf { it.isHttps } ?: return current.toString()
+        }.getOrNull() ?: return ResolvedMediaPlaybackProbe(current.toString())
+        val location = hop.third ?: return ResolvedMediaPlaybackProbe(
+            url = current.toString(),
+            statusCode = hop.first,
+            contentType = hop.second
+        )
+        val next = current.resolve(location)?.takeIf { it.isHttps }
+            ?: return ResolvedMediaPlaybackProbe(current.toString())
         current = next
     }
-    return current.toString()
+    return ResolvedMediaPlaybackProbe(current.toString())
 }
+
+/**
+ * Resolves up to 5 first-party `https://linux.do/...` redirects (such as `/uploads/short-url/...mp4`)
+ * using a non-redirecting HEAD request that attaches `linux.do` cookies strictly on first-party hops
+ * and stops as soon as the target leaves `linux.do`. This prevents Stagefright (`MediaMetadataRetriever`,
+ * `VideoView`, `MediaPlayer`) from forwarding manual `Cookie` headers across 302 redirects to CDNs.
+ */
+internal fun resolveSafeMediaPlaybackUrl(rawUrl: String): String =
+    resolveSafeMediaPlaybackUrlWithProbe(rawUrl).url
 
 private suspend fun fetchImageBytes(rawUrl: String): ByteArray? {
     val parsed = rawUrl.toHttpUrlOrNull() ?: return null
@@ -503,29 +587,56 @@ internal fun AndroidInlineVideoPlayer(
     AndroidView(
         modifier = Modifier.fillMaxSize(),
         factory = { ctx ->
-            val headers = buildMediaHeaders(playbackUrl)
+            val container = FrameLayout(ctx).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                clipChildren = true
+                clipToPadding = true
+            }
             var errorDispatched = false
-            VideoView(ctx).apply {
-                val controller = MediaController(ctx)
-                controller.setAnchorView(this)
-                setMediaController(controller)
-                setVideoURI(Uri.parse(playbackUrl), headers)
-                setOnPreparedListener { mp ->
-                    mp.isLooping = false
-                    start()
-                }
-                setOnErrorListener { _, _, _ ->
-                    if (!errorDispatched) {
-                        errorDispatched = true
-                        runCatching { stopPlayback() }
-                        onOpenExternal()
-                    }
-                    true
+            fun fallbackExternal() {
+                if (!errorDispatched) {
+                    errorDispatched = true
+                    onOpenExternal()
                 }
             }
+            runCatching {
+                val headers = buildMediaHeaders(playbackUrl)
+                val videoView = VideoView(ctx).apply {
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    val controller = MediaController(ctx)
+                    controller.setAnchorView(this)
+                    setMediaController(controller)
+                    setVideoURI(Uri.parse(playbackUrl), headers)
+                    setOnPreparedListener { mp ->
+                        runCatching {
+                            mp.isLooping = false
+                            start()
+                        }
+                    }
+                    setOnErrorListener { _, _, _ ->
+                        runCatching { stopPlayback() }
+                        fallbackExternal()
+                        true
+                    }
+                }
+                container.tag = videoView
+                container.addView(videoView)
+            }.onFailure {
+                container.post { fallbackExternal() }
+            }
+            container
         },
-        onRelease = { view ->
-            runCatching { view.stopPlayback() }
+        onRelease = { container ->
+            val videoView = container.tag as? VideoView
+            container.tag = null
+            runCatching { videoView?.stopPlayback() }
+            runCatching { container.removeAllViews() }
         }
     )
 }
@@ -571,7 +682,7 @@ internal object AndroidVideoPreviewCache {
 
     suspend fun load(context: Context, rawUrl: String): VideoPreviewMetadata? {
         val url = rawUrl.trim()
-        if (url.isEmpty()) return null
+        if (url.isEmpty() || isProbableNonVideoPreviewUrl(url)) return null
         synchronized(memoryCache) { memoryCache.get(url) }?.let { return it }
 
         val now = SystemClock.elapsedRealtime()
@@ -637,7 +748,10 @@ internal object AndroidVideoPreviewCache {
     }
 
     private fun extractAndPersist(context: Context, url: String): VideoPreviewMetadata? {
-        val resolvedUrl = resolveSafeMediaPlaybackUrl(url)
+        if (isProbableNonVideoPreviewUrl(url)) return null
+        val probe = resolveSafeMediaPlaybackUrlWithProbe(url)
+        if (!shouldExtractVideoPreviewFromProbe(probe)) return null
+        val resolvedUrl = probe.url
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(resolvedUrl, buildMediaHeaders(resolvedUrl))
@@ -677,6 +791,16 @@ internal object AndroidVideoPreviewCache {
         }
     }
 
+    private fun ensureSoftwareBitmap(bitmap: Bitmap): Bitmap? {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bitmap.config == Bitmap.Config.HARDWARE) {
+            val copy = runCatching { bitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+            runCatching { bitmap.recycle() }
+            return copy?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+        }
+        return bitmap
+    }
+
     private fun extractScaledFirstFrame(retriever: MediaMetadataRetriever): Bitmap? {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             val scaled = runCatching {
@@ -686,14 +810,14 @@ internal object AndroidVideoPreviewCache {
                     MAX_THUMB_WIDTH,
                     MAX_THUMB_HEIGHT
                 )
-            }.getOrNull()
+            }.getOrNull()?.let(::ensureSoftwareBitmap)
             if (scaled != null) return scaled
         }
-        val raw = runCatching {
+        val raw = (runCatching {
             retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
         }.getOrNull() ?: runCatching {
             retriever.getFrameAtTime(-1L)
-        }.getOrNull() ?: return null
+        }.getOrNull())?.let(::ensureSoftwareBitmap) ?: return null
 
         val w = raw.width
         val h = raw.height

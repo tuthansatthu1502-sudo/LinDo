@@ -404,6 +404,50 @@ object LinDoIcons {
         }
     }
 
+    val PanelRightClose: ImageVector by lazy {
+        lucideIcon("PanelRightClose") {
+            strokePath(1.85f) {
+                moveTo(5f, 4f)
+                horizontalLineTo(19f)
+                curveTo(20.1f, 4f, 21f, 4.9f, 21f, 6f)
+                verticalLineTo(18f)
+                curveTo(21f, 19.1f, 20.1f, 20f, 19f, 20f)
+                horizontalLineTo(5f)
+                curveTo(3.9f, 20f, 3f, 19.1f, 3f, 18f)
+                verticalLineTo(6f)
+                curveTo(3f, 4.9f, 3.9f, 4f, 5f, 4f)
+                close()
+                moveTo(15f, 4f)
+                verticalLineTo(20f)
+                moveTo(8f, 9f)
+                lineTo(11f, 12f)
+                lineTo(8f, 15f)
+            }
+        }
+    }
+
+    val PanelRightOpen: ImageVector by lazy {
+        lucideIcon("PanelRightOpen") {
+            strokePath(1.85f) {
+                moveTo(5f, 4f)
+                horizontalLineTo(19f)
+                curveTo(20.1f, 4f, 21f, 4.9f, 21f, 6f)
+                verticalLineTo(18f)
+                curveTo(21f, 19.1f, 20.1f, 20f, 19f, 20f)
+                horizontalLineTo(5f)
+                curveTo(3.9f, 20f, 3f, 19.1f, 3f, 18f)
+                verticalLineTo(6f)
+                curveTo(3f, 4.9f, 3.9f, 4f, 5f, 4f)
+                close()
+                moveTo(15f, 4f)
+                verticalLineTo(20f)
+                moveTo(10f, 15f)
+                lineTo(7f, 12f)
+                lineTo(10f, 9f)
+            }
+        }
+    }
+
     val Heart: ImageVector by lazy {
         lucideIcon("Heart") {
             strokePath(1.8f) {

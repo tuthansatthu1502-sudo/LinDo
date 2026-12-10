@@ -38,10 +38,14 @@ internal object MacDesktopSettings {
             updateDock()
         }
         SwingUtilities.invokeLater { updateDock() }
+        var lastDark = AppAppearance.systemDark
         val observer = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "lindo-system-appearance").apply { isDaemon = true } }
         observer.scheduleWithFixedDelay({
             val dark = systemDark()
-            SwingUtilities.invokeLater { AppAppearance.systemDark = dark; updateDock() }
+            if (dark != lastDark) {
+                lastDark = dark
+                SwingUtilities.invokeLater { AppAppearance.systemDark = dark; updateDock() }
+            }
         }, 2, 2, TimeUnit.SECONDS)
     }
     private fun updateDock() = DesktopAppIconManager.refresh()

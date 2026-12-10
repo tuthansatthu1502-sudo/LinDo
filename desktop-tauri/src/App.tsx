@@ -13,6 +13,7 @@ import type {
   CategoryMeta,
   ChallengeLoopHintEvent,
   ComposerLaunchRequest,
+  DesktopUpdateInfo,
   FeedSort,
   GrantedBadge,
   LocalDraftRecord,
@@ -29,6 +30,7 @@ import type {
 import {
   addAccountWebLoginInRust,
   bootstrapApp,
+  checkBetaAppUpdateInRust,
   clearExpiredNoticeInRust,
   dismissChallengeLoopHint,
   downloadAndInstallUpdateInRust,
@@ -72,7 +74,7 @@ import {
   resolveAccountManagementTarget,
   resolveRestrictedCategorySelection,
 } from "./lib/guestLoginFlow";
-import { parseInternalTopicLink } from "./lib/cooked";
+import { isCompactForumPanelUrl, parseInternalTopicLink } from "./lib/cooked";
 import { applyTopicFilterResult } from "./lib/topicTransition";
 import {
   type PendingFeedSnapshot,
@@ -372,7 +374,41 @@ export const App: React.FC = () => {
     nonce: number;
   } | null>(null);
   const [feedCollapsed, setFeedCollapsed] = useState(false);
+  const [readerCollapsed, setReaderCollapsed] = useState(false);
+  const readerCollapsedRef = useRef(readerCollapsed);
+  readerCollapsedRef.current = readerCollapsed;
+  const [paneAnimKind, setPaneAnimKind] = useState<"feed" | "reader" | null>(null);
+  const paneAnimTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const enableAnimationsRef = useRef(preferences.enableAnimations);
+  enableAnimationsRef.current = preferences.enableAnimations;
+  const feedLoadedOnceRef = useRef(false);
   const [isDraggingSplit, setIsDraggingSplit] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (paneAnimTimerRef.current) clearTimeout(paneAnimTimerRef.current);
+      document.documentElement.classList.remove("lindo-pane-animating");
+    };
+  }, []);
+
+  const triggerPaneAnim = useCallback((kind: "feed" | "reader") => {
+    if (paneAnimTimerRef.current) {
+      clearTimeout(paneAnimTimerRef.current);
+      paneAnimTimerRef.current = null;
+    }
+    if (!enableAnimationsRef.current) {
+      setPaneAnimKind(null);
+      document.documentElement.classList.remove("lindo-pane-animating");
+      return;
+    }
+    setPaneAnimKind(kind);
+    document.documentElement.classList.add("lindo-pane-animating");
+    paneAnimTimerRef.current = setTimeout(() => {
+      paneAnimTimerRef.current = null;
+      setPaneAnimKind(null);
+      document.documentElement.classList.remove("lindo-pane-animating");
+    }, 275);
+  }, []);
   const [verification, dispatchVerification] = useReducer(verificationStatus, initialVerificationStatus);
   const cfAttentionNeeded = verification.attentionNeeded && !suggestedLoginUser;
   const connectionRecovering = verification.stage === "recovering";
@@ -390,12 +426,18 @@ export const App: React.FC = () => {
   const lastFeedSyncedAtRef = useRef<number>(Date.now());
   const backgroundPollInFlightRef = useRef(false);
 
+  const [checkingBetaUpdate, setCheckingBetaUpdate] = useState(false);
+  const [betaModalInfo, setBetaModalInfo] = useState<DesktopUpdateInfo | null>(null);
+  const [installingBetaUpdate, setInstallingBetaUpdate] = useState(false);
+  const [betaUpdateError, setBetaUpdateError] = useState<string | null>(null);
+
   const update = useUpdatePrompt(
     bootstrapped,
     (isAuthorized || isGuestMode) && !composerReq && !showAuthModal && !showQrLoginModal &&
       !guestPrompt && !authCompleting && !switchingBusy && !showLogoutConfirm &&
       !verifyActive && verification.stage !== "panel" && !globalNotice && !pendingReviewNotice && !showGlobalSearch &&
-      !lightboxState && !inspectedBadge && !inspectedUsername && !showSiteBadgesModal,
+      !lightboxState && !inspectedBadge && !inspectedUsername && !showSiteBadgesModal &&
+      !betaModalInfo && !checkingBetaUpdate && !installingBetaUpdate,
     setGlobalNotice
   );
   const updateInfo = update.info;
@@ -407,6 +449,11 @@ export const App: React.FC = () => {
     setUpdateError(null);
     update.close();
   }, [installingUpdate, update.close]);
+  const closeBetaUpdate = useCallback(() => {
+    if (installingBetaUpdate) return;
+    setBetaUpdateError(null);
+    setBetaModalInfo(null);
+  }, [installingBetaUpdate]);
 
   const isDark = useMemo(() => {
     if (preferences.appearance === "light") return false;
@@ -526,6 +573,9 @@ export const App: React.FC = () => {
       setMsgReaderError(null);
       setMsgReaderErrorIsChallenge429(false);
       setPendingFeed(createEmptyPendingFeedSnapshot());
+      feedLoadedOnceRef.current = false;
+      setFeedCollapsed(false);
+      setReaderCollapsed(false);
       setComposerReq(null);
       dispatchVerification({ type: "verified" });
       setLastVerifiedAtMs(null);
@@ -561,6 +611,7 @@ export const App: React.FC = () => {
       tag?: string | null;
       silent?: boolean;
       reason?: "verification" | "manual";
+      bypassShortCache?: boolean;
     }) => {
       const reqGen = ++feedGenerationRef.current;
       verificationBlocked.current.feed = "idle";
@@ -572,6 +623,7 @@ export const App: React.FC = () => {
       const tg = opts?.tag !== undefined ? opts.tag : selectedTag;
 
       if (!opts?.silent) {
+        feedLoadedOnceRef.current = false;
         setFeedLoading(true);
       }
       setFeedError(null);
@@ -593,9 +645,11 @@ export const App: React.FC = () => {
           tag: tg,
           topPeriod: period,
           username: currentUser?.username,
+          bypassShortCache: opts?.bypassShortCache ?? (sort === "new" || sort === "unread"),
         });
         if (reqGen !== feedGenerationRef.current) return;
         if (opts?.reason) diagLog("INFO", "NETWORK", "HomeFeed", "话题列表刷新成功", `${trace} topics=${res.topics.length} loadMs=${Math.round(performance.now() - started)}`);
+        feedLoadedOnceRef.current = true;
         setTopics(res.topics);
         setFeedPage(0);
         setHasMoreTopics(res.hasMore);
@@ -722,6 +776,10 @@ export const App: React.FC = () => {
         focusFooter?: boolean;
       }
     ): Promise<{ addedReplies?: number; error?: string } | void> => {
+      if (!opts?.inPlace && isWideLayout && readerCollapsedRef.current) {
+        triggerPaneAnim("reader");
+        setReaderCollapsed(false);
+      }
       if (
         !opts?.forceRefresh &&
         !opts?.inPlace &&
@@ -1013,6 +1071,7 @@ export const App: React.FC = () => {
       readerError,
       onlyOpFilter,
       summaryFilter,
+      triggerPaneAnim,
     ]
   );
 
@@ -1032,6 +1091,10 @@ export const App: React.FC = () => {
         focusFooter?: boolean;
       }
     ): Promise<{ addedReplies?: number; error?: string } | void> => {
+      if (!opts?.inPlace && isWideLayout && readerCollapsedRef.current) {
+        triggerPaneAnim("reader");
+        setReaderCollapsed(false);
+      }
       if (
         !opts?.forceRefresh &&
         !opts?.inPlace &&
@@ -1223,7 +1286,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [preferences.keepOpenTopics, tabViews, msgDetail?.id, msgSummary?.id, currentTab, isWideLayout, msgReaderError, msgOnlyOp, msgSummaryFilter]
+    [preferences.keepOpenTopics, tabViews, msgDetail?.id, msgSummary?.id, currentTab, isWideLayout, msgReaderError, msgOnlyOp, msgSummaryFilter, triggerPaneAnim]
   );
 
   const makeSummaryById = useCallback(
@@ -1427,9 +1490,12 @@ export const App: React.FC = () => {
       setSelectedTag(null);
       setCurrentTab("HOME");
       setNarrowShowingReader(false);
-      if (feedCollapsed) setFeedCollapsed(false);
+      if (feedCollapsed) {
+        triggerPaneAnim("feed");
+        setFeedCollapsed(false);
+      }
     },
-    [categories, isAuthorized, feedCollapsed, requestGuestLogin]
+    [categories, isAuthorized, feedCollapsed, requestGuestLogin, triggerPaneAnim]
   );
 
   const handleSelectTagFromReader = useCallback(
@@ -1439,20 +1505,24 @@ export const App: React.FC = () => {
       setSelectedTag(clean);
       setCurrentTab("HOME");
       setNarrowShowingReader(false);
-      if (feedCollapsed) setFeedCollapsed(false);
+      if (feedCollapsed) {
+        triggerPaneAnim("feed");
+        setFeedCollapsed(false);
+      }
     },
-    [feedCollapsed]
+    [feedCollapsed, triggerPaneAnim]
   );
 
   const handleOpenInAppUrl = useCallback(
-    (url: string) => {
+    (url: string, opts?: { compact?: boolean }) => {
       const trimmed = url.trim();
       const internalTopic = parseInternalTopicLink(trimmed);
       if (internalTopic) {
         navigateTopicLinkInReader(internalTopic.topicId, internalTopic.postNumber);
         return;
       }
-      openInAppForumPanel(trimmed, isDark).catch(() => {
+      const compact = Boolean(opts?.compact || isCompactForumPanelUrl(trimmed));
+      openInAppForumPanel(trimmed, isDark, compact ? { compact: true } : undefined).catch(() => {
         if (/^https?:\/\/connect\.linux\.do(?:[/?#]|$)/i.test(trimmed)) {
           setGlobalNotice("暂时无法打开 Connect，请稍后再试");
         } else {
@@ -1475,6 +1545,131 @@ export const App: React.FC = () => {
     const clamped = Math.max(0, next);
     setUnreadCount(clamped);
     setUnreadBadgeInRust(clamped).catch(() => {});
+  }, []);
+
+  // Stable refs & callbacks so React.memo (`FeedTopicRow`, `MemoizedCookedBody`) and
+  // `TopicReaderPane`'s scroll `useEffect` never tear down on unrelated `App` re-renders (e.g. `setReadFloors`).
+  const currentTabRef = useRef(currentTab);
+  currentTabRef.current = currentTab;
+  const openTopicRef = useRef(openTopic);
+  openTopicRef.current = openTopic;
+
+  const handleInspectUser = useCallback((uname: string) => {
+    setInspectedUsername(uname);
+  }, []);
+
+  const handleInspectBadge = useCallback((b: GrantedBadge) => {
+    setInspectedBadge(b);
+  }, []);
+
+  const handleOpenImageLightbox = useCallback(
+    (src: string, gallery?: { images: string[]; index: number }) => {
+      setLightboxState({
+        src,
+        images: gallery?.images,
+        index: gallery?.index,
+      });
+    },
+    []
+  );
+
+  const handleSelectTopicFromHomeWide = useCallback(
+    (t: TopicSummary, resumeFloor?: number | null) => {
+      setHomeReaderHistory([]);
+      void openTopicRef.current(t, { floor: resumeFloor ?? null, resumeTab: true });
+    },
+    []
+  );
+
+  const handleSelectTopicFromHomeNarrow = useCallback(
+    (t: TopicSummary, resumeFloor?: number | null) => {
+      void openTopicRef.current(t, { floor: resumeFloor ?? null, resumeTab: true });
+    },
+    []
+  );
+
+  const appendPostsToActiveReader = useCallback(
+    (incoming: PostItemModel[], position: "before" | "after" | "replace") => {
+      const isMessages = currentTabRef.current === "MESSAGES";
+      const targetId = isMessages ? msgSummaryRef.current?.id : activeSummaryRef.current?.id;
+      const updater = (prev: TopicDetailModel | null) => {
+        if (!prev || prev.id !== targetId) return prev;
+        if (position === "replace") return { ...prev, posts: incoming };
+        const map = new Map(prev.posts.map((p) => [p.id, p]));
+        for (const item of incoming) {
+          map.set(item.id, mergePostPreservingBadges(map.get(item.id), item));
+        }
+        return {
+          ...prev,
+          posts: Array.from(map.values()).sort((a, b) => a.postNumber - b.postNumber),
+        };
+      };
+      if (isMessages) setMsgDetail(updater);
+      else setActiveDetail(updater);
+    },
+    []
+  );
+
+  const appendPostsToHomeReader = useCallback(
+    (incoming: PostItemModel[], position: "before" | "after" | "replace") => {
+      const targetId = activeSummaryRef.current?.id;
+      setActiveDetail((prev) => {
+        if (!prev || prev.id !== targetId) return prev;
+        if (position === "replace") return { ...prev, posts: incoming };
+        const map = new Map(prev.posts.map((p) => [p.id, p]));
+        for (const item of incoming) {
+          map.set(item.id, mergePostPreservingBadges(map.get(item.id), item));
+        }
+        return {
+          ...prev,
+          posts: Array.from(map.values()).sort((a, b) => a.postNumber - b.postNumber),
+        };
+      });
+    },
+    []
+  );
+
+  const updateActiveReaderDetail = useCallback(
+    (updater: (prev: TopicDetailModel) => TopicDetailModel) => {
+      if (currentTabRef.current === "MESSAGES") {
+        setMsgDetail((prev) => (prev && prev.id === msgSummaryRef.current?.id ? updater(prev) : prev));
+      } else {
+        setActiveDetail((prev) => (prev && prev.id === activeSummaryRef.current?.id ? updater(prev) : prev));
+      }
+    },
+    []
+  );
+
+  const updateHomeReaderDetail = useCallback(
+    (updater: (prev: TopicDetailModel) => TopicDetailModel) => {
+      setActiveDetail((prev) => (prev && prev.id === activeSummaryRef.current?.id ? updater(prev) : prev));
+    },
+    []
+  );
+
+  const removePostFromActiveReader = useCallback((postId: number) => {
+    const updater = (prev: TopicDetailModel | null) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        postsCount: Math.max(1, prev.postsCount - 1),
+        posts: prev.posts.filter((p) => p.id !== postId),
+      };
+    };
+    if (currentTabRef.current === "MESSAGES") setMsgDetail(updater);
+    else setActiveDetail(updater);
+  }, []);
+
+  const removePostFromHomeReader = useCallback((postId: number) => {
+    setActiveDetail((prev) =>
+      prev
+        ? {
+            ...prev,
+            postsCount: Math.max(1, prev.postsCount - 1),
+            posts: prev.posts.filter((p) => p.id !== postId),
+          }
+        : prev
+    );
   }, []);
 
   // Keep latest callbacks in refs so the mount-only Tauri event listener subscription NEVER tears down on filter/tab re-renders!
@@ -1740,15 +1935,15 @@ export const App: React.FC = () => {
 
   // Calmly auto-open first regular topic on wide screen HOME without firing cold-start visit-tracking burst
   useEffect(() => {
-    if (inMainApp && isWideLayout && preferences.autoOpenFirstTopic === true && !homeReaderClosed.current && !activeSummary && topics.length > 0 && currentTab === "HOME") {
+    if (inMainApp && isWideLayout && !readerCollapsed && preferences.autoOpenFirstTopic === true && !homeReaderClosed.current && !activeSummary && topics.length > 0 && currentTab === "HOME") {
       const first = topics.find((t) => !t.pinned) ?? topics[0];
       if (!first) return;
       const timer = setTimeout(() => {
-        if (!homeReaderClosed.current) void openTopic(first, { trackVisit: false });
+        if (!homeReaderClosed.current && !readerCollapsedRef.current) void openTopic(first, { trackVisit: false });
       }, 150);
       return () => clearTimeout(timer);
     }
-  }, [inMainApp, isWideLayout, preferences.autoOpenFirstTopic, activeSummary, topics, currentTab, openTopic]);
+  }, [inMainApp, isWideLayout, readerCollapsed, preferences.autoOpenFirstTopic, activeSummary, topics, currentTab, openTopic]);
 
   const feedPollCtxRef = useRef({
     currentTab,
@@ -1786,12 +1981,13 @@ export const App: React.FC = () => {
     ) {
       return;
     }
+    const allowEmptyCurrent =
+      (ctx.currentSort === "new" || ctx.currentSort === "unread") && feedLoadedOnceRef.current;
     if (
       ctx.feedLoading ||
       ctx.loadingMoreTopics ||
       ctx.feedError ||
-      ctx.readerError ||
-      ctx.topics.length === 0
+      (ctx.topics.length === 0 && !allowEmptyCurrent)
     ) {
       return;
     }
@@ -1813,13 +2009,15 @@ export const App: React.FC = () => {
         latestCtx.currentSort === ctx.currentSort &&
         latestCtx.selectedCategoryId === ctx.selectedCategoryId &&
         latestCtx.selectedTag === ctx.selectedTag &&
-        latestCtx.topics.length > 0 &&
+        (latestCtx.topics.length > 0 || allowEmptyCurrent) &&
         latest.topics.length > 0
       ) {
         const nowMs = Date.now();
         lastFeedSyncedAtRef.current = nowMs;
         setPendingFeed((prev) =>
-          evaluatePendingFeedPoll(prev, latestCtx.topics, latest.topics, nowMs)
+          evaluatePendingFeedPoll(prev, latestCtx.topics, latest.topics, nowMs, {
+            allowEmptyCurrent,
+          })
         );
       }
       if (latestCtx.isAuthorized) {
@@ -1908,27 +2106,43 @@ export const App: React.FC = () => {
     lastFeedSyncedAtRef.current = nowMs;
   }, [loadFeed]);
 
-  const paneAnimTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => {
-    return () => {
-      if (paneAnimTimerRef.current) clearTimeout(paneAnimTimerRef.current);
-      document.documentElement.classList.remove("lindo-pane-animating");
-    };
-  }, []);
+  const handleSelectSort = useCallback(
+    (nextSort: FeedSort) => {
+      if (nextSort === currentSort) {
+        if (pendingNewCount > 0) {
+          applyPendingNewTopicsNow();
+        } else {
+          markManualRetryIntent();
+          void loadFeed({ reason: "manual", bypassShortCache: true });
+        }
+        return;
+      }
+      feedLoadedOnceRef.current = false;
+      setCurrentSort(nextSort);
+    },
+    [currentSort, pendingNewCount, applyPendingNewTopicsNow, loadFeed]
+  );
 
   const canToggleFeed = isWideLayout && (currentTab === "HOME" || currentTab === "MESSAGES") &&
     (feedCollapsed || Boolean(visibleTopic));
+  const canToggleReader = isWideLayout && (currentTab === "HOME" || currentTab === "MESSAGES");
+  useEffect(() => {
+    if (feedCollapsed && isWideLayout && (currentTab === "HOME" || currentTab === "MESSAGES") && !visibleTopic) {
+      setFeedCollapsed(false);
+    }
+  }, [feedCollapsed, isWideLayout, currentTab, visibleTopic]);
   const toggleFeedCollapse = useCallback(() => {
     if (!canToggleFeed) return;
-    if (paneAnimTimerRef.current) clearTimeout(paneAnimTimerRef.current);
-    document.documentElement.classList.add("lindo-pane-animating");
-    paneAnimTimerRef.current = setTimeout(() => {
-      paneAnimTimerRef.current = null;
-      document.documentElement.classList.remove("lindo-pane-animating");
-    }, 225);
-
-    setFeedCollapsed(prev => !prev);
-  }, [canToggleFeed]);
+    triggerPaneAnim("feed");
+    setReaderCollapsed(false);
+    setFeedCollapsed((prev) => !prev);
+  }, [canToggleFeed, triggerPaneAnim]);
+  const toggleReaderCollapse = useCallback(() => {
+    if (!canToggleReader) return;
+    triggerPaneAnim("reader");
+    setFeedCollapsed(false);
+    setReaderCollapsed((prev) => !prev);
+  }, [canToggleReader, triggerPaneAnim]);
 
   // Global keyboard shortcuts
   useEffect(() => {
@@ -1948,9 +2162,10 @@ export const App: React.FC = () => {
         }
         return;
       }
-      if (mod && e.key === "\\" && inMainApp && isWideLayout && (currentTab === "HOME" || currentTab === "MESSAGES")) {
+      if (mod && (e.key === "\\" || e.key === "|") && inMainApp && isWideLayout && (currentTab === "HOME" || currentTab === "MESSAGES")) {
         e.preventDefault();
-        toggleFeedCollapse();
+        if (e.shiftKey) toggleReaderCollapse();
+        else toggleFeedCollapse();
       } else if (
         mod &&
         e.key === "[" &&
@@ -2039,6 +2254,7 @@ export const App: React.FC = () => {
     showQrLoginModal,
     showAuthModal,
     toggleFeedCollapse,
+    toggleReaderCollapse,
     platform,
     requestGuestLogin,
   ]);
@@ -2274,7 +2490,7 @@ export const App: React.FC = () => {
   }, [preferences, isDark, updatePreferences]);
 
   const handleStartInstallUpdate = useCallback(async () => {
-    if (!updateInfo || installingUpdate) return;
+    if (!updateInfo || installingUpdate || installingBetaUpdate) return;
     setInstallingUpdate(true);
     setUpdateError(null);
     setUpdateProgress({
@@ -2293,13 +2509,68 @@ export const App: React.FC = () => {
     } finally {
       setInstallingUpdate(false);
     }
-  }, [updateInfo, installingUpdate, update.close]);
+  }, [updateInfo, installingUpdate, installingBetaUpdate, update.close]);
+
+  const startBetaInstall = useCallback(
+    async (info: DesktopUpdateInfo) => {
+      if (installingUpdate || installingBetaUpdate) return;
+      setBetaModalInfo(info);
+      setInstallingBetaUpdate(true);
+      setBetaUpdateError(null);
+      setUpdateProgress({
+        stage: "downloading",
+        downloadedBytes: 0,
+        totalBytes: 0,
+        percent: 1,
+        message: "正在下载 Beta 测试版...",
+      });
+      try {
+        const result = await downloadAndInstallUpdateInRust(info, "beta");
+        setBetaModalInfo(null);
+        setGlobalNotice(
+          result === "opened_dmg"
+            ? "Beta 安装包已打开，拖入「应用程序」即可更新"
+            : "Beta 更新包已就绪"
+        );
+      } catch (err: any) {
+        setBetaUpdateError(err?.message || "Beta 更新失败，请重试");
+      } finally {
+        setInstallingBetaUpdate(false);
+      }
+    },
+    [installingUpdate, installingBetaUpdate]
+  );
+
+  const handleConfirmBetaUpdate = useCallback(async () => {
+    if (checkingBetaUpdate || installingBetaUpdate || installingUpdate) return;
+    setCheckingBetaUpdate(true);
+    setBetaUpdateError(null);
+    try {
+      const betaInfo = await checkBetaAppUpdateInRust();
+      if (!betaInfo.hasUpdate) {
+        const alreadyOnLatestBeta =
+          betaInfo.currentVersion.includes("-") &&
+          betaInfo.latestVersion === betaInfo.currentVersion;
+        setGlobalNotice(
+          alreadyOnLatestBeta ? "当前已是最新 Beta 测试版" : "当前暂无可用的新版 Beta 测试版"
+        );
+        return;
+      }
+      setCheckingBetaUpdate(false);
+      await startBetaInstall(betaInfo);
+    } catch (err: any) {
+      diagLog("WARN", "SYSTEM", "GitHubBetaUpdate", "检查 Beta 版本失败", String(err));
+      setGlobalNotice(err?.message || "检查 Beta 版本失败，请稍后重试");
+    } finally {
+      setCheckingBetaUpdate(false);
+    }
+  }, [checkingBetaUpdate, installingBetaUpdate, installingUpdate, startBetaInstall]);
 
   // 120fps DOM-direct resizable split divider drag (ZERO React re-renders during mousemove!)
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const leftPaneRef = useRef<HTMLDivElement | null>(null);
   const startSplitDrag = (e: React.MouseEvent) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || feedCollapsed || readerCollapsed) return;
     e.preventDefault();
     const container = splitContainerRef.current;
     const leftEl = leftPaneRef.current;
@@ -2421,49 +2692,6 @@ export const App: React.FC = () => {
   const activeRightNonce = currentTab === "MESSAGES" ? msgJumpNonce : targetJumpNonce;
   const activeRightOnlyOp = currentTab === "MESSAGES" ? msgOnlyOp : onlyOpFilter;
 
-  const appendPostsToActiveReader = (
-    incoming: PostItemModel[],
-    position: "before" | "after" | "replace"
-  ) => {
-    const updater = (prev: TopicDetailModel | null) => {
-      if (!prev || prev.id !== activeRightSummary?.id) return prev;
-      if (position === "replace") return { ...prev, posts: incoming };
-      const map = new Map(prev.posts.map((p) => [p.id, p]));
-      for (const item of incoming) {
-        map.set(item.id, mergePostPreservingBadges(map.get(item.id), item));
-      }
-      return {
-        ...prev,
-        posts: Array.from(map.values()).sort((a, b) => a.postNumber - b.postNumber),
-      };
-    };
-    if (currentTab === "MESSAGES") setMsgDetail(updater);
-    else setActiveDetail(updater);
-  };
-
-  const updateActiveReaderDetail = (
-    updater: (prev: TopicDetailModel) => TopicDetailModel
-  ) => {
-    if (currentTab === "MESSAGES") {
-      setMsgDetail((prev) => (prev && prev.id === msgSummary?.id ? updater(prev) : prev));
-    } else {
-      setActiveDetail((prev) => (prev && prev.id === activeSummary?.id ? updater(prev) : prev));
-    }
-  };
-
-  const removePostFromActiveReader = (postId: number) => {
-    const updater = (prev: TopicDetailModel | null) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        postsCount: Math.max(1, prev.postsCount - 1),
-        posts: prev.posts.filter((p) => p.id !== postId),
-      };
-    };
-    if (currentTab === "MESSAGES") setMsgDetail(updater);
-    else setActiveDetail(updater);
-  };
-
   const renderComposerInstance = (): React.ReactNode => {
     if (!composerReq) return null;
     const draftKey = composerReq.draftKeyOverride ?? (composerReq.action === "NEW_TOPIC"
@@ -2581,19 +2809,21 @@ export const App: React.FC = () => {
             unreadCount={unreadCount}
             hasUpdate={Boolean(updateInfo?.hasUpdate)}
             isMacos={platform === "macos"}
-            showFeedToggle={canToggleFeed}
-            feedCollapsed={feedCollapsed}
             cfAttentionNeeded={cfAttentionNeeded && !cfAttentionDismissed}
             connectionPending={connectionPending}
             verifyActive={verifyActive}
-            onToggleFeedCollapse={toggleFeedCollapse}
             onTriggerVerify={() => { void handleTriggerVerify({ source: "sidebar" }); }}
             onSelectTab={(tab) => {
               if (tab === currentTab) {
                 setNarrowShowingReader(false);
-                if (feedCollapsed) setFeedCollapsed(false);
+                if (feedCollapsed) {
+                  triggerPaneAnim("feed");
+                  setFeedCollapsed(false);
+                }
                 return;
               }
+              if (tab === "MESSAGES" && !msgSummary) setFeedCollapsed(false);
+              if (tab === "HOME" && !activeSummary) setFeedCollapsed(false);
               if (preferences.keepOpenTopics && visibleTopic) {
                 const floor = openFloors.current.get(visibleTopic.id);
                 if (floor) {
@@ -2633,6 +2863,7 @@ export const App: React.FC = () => {
               <DiscoverView
                 categories={categories}
                 isAuthorized={isAuthorized}
+                sectionOrder={preferences.discoverSectionOrder}
                 onSelectTopic={(t) => {
                   setHomeReaderHistory([]);
                   if (isWideLayout) setCurrentTab("HOME");
@@ -2708,6 +2939,12 @@ export const App: React.FC = () => {
                   setUpdateError(null);
                   void update.checkManually();
                 }}
+                checkingBetaUpdate={checkingBetaUpdate}
+                installingBetaUpdate={installingBetaUpdate}
+                betaUpdateProgress={installingBetaUpdate ? updateProgress : null}
+                onConfirmBetaUpdate={() => {
+                  void handleConfirmBetaUpdate();
+                }}
                 onOpenMessages={() => {
                   setNarrowShowingReader(false);
                   setCurrentTab("MESSAGES");
@@ -2718,42 +2955,51 @@ export const App: React.FC = () => {
                 onTriggerVerify={handleReactiveVerify}
               />
             ) : isWideLayout ? (
+              (() => {
+                const railWidthPx = platform === "macos" ? 76 : 72;
+                const workspaceWidthPx = Math.max(320, windowWidth - railWidthPx);
+                const splitFractionPct = Math.round(preferences.splitFraction * 1000) / 10;
+                const leftSplitPx = Math.max(320, Math.round(workspaceWidthPx * preferences.splitFraction));
+                const rightSplitPx = Math.max(360, workspaceWidthPx - leftSplitPx);
+                const centeredFeedMaxWidthPx = readerCollapsed ? 820 : Math.max(leftSplitPx, 820);
+                const lockLeftInnerWidth = !isDraggingSplit && (feedCollapsed || paneAnimKind === "feed");
+                const lockRightInnerWidth = !isDraggingSplit && (readerCollapsed || paneAnimKind === "reader");
+                return (
               <>
-                {/* 宽屏左栏：首页话题流 或 消息中心（收起时锁定内部像素宽度 + GPU 位移，零文字重排、144Hz 满帧丝滑） */}
+                {/* 宽屏左栏：首页话题流 或 消息中心（收起右栏时丝滑居中，收起左栏时锁定宽度 GPU 位移零重排） */}
                 <div
                   ref={leftPaneRef}
-                  className={`relative h-full shrink-0 overflow-hidden ${
-                    feedCollapsed ? "pointer-events-none" : ""
-                  }`}
+                  data-pane="left"
+                  data-collapsed={feedCollapsed ? "true" : "false"}
+                  data-centered={readerCollapsed ? "true" : "false"}
+                  className={`lindo-split-pane relative h-full shrink-0 overflow-hidden ${
+                    isDraggingSplit ? "lindo-split-pane--dragging" : ""
+                  } ${feedCollapsed ? "pointer-events-none" : ""}`}
                   style={{
                     width: feedCollapsed
                       ? "0px"
-                      : `${Math.round(preferences.splitFraction * 1000) / 10}%`,
+                      : readerCollapsed
+                        ? "100%"
+                        : `${splitFractionPct}%`,
                     opacity: feedCollapsed ? 0 : 1,
                     willChange: isDraggingSplit ? "auto" : "width, opacity",
-                    transition: isDraggingSplit
-                      ? "none"
-                      : "width 205ms cubic-bezier(0.22, 1, 0.36, 1), opacity 165ms ease-out",
                   }}
                 >
                   <div
-                    className="relative h-full"
+                    className="lindo-split-pane-inner relative h-full"
                     style={
-                      isDraggingSplit
-                        ? { width: "100%", minWidth: 320 }
-                        : {
-                            width: `${Math.max(
-                              320,
-                              Math.round(
-                                (windowWidth - (platform === "macos" ? 76 : 72)) *
-                                  preferences.splitFraction
-                              )
-                            )}px`,
+                      lockLeftInnerWidth
+                        ? {
+                            width: `${leftSplitPx}px`,
                             transform: feedCollapsed
                               ? "translate3d(-24px, 0, 0)"
                               : "translate3d(0, 0, 0)",
-                            transition: "transform 205ms cubic-bezier(0.22, 1, 0.36, 1)",
                             contain: "layout paint",
+                          }
+                        : {
+                            width: "100%",
+                            minWidth: isDraggingSplit ? 320 : undefined,
+                            transform: "translate3d(0, 0, 0)",
                           }
                     }
                   >
@@ -2794,6 +3040,9 @@ export const App: React.FC = () => {
                       onTriggerVerify={handleReactiveVerify}
                       cfAttentionNeeded={cfAttentionNeeded && !cfAttentionDismissed}
                       lastVerifiedAtMs={lastVerifiedAtMs}
+                      readerCollapsed={readerCollapsed}
+                      centeredFeedMaxWidthPx={centeredFeedMaxWidthPx}
+                      onToggleReaderCollapse={toggleReaderCollapse}
                     />
                   ) : (
                     <HomeFeedPane
@@ -2822,14 +3071,11 @@ export const App: React.FC = () => {
                       isCompact={preferences.compactFeed}
                       defaultSearchExpanded={preferences.defaultSearchExpanded}
                       readFloors={readFloors}
-                      onSelectSort={setCurrentSort}
+                      onSelectSort={handleSelectSort}
                       onSelectTopPeriod={setTopPeriod}
                       onSelectCategory={handleSelectHomeCategory}
                       onSelectTag={setSelectedTag}
-                      onSelectTopic={(t, resumeFloor) => {
-                        setHomeReaderHistory([]);
-                        openTopic(t, { floor: resumeFloor ?? null, resumeTab: true });
-                      }}
+                      onSelectTopic={handleSelectTopicFromHomeWide}
                       onRefresh={() => {
                         markManualRetryIntent();
                         loadFeed({ reason: "manual" });
@@ -2849,13 +3095,16 @@ export const App: React.FC = () => {
                       }}
                       onOpenAuth={() => requestGuestLogin()}
                       onTriggerVerify={handleReactiveVerify}
+                      readerCollapsed={readerCollapsed}
+                      centeredFeedMaxWidthPx={centeredFeedMaxWidthPx}
+                      onToggleReaderCollapse={toggleReaderCollapse}
                     />
                   )}
                   </div>
                 </div>
 
                 {/* 分栏拖动热区，双击恢复默认比例 */}
-                {!feedCollapsed && (
+                {!feedCollapsed && !readerCollapsed && (
                   <div className="relative z-30 h-full w-0 shrink-0 select-none">
                     <div
                       role="separator"
@@ -2915,9 +3164,37 @@ export const App: React.FC = () => {
                   </div>
                 )}
 
-                {/* 宽屏右栏：上方可滚动阅读器 + 下方可拖拽半屏回复抽屉（上下同步联动、零遮挡） */}
-                <div className="relative flex flex-1 min-w-0 h-full flex-col">
-                  <div className="relative flex flex-1 min-h-0 flex-col">
+                {/* 宽屏右栏：上方可滚动阅读器（收起左栏时丝滑居中，收起右栏时锁定宽度滑出零重排） */}
+                <div
+                  data-pane="right"
+                  data-collapsed={readerCollapsed ? "true" : "false"}
+                  data-centered={feedCollapsed ? "true" : "false"}
+                  className={`lindo-split-pane relative flex flex-1 min-w-0 h-full flex-col overflow-hidden ${
+                    isDraggingSplit ? "lindo-split-pane--dragging" : ""
+                  } ${readerCollapsed ? "pointer-events-none" : ""}`}
+                  style={{
+                    opacity: readerCollapsed ? 0 : 1,
+                    willChange: isDraggingSplit ? "auto" : "opacity",
+                  }}
+                >
+                  <div
+                    className="lindo-split-pane-inner relative flex flex-1 min-h-0 flex-col"
+                    style={
+                      lockRightInnerWidth
+                        ? {
+                            width: `${rightSplitPx}px`,
+                            minWidth: `${rightSplitPx}px`,
+                            transform: readerCollapsed
+                              ? "translate3d(24px, 0, 0)"
+                              : "translate3d(0, 0, 0)",
+                            contain: "layout paint",
+                          }
+                        : {
+                            width: "100%",
+                            transform: "translate3d(0, 0, 0)",
+                          }
+                    }
+                  >
                     {renderOpenTopics(activeRightSummary?.id)}
                     <TopicReaderPane
                       onViewportFloor={preferences.keepOpenTopics ? rememberOpenFloor : undefined}
@@ -2966,6 +3243,8 @@ export const App: React.FC = () => {
                           : homeReaderHistory[homeReaderHistory.length - 1]?.summary.title ?? null
                       }
                       onGoBackHistory={goBackInReaderHistory}
+                      feedCollapsed={feedCollapsed}
+                      onToggleFeedCollapse={canToggleFeed ? toggleFeedCollapse : undefined}
                       onCloseTopic={!preferences.keepOpenTopics && activeRightSummary ? () => closeOpenTopic(activeRightSummary.id, activeRightSummary.id) : undefined}
                       emptyPlaceholderText={
                         currentTab === "MESSAGES"
@@ -3027,16 +3306,10 @@ export const App: React.FC = () => {
                       onAppendPosts={appendPostsToActiveReader}
                       onUpdateDetail={updateActiveReaderDetail}
                       onRemovePost={removePostFromActiveReader}
-                      onOpenComposer={(req) => launchOrAppendComposer(req)}
-                      onInspectUser={(uname) => setInspectedUsername(uname)}
-                      onInspectBadge={(b) => setInspectedBadge(b)}
-                      onOpenImageLightbox={(src, gallery) =>
-                        setLightboxState({
-                          src,
-                          images: gallery?.images,
-                          index: gallery?.index,
-                        })
-                      }
+                      onOpenComposer={launchOrAppendComposer}
+                      onInspectUser={handleInspectUser}
+                      onInspectBadge={handleInspectBadge}
+                      onOpenImageLightbox={handleOpenImageLightbox}
                       onNavigateTopicLink={navigateTopicLinkInReader}
                       onSelectCategory={handleSelectCategoryFromReader}
                       onSelectTag={handleSelectTagFromReader}
@@ -3051,6 +3324,8 @@ export const App: React.FC = () => {
                   </div>
                 </div>
               </>
+                );
+              })()
             ) : currentTab === "MESSAGES" ? (
               <MessagesView
                 key={currentUser?.username ?? "guest"}
@@ -3117,11 +3392,11 @@ export const App: React.FC = () => {
                 isCompact={preferences.compactFeed}
                 defaultSearchExpanded={preferences.defaultSearchExpanded}
                 readFloors={readFloors}
-                onSelectSort={setCurrentSort}
+                onSelectSort={handleSelectSort}
                 onSelectTopPeriod={setTopPeriod}
                 onSelectCategory={handleSelectHomeCategory}
                 onSelectTag={setSelectedTag}
-                onSelectTopic={(t, resumeFloor) => openTopic(t, { floor: resumeFloor ?? null, resumeTab: true })}
+                onSelectTopic={handleSelectTopicFromHomeNarrow}
                 onRefresh={() => { markManualRetryIntent(); void loadFeed({ reason: "manual" }); }}
                 onApplyPendingNew={applyPendingNewTopicsNow}
                 onLoadMore={handleLoadMoreTopics}
@@ -3200,46 +3475,13 @@ export const App: React.FC = () => {
                       filterSwitch: true,
                     })
                   }
-                  onAppendPosts={(incoming, position) => {
-                    setActiveDetail((prev) => {
-                      if (!prev || prev.id !== activeSummary.id) return prev;
-                      if (position === "replace") return { ...prev, posts: incoming };
-                      const map = new Map(prev.posts.map((p) => [p.id, p]));
-                      for (const item of incoming) {
-                        map.set(item.id, mergePostPreservingBadges(map.get(item.id), item));
-                      }
-                      return {
-                        ...prev,
-                        posts: Array.from(map.values()).sort(
-                          (a, b) => a.postNumber - b.postNumber
-                        ),
-                      };
-                    });
-                  }}
-                  onUpdateDetail={(updater) => {
-                    setActiveDetail((prev) => (prev && prev.id === activeSummary?.id ? updater(prev) : prev));
-                  }}
-                  onRemovePost={(postId) => {
-                    setActiveDetail((prev) =>
-                      prev
-                        ? {
-                            ...prev,
-                            postsCount: Math.max(1, prev.postsCount - 1),
-                            posts: prev.posts.filter((p) => p.id !== postId),
-                          }
-                        : prev
-                    );
-                  }}
-                  onOpenComposer={(req) => launchOrAppendComposer(req)}
-                  onInspectUser={(uname) => setInspectedUsername(uname)}
-                  onInspectBadge={(b) => setInspectedBadge(b)}
-                  onOpenImageLightbox={(src, gallery) =>
-                    setLightboxState({
-                      src,
-                      images: gallery?.images,
-                      index: gallery?.index,
-                    })
-                  }
+                  onAppendPosts={appendPostsToHomeReader}
+                  onUpdateDetail={updateHomeReaderDetail}
+                  onRemovePost={removePostFromHomeReader}
+                  onOpenComposer={launchOrAppendComposer}
+                  onInspectUser={handleInspectUser}
+                  onInspectBadge={handleInspectBadge}
+                  onOpenImageLightbox={handleOpenImageLightbox}
                   onNavigateTopicLink={navigateTopicLinkInReader}
                   onSelectCategory={handleSelectCategoryFromReader}
                   onSelectTag={handleSelectTagFromReader}
@@ -3397,6 +3639,9 @@ export const App: React.FC = () => {
             setShowLogoutConfirm(false);
             await logoutAccount(false);
             feedGenerationRef.current += 1;
+            feedLoadedOnceRef.current = false;
+            setFeedCollapsed(false);
+            setReaderCollapsed(false);
             setPendingFeed(createEmptyPendingFeedSnapshot());
             setIsGuestMode(false);
             setTopics([]);
@@ -3500,6 +3745,20 @@ export const App: React.FC = () => {
         />
       )}
 
+      {betaModalInfo && (
+        <DesktopUpdateModal
+          info={betaModalInfo}
+          isBeta
+          installing={installingBetaUpdate}
+          progress={updateProgress}
+          error={betaUpdateError}
+          onStartInstall={() => {
+            void startBetaInstall(betaModalInfo);
+          }}
+          onClose={closeBetaUpdate}
+        />
+      )}
+
       {/* 帖子/回复进入社区人工审核确认弹窗 */}
       {pendingReviewNotice && (
         <ConfirmDialog
@@ -3559,44 +3818,93 @@ export const App: React.FC = () => {
               !activeSummary))) &&
         !authCompleting &&
         !switchingBusy && (
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => {
-              if (verification.pillVisible) dispatchVerification({ type: "hidePill" });
-              void handleTriggerVerify({ source: "pill" });
-            }}
-            title="点击展开安全确认面板"
-            className="lindo-interactive group fixed bottom-5 right-5 z-[45] flex items-center gap-2 rounded-full px-3.5 py-1.5 shadow-lg transition-[background-color,color,border-color,opacity] duration-150 cursor-pointer"
-            style={{
-              backgroundColor: "color-mix(in srgb, var(--card-surface) 92%, transparent)",
-              backdropFilter: "blur(12px)",
-              WebkitBackdropFilter: "blur(12px)",
-              border: "0.5px solid var(--hairline)",
-              color: "var(--ink-primary)",
-            }}
-          >
-            {verification.pillVisible ? (
-              <span
-                className="h-2 w-2 rounded-full animate-pulse shrink-0"
-                style={{ backgroundColor: "var(--brand-gold)" }}
+          <div className="fixed bottom-5 right-5 z-[45] flex items-center gap-1.5">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                if (verification.pillVisible) dispatchVerification({ type: "hidePill" });
+                void handleTriggerVerify({ source: "pill" });
+              }}
+              title="点击展开安全确认面板"
+              className="lindo-interactive group flex items-center gap-2 rounded-full px-3.5 py-1.5 shadow-lg transition-[background-color,color,border-color,opacity] duration-150 cursor-pointer"
+              style={{
+                backgroundColor: "color-mix(in srgb, var(--card-surface) 92%, transparent)",
+                backdropFilter: "blur(12px)",
+                WebkitBackdropFilter: "blur(12px)",
+                border: "0.5px solid var(--hairline)",
+                color: "var(--ink-primary)",
+              }}
+            >
+              {verification.pillVisible ? (
+                <span
+                  className="h-2 w-2 rounded-full animate-pulse shrink-0"
+                  style={{ backgroundColor: "var(--brand-gold)" }}
+                />
+              ) : (
+                <LinDoIcons.ShieldCheck
+                  size={13.5}
+                  className="shrink-0"
+                  style={{ color: "var(--brand-gold)" }}
+                />
+              )}
+              <span className="text-[12px] font-medium" style={{ color: "var(--ink-primary)" }}>
+                {verification.pillVisible ? "安全校验中…" : "连接需安全确认 · 去验证"}
+              </span>
+              <LinDoIcons.ChevronRight
+                size={12.5}
+                className="opacity-65 group-hover:opacity-100 transition-opacity"
+                style={{ color: "var(--ink-tertiary)" }}
               />
-            ) : (
-              <LinDoIcons.ShieldCheck
-                size={13.5}
-                className="shrink-0"
-                style={{ color: "var(--brand-gold)" }}
-              />
+            </button>
+            {!verification.pillVisible && inMainApp && (
+              <button
+                type="button"
+                data-testid="verify-pill-refresh-btn"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  markManualRetryIntent();
+                  dispatchVerification({ type: "attention", needed: false });
+                  setCfAttentionDismissed(false);
+                  if (currentTab === "MESSAGES" && msgSummary) {
+                    void openMessageTopic(msgSummary, {
+                      floor: msgTargetFloor,
+                      inPlace: true,
+                      onlyOp: msgOnlyOp,
+                      summary: msgSummaryFilter,
+                      forceRefresh: true,
+                    });
+                    return;
+                  }
+                  if (activeSummary && (isWideLayout || narrowShowingReader)) {
+                    void openTopic(activeSummary, {
+                      floor: targetFloor,
+                      inPlace: true,
+                      onlyOp: onlyOpFilter,
+                      summary: summaryFilter,
+                      forceRefresh: true,
+                      trackVisit: false,
+                    });
+                  }
+                  if (homeFeedVisible || !activeSummary) {
+                    void loadFeed({ reason: "manual" });
+                  }
+                }}
+                aria-label="直接刷新重试"
+                title="直接刷新重试（误判时可跳过验证）"
+                className="lindo-interactive flex h-[31px] w-[31px] items-center justify-center rounded-full shadow-lg transition-[background-color,color,border-color,opacity] duration-150 cursor-pointer hover:opacity-90"
+                style={{
+                  backgroundColor: "color-mix(in srgb, var(--card-surface) 92%, transparent)",
+                  backdropFilter: "blur(12px)",
+                  WebkitBackdropFilter: "blur(12px)",
+                  border: "0.5px solid var(--hairline)",
+                  color: "var(--ink-secondary)",
+                }}
+              >
+                <LinDoIcons.Refresh size={13.5} />
+              </button>
             )}
-            <span className="text-[12px] font-medium" style={{ color: "var(--ink-primary)" }}>
-              {verification.pillVisible ? "安全校验中…" : "连接需安全确认 · 去验证"}
-            </span>
-            <LinDoIcons.ChevronRight
-              size={12.5}
-              className="opacity-65 group-hover:opacity-100 transition-opacity"
-              style={{ color: "var(--ink-tertiary)" }}
-            />
-          </button>
+          </div>
         )}
 
       {/* 代理出口频繁触发验证的轻量一次性引导卡（按网络签名 24h 可关闭，不打断浏览） */}

@@ -412,11 +412,245 @@ function transformObsidianCallouts(doc: Document): void {
   }
 }
 
+export type ForumSpecialEmbedKind = "redenvelope" | "cdk" | "mapp";
+
+export interface ForumSpecialEmbedMeta {
+  kind: ForumSpecialEmbedKind;
+  host: string;
+  title: string;
+  subtitle: string;
+  ctaLabel: string;
+  compactPanel: boolean;
+}
+
+const RED_ENVELOPE_HINT_RE =
+  /(?:红包|red[-_]?envelope|red[-_]?packet|hongbao|\bldc\b)/i;
+
+function sanitizeSpecialHintTitle(raw?: string | null): string {
+  const clean = (raw || "").replace(/\s+/g, " ").trim();
+  if (!clean) return "";
+  if (/^https?:\/\//i.test(clean) || /^\/\//.test(clean)) return "";
+  if (/^(?:外部嵌入内容|嵌入内容|iframe|embed)$/i.test(clean)) return "";
+  return clean.slice(0, 48);
+}
+
+/**
+ * Classifies LINUX DO ecosystem interactive cards (LDC red envelopes, CDK giveaways,
+ * and Discourse Mini Apps / MAPPs) so both link cards, iframes, and linked cover images
+ * receive dedicated native styling and open in the compact in-app sheet/window.
+ */
+export function classifyForumSpecialEmbed(
+  rawUrl: string,
+  opts?: { fromIframe?: boolean; hintTitle?: string | null }
+): ForumSpecialEmbedMeta | null {
+  const trimmed = (rawUrl || "").trim();
+  if (!trimmed) return null;
+  let u: URL;
+  try {
+    const normalized = trimmed.startsWith("//") ? `https:${trimmed}` : trimmed;
+    u = new URL(normalized, "https://linux.do");
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+  const host = u.hostname.toLowerCase().replace(/^www\./, "");
+  const pathname = u.pathname.replace(/\/{2,}/g, "/");
+  const lowerPath = pathname.toLowerCase();
+  const hint = sanitizeSpecialHintTitle(opts?.hintTitle);
+
+  // 1. Official LINUX DO Credit Red Envelopes (`credit.linux.do/redenvelope/{id}`)
+  if (host === "credit.linux.do" && /^\/red-?envelopes?(?:\/|$)/i.test(lowerPath)) {
+    return {
+      kind: "redenvelope",
+      host,
+      title: hint || "LDC 积分红包",
+      subtitle: "点击拆开领取 · credit.linux.do",
+      ctaLabel: "领取",
+      compactPanel: true,
+    };
+  }
+
+  // 2. Official LINUX DO CDK giveaways (`cdk.linux.do/receive/...` etc.; leave root `/` as full portal)
+  if (host === "cdk.linux.do" && (opts?.fromIframe || (lowerPath !== "/" && lowerPath !== ""))) {
+    return {
+      kind: "cdk",
+      host,
+      title: hint || "CDK 福利分发",
+      subtitle: "点击前往领取 · cdk.linux.do",
+      ctaLabel: "领取",
+      compactPanel: true,
+    };
+  }
+
+  // 3. LINUX DO Discourse Mini Apps / MAPPs (`linux.do/apps/...`, `/apps-sandbox/...`, or embedded `linux.do` iframes)
+  const isForumAppHost = host === "linux.do" || host === "mapp.linux.do" || host === "app.linux.do";
+  const isMiniAppPath = /^\/(?:apps(?:-sandbox)?|mapp|mini-?apps?)(?:\/|$)/i.test(lowerPath);
+  const isNonAppForumAsset = /^\/(?:uploads|images|user_avatar|letter_avatar|t|c|u|users|p|tag|tags)\//i.test(lowerPath);
+  if (isForumAppHost && (isMiniAppPath || (Boolean(opts?.fromIframe) && !isNonAppForumAsset))) {
+    const combinedHint = `${hint} ${lowerPath} ${u.search.toLowerCase()}`;
+    if (RED_ENVELOPE_HINT_RE.test(combinedHint)) {
+      return {
+        kind: "redenvelope",
+        host,
+        title: hint || "LDC 红包分发",
+        subtitle: "LINUX DO 微应用 · 点击拆开领取",
+        ctaLabel: "领取",
+        compactPanel: true,
+      };
+    }
+    return {
+      kind: "mapp",
+      host,
+      title: hint || "LINUX DO 社区微应用",
+      subtitle: "点击在浮窗中打开 · linux.do",
+      ctaLabel: "打开",
+      compactPanel: true,
+    };
+  }
+
+  return null;
+}
+
+export function isCompactForumPanelUrl(rawUrl: string): boolean {
+  return Boolean(classifyForumSpecialEmbed(rawUrl)?.compactPanel);
+}
+
+const SPECIAL_CARD_ICON_SVGS: Record<ForumSpecialEmbedKind, string> = {
+  redenvelope:
+    '<svg class="lindo-special-svg" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="3" fill="none" stroke="currentColor" stroke-width="1.85"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M4.5 9.2c4.5 3.1 10.5 3.1 15 0"/><circle cx="12" cy="11.6" r="2.2" fill="currentColor"/></svg>',
+  cdk:
+    '<svg class="lindo-special-svg" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><rect x="3.5" y="8.5" width="17" height="4" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.85"/><path fill="none" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round" d="M5.5 12.5v7.2a1.3 1.3 0 0 0 1.3 1.3h10.4a1.3 1.3 0 0 0 1.3-1.3v-7.2M12 8.5V21"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 8.5H8.8a2.3 2.3 0 1 1 0-4.6C11 3.9 12 8.5 12 8.5Zm0 0h3.2a2.3 2.3 0 1 0 0-4.6C13 3.9 12 8.5 12 8.5Z"/></svg>',
+  mapp:
+    '<svg class="lindo-special-svg" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><rect x="3.5" y="3.5" width="7.2" height="7.2" rx="2" fill="none" stroke="currentColor" stroke-width="1.85"/><rect x="13.3" y="3.5" width="7.2" height="7.2" rx="2" fill="none" stroke="currentColor" stroke-width="1.85"/><rect x="3.5" y="13.3" width="7.2" height="7.2" rx="2" fill="none" stroke="currentColor" stroke-width="1.85"/><path fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" d="M16.9 13.7v6.4M13.7 16.9h6.4"/></svg>',
+};
+
+const SPECIAL_CARD_CHEVRON_SVG =
+  '<svg class="lindo-special-chevron" viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="m9 6 6 6-6 6"/></svg>';
+
+function buildSpecialEmbedCard(doc: Document, href: string, spec: ForumSpecialEmbedMeta): HTMLDivElement {
+  const card = doc.createElement("div");
+  card.className = `lindo-embed-card lindo-embed-card--special lindo-embed-card--${spec.kind}`;
+  card.setAttribute("data-special-kind", spec.kind);
+
+  const link = doc.createElement("a");
+  link.setAttribute("href", href);
+  link.className = `lindo-embed-link lindo-special-card lindo-special-card--${spec.kind}`;
+  link.setAttribute("data-special-kind", spec.kind);
+  if (spec.compactPanel) {
+    link.setAttribute("data-compact-panel", "1");
+  }
+
+  const iconWrap = doc.createElement("span");
+  iconWrap.className = "lindo-special-icon";
+  iconWrap.setAttribute("aria-hidden", "true");
+  iconWrap.innerHTML = SPECIAL_CARD_ICON_SVGS[spec.kind];
+
+  const body = doc.createElement("span");
+  body.className = "lindo-special-body";
+
+  const title = doc.createElement("span");
+  title.className = "lindo-embed-title";
+  title.textContent = spec.title;
+
+  const sub = doc.createElement("span");
+  sub.className = "lindo-embed-url";
+  sub.textContent = spec.subtitle;
+
+  body.appendChild(title);
+  body.appendChild(sub);
+
+  const cta = doc.createElement("span");
+  cta.className = "lindo-special-cta";
+  cta.textContent = spec.ctaLabel;
+  cta.insertAdjacentHTML("beforeend", SPECIAL_CARD_CHEVRON_SVG);
+
+  link.appendChild(iconWrap);
+  link.appendChild(body);
+  link.appendChild(cta);
+  card.appendChild(link);
+  return card;
+}
+
+function enhanceSpecialForumEmbeds(doc: Document): void {
+  // 1. Upgrade converted `<iframe>` cards for LINUX DO mini-apps / red envelopes / CDK
+  doc.querySelectorAll<HTMLDivElement>('div.lindo-embed-card[data-lindo-iframe="1"]').forEach((card) => {
+    const link = card.querySelector<HTMLAnchorElement>("a.lindo-embed-link[href]");
+    const href = (link?.getAttribute("href") || "").trim();
+    if (!href) return;
+    const hintTitle = link?.getAttribute("data-iframe-title") || "";
+    const spec = classifyForumSpecialEmbed(href, { fromIframe: true, hintTitle });
+    if (spec) {
+      card.replaceWith(buildSpecialEmbedCard(doc, href, spec));
+    }
+  });
+
+  // 2. Upgrade standalone single-link paragraphs (`<p><a href="...">...</a></p>`) pointing to red envelopes / CDK / mini-apps
+  doc.querySelectorAll<HTMLParagraphElement>("p").forEach((p) => {
+    if (p.closest("aside.onebox, aside.quote, pre, code")) return;
+    const meaningfulNodes = Array.from(p.childNodes).filter((node) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        return Boolean((node.textContent || "").trim());
+      }
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        return (node as Element).tagName !== "BR";
+      }
+      return false;
+    });
+    if (meaningfulNodes.length !== 1) return;
+    const onlyNode = meaningfulNodes[0];
+    if (!(onlyNode instanceof HTMLAnchorElement)) return;
+    if (onlyNode.getAttribute("data-image-link") === "1" || onlyNode.querySelector("img")) return;
+    const href = (onlyNode.getAttribute("href") || "").trim();
+    const spec = classifyForumSpecialEmbed(href, { hintTitle: onlyNode.textContent });
+    if (!spec) return;
+    p.replaceWith(buildSpecialEmbedCard(doc, href, spec));
+  });
+
+  // 3. Tag image-wrapped links (`a[data-image-link="1"]`) & inline links for compact panel + clear affordance
+  doc.querySelectorAll<HTMLAnchorElement>("a[href]").forEach((anchor) => {
+    if (anchor.classList.contains("lindo-special-card")) return;
+    const href = (anchor.getAttribute("href") || "").trim();
+    const isImageLink = anchor.getAttribute("data-image-link") === "1";
+    const imgAlt = isImageLink ? anchor.querySelector("img")?.getAttribute("alt") || "" : "";
+    const spec = classifyForumSpecialEmbed(href, {
+      hintTitle: isImageLink ? imgAlt : anchor.textContent,
+    });
+    if (spec) {
+      anchor.setAttribute("data-special-kind", spec.kind);
+      if (spec.compactPanel) {
+        anchor.setAttribute("data-compact-panel", "1");
+      }
+      if (isImageLink) {
+        const badgeLabel =
+          spec.kind === "redenvelope"
+            ? "LDC 红包 · 点击领取 ›"
+            : spec.kind === "cdk"
+              ? "CDK 福利 · 点击领取 ›"
+              : "社区微应用 · 点击打开 ›";
+        anchor.setAttribute("data-image-link-label", badgeLabel);
+      }
+    } else if (isImageLink) {
+      try {
+        const host = new URL(href, "https://linux.do").hostname.toLowerCase().replace(/^www\./, "");
+        if (host) {
+          anchor.setAttribute("data-image-link-label", `${host} ↗`);
+        }
+      } catch {
+        // ignore unparseable href
+      }
+    }
+  });
+}
+
 function describeIframeHost(rawUrl: string): { host: string; label: string } {
   try {
     const normalized = rawUrl.startsWith("//") ? `https:${rawUrl}` : rawUrl;
     const u = new URL(normalized, "https://linux.do");
     const host = u.hostname.toLowerCase().replace(/^www\./, "");
+    const special = classifyForumSpecialEmbed(normalized, { fromIframe: true });
+    if (special) {
+      return { host: special.host, label: special.title };
+    }
     if (host.includes("bilibili.com") || host.includes("b23.tv")) {
       return { host, label: "Bilibili 嵌入视频" };
     }
@@ -435,7 +669,7 @@ function describeIframeHost(rawUrl: string): { host: string; label: string } {
   }
 }
 
-function isDirectImageAssetHref(href: string): boolean {
+export function isDirectImageAssetHref(href: string): boolean {
   const clean = href.trim();
   if (!clean) return false;
   return (
@@ -678,18 +912,32 @@ export function prepareCookedHtml(
   const parser = new DOMParser();
   const doc = parser.parseFromString(rawHtml, "text/html");
 
-  // Convert valid HTTP(S) `<iframe>` players (Bilibili/YouTube/CodePen/etc.) into native clickable cards
+  // Convert valid HTTP(S) `<iframe>` players & LINUX DO mini-apps into native clickable cards
   // BEFORE removing executable/embedded tags so users never see an unexplained blank void.
   doc.querySelectorAll<HTMLIFrameElement>("iframe").forEach((iframe) => {
     const rawSrc = (iframe.getAttribute("src") || "").trim();
-    const normalized = rawSrc.startsWith("//") ? `https:${rawSrc}` : rawSrc;
+    const normalized = rawSrc.startsWith("//")
+      ? `https:${rawSrc}`
+      : rawSrc.startsWith("/")
+        ? `https://linux.do${rawSrc}`
+        : rawSrc;
     if (/^https?:\/\//i.test(normalized)) {
+      const iframeTitle = (
+        iframe.getAttribute("title") ||
+        iframe.getAttribute("aria-label") ||
+        iframe.getAttribute("data-app-name") ||
+        ""
+      ).trim();
       const { label, host } = describeIframeHost(normalized);
       const card = doc.createElement("div");
       card.className = "lindo-embed-card";
+      card.setAttribute("data-lindo-iframe", "1");
       const link = doc.createElement("a");
       link.setAttribute("href", normalized);
       link.className = "lindo-embed-link";
+      if (iframeTitle) {
+        link.setAttribute("data-iframe-title", iframeTitle);
+      }
       const title = doc.createElement("span");
       title.className = "lindo-embed-title";
       title.textContent = label;
@@ -910,7 +1158,11 @@ export function prepareCookedHtml(
   // Unwrap Discourse lightbox & image-only anchors and tag webpage-linked images
   normalizeImageAnchors(doc);
 
-  // Mark internal `linux.do` topic/post oneboxes so clicking anywhere on the card navigates natively inside Lindo PC
+  // Upgrade LINUX DO red envelopes, CDK giveaways, and mini-app embeds/links into native interactive cards
+  enhanceSpecialForumEmbeds(doc);
+
+  // Mark internal `linux.do` topic/post oneboxes for native jump and tag all other oneboxes (incl. red envelopes / CDK)
+  // so clicking anywhere on the card (including its thumbnail) navigates cleanly instead of opening the image lightbox.
   doc.querySelectorAll<HTMLElement>("aside.onebox").forEach((onebox) => {
     const rawSrc =
       onebox.getAttribute("data-onebox-src") ||
@@ -920,6 +1172,31 @@ export function prepareCookedHtml(
     const parsed = parseInternalForumLink(rawSrc);
     if (parsed && (parsed.kind === "topic" || parsed.kind === "post")) {
       onebox.setAttribute("data-internal-onebox-href", rawSrc);
+      return;
+    }
+    onebox.setAttribute("data-onebox-href", rawSrc);
+    const titleHint = onebox.querySelector("h3, h4")?.textContent || "";
+    const spec = classifyForumSpecialEmbed(rawSrc, { hintTitle: titleHint });
+    if (spec) {
+      // Upgrade thumbnail-less special oneboxes (e.g. cdk.linux.do / credit.linux.do / mini-apps)
+      // into our native interactive card (matching Mobile PostRichContent) so missing favicons
+      // or sparse Discourse onebox markup never render as awkward oversized blocks.
+      const hasCoverThumb = Boolean(
+        onebox.querySelector(".onebox-body img:not(.site-icon):not(.emoji):not(.avatar):not(.favicon)")
+      );
+      if (!hasCoverThumb) {
+        const rawDesc = (onebox.querySelector(".onebox-body p")?.textContent || "")
+          .replace(/\s+/g, " ")
+          .trim();
+        const effectiveSpec =
+          rawDesc && rawDesc.length <= 64 ? { ...spec, subtitle: rawDesc } : spec;
+        onebox.replaceWith(buildSpecialEmbedCard(doc, rawSrc, effectiveSpec));
+        return;
+      }
+      onebox.setAttribute("data-special-kind", spec.kind);
+      if (spec.compactPanel) {
+        onebox.setAttribute("data-compact-panel", "1");
+      }
     }
   });
 

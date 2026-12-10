@@ -19,8 +19,8 @@ use bridge::{
 };
 use futures_util::StreamExt;
 use legacy::{
-    load_or_migrate_state, save_state, LocalDraftRecord, PersistedState, UserPreferences,
-    UserProfile,
+    load_or_migrate_state, normalize_discover_section_order, prune_read_floors_map, save_state,
+    LocalDraftRecord, PersistedState, UserPreferences, UserProfile, MAX_PERSISTED_READ_FLOORS,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -394,16 +394,21 @@ async fn open_in_app_forum_panel(
     engine: State<'_, Arc<BridgeEngine>>,
     url: String,
     is_dark: bool,
+    compact: Option<bool>,
 ) -> Result<(), String> {
-    engine.open_forum_web_panel(&url, is_dark).await
+    engine
+        .open_forum_web_panel(&url, is_dark, compact.unwrap_or(false))
+        .await
 }
 
 #[tauri::command]
 async fn save_preferences(
     app: AppHandle,
     engine: State<'_, Arc<BridgeEngine>>,
-    preferences: UserPreferences,
+    mut preferences: UserPreferences,
 ) -> Result<(), String> {
+    preferences.discover_section_order =
+        normalize_discover_section_order(&preferences.discover_section_order);
     let appearance = preferences.appearance.clone();
     let next_ech_mode = preferences.ech_routing_mode.clone();
     let ech_changed = {
@@ -430,27 +435,78 @@ async fn save_preferences(
     Ok(())
 }
 
+static READ_FLOOR_SAVE_DIRTY: AtomicBool = AtomicBool::new(false);
+static READ_FLOOR_SAVE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const READ_FLOOR_SAVE_DEBOUNCE: Duration = Duration::from_secs(5);
+
+fn apply_read_floor_update(st: &mut PersistedState, topic_id: i64, floor: i32) -> bool {
+    let key = topic_id.to_string();
+    let prev = st.read_floors.get(&key).copied().unwrap_or(0);
+    if floor <= prev {
+        return false;
+    }
+    st.read_floors.insert(key, floor);
+    prune_read_floors_map(&mut st.read_floors, MAX_PERSISTED_READ_FLOORS);
+    true
+}
+
+fn schedule_debounced_read_floor_save(engine: Arc<BridgeEngine>, delay: Duration) {
+    READ_FLOOR_SAVE_DIRTY.store(true, Ordering::Release);
+    let gen = READ_FLOOR_SAVE_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(delay).await;
+        if READ_FLOOR_SAVE_GEN.load(Ordering::Acquire) != gen {
+            return;
+        }
+        if !READ_FLOOR_SAVE_DIRTY.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let snapshot = { engine.state.lock().unwrap().clone() };
+        let _ = tokio::task::spawn_blocking(move || {
+            save_state(&snapshot);
+        })
+        .await;
+    });
+}
+
+fn flush_dirty_read_floors_sync(app: &AppHandle) {
+    if !READ_FLOOR_SAVE_DIRTY.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    if let Some(engine) = app.try_state::<Arc<BridgeEngine>>() {
+        let snapshot = { engine.state.lock().unwrap().clone() };
+        save_state(&snapshot);
+    }
+}
+
 #[tauri::command]
 async fn record_read_floor(
     engine: State<'_, Arc<BridgeEngine>>,
     topic_id: i64,
     floor: i32,
 ) -> Result<(), String> {
-    let mut st = engine.state.lock().unwrap();
-    let key = topic_id.to_string();
-    let prev = st.read_floors.get(&key).copied().unwrap_or(0);
-    if floor > prev {
-        st.read_floors.insert(key, floor);
-        save_state(&st);
+    let mutated = {
+        let mut st = engine.state.lock().unwrap();
+        apply_read_floor_update(&mut st, topic_id, floor)
+    };
+    if mutated {
+        schedule_debounced_read_floor_save(Arc::clone(engine.inner()), READ_FLOOR_SAVE_DEBOUNCE);
     }
     Ok(())
 }
 
 #[tauri::command]
 async fn clear_read_history(engine: State<'_, Arc<BridgeEngine>>) -> Result<(), String> {
-    let mut st = engine.state.lock().unwrap();
-    st.read_floors.clear();
-    save_state(&st);
+    READ_FLOOR_SAVE_DIRTY.store(false, Ordering::Release);
+    let snapshot = {
+        let mut st = engine.state.lock().unwrap();
+        st.read_floors.clear();
+        st.clone()
+    };
+    let _ = tokio::task::spawn_blocking(move || {
+        save_state(&snapshot);
+    })
+    .await;
     Ok(())
 }
 
@@ -508,7 +564,25 @@ static INSTALL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 const GITHUB_LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/lucaslus/LinDo/releases/latest";
+const GITHUB_RELEASES_LIST_API: &str =
+    "https://api.github.com/repos/lucaslus/LinDo/releases";
 const GITHUB_RELEASES_PAGE: &str = "https://github.com/lucaslus/LinDo/releases";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpdateChannel {
+    Stable,
+    Beta,
+}
+
+impl UpdateChannel {
+    fn from_opt(raw: Option<&str>) -> Result<Self, String> {
+        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            None | Some("") | Some("stable") => Ok(Self::Stable),
+            Some("beta") => Ok(Self::Beta),
+            Some(other) => Err(format!("不支持的更新通道: {other}")),
+        }
+    }
+}
 
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -949,6 +1023,64 @@ fn parse_github_release_for_desktop_with_sums_and_kind(
     arch: &str,
     windows_install_kind: WindowsInstallKind,
 ) -> DesktopUpdateInfo {
+    parse_github_release_for_desktop_channel(
+        release,
+        manifest_override,
+        sha256_sums_raw,
+        current_version,
+        target_os,
+        arch,
+        windows_install_kind,
+        false,
+    )
+}
+
+fn select_latest_beta_release<'a>(releases: &'a [serde_json::Value]) -> Option<&'a serde_json::Value> {
+    let mut best: Option<(&'a serde_json::Value, &str, &str)> = None;
+    for rel in releases {
+        let is_draft = rel.get("draft").and_then(|v| v.as_bool()).unwrap_or(false);
+        let is_prerelease = rel.get("prerelease").and_then(|v| v.as_bool()).unwrap_or(false);
+        if is_draft || !is_prerelease {
+            continue;
+        }
+        let tag = rel
+            .get("tag_name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if tag.is_empty() {
+            continue;
+        }
+        let published = rel
+            .get("published_at")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let is_better = match best {
+            None => true,
+            Some((_, best_tag, best_pub)) => match compare_semver(tag, best_tag) {
+                std::cmp::Ordering::Greater => true,
+                std::cmp::Ordering::Equal => published > best_pub,
+                std::cmp::Ordering::Less => false,
+            },
+        };
+        if is_better {
+            best = Some((rel, tag, published));
+        }
+    }
+    best.map(|(rel, _, _)| rel)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_github_release_for_desktop_channel(
+    release: &serde_json::Value,
+    manifest_override: Option<&serde_json::Value>,
+    sha256_sums_raw: Option<&str>,
+    current_version: &str,
+    target_os: &str,
+    arch: &str,
+    windows_install_kind: WindowsInstallKind,
+    allow_prerelease: bool,
+) -> DesktopUpdateInfo {
     let tag_name = release
         .get("tag_name")
         .and_then(|v| v.as_str())
@@ -1150,20 +1282,25 @@ fn parse_github_release_for_desktop_with_sums_and_kind(
         }
     }
 
+    let is_draft = release
+        .get("draft")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let is_prerelease = release
         .get("prerelease")
         .and_then(|v| v.as_bool())
-        .unwrap_or(false)
-        || release
-            .get("draft")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        .unwrap_or(false);
+    let channel_ok = if allow_prerelease {
+        !is_draft && is_prerelease
+    } else {
+        !is_draft && !is_prerelease
+    };
     let has_pkg = if is_windows {
         !zip_url.is_empty()
     } else {
         !zip_url.is_empty() || !dmg_url.is_empty()
     };
-    let has_update = !is_prerelease
+    let has_update = channel_ok
         && has_pkg
         && compare_semver(&latest_version, current_version) == std::cmp::Ordering::Greater;
 
@@ -1271,9 +1408,7 @@ async fn stream_download_and_verify_sha256(
     Ok((downloaded, actual_hex))
 }
 
-#[tauri::command]
-async fn check_app_update() -> Result<DesktopUpdateInfo, String> {
-    let current_version = env!("CARGO_PKG_VERSION").to_string();
+fn current_desktop_target() -> (&'static str, &'static str, String) {
     let target_os = if cfg!(target_os = "windows") {
         "windows"
     } else if cfg!(target_os = "linux") {
@@ -1286,6 +1421,136 @@ async fn check_app_update() -> Result<DesktopUpdateInfo, String> {
     } else {
         "arm64"
     };
+    let arch_tag = if target_os == "windows" {
+        format!("windows-{arch}")
+    } else if target_os == "linux" {
+        format!("linux-{arch}")
+    } else {
+        arch.to_string()
+    };
+    (target_os, arch, arch_tag)
+}
+
+fn empty_update_info(current_version: String, arch_tag: String) -> DesktopUpdateInfo {
+    DesktopUpdateInfo {
+        current_version: current_version.clone(),
+        latest_version: current_version,
+        has_update: false,
+        arch: arch_tag,
+        zip_url: String::new(),
+        dmg_url: GITHUB_RELEASES_PAGE.to_string(),
+        sha256: String::new(),
+        updated_at: String::new(),
+        notes: Vec::new(),
+    }
+}
+
+async fn hydrate_and_parse_github_release(
+    client: &reqwest::Client,
+    release: &serde_json::Value,
+    current_version: &str,
+    target_os: &str,
+    arch: &str,
+    allow_prerelease: bool,
+) -> DesktopUpdateInfo {
+    // Check if an optional `latest.json` asset is attached to the GitHub Release
+    let mut manifest_json: Option<serde_json::Value> = None;
+    if let Some(assets) = release.get("assets").and_then(|v| v.as_array()) {
+        if let Some(manifest_asset) = assets.iter().find(|a| {
+            a.get("name")
+                .and_then(|n| n.as_str())
+                .map(|n| n.eq_ignore_ascii_case("latest.json"))
+                .unwrap_or(false)
+        }) {
+            if let Some(dl_url) = manifest_asset
+                .get("browser_download_url")
+                .and_then(|u| u.as_str())
+                .filter(|url| {
+                    official_asset_url(
+                        release["tag_name"].as_str().unwrap_or(""),
+                        "latest.json",
+                        url,
+                    )
+                })
+            {
+                if let Ok(m_resp) = client
+                    .get(dl_url)
+                    .header("Cache-Control", "no-cache")
+                    .send()
+                    .await
+                {
+                    if m_resp.status().is_success() {
+                        manifest_json = m_resp.json::<serde_json::Value>().await.ok();
+                    }
+                }
+            }
+        }
+    }
+
+    let windows_install_kind = detect_windows_install_kind();
+    let mut parsed = parse_github_release_for_desktop_channel(
+        release,
+        manifest_json.as_ref(),
+        None,
+        current_version,
+        target_os,
+        arch,
+        windows_install_kind,
+        allow_prerelease,
+    );
+
+    if parsed.sha256.is_empty() && (!parsed.zip_url.is_empty() || !parsed.dmg_url.is_empty()) {
+        if let Some(assets) = release.get("assets").and_then(|v| v.as_array()) {
+            if let Some(sums_asset) = assets.iter().find(|a| {
+                a.get("name")
+                    .and_then(|n| n.as_str())
+                    .map(|n| n.eq_ignore_ascii_case("SHA256SUMS.txt"))
+                    .unwrap_or(false)
+            }) {
+                if let Some(dl_url) = sums_asset
+                    .get("browser_download_url")
+                    .and_then(|u| u.as_str())
+                    .filter(|url| {
+                        official_asset_url(
+                            release["tag_name"].as_str().unwrap_or(""),
+                            "SHA256SUMS.txt",
+                            url,
+                        )
+                    })
+                {
+                    if let Ok(s_resp) = client
+                        .get(dl_url)
+                        .header("Cache-Control", "no-cache")
+                        .send()
+                        .await
+                    {
+                        if s_resp.status().is_success() {
+                            if let Ok(sums_raw) = s_resp.text().await {
+                                parsed = parse_github_release_for_desktop_channel(
+                                    release,
+                                    manifest_json.as_ref(),
+                                    Some(&sums_raw),
+                                    current_version,
+                                    target_os,
+                                    arch,
+                                    windows_install_kind,
+                                    allow_prerelease,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    parsed
+}
+
+#[tauri::command]
+async fn check_app_update() -> Result<DesktopUpdateInfo, String> {
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    let (target_os, arch, arch_tag) = current_desktop_target();
 
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1306,24 +1571,7 @@ async fn check_app_update() -> Result<DesktopUpdateInfo, String> {
 
     // HTTP 404 on `/releases/latest` means the repository has not published any Release yet -> cleanly report up-to-date!
     if http_code == 404 {
-        let arch_tag = if target_os == "windows" {
-            format!("windows-{arch}")
-        } else if target_os == "linux" {
-            format!("linux-{arch}")
-        } else {
-            arch.to_string()
-        };
-        return Ok(DesktopUpdateInfo {
-            current_version: current_version.clone(),
-            latest_version: current_version,
-            has_update: false,
-            arch: arch_tag,
-            zip_url: String::new(),
-            dmg_url: GITHUB_RELEASES_PAGE.to_string(),
-            sha256: String::new(),
-            updated_at: String::new(),
-            notes: Vec::new(),
-        });
+        return Ok(empty_update_info(current_version, arch_tag));
     }
 
     if !(200..300).contains(&http_code) {
@@ -1337,82 +1585,15 @@ async fn check_app_update() -> Result<DesktopUpdateInfo, String> {
         .await
         .map_err(|_| "GitHub Release 数据解析失败".to_string())?;
 
-    // Check if an optional `latest.json` asset is attached to the GitHub Release
-    let mut manifest_json: Option<serde_json::Value> = None;
-    if let Some(assets) = release.get("assets").and_then(|v| v.as_array()) {
-        if let Some(manifest_asset) = assets.iter().find(|a| {
-            a.get("name")
-                .and_then(|n| n.as_str())
-                .map(|n| n.eq_ignore_ascii_case("latest.json"))
-                .unwrap_or(false)
-        }) {
-            if let Some(dl_url) = manifest_asset
-                .get("browser_download_url")
-                .and_then(|u| u.as_str())
-                .filter(|url| official_asset_url(release["tag_name"].as_str().unwrap_or(""), "latest.json", url))
-            {
-                if let Ok(m_resp) = client
-                    .get(dl_url)
-                    .header("Cache-Control", "no-cache")
-                    .send()
-                    .await
-                {
-                    if m_resp.status().is_success() {
-                        manifest_json = m_resp.json::<serde_json::Value>().await.ok();
-                    }
-                }
-            }
-        }
-    }
-
-    let windows_install_kind = detect_windows_install_kind();
-    let mut parsed = parse_github_release_for_desktop_with_sums_and_kind(
+    let parsed = hydrate_and_parse_github_release(
+        &client,
         &release,
-        manifest_json.as_ref(),
-        None,
         &current_version,
         target_os,
         arch,
-        windows_install_kind,
-    );
-
-    if parsed.sha256.is_empty() && (!parsed.zip_url.is_empty() || !parsed.dmg_url.is_empty()) {
-        if let Some(assets) = release.get("assets").and_then(|v| v.as_array()) {
-            if let Some(sums_asset) = assets.iter().find(|a| {
-                a.get("name")
-                    .and_then(|n| n.as_str())
-                    .map(|n| n.eq_ignore_ascii_case("SHA256SUMS.txt"))
-                    .unwrap_or(false)
-            }) {
-                if let Some(dl_url) = sums_asset
-                    .get("browser_download_url")
-                    .and_then(|u| u.as_str())
-                    .filter(|url| official_asset_url(release["tag_name"].as_str().unwrap_or(""), "SHA256SUMS.txt", url))
-                {
-                    if let Ok(s_resp) = client
-                        .get(dl_url)
-                        .header("Cache-Control", "no-cache")
-                        .send()
-                        .await
-                    {
-                        if s_resp.status().is_success() {
-                            if let Ok(sums_raw) = s_resp.text().await {
-                                parsed = parse_github_release_for_desktop_with_sums_and_kind(
-                                    &release,
-                                    manifest_json.as_ref(),
-                                    Some(&sums_raw),
-                                    &current_version,
-                                    target_os,
-                                    arch,
-                                    windows_install_kind,
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+        false,
+    )
+    .await;
 
     if !parsed.has_update {
         if let (Ok(_idle), Some(home)) = (INSTALL_LOCK.try_lock(), dirs::home_dir().or_else(dirs::cache_dir)) {
@@ -1420,6 +1601,56 @@ async fn check_app_update() -> Result<DesktopUpdateInfo, String> {
         }
     }
     Ok(parsed)
+}
+
+#[tauri::command]
+async fn check_beta_app_update() -> Result<DesktopUpdateInfo, String> {
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    let (target_os, arch, arch_tag) = current_desktop_target();
+
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let req_url = format!("{GITHUB_RELEASES_LIST_API}?per_page=20&_t={ts}");
+
+    let client = build_update_http_client(12)?;
+    let resp = client
+        .get(&req_url)
+        .header("Accept", "application/vnd.github+json")
+        .header("Cache-Control", "no-cache")
+        .send()
+        .await
+        .map_err(|e| format!("连接 GitHub Release 失败，请检查网络后重试: {e}"))?;
+
+    let http_code = resp.status().as_u16();
+    if http_code == 404 {
+        return Ok(empty_update_info(current_version, arch_tag));
+    }
+    if !(200..300).contains(&http_code) {
+        return Err(format!(
+            "GitHub Release 接口响应异常 (HTTP {http_code})，请稍后再试"
+        ));
+    }
+
+    let releases: Vec<serde_json::Value> = resp
+        .json()
+        .await
+        .map_err(|_| "GitHub Release 数据解析失败".to_string())?;
+
+    let Some(latest_beta) = select_latest_beta_release(&releases) else {
+        return Ok(empty_update_info(current_version, arch_tag));
+    };
+
+    Ok(hydrate_and_parse_github_release(
+        &client,
+        latest_beta,
+        &current_version,
+        target_os,
+        arch,
+        true,
+    )
+    .await)
 }
 
 #[tauri::command]
@@ -1521,9 +1752,14 @@ fn install_asset<'a>(release: &'a DesktopUpdateInfo, expected_version: &str) -> 
 async fn download_and_install_update(
     app: AppHandle,
     expected_version: String,
+    channel: Option<String>,
 ) -> Result<String, String> {
+    let parsed_channel = UpdateChannel::from_opt(channel.as_deref())?;
     let _install = INSTALL_LOCK.try_lock().map_err(|_| "更新正在进行中")?;
-    let release = check_app_update().await?;
+    let release = match parsed_channel {
+        UpdateChannel::Stable => check_app_update().await?,
+        UpdateChannel::Beta => check_beta_app_update().await?,
+    };
     let (target_url, expected_sha256) = install_asset(&release, &expected_version)?;
 
     let lower_url = target_url
@@ -1736,6 +1972,7 @@ async fn download_and_install_update(
 
 fn terminate_app_cleanly(app: &AppHandle) {
     EXPLICIT_QUIT_REQUESTED.store(true, Ordering::SeqCst);
+    flush_dirty_read_floors_sync(app);
     lindo_ech::stop_gateway();
     app.exit(0);
     #[cfg(target_os = "linux")]
@@ -1748,6 +1985,7 @@ fn quit_app(app: AppHandle) {
 }
 
 fn focus_main_window(app: &AppHandle) {
+    bridge::set_main_window_active(true);
     #[cfg(target_os = "macos")]
     {
         let _ = app.show();
@@ -1877,6 +2115,7 @@ pub fn run() {
                             #[cfg(not(target_os = "linux"))]
                             {
                                 EXPLICIT_QUIT_REQUESTED.store(true, Ordering::SeqCst);
+                                flush_dirty_read_floors_sync(app);
                                 app.exit(0);
                             }
                         }
@@ -1924,17 +2163,22 @@ pub fn run() {
                     WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
                         record_os_dropped_paths(paths);
                     }
-                    WindowEvent::Focused(true) => {
+                    WindowEvent::Focused(focused) => {
+                        bridge::set_main_window_active(*focused);
                         #[cfg(target_os = "windows")]
-                        win_webview_bridge::set_main_window_memory_low(window.app_handle(), false);
+                        if *focused {
+                            win_webview_bridge::set_main_window_memory_low(window.app_handle(), false);
+                        }
                     }
                     WindowEvent::CloseRequested { api, .. } => {
+                        flush_dirty_read_floors_sync(window.app_handle());
                         if platform_bridge::CAPS.close_main_exits_app {
                             let _ = api;
                             terminate_app_cleanly(window.app_handle());
                         } else if !EXPLICIT_QUIT_REQUESTED.load(Ordering::SeqCst) {
                             // Keep app running in background (Tray / Dock) on macOS & Windows
                             api.prevent_close();
+                            bridge::set_main_window_active(false);
                             #[cfg(target_os = "macos")]
                             if window.is_fullscreen().unwrap_or(false) {
                                 let _ = window.set_fullscreen(false);
@@ -1980,6 +2224,7 @@ pub fn run() {
             delete_local_draft,
             set_unread_badge,
             check_app_update,
+            check_beta_app_update,
             download_and_install_update,
             clear_startup_log,
             get_diag_runtime_snapshot,
@@ -1997,7 +2242,12 @@ pub fn run() {
         RunEvent::ExitRequested { api, code, .. } => {
             if code.is_none() && !EXPLICIT_QUIT_REQUESTED.load(Ordering::SeqCst) {
                 api.prevent_exit();
+            } else {
+                flush_dirty_read_floors_sync(app_handle);
             }
+        }
+        RunEvent::Exit => {
+            flush_dirty_read_floors_sync(app_handle);
         }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => {
@@ -2592,5 +2842,154 @@ mod tests {
             !blocked_for_stable.has_update,
             "Stable clients must never auto-update to a GitHub pre-release"
         );
+    }
+
+    #[test]
+    fn apply_read_floor_update_is_monotonic_and_caps_map_size() {
+        let mut st = PersistedState::default();
+        assert!(apply_read_floor_update(&mut st, 1000, 5));
+        assert!(!apply_read_floor_update(&mut st, 1000, 5));
+        assert!(!apply_read_floor_update(&mut st, 1000, 3));
+        assert!(apply_read_floor_update(&mut st, 1000, 9));
+        assert_eq!(st.read_floors.get("1000"), Some(&9));
+
+        for tid in 1..=(MAX_PERSISTED_READ_FLOORS as i64 + 25) {
+            let _ = apply_read_floor_update(&mut st, tid, 2);
+        }
+        assert_eq!(st.read_floors.len(), MAX_PERSISTED_READ_FLOORS);
+        assert!(!st.read_floors.contains_key("1"));
+        assert!(st.read_floors.contains_key(&(MAX_PERSISTED_READ_FLOORS as i64 + 25).to_string()));
+    }
+
+    #[test]
+    fn select_latest_beta_release_picks_highest_semver_prerelease_and_ignores_stable_and_drafts() {
+        let releases = vec![
+            serde_json::json!({
+                "tag_name": "v1.1.60",
+                "prerelease": false,
+                "draft": false,
+                "published_at": "2026-12-10T15:00:00Z",
+            }),
+            serde_json::json!({
+                "tag_name": "v1.1.60-beta.1",
+                "prerelease": true,
+                "draft": true,
+                "published_at": "2026-12-10T14:00:00Z",
+            }),
+            serde_json::json!({
+                "tag_name": "v1.1.59-beta.2",
+                "prerelease": true,
+                "draft": false,
+                "published_at": "2026-12-10T10:00:00Z",
+            }),
+            serde_json::json!({
+                "tag_name": "v1.1.59-beta.10",
+                "prerelease": true,
+                "draft": false,
+                "published_at": "2026-12-10T11:00:00Z",
+            }),
+            serde_json::json!({
+                "tag_name": "v1.1.59-rc.1",
+                "prerelease": true,
+                "draft": false,
+                "published_at": "2026-12-10T12:00:00Z",
+            }),
+        ];
+        let picked = select_latest_beta_release(&releases).expect("must find highest prerelease");
+        assert_eq!(picked["tag_name"], "v1.1.59-rc.1");
+
+        // Numeric prerelease SemVer comparison: beta.10 > beta.2
+        let numeric_only = vec![releases[2].clone(), releases[3].clone()];
+        let picked_num = select_latest_beta_release(&numeric_only).expect("must pick beta.10");
+        assert_eq!(picked_num["tag_name"], "v1.1.59-beta.10");
+
+        // Only stable or draft releases -> None
+        let no_beta = vec![releases[0].clone(), releases[1].clone()];
+        assert!(select_latest_beta_release(&no_beta).is_none());
+    }
+
+    #[test]
+    fn beta_channel_parsing_enforces_no_downgrade_sha256_binding_and_stable_isolation() {
+        let beta_sha = "4444444444444444444444444444444444444444444444444444444444444444";
+        let beta_release = serde_json::json!({
+            "tag_name": "v1.1.59-beta.10",
+            "prerelease": true,
+            "draft": false,
+            "published_at": "2026-12-10T11:00:00Z",
+            "body": "- Beta fix A",
+            "assets": [{
+                "name": "Lindo-1.1.59-beta.10-macos-arm64.zip",
+                "digest": format!("sha256:{beta_sha}"),
+                "browser_download_url": "https://github.com/lucaslus/LinDo/releases/download/v1.1.59-beta.10/Lindo-1.1.59-beta.10-macos-arm64.zip"
+            }]
+        });
+
+        // 1. Beta channel upgrades Stable 1.1.58 -> Beta 1.1.59-beta.10 with exact SHA-256 binding
+        let beta_from_stable = parse_github_release_for_desktop_channel(
+            &beta_release,
+            None,
+            None,
+            "1.1.58",
+            "macos",
+            "arm64",
+            WindowsInstallKind::NsisExe,
+            true,
+        );
+        assert!(beta_from_stable.has_update);
+        assert_eq!(beta_from_stable.latest_version, "1.1.59-beta.10");
+        let (url, sha) = install_asset(&beta_from_stable, "1.1.59-beta.10").unwrap();
+        assert!(url.ends_with("Lindo-1.1.59-beta.10-macos-arm64.zip"));
+        assert_eq!(sha, beta_sha);
+
+        // 2. Beta channel upgrades Beta 1.1.59-beta.2 -> Beta 1.1.59-beta.10 (numeric prerelease)
+        let beta_from_older_beta = parse_github_release_for_desktop_channel(
+            &beta_release,
+            None,
+            None,
+            "1.1.59-beta.2",
+            "macos",
+            "arm64",
+            WindowsInstallKind::NsisExe,
+            true,
+        );
+        assert!(beta_from_older_beta.has_update);
+
+        // 3. Beta channel NEVER downgrades Stable 1.1.59 -> Beta 1.1.59-beta.10
+        let no_downgrade = parse_github_release_for_desktop_channel(
+            &beta_release,
+            None,
+            None,
+            "1.1.59",
+            "macos",
+            "arm64",
+            WindowsInstallKind::NsisExe,
+            true,
+        );
+        assert!(!no_downgrade.has_update);
+        assert!(install_asset(&no_downgrade, "1.1.59-beta.10").is_err());
+
+        // 4. Stable channel strictly ignores Beta prereleases
+        let stable_ignores_beta = parse_github_release_for_desktop_channel(
+            &beta_release,
+            None,
+            None,
+            "1.1.58",
+            "macos",
+            "arm64",
+            WindowsInstallKind::NsisExe,
+            false,
+        );
+        assert!(!stable_ignores_beta.has_update);
+
+        // 5. Missing SHA-256 on Beta asset is rejected by install_asset
+        let mut unsigned_beta = beta_from_stable.clone();
+        unsigned_beta.sha256.clear();
+        assert!(install_asset(&unsigned_beta, "1.1.59-beta.10").is_err());
+
+        // 6. Channel parser accepts stable/beta and rejects unknown channels
+        assert_eq!(UpdateChannel::from_opt(None).unwrap(), UpdateChannel::Stable);
+        assert_eq!(UpdateChannel::from_opt(Some("stable")).unwrap(), UpdateChannel::Stable);
+        assert_eq!(UpdateChannel::from_opt(Some("beta")).unwrap(), UpdateChannel::Beta);
+        assert!(UpdateChannel::from_opt(Some("nightly")).is_err());
     }
 }

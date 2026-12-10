@@ -5,12 +5,22 @@ import { expect, it, vi } from "vitest";
 import { App } from "../App";
 import { OpenTopicBar } from "../components/OpenTopicBar";
 import { clearTopicDetailCache } from "../lib/api";
-import { navigationOrder } from "../lib/customization";
+import { discoverSectionOrder, navigationOrder } from "../lib/customization";
 import type { TopicSummary, UserPreferences } from "../lib/types";
 
 it("repairs older orders without hiding or duplicating navigation actions", () => {
   expect(navigationOrder(["MESSAGES", "obsolete", "MESSAGES"])).toEqual([
     "MESSAGES", "HOME", "DISCOVER", "PUBLISH", "SEARCH", "PROFILE",
+  ]);
+});
+
+it("defaults and repairs discover section order without dropping or duplicating sections", () => {
+  expect(discoverSectionOrder()).toEqual(["hot-topics", "categories", "tags", "ecosystem"]);
+  expect(discoverSectionOrder(["ecosystem", "obsolete", "ecosystem", "tags"])).toEqual([
+    "ecosystem",
+    "tags",
+    "hot-topics",
+    "categories",
   ]);
 });
 
@@ -276,6 +286,120 @@ it("respects the saved first-topic preference and keeps an explicitly closed rea
     await act(async () => root.unmount());
     el.remove();
     clearTopicDetailCache();
+    clearMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("reorders Discover sections live from 佬友定制, persists via save_preferences, and resets to default", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+  let saved: UserPreferences | undefined;
+  mockWindows("main");
+  mockIPC((command, args: any) => {
+    if (command === "bootstrap_state") {
+      return {
+        platform: "macos",
+        isAuthorized: true,
+        state: {
+          currentUser: { username: "reader", userId: 7 },
+          preferences: saved,
+        },
+      };
+    }
+    if (command === "save_preferences") {
+      saved = args.preferences;
+      return;
+    }
+    if (command === "site_request") {
+      return {
+        status: 200,
+        body: JSON.stringify({
+          topic_list: { topics: [{ id: 801, title: "热门示例话题", posts_count: 10, views: 500 }] },
+        }),
+      };
+    }
+    return {};
+  }, { shouldMockEvents: true });
+
+  const el = document.body.appendChild(document.createElement("div"));
+  let root = createRoot(el);
+  const button = (label: string) =>
+    Array.from(el.querySelectorAll("button")).find((b) => b.textContent === label)!;
+  const click = async (target: HTMLElement) => {
+    expect(target).toBeTruthy();
+    await act(async () => target.click());
+  };
+  const discoverOrderInDom = () =>
+    Array.from(el.querySelectorAll<HTMLElement>("[data-discover-section]")).map(
+      (s) => s.dataset.discoverSection
+    );
+
+  try {
+    await act(async () => root.render(React.createElement(App)));
+    // 1. Default Discover section order has 热门话题 first
+    await click(button("发现"));
+    expect(discoverOrderInDom()).toEqual(["hot-topics", "categories", "tags", "ecosystem"]);
+
+    // 2. Open 我的 -> 佬友定制 -> 发现页板块顺序
+    await click(button("我的"));
+    await click(button("佬友定制"));
+    const orderToggle = el.querySelector<HTMLButtonElement>('button[aria-label="发现页板块顺序"]')!;
+    expect(orderToggle).toBeTruthy();
+    expect(orderToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(orderToggle.textContent).toContain("热门话题 · 社区版块 · 热门标签 · 官方生态");
+    await click(orderToggle);
+
+    // 3. Reorder via pointer drag (drag 热门标签 from index 2 up to index 0)
+    const tagsBtn = el.querySelector('[data-discover-order-item="tags"] button')!;
+    const list = tagsBtn.closest("ul")!;
+    list.setPointerCapture = vi.fn();
+    const row = tagsBtn.closest("li")!;
+    vi.spyOn(row, "getBoundingClientRect").mockReturnValue({ height: 40 } as DOMRect);
+    const pointer = async (type: string, target: Element, y: number) => {
+      const event = new MouseEvent(type, { bubbles: true, button: 0, clientY: y });
+      Object.defineProperty(event, "pointerId", { value: 2 });
+      await act(async () => {
+        target.dispatchEvent(event);
+      });
+    };
+    await pointer("pointerdown", tagsBtn, 160);
+    await pointer("pointermove", list, 80);
+    await pointer("pointerup", list, 80);
+
+    expect(saved?.discoverSectionOrder).toEqual(["tags", "hot-topics", "categories", "ecosystem"]);
+
+    // 4. Also reorder via keyboard ArrowUp on ecosystem (index 3 -> index 2)
+    const ecoBtn = el.querySelector<HTMLButtonElement>(
+      '[data-discover-order-item="ecosystem"] button'
+    )!;
+    await act(async () => {
+      ecoBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    });
+    expect(saved?.discoverSectionOrder).toEqual(["tags", "hot-topics", "ecosystem", "categories"]);
+
+    // 5. Switch to 发现 immediately (no reload) -> DOM order reflects customized order live!
+    await click(button("发现"));
+    expect(discoverOrderInDom()).toEqual(["tags", "hot-topics", "ecosystem", "categories"]);
+
+    // 6. Remount App -> saved discoverSectionOrder persists across restart
+    await act(async () => root.unmount());
+    root = createRoot(el);
+    await act(async () => root.render(React.createElement(App)));
+    await click(button("发现"));
+    expect(discoverOrderInDom()).toEqual(["tags", "hot-topics", "ecosystem", "categories"]);
+
+    // 7. Reset back to default order via 恢复默认顺序
+    await click(button("我的"));
+    await click(button("佬友定制"));
+    await click(el.querySelector<HTMLButtonElement>('button[aria-label="发现页板块顺序"]')!);
+    await click(button("恢复默认顺序"));
+    expect(saved?.discoverSectionOrder).toEqual(["hot-topics", "categories", "tags", "ecosystem"]);
+    await click(button("发现"));
+    expect(discoverOrderInDom()).toEqual(["hot-topics", "categories", "tags", "ecosystem"]);
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
     clearMocks();
     vi.unstubAllGlobals();
   }

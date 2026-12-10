@@ -26,7 +26,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
@@ -40,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import do_.linux.lindo.core.copy.LinDoFeedCopy
 import do_.linux.lindo.core.model.TopicDetailModel
 import do_.linux.lindo.core.model.TopicRepliesFilterMode
 import do_.linux.lindo.core.model.TopicSummary
@@ -59,12 +62,46 @@ internal enum class NavigationItem(val tab: MainTab?) {
     }
 }
 
+internal enum class DiscoverSection(val key: String, val label: String) {
+    HOT_TOPICS("hot-topics", "热门话题"),
+    CATEGORIES("categories", LinDoFeedCopy.SECTION_COMMUNITY_CATEGORIES.text),
+    TAGS("tags", LinDoFeedCopy.SECTION_POPULAR_TAGS.text),
+    ECOSYSTEM("ecosystem", LinDoFeedCopy.SECTION_OFFICIAL_ECOSYSTEM.text);
+
+    val icon: ImageVector
+        get() = when (this) {
+            HOT_TOPICS -> LinDoIcons.Flame
+            CATEGORIES -> LinDoIcons.AppsGrid
+            TAGS -> LinDoIcons.FaTag
+            ECOSYSTEM -> LinDoIcons.Sparkles
+        }
+
+    companion object {
+        fun restore(raw: String?): List<DiscoverSection> {
+            val saved = raw.orEmpty()
+                .split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .mapNotNull { id ->
+                    entries.find {
+                        it.name.equals(id, ignoreCase = true) || it.key.equals(id, ignoreCase = true)
+                    }
+                }
+            return (saved + entries).distinct()
+        }
+
+        fun serialize(order: List<DiscoverSection>): String =
+            (order + entries).distinct().joinToString(",") { it.name }
+    }
+}
+
 internal data class CustomizationPreferences(
     val showHomeMotto: Boolean = false,
     val keepOpenTopics: Boolean = false,
     val navOrder: List<NavigationItem> = NavigationItem.entries.toList(),
     val autoOpenFirstTopic: Boolean = false,
-    val rememberReadingFloor: Boolean = true
+    val rememberReadingFloor: Boolean = true,
+    val discoverSectionOrder: List<DiscoverSection> = DiscoverSection.entries.toList()
 )
 
 internal object CommunityCustomization {
@@ -77,14 +114,16 @@ internal object CommunityCustomization {
         keepTopics: Boolean,
         order: String?,
         autoOpenFirstTopic: Boolean = false,
-        rememberReadingFloor: Boolean = true
+        rememberReadingFloor: Boolean = true,
+        discoverSectionOrder: String? = null
     ) {
         preferences = CustomizationPreferences(
             showHomeMotto = showMotto,
             keepOpenTopics = keepTopics,
             navOrder = NavigationItem.restore(order),
             autoOpenFirstTopic = autoOpenFirstTopic,
-            rememberReadingFloor = rememberReadingFloor
+            rememberReadingFloor = rememberReadingFloor,
+            discoverSectionOrder = DiscoverSection.restore(discoverSectionOrder)
         )
     }
 
@@ -130,83 +169,155 @@ internal fun CustomizationSetting() {
                 Icon(if (editingOrder) LinDoIcons.ChevronUp else LinDoIcons.ChevronDown,
                     null, Modifier.size(14.dp), tint = palette.inkSecondary)
             }
-            if (editingOrder) NavigationOrderEditor(prefs)
+            if (editingOrder) {
+                ReorderableListEditor(
+                    order = prefs.navOrder,
+                    defaultOrder = NavigationItem.entries.toList(),
+                    labelOf = { it.label },
+                    iconOf = { it.tab?.unselectedIcon ?: LinDoIcons.Plus },
+                    resetTag = "nav_order_reset_btn",
+                    onOrderChanged = { next ->
+                        CommunityCustomization.update(prefs.copy(navOrder = next))
+                    }
+                )
+            }
+            var editingDiscoverOrder by remember { mutableStateOf(false) }
+            Row(
+                Modifier.fillMaxWidth()
+                    .testTag("customization_discover_order_toggle")
+                    .semantics { stateDescription = if (editingDiscoverOrder) "已展开" else "已收起" }
+                    .clickable(role = Role.Button) { editingDiscoverOrder = !editingDiscoverOrder }
+                    .heightIn(min = 48.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("发现页板块顺序", fontSize = 15.sp, color = palette.inkPrimary)
+                Text(
+                    if (editingDiscoverOrder) "拖动排序" else prefs.discoverSectionOrder.joinToString(" · ") { it.label },
+                    Modifier.weight(1f), fontSize = 13.sp, maxLines = 1, textAlign = TextAlign.End,
+                    overflow = TextOverflow.Ellipsis, color = palette.inkTertiary
+                )
+                Icon(if (editingDiscoverOrder) LinDoIcons.ChevronUp else LinDoIcons.ChevronDown,
+                    null, Modifier.size(14.dp), tint = palette.inkSecondary)
+            }
+            if (editingDiscoverOrder) {
+                ReorderableListEditor(
+                    order = prefs.discoverSectionOrder,
+                    defaultOrder = DiscoverSection.entries.toList(),
+                    labelOf = { it.label },
+                    iconOf = { it.icon },
+                    resetTag = "discover_order_reset_btn",
+                    onOrderChanged = { next ->
+                        CommunityCustomization.update(prefs.copy(discoverSectionOrder = next))
+                    }
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun NavigationOrderEditor(prefs: CustomizationPreferences) {
+private fun <T : Any> ReorderableListEditor(
+    order: List<T>,
+    defaultOrder: List<T>,
+    labelOf: (T) -> String,
+    iconOf: (T) -> ImageVector,
+    resetTag: String,
+    onOrderChanged: (List<T>) -> Unit
+) {
     val palette = LocalPalette.current
-    val order = prefs.navOrder
     fun move(from: Int, to: Int): Boolean {
         if (to !in order.indices || from == to) return false
         val next = order.toMutableList().apply { add(to, removeAt(from)) }
-        CommunityCustomization.update(prefs.copy(navOrder = next))
+        onOrderChanged(next)
         return true
     }
     val rowHeight = 48.dp
     val heightPx = with(LocalDensity.current) { rowHeight.toPx() }
     val animations = LocalLinDoAnimations.current
-    var held by remember(order) { mutableStateOf<NavigationItem?>(null) }
+    var held by remember(order) { mutableStateOf<T?>(null) }
     var dy by remember(order) { mutableFloatStateOf(0f) }
     val from = order.indexOf(held)
     val dest = (from + (dy / heightPx).roundToInt()).coerceIn(order.indices)
     val slots = if (from < 0) order else order.toMutableList().apply { add(dest, removeAt(from)) }
 
-    Box(Modifier.fillMaxWidth().background(palette.subtleSurface, RoundedCornerShape(10.dp)).height(rowHeight * order.size)) {
-        order.forEachIndexed { index, item -> key(item) {
-            val dragging = held == item
-            val target = if (dragging) index * heightPx + dy else slots.indexOf(item) * heightPx
-            val position by animateFloatAsState(target,
-                animationSpec = if (dragging || !animations) snap() else tween(155))
-            val shape = RoundedCornerShape(10.dp)
-            Row(
-                Modifier.fillMaxWidth().height(rowHeight)
-                    .offset { IntOffset(0, position.roundToInt()) }
-                    .zIndex(if (dragging) 1f else 0f)
-                    .graphicsLayer {
-                        shadowElevation = if (dragging) 5.dp.toPx() else 0f
-                        this.shape = shape
-                    }
-                    .background(if (dragging) palette.cardSurface else Color.Transparent, shape)
-                    .then(if (dragging) Modifier.border(1.dp, palette.brandGold.copy(alpha = .65f), shape) else Modifier)
-                    .semantics {
-                        customActions = buildList {
-                            if (index > 0) add(CustomAccessibilityAction(platformCopy("上移", "Di chuyển lên")) { move(index, index - 1) })
-                            if (index < order.lastIndex) add(CustomAccessibilityAction(platformCopy("下移", "Di chuyển xuống")) { move(index, index + 1) })
+    Column(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().background(palette.subtleSurface, RoundedCornerShape(10.dp)).height(rowHeight * order.size)) {
+            order.forEachIndexed { index, item -> key(item) {
+                val dragging = held == item
+                val target = if (dragging) index * heightPx + dy else slots.indexOf(item) * heightPx
+                val position by animateFloatAsState(target,
+                    animationSpec = if (dragging || !animations) snap() else tween(155))
+                val shape = RoundedCornerShape(10.dp)
+                val itemLabel = labelOf(item)
+                Row(
+                    Modifier.fillMaxWidth().height(rowHeight)
+                        .offset { IntOffset(0, position.roundToInt()) }
+                        .zIndex(if (dragging) 1f else 0f)
+                        .graphicsLayer {
+                            shadowElevation = if (dragging) 5.dp.toPx() else 0f
+                            this.shape = shape
                         }
-                    }.padding(start = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(item.tab?.unselectedIcon ?: LinDoIcons.Plus, null, Modifier.size(16.dp), tint = palette.inkSecondary)
-                Spacer(Modifier.width(10.dp))
-                Text(item.label, Modifier.weight(1f), color = palette.inkPrimary, fontSize = 14.sp)
-                Box(Modifier.size(rowHeight).semantics { contentDescription = platformCopy("拖动排序：", "Kéo để sắp xếp: ") + item.label }.pointerInput(order) {
-                    detectVerticalDragGestures(
-                        onDragStart = { held = item; dy = 0f },
-                        onDragCancel = { held = null; dy = 0f },
-                        onDragEnd = {
-                            val to = index + (dy / heightPx).roundToInt()
-                            held = null
-                            dy = 0f
-                            move(index, to)
+                        .background(if (dragging) palette.cardSurface else Color.Transparent, shape)
+                        .then(if (dragging) Modifier.border(1.dp, palette.brandGold.copy(alpha = .65f), shape) else Modifier)
+                        .semantics {
+                            customActions = buildList {
+                                if (index > 0) add(CustomAccessibilityAction(platformCopy("上移", "Di chuyển lên")) { move(index, index - 1) })
+                                if (index < order.lastIndex) add(CustomAccessibilityAction(platformCopy("下移", "Di chuyển xuống")) { move(index, index + 1) })
+                            }
+                        }.padding(start = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(iconOf(item), null, Modifier.size(16.dp), tint = palette.inkSecondary)
+                    Spacer(Modifier.width(10.dp))
+                    Text(itemLabel, Modifier.weight(1f), color = palette.inkPrimary, fontSize = 14.sp)
+                    Box(Modifier.size(rowHeight).semantics { contentDescription = platformCopy("拖动排序：", "Kéo để sắp xếp: ") + itemLabel }.pointerInput(order) {
+                        detectVerticalDragGestures(
+                            onDragStart = { held = item; dy = 0f },
+                            onDragCancel = { held = null; dy = 0f },
+                            onDragEnd = {
+                                val to = index + (dy / heightPx).roundToInt()
+                                held = null
+                                dy = 0f
+                                move(index, to)
+                            }
+                        ) { change, distance ->
+                            change.consume()
+                            dy = (dy + distance).coerceIn(-index * heightPx, (order.lastIndex - index) * heightPx)
                         }
-                    ) { change, distance ->
-                        change.consume()
-                        dy = (dy + distance).coerceIn(-index * heightPx, (order.lastIndex - index) * heightPx)
-                    }
-                }, contentAlignment = Alignment.Center) {
-                    val gripColor = if (dragging) palette.brandGold else palette.inkSecondary
-                    Canvas(Modifier.size(10.dp, 15.dp)) {
-                        val step = 5.dp.toPx()
-                        for (x in 0..1) for (y in 0..2) {
-                            drawCircle(gripColor, 1.3.dp.toPx(), Offset((x + .5f) * step, (y + .5f) * step))
+                    }, contentAlignment = Alignment.Center) {
+                        val gripColor = if (dragging) palette.brandGold else palette.inkSecondary
+                        Canvas(Modifier.size(10.dp, 15.dp)) {
+                            val step = 5.dp.toPx()
+                            for (x in 0..1) for (y in 0..2) {
+                                drawCircle(gripColor, 1.3.dp.toPx(), Offset((x + .5f) * step, (y + .5f) * step))
+                            }
                         }
                     }
                 }
+            } }
+        }
+        if (order != defaultOrder) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp, bottom = 2.dp),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Row(
+                    modifier = Modifier
+                        .testTag(resetTag)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(role = Role.Button) { onOrderChanged(defaultOrder) }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(LinDoIcons.Refresh, null, Modifier.size(13.dp), tint = palette.inkSecondary)
+                    Text("恢复默认", fontSize = 12.5.sp, color = palette.inkSecondary)
+                }
             }
-        } }
+        }
     }
 }
 

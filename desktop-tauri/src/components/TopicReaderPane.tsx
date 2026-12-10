@@ -56,6 +56,8 @@ import {
   classifyExternalUrl,
   type ExternalUrlAssessment,
   extractPostReplyPreview,
+  isCompactForumPanelUrl,
+  isDirectImageAssetHref,
   parseInternalForumLink,
   prepareCookedHtml,
   prepareCookedHtmlCached,
@@ -146,7 +148,7 @@ interface TopicReaderPaneProps {
   onNavigateTopicLink: (topicId: number, postNumber?: number, title?: string, fromFloor?: number) => void;
   onSelectCategory?: (categoryId?: number, slug?: string) => void;
   onSelectTag?: (tag: string) => void;
-  onOpenInAppUrl?: (url: string) => void;
+  onOpenInAppUrl?: (url: string, opts?: { compact?: boolean }) => void;
   onPmArchiveChanged?: () => void;
   onRequestGuestLogin: (title: string, subtitle: string) => void;
   onTriggerVerify: () => void;
@@ -497,7 +499,7 @@ function ToolbarTopicTitle({ title }: { title: string }) {
       aria-expanded={expanded}
       title={title}
       onClick={() => setExpanded(!expanded)}
-      className="min-w-0 text-left text-[13px] font-semibold leading-5 text-[var(--ink-primary)]"
+      className="min-w-0 max-w-full shrink text-left text-[13px] font-semibold leading-5 text-[var(--ink-primary)]"
     >
       <span className={expanded ? "line-clamp-6 whitespace-normal [overflow-wrap:anywhere] py-1" : "block truncate"}>
         {title}
@@ -1040,8 +1042,33 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     summaryFilter,
   ]);
 
+  const cookedClickCallbacksRef = useRef({
+    onOpenImageLightbox,
+    onInspectUser,
+    onNavigateTopicLink,
+    onSelectCategory,
+    onSelectTag,
+    onOpenInAppUrl,
+  });
+  cookedClickCallbacksRef.current = {
+    onOpenImageLightbox,
+    onInspectUser,
+    onNavigateTopicLink,
+    onSelectCategory,
+    onSelectTag,
+    onOpenInAppUrl,
+  };
+
   const handleCookedClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
+      const {
+        onOpenImageLightbox: openLightbox,
+        onInspectUser: inspectUser,
+        onNavigateTopicLink: navigateTopicLink,
+        onSelectCategory: selectCategory,
+        onSelectTag: selectTag,
+        onOpenInAppUrl: openInAppUrl,
+      } = cookedClickCallbacksRef.current;
       const target = e.target as HTMLElement;
       const currentArticle = target.closest<HTMLElement>("[data-floor]");
       const fromFloor = Number(currentArticle?.getAttribute("data-floor") || 0) || visibleFloorRef.current || undefined;
@@ -1061,7 +1088,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           if (parsed.topicId === summary?.id && parsed.postNumber && parsed.postNumber > 0) {
             jumpToFloorRef.current(parsed.postNumber, fromFloor);
           } else {
-            onNavigateTopicLink(
+            navigateTopicLink(
               parsed.topicId,
               parsed.postNumber,
               cleanTitle && !/^https?:\/\//i.test(cleanTitle) ? cleanTitle : undefined,
@@ -1076,15 +1103,15 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
               if (loc.topicId === summary?.id && loc.postNumber > 0) {
                 jumpToFloorRef.current(loc.postNumber, fromFloor);
               } else {
-                onNavigateTopicLink(
+                navigateTopicLink(
                   loc.topicId,
                   loc.postNumber,
                   cleanTitle && !/^https?:\/\//i.test(cleanTitle) ? cleanTitle : loc.title,
                   fromFloor
                 );
               }
-            } else if (onOpenInAppUrl) {
-              onOpenInAppUrl(href);
+            } else if (openInAppUrl) {
+              openInAppUrl(href);
             } else {
               openUrl(href);
             }
@@ -1092,15 +1119,15 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           return true;
         }
         if (parsed.kind === "user") {
-          onInspectUser(parsed.username);
+          inspectUser(parsed.username);
           return true;
         }
-        if (parsed.kind === "category" && onSelectCategory) {
-          onSelectCategory(parsed.categoryId, parsed.slug);
+        if (parsed.kind === "category" && selectCategory) {
+          selectCategory(parsed.categoryId, parsed.slug);
           return true;
         }
-        if (parsed.kind === "tag" && onSelectTag) {
-          onSelectTag(parsed.tag);
+        if (parsed.kind === "tag" && selectTag) {
+          selectTag(parsed.tag);
           return true;
         }
         return false;
@@ -1184,7 +1211,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         const quoteTitle = quoteJumpBtn.getAttribute("data-quote-jump-title") || undefined;
         if (targetPostNum > 0) {
           if (quoteTopicId > 0 && summary?.id && quoteTopicId !== summary.id) {
-            onNavigateTopicLink(quoteTopicId, targetPostNum, quoteTitle, fromFloor);
+            navigateTopicLink(quoteTopicId, targetPostNum, quoteTitle, fromFloor);
           } else {
             jumpToFloorRef.current(targetPostNum, fromFloor);
           }
@@ -1209,66 +1236,120 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         !target.classList.contains("avatar") &&
         !target.classList.contains("site-icon")
       ) {
-        e.preventDefault();
-        const fullSrc =
-          target.getAttribute("data-full-src") ||
-          target.getAttribute("data-canonical-src") ||
-          target.src;
-        if (fullSrc) {
-          // Collect all gallery images from the current post (or entire loaded topic if post has only 1 image)
-          const postScope = target.closest<HTMLElement>("[data-floor]") || scrollContainerRef.current;
-          const collectFrom = (scope: HTMLElement | null) => {
-            if (!scope) return [] as string[];
-            const list: string[] = [];
-            scope
-              .querySelectorAll<HTMLImageElement>(
-                ".lindo-cooked img:not(.emoji):not(.avatar):not(.site-icon)"
-              )
-              .forEach((im) => {
-                const s =
-                  im.getAttribute("data-full-src") ||
-                  im.getAttribute("data-canonical-src") ||
-                  im.src;
-                if (s && !list.includes(s)) list.push(s);
-              });
-            return list;
-          };
-          let galleryImages = collectFrom(postScope);
-          if (galleryImages.length <= 1 && scrollContainerRef.current) {
-            const topicImages = collectFrom(scrollContainerRef.current);
-            if (topicImages.length > galleryImages.length) {
-              galleryImages = topicImages;
+        const wrappingAnchor = target.closest<HTMLAnchorElement>("a[href]");
+        const wrappingHref = (wrappingAnchor?.getAttribute("href") || "").trim();
+        const isWebpageImageLink = Boolean(
+          wrappingAnchor &&
+            !wrappingAnchor.classList.contains("lightbox") &&
+            !wrappingAnchor.closest(".lightbox-wrapper") &&
+            (wrappingAnchor.getAttribute("data-image-link") === "1" ||
+              (wrappingHref && !isDirectImageAssetHref(wrappingHref)))
+        );
+        const wrappingOnebox = target.closest<HTMLElement>("aside.onebox");
+        const isOneboxThumbnail = Boolean(
+          wrappingOnebox &&
+            (wrappingOnebox.hasAttribute("data-internal-onebox-href") ||
+              wrappingOnebox.hasAttribute("data-onebox-href"))
+        );
+
+        // Webpage-linked images (e.g. red-envelope cover posters `[![](img)](url)`) and
+        // Onebox thumbnails must navigate to their link rather than hijacking into the image lightbox.
+        // Holding Alt/Option still lets power users inspect the raw image in the lightbox.
+        if (e.altKey || (!isWebpageImageLink && !isOneboxThumbnail)) {
+          e.preventDefault();
+          const fullSrc =
+            target.getAttribute("data-full-src") ||
+            target.getAttribute("data-canonical-src") ||
+            target.src;
+          if (fullSrc) {
+            // Collect all gallery images from the current post (or entire loaded topic if post has only 1 image)
+            const postScope = target.closest<HTMLElement>("[data-floor]") || scrollContainerRef.current;
+            const collectFrom = (scope: HTMLElement | null) => {
+              if (!scope) return [] as string[];
+              const list: string[] = [];
+              scope
+                .querySelectorAll<HTMLImageElement>(
+                  ".lindo-cooked img:not(.emoji):not(.avatar):not(.site-icon)"
+                )
+                .forEach((im) => {
+                  if (im !== target && im.closest('a[data-image-link="1"], aside.onebox')) return;
+                  const s =
+                    im.getAttribute("data-full-src") ||
+                    im.getAttribute("data-canonical-src") ||
+                    im.src;
+                  if (s && !list.includes(s)) list.push(s);
+                });
+              return list;
+            };
+            let galleryImages = collectFrom(postScope);
+            if (galleryImages.length <= 1 && scrollContainerRef.current) {
+              const topicImages = collectFrom(scrollContainerRef.current);
+              if (topicImages.length > galleryImages.length) {
+                galleryImages = topicImages;
+              }
             }
+            const idx = Math.max(0, galleryImages.indexOf(fullSrc));
+            openLightbox(
+              fullSrc,
+              galleryImages.length > 1 ? { images: galleryImages, index: idx } : undefined
+            );
           }
-          const idx = Math.max(0, galleryImages.indexOf(fullSrc));
-          onOpenImageLightbox(
-            fullSrc,
-            galleryImages.length > 1 ? { images: galleryImages, index: idx } : undefined
-          );
+          return;
         }
-        return;
       }
       if (target.classList.contains("spoiled")) {
         target.classList.toggle("revealed");
         return;
       }
+      const routeExternalOrInternalUrl = (
+        rawHref: string,
+        displayText: string | null | undefined,
+        wantsCompact: boolean
+      ) => {
+        const assessment = classifyExternalUrl(rawHref, displayText);
+        if (assessment.tier === "BLOCKED") {
+          setToastMsg(assessment.riskReason || "已拦截不安全的跳转链接");
+          return;
+        }
+        if (assessment.tier === "INTERNAL") {
+          if (assessment.hostname === "mailto") {
+            openUrl(assessment.normalizedUrl);
+          } else if (openInAppUrl) {
+            if (wantsCompact) {
+              openInAppUrl(assessment.normalizedUrl, { compact: true });
+            } else {
+              openInAppUrl(assessment.normalizedUrl);
+            }
+          } else {
+            openUrl(assessment.normalizedUrl);
+          }
+          return;
+        }
+        if (assessment.tier === "TRUSTED") {
+          openUrl(assessment.normalizedUrl);
+          return;
+        }
+        setPendingExternalLink(assessment);
+      };
+
       const anchor = target.closest("a");
       if (anchor && (anchor.getAttribute("href") || anchor.href)) {
         e.preventDefault();
         if (anchor.classList.contains("lightbox") || anchor.closest(".lightbox-wrapper")) {
           return;
         }
-        // Clicks directly on a content `<img>` are handled above (`target instanceof HTMLImageElement`).
-        // Any click reaching here on a textless image-only anchor landed in blank layout continuation
-        // space beside the image and must never open a browser or navigate.
+        // Only swallow clicks on blank layout continuation space beside an image-only anchor;
+        // direct clicks on the linked `<img>` itself (or a tagged `data-image-link="1"`) navigate normally.
         if (
+          !(target instanceof HTMLImageElement) &&
+          anchor.getAttribute("data-image-link") !== "1" &&
           !anchor.textContent?.trim() &&
           anchor.querySelector("img:not(.emoji):not(.avatar):not(.site-icon)")
         ) {
           return;
         }
         if (anchor.classList.contains("mention") && anchor.textContent?.startsWith("@")) {
-          onInspectUser(anchor.textContent.slice(1).trim());
+          inspectUser(anchor.textContent.slice(1).trim());
           return;
         }
         const rawHref = (anchor.getAttribute("href") || anchor.href || "").trim();
@@ -1309,26 +1390,9 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           return;
         }
 
-        const assessment = classifyExternalUrl(rawHref, anchor.textContent);
-        if (assessment.tier === "BLOCKED") {
-          setToastMsg(assessment.riskReason || "已拦截不安全的跳转链接");
-          return;
-        }
-        if (assessment.tier === "INTERNAL") {
-          if (assessment.hostname === "mailto") {
-            openUrl(assessment.normalizedUrl);
-          } else if (onOpenInAppUrl) {
-            onOpenInAppUrl(assessment.normalizedUrl);
-          } else {
-            openUrl(assessment.normalizedUrl);
-          }
-          return;
-        }
-        if (assessment.tier === "TRUSTED") {
-          openUrl(assessment.normalizedUrl);
-          return;
-        }
-        setPendingExternalLink(assessment);
+        const wantsCompact =
+          anchor.getAttribute("data-compact-panel") === "1" || isCompactForumPanelUrl(rawHref);
+        routeExternalOrInternalUrl(rawHref, anchor.textContent, wantsCompact);
         return;
       }
 
@@ -1346,16 +1410,26 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           }
         }
       }
+
+      // Clicking anywhere on a non-topic Onebox card (e.g. credit.linux.do red envelope / cdk.linux.do / mini-app)
+      const genericOnebox = target.closest<HTMLElement>("[data-onebox-href]");
+      if (genericOnebox) {
+        const sel = window.getSelection()?.toString() || "";
+        if (!sel.trim()) {
+          const obHref = genericOnebox.getAttribute("data-onebox-href") || "";
+          if (obHref) {
+            e.preventDefault();
+            const wantsCompact =
+              genericOnebox.getAttribute("data-compact-panel") === "1" ||
+              isCompactForumPanelUrl(obHref);
+            const obTitle = genericOnebox.querySelector("h3, h4")?.textContent?.trim();
+            routeExternalOrInternalUrl(obHref, obTitle, wantsCompact);
+            return;
+          }
+        }
+      }
     },
-    [
-      onOpenImageLightbox,
-      onInspectUser,
-      onNavigateTopicLink,
-      onSelectCategory,
-      onSelectTag,
-      onOpenInAppUrl,
-      summary?.id,
-    ]
+    [summary?.id]
   );
 
   useEffect(() => {
@@ -1606,6 +1680,15 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     floorBadgeTextRef.current.textContent = `${cur} / ${lastFloor} 楼`;
   }, [currentVisibleFloor, lastFloor, detail?.id, summary?.id]);
 
+  // Keep scroll-effect callback props in refs so unrelated parent re-renders (`setReadFloors`, etc.)
+  // NEVER tear down and re-run `querySelectorAll("[data-floor]")` + forced layout measurements.
+  const onAppendPostsRef = useRef(onAppendPosts);
+  onAppendPostsRef.current = onAppendPosts;
+  const onFloorSeenRef = useRef(onFloorSeen);
+  onFloorSeenRef.current = onFloorSeen;
+  const onViewportScrollRef = useRef(onViewportScroll);
+  onViewportScrollRef.current = onViewportScroll;
+
   // 144Hz zero-jank scroll tracking: ZERO React re-renders during active scrolling (updates floor badge via direct DOM ref, settles React state & unread dwell only on scroll idle!)
   useEffect(() => {
     const container = scrollContainerRef.current;
@@ -1656,7 +1739,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         if (mutated) {
           setLocallyViewedFloors(new Set(locallyViewedRef.current));
         }
-        onFloorSeen(curDetail.id, computeEffectiveFloor(curDetail, maxFloor));
+        onFloorSeenRef.current(curDetail.id, computeEffectiveFloor(curDetail, maxFloor));
       }, 1000);
     };
 
@@ -1737,7 +1820,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                 effLastRead > 0 ? effLastRead : curDetail.lastReadPostNumber
               )
                 .then((more) => {
-                  if (more.length > 0) onAppendPosts(more, "after");
+                  if (more.length > 0) onAppendPostsRef.current(more, "after");
                 })
                 .catch(() => {})
                 .finally(() => {
@@ -1751,7 +1834,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     };
 
     const handleScroll = () => {
-      onViewportScroll?.(detail.id, container.scrollTop);
+      onViewportScrollRef.current?.(detail.id, container.scrollTop);
       if (isAuthorized) {
         desktopScreenTrack.markUserActivity();
       }
@@ -1802,15 +1885,15 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           seenServerBatch.add(f);
         });
         pendingDwell.clear();
-        onFloorSeen(curDetail.id, computeEffectiveFloor(curDetail, maxFloor));
+        onFloorSeenRef.current(curDetail.id, computeEffectiveFloor(curDetail, maxFloor));
       }
       if (isAuthorized && seenServerBatch.size > 0 && detailRef.current) {
         seenServerBatch.clear();
       }
     };
-  }, [detail?.id, detail?.posts.length, isAuthorized, onlyOpFilter, summaryFilter, summary?.highestPostNumber, lastFloor, onAppendPosts, onFloorSeen, onViewportScroll]);
+  }, [detail?.id, detail?.posts.length, isAuthorized, onlyOpFilter, summaryFilter, summary?.highestPostNumber, lastFloor]);
 
-  // Real 1s dwell-time ScreenTrack lifecycle (`P1-2`): pauses on idle (>3m) or hidden tab, flushes on leave/hide
+  // Real 1s dwell-time ScreenTrack lifecycle (`P1-2`): pauses timer when hidden, pauses dwell on idle (>3m), flushes on leave/hide
   useEffect(() => {
     const topicId = detail?.id;
     if (!isAuthorized || !topicId) return;
@@ -1820,25 +1903,45 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       [initialFloor],
       Math.max(detail?.lastReadPostNumber ?? 0, confirmedReadFloorRef.current)
     );
-    desktopScreenTrack.setDocumentVisible(
-      typeof document === "undefined" ? true : !document.hidden
-    );
+    const initiallyVisible = typeof document === "undefined" ? true : !document.hidden;
+    desktopScreenTrack.setDocumentVisible(initiallyVisible);
+
+    let tickId: ReturnType<typeof setInterval> | null = null;
+    const stopTick = () => {
+      if (tickId !== null) {
+        clearInterval(tickId);
+        tickId = null;
+      }
+    };
+    const startTick = () => {
+      if (tickId !== null || (typeof document !== "undefined" && document.hidden)) return;
+      tickId = setInterval(() => {
+        if (typeof document !== "undefined" && document.hidden) {
+          stopTick();
+          return;
+        }
+        desktopScreenTrack.tick();
+      }, 1000);
+    };
 
     const onVisibility = () => {
-      desktopScreenTrack.setDocumentVisible(!document.hidden);
+      const visible = !document.hidden;
+      desktopScreenTrack.setDocumentVisible(visible);
+      if (visible) startTick();
+      else stopTick();
     };
     const onUserActivity = () => {
       desktopScreenTrack.markUserActivity();
     };
-    const tickId = setInterval(() => {
-      desktopScreenTrack.tick();
-    }, 1000);
+    if (initiallyVisible) {
+      startTick();
+    }
 
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("pointerdown", onUserActivity, { passive: true });
     window.addEventListener("keydown", onUserActivity, { passive: true });
     return () => {
-      clearInterval(tickId);
+      stopTick();
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("pointerdown", onUserActivity);
       window.removeEventListener("keydown", onUserActivity);
@@ -2079,6 +2182,20 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                 <span>去验证</span>
                 <span className="text-[13px] leading-none">›</span>
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  markManualRetryIntent();
+                  onRefresh();
+                }}
+                aria-label="直接刷新重试"
+                title="直接刷新重试（误判时无需验证）"
+                className="inline-flex items-center gap-1 text-[12px] font-medium hover:opacity-85 cursor-pointer"
+                style={{ color: "var(--ink-secondary)" }}
+              >
+                <LinDoIcons.Refresh size={12} />
+                <span>刷新</span>
+              </button>
               {onDismissCfAttention && (
                 <button
                   type="button"
@@ -2209,9 +2326,27 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     <div ref={header.ref} className="sticky top-0 z-20">
       <header
         onMouseDown={handleTitlebarMouseDown}
-        className="flex items-center justify-between gap-2 px-3 py-1.5"
+        className="lindo-reader-header-track flex items-center justify-between gap-2 px-3 py-1.5"
+        style={{ maxWidth: "940px" }}
       >
-        <div className="lindo-glass-pill no-scrollbar flex min-h-9 min-w-0 flex-1 items-center gap-2 overflow-x-auto whitespace-nowrap px-3" style={{ borderRadius: 18 }}>
+        <div className="lindo-glass-pill flex min-h-9 min-w-0 flex-1 items-center gap-2 px-3" style={{ borderRadius: 18 }}>
+          {onToggleFeedCollapse && (
+            <button
+              type="button"
+              onClick={onToggleFeedCollapse}
+              title={feedCollapsed ? "展开左侧列表 (⌘\\)" : "收起左侧列表，居中阅读 (⌘\\)"}
+              aria-label={feedCollapsed ? "展开左侧列表" : "收起左侧列表"}
+              aria-pressed={feedCollapsed}
+              className="lindo-no-drag lindo-reader-close -ml-1 flex h-8 w-8 shrink-0 items-center justify-center"
+              style={feedCollapsed ? { color: "var(--brand-gold)" } : undefined}
+            >
+              {feedCollapsed ? (
+                <LinDoIcons.PanelLeftOpen size={16} />
+              ) : (
+                <LinDoIcons.PanelLeftClose size={16} />
+              )}
+            </button>
+          )}
           {canGoBackHistory && onGoBackHistory ? (
             <button
               type="button"
@@ -2238,63 +2373,74 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
             </button>
           ) : null}
 
-          {onCloseTopic && (
-            <button type="button" aria-label="关闭当前帖子" title="关闭当前帖子" onClick={onCloseTopic}
-              className="lindo-no-drag lindo-reader-close -ml-1.5 flex h-8 w-8 shrink-0 items-center justify-center">
-              <LinDoIcons.Close size={16} />
-            </button>
-          )}
-          {headlineAboveToolbar && topicTitle && topicTitle !== `话题 #${summary.id}` ? (
-            <ToolbarTopicTitle key={summary.id} title={topicTitle} />
-          ) : !onlyOpFilter && !(summaryFilter && onToggleSummaryFilter) && (
-            <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--ink-primary)]">
-              {isPrivateMessage && <LinDoIcons.Mail size={13.5} />}
-              {readerLabel}
-            </span>
-          )}
-
-          {onlyOpFilter && (
-            <button
-              type="button"
-              onClick={onToggleOnlyOp}
-              className="lindo-no-drag ml-1 rounded-full px-2 py-0.5 text-[11px] font-semibold cursor-pointer"
-              style={{
-                backgroundColor: "var(--active-chip-bg)",
-                color: "var(--active-chip-text)",
-              }}
-            >
-              只看楼主 ×
-            </button>
-          )}
-          {summaryFilter && onToggleSummaryFilter && (
-            <button
-              type="button"
-              onClick={onToggleSummaryFilter}
-              className="lindo-no-drag ml-1 rounded-full px-2 py-0.5 text-[11px] font-semibold cursor-pointer"
-              style={{
-                backgroundColor: "var(--active-chip-bg)",
-                color: "var(--active-chip-text)",
-              }}
-            >
-              热门回复 ×
-            </button>
-          )}
-          {detail?.acceptedAnswerPostNumber && (
-            <button
-              type="button"
-              onClick={() => jumpToFloor(detail.acceptedAnswerPostNumber!)}
-              title={`跳转到最佳解答 #${detail.acceptedAnswerPostNumber}`}
-              className="lindo-no-drag ml-1 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums transition-opacity hover:opacity-85 cursor-pointer"
-              style={{
-                backgroundColor: "var(--solved-bg)",
-                color: "var(--solved-fg)",
-              }}
-            >
-              <LinDoIcons.CheckCircleFilled size={11.5} />
-              <span>已解答 · #{detail.acceptedAnswerPostNumber}</span>
-              <span className="text-[10px] leading-none opacity-70" aria-hidden="true">
-                ↓
+          <div
+            data-reader-title-region="1"
+            className="no-scrollbar flex min-w-0 flex-1 items-center gap-2 overflow-x-auto whitespace-nowrap pr-2"
+          >
+            {headlineAboveToolbar && topicTitle && topicTitle !== `话题 #${summary.id}` ? (
+              <ToolbarTopicTitle key={summary.id} title={topicTitle} />
+            ) : !onlyOpFilter && !(summaryFilter && onToggleSummaryFilter) && (
+              <span className="inline-flex shrink-0 items-center gap-1.5 text-[13px] font-semibold text-[var(--ink-primary)]">
+                {isPrivateMessage && <LinDoIcons.Mail size={13.5} />}
+                {readerLabel}
               </span>
+            )}
+
+            {onlyOpFilter && (
+              <button
+                type="button"
+                onClick={onToggleOnlyOp}
+                className="lindo-no-drag ml-1 shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold cursor-pointer"
+                style={{
+                  backgroundColor: "var(--active-chip-bg)",
+                  color: "var(--active-chip-text)",
+                }}
+              >
+                只看楼主 ×
+              </button>
+            )}
+            {summaryFilter && onToggleSummaryFilter && (
+              <button
+                type="button"
+                onClick={onToggleSummaryFilter}
+                className="lindo-no-drag ml-1 shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold cursor-pointer"
+                style={{
+                  backgroundColor: "var(--active-chip-bg)",
+                  color: "var(--active-chip-text)",
+                }}
+              >
+                热门回复 ×
+              </button>
+            )}
+            {detail?.acceptedAnswerPostNumber && (
+              <button
+                type="button"
+                onClick={() => jumpToFloor(detail.acceptedAnswerPostNumber!)}
+                title={`跳转到最佳解答 #${detail.acceptedAnswerPostNumber}`}
+                className="lindo-no-drag ml-1 inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums transition-opacity hover:opacity-85 cursor-pointer"
+                style={{
+                  backgroundColor: "var(--solved-bg)",
+                  color: "var(--solved-fg)",
+                }}
+              >
+                <LinDoIcons.CheckCircleFilled size={11.5} />
+                <span>已解答 · #{detail.acceptedAnswerPostNumber}</span>
+                <span className="text-[10px] leading-none opacity-70" aria-hidden="true">
+                  ↓
+                </span>
+              </button>
+            )}
+          </div>
+
+          {onCloseTopic && (
+            <button
+              type="button"
+              aria-label="关闭当前帖子"
+              title="关闭当前帖子"
+              onClick={onCloseTopic}
+              className="lindo-no-drag lindo-reader-close -mr-1 flex h-8 w-8 shrink-0 items-center justify-center"
+            >
+              <LinDoIcons.Close size={16} />
             </button>
           )}
         </div>
@@ -2457,6 +2603,20 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
               <span>去验证</span>
               <span className="text-[13px] leading-none">›</span>
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                markManualRetryIntent();
+                onRefresh();
+              }}
+              aria-label="直接刷新重试"
+              title="直接刷新重试（误判时无需验证）"
+              className="inline-flex items-center gap-1 text-[12px] font-medium hover:opacity-85 cursor-pointer"
+              style={{ color: "var(--ink-secondary)" }}
+            >
+              <LinDoIcons.Refresh size={12} />
+              <span>刷新</span>
+            </button>
             {onDismissCfAttention && (
               <button
                 type="button"
@@ -2569,9 +2729,13 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       {/* 二级更多操作条（no-scrollbar 绝无水平黑滚动槽！） */}
       {moreMenuOpen && (
         <div
-          className="lindo-hairline-b no-scrollbar flex shrink-0 items-center gap-3 overflow-x-auto px-4 py-2 text-[12.2px] font-medium"
+          className="lindo-hairline-b no-scrollbar shrink-0 overflow-x-auto text-[12.2px] font-medium"
           style={{ backgroundColor: "var(--subtle-surface)" }}
         >
+          <div
+            className="lindo-reader-header-track flex items-center gap-3 px-4 py-2"
+            style={{ maxWidth: "940px" }}
+          >
           {canQuickEditMainPost && (
             <button
               type="button"
@@ -2712,6 +2876,27 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
             <LinDoIcons.ExternalLink size={14} />
             <span>浏览器打开</span>
           </button>
+
+          {onToggleFeedCollapse && (
+            <button
+              type="button"
+              onClick={() => {
+                setMoreMenuOpen(false);
+                onToggleFeedCollapse();
+              }}
+              title={feedCollapsed ? "展开左侧列表 (⌘\\)" : "收起左侧列表，居中阅读 (⌘\\)"}
+              className="lindo-interactive flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1"
+              style={{ color: feedCollapsed ? "var(--brand-gold)" : "var(--ink-primary)" }}
+            >
+              {feedCollapsed ? (
+                <LinDoIcons.PanelLeftOpen size={14} />
+              ) : (
+                <LinDoIcons.PanelLeftClose size={14} />
+              )}
+              <span>{feedCollapsed ? "展开左侧栏" : "收起左侧栏"}</span>
+            </button>
+          )}
+          </div>
         </div>
       )}
     </div>
@@ -2840,7 +3025,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                 ? `请求较频繁，${readerRetrySecs} 秒后自动恢复…`
                 : errorMessage}
             </p>
-            {showReaderVerifyEscape ? (
+            {showReaderVerifyEscape || readerRecoveryAction === "去验证" ? (
               <div className="mt-3.5 flex items-center justify-center gap-2.5">
                 <button
                   type="button"
@@ -2859,14 +3044,16 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                     markManualRetryIntent();
                     onRefresh();
                   }}
-                  className="rounded-full px-4 py-1.5 text-[12.5px] font-semibold cursor-pointer"
+                  title="直接刷新重试（误判时无需验证）"
+                  className="inline-flex items-center gap-1 rounded-full px-4 py-1.5 text-[12.5px] font-semibold cursor-pointer"
                   style={{
                     backgroundColor: "var(--subtle-surface)",
                     color: "var(--ink-primary)",
                     border: "0.5px solid var(--hairline)",
                   }}
                 >
-                  重试
+                  <LinDoIcons.Refresh size={12.5} />
+                  <span>重试</span>
                 </button>
               </div>
             ) : (

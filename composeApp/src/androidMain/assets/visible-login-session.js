@@ -31,6 +31,22 @@
     if (document.querySelector('.page-not-found, .page-error') ||
         (!csrf && !document.querySelector('#data-preloaded, [data-discourse-setup]')))
         return JSON.stringify({state:'idle'});
+    // Give Discourse's initial #d-splash boot screen a short grace window before concluding guest
+    // (common right after passing multi-round Cloudflare Turnstile on Linux WebKitGTK).
+    var splash = document.getElementById('d-splash');
+    var splashVisible = false;
+    if (splash) {
+        try {
+            var sc = getComputedStyle(splash);
+            splashVisible = sc.display !== 'none' && sc.visibility !== 'hidden' && sc.opacity !== '0';
+        } catch (_) {}
+    }
+    if (splashVisible && probe.attempts === 0) {
+        if (!probe.splashSince) probe.splashSince = Date.now();
+        if (Date.now() - probe.splashSince < 2500) {
+            return JSON.stringify({state:'idle'});
+        }
+    }
     if (!probe.inFlight && Date.now() >= probe.nextAt && probe.attempts < 2) {
         probe.inFlight = true;
         probe.state = 'waiting';

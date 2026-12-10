@@ -715,7 +715,7 @@ describe("我的页面", () => {
     const shortcuts = el.querySelector('[role="group"][aria-label="快捷入口"]');
     expect(Array.from(shortcuts!.querySelectorAll("button"), b => b.textContent))
       .toEqual(["收藏", "历史", "草稿", "活动"]);
-    const rows = ["问题与建议反馈", "诊断日志与导出", "检查更新", "关于 Lindo"]
+    const rows = ["问题与建议反馈", "诊断日志与导出", "检查更新", "Beta 版本", "关于 Lindo"]
       .map(label => findButtonByText(el, label)!);
     const buttons = Array.from(el.querySelectorAll("button"));
     const start = buttons.indexOf(rows[0]);

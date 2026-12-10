@@ -541,8 +541,16 @@ export async function importManualCredentialInRust(rawInput: string, isDark: boo
   return invoke<boolean>("import_manual_credential", { rawInput, isDark });
 }
 
-export async function openInAppForumPanel(url: string, isDark: boolean): Promise<void> {
-  return invoke("open_in_app_forum_panel", { url, isDark });
+export async function openInAppForumPanel(
+  url: string,
+  isDark: boolean,
+  opts?: { compact?: boolean }
+): Promise<void> {
+  return invoke("open_in_app_forum_panel", {
+    url,
+    isDark,
+    ...(opts?.compact ? { compact: true } : {}),
+  });
 }
 
 export async function savePreferencesToRust(preferences: UserPreferences): Promise<void> {
@@ -1555,6 +1563,7 @@ export async function fetchTopicFeed(params: {
   topPeriod?: string;
   username?: string;
   background?: boolean;
+  bypassShortCache?: boolean;
 }): Promise<{ topics: TopicSummary[]; hasMore: boolean }> {
   const page = Math.max(0, params.page ?? 0);
   const sort = params.sort || "latest";
@@ -1684,7 +1693,11 @@ export async function fetchTopicFeed(params: {
     qs.push(`page=${page}`);
   }
   const url = `https://linux.do/${basePath}?${qs.join("&")}`;
-  const canUseShortCache = page === 0 && !params.background && Date.now() >= forceNextRetryUntilMs;
+  const canUseShortCache =
+    page === 0 &&
+    !params.background &&
+    !params.bypassShortCache &&
+    Date.now() >= forceNextRetryUntilMs;
   if (canUseShortCache) {
     const hit = shortFeedCache.get(url);
     if (hit && Date.now() - hit.ts <= SHORT_LIST_CACHE_TTL_MS) {
@@ -5228,10 +5241,20 @@ export async function checkAppUpdateInRust(): Promise<DesktopUpdateInfo> {
   return invoke<DesktopUpdateInfo>("check_app_update");
 }
 
-export async function downloadAndInstallUpdateInRust(info: DesktopUpdateInfo): Promise<string> {
-  return invoke<string>("download_and_install_update", {
-    expectedVersion: info.latestVersion,
-  });
+export async function checkBetaAppUpdateInRust(): Promise<DesktopUpdateInfo> {
+  return invoke<DesktopUpdateInfo>("check_beta_app_update");
+}
+
+export async function downloadAndInstallUpdateInRust(
+  info: DesktopUpdateInfo,
+  channel: "stable" | "beta" = "stable"
+): Promise<string> {
+  return invoke<string>(
+    "download_and_install_update",
+    channel === "beta"
+      ? { expectedVersion: info.latestVersion, channel: "beta" }
+      : { expectedVersion: info.latestVersion }
+  );
 }
 
 export async function requestUserArchive(): Promise<void> {

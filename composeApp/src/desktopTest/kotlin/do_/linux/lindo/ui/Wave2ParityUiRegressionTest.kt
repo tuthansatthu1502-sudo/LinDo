@@ -305,8 +305,10 @@ class Wave2ParityUiRegressionTest {
         edt { onNodeWithContentDescription("清空搜索").performClick() }
         waitForText("搜索记录")
         edt { onNodeWithContentDescription("删除搜索记录：另一条记录").performClick() }
+        waitForIdle()
         assertEquals(listOf("移动测试"), RecentSearches.entries(owner))
         edt { onNodeWithText("移动测试").performClick() }
+        waitForIdle()
         waitForText("移动搜索结果 1")
         edt {
             val firstHit = hasText("移动搜索结果 16") and hasText("搜索结果正文")
@@ -1132,7 +1134,7 @@ class Wave2ParityUiRegressionTest {
                 assertEquals("https://connect.linux.do/", actions.last())
                 list.performScrollToNode(hasText("账号管理"))
                 onNodeWithText("账号与偏好设置").assertDoesNotExist()
-                val support = listOf("问题与建议反馈", "诊断与崩溃日志", "检查更新", "关于 Lindo")
+                val support = listOf("问题与建议反馈", "诊断与崩溃日志", "检查更新", "Beta 版本", "关于 Lindo")
                 list.performScrollToNode(hasText(support.last()))
                 val positions = support.map { onNodeWithText(it).fetchSemanticsNode().boundsInRoot.top }
                 assertTrue(positions.zipWithNext().all { (a, b) -> a < b })

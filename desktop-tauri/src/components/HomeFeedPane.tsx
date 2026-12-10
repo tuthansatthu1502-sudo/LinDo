@@ -14,7 +14,7 @@ import {
   resolveCategoryVisual,
 } from "../lib/palette";
 import { resolveDiscourseTopicUnread } from "../lib/topicReadState";
-import { formatPendingNewCount } from "../lib/pendingFeedState";
+import { formatPendingFeedBannerText } from "../lib/pendingFeedState";
 import {
   LinDoCategoryBadge,
   LinDoIcons,
@@ -22,7 +22,7 @@ import {
   resolveOfficialCategoryVisual,
   resolveOfficialTagVisual,
 } from "./LinDoIcons";
-import { AvatarWithFlair, SmoothRefreshIcon } from "./SecondaryScreens";
+import { AvatarWithFlair, PanelRightToggleIcon, SmoothRefreshIcon } from "./SecondaryScreens";
 
 interface HomeFeedPaneProps {
   showHomeMotto?: boolean;
@@ -64,16 +64,19 @@ interface HomeFeedPaneProps {
   onOpenNotifications: () => void;
   onOpenAuth: () => void;
   onTriggerVerify: () => void;
+  readerCollapsed?: boolean;
+  centeredFeedMaxWidthPx?: number;
+  onToggleReaderCollapse?: () => void;
 }
 
 const NOOP_RETRY_CALLBACK = () => {};
 
-const SORT_TABS: Array<{ key: FeedSort; label: string; authOnly?: boolean }> = [
-  { key: "latest", label: "最新" },
-  { key: "top", label: "热门" },
-  { key: "new", label: "新帖", authOnly: true },
-  { key: "unread", label: "未读", authOnly: true },
-  { key: "follow", label: "关注", authOnly: true },
+const SORT_TABS: Array<{ key: FeedSort; label: string; title: string; authOnly?: boolean }> = [
+  { key: "latest", label: "动态", title: "按最新回复与发布时间排序" },
+  { key: "top", label: "热门", title: "按热度与互动排行" },
+  { key: "new", label: "新帖", title: "近期新发布且尚未浏览的话题", authOnly: true },
+  { key: "unread", label: "未读", title: "已跟踪或关注的话题新回复", authOnly: true },
+  { key: "follow", label: "关注", title: "关注佬友的最新动态", authOnly: true },
 ];
 
 const TOP_PERIODS: Array<{ key: TopPeriod; label: string }> = [
@@ -364,6 +367,9 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
   onOpenSearch,
   onOpenAuth,
   onTriggerVerify,
+  readerCollapsed = false,
+  centeredFeedMaxWidthPx,
+  onToggleReaderCollapse,
 }) => {
   const [catDrawerOpen, setCatDrawerOpen] = useState(false);
   const [focusedParentCatId, setFocusedParentCatId] = useState<number | null>(null);
@@ -544,9 +550,14 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
     retryAt: loadMoreRetryAt,
   });
 
+  const centeredTrackStyle = centeredFeedMaxWidthPx
+    ? { maxWidth: `${centeredFeedMaxWidthPx}px` }
+    : undefined;
+
   const topBar = (
     <div ref={header.ref} className="pointer-events-none sticky top-0 z-20 flex shrink-0 flex-col">
-      <div className="lindo-feed-header lindo-hairline-b pointer-events-auto select-none px-4 pt-3 pb-2">
+      <div className="lindo-feed-header lindo-hairline-b pointer-events-auto select-none">
+        <div className="lindo-feed-centered-track px-4 pt-3 pb-2" style={centeredTrackStyle}>
         <div
           onMouseDown={handleTitlebarMouseDown}
           className="flex items-center justify-between gap-2"
@@ -609,6 +620,20 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                 <LinDoIcons.LayoutCompact size={16} />
               )}
             </button>
+
+            {onToggleReaderCollapse && (
+              <button
+                type="button"
+                onClick={onToggleReaderCollapse}
+                title={readerCollapsed ? "展开右侧阅读栏 (⌘⇧\\)" : "收起右侧阅读栏，居中浏览 (⌘⇧\\)"}
+                aria-label={readerCollapsed ? "展开右侧阅读栏" : "收起右侧阅读栏"}
+                aria-pressed={readerCollapsed}
+                className="lindo-interactive flex h-7 w-7 items-center justify-center rounded-full"
+                style={{ color: readerCollapsed ? "var(--brand-gold)" : "var(--ink-secondary)" }}
+              >
+                <PanelRightToggleIcon collapsed={readerCollapsed} size={16} />
+              </button>
+            )}
           </div>
         </div>
 
@@ -641,7 +666,7 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
           </button>
         </div>
 
-        {/* 3. 排序标签栏（完整展示「最新 · 热门 · 新帖 · 未读 · 关注」，绝不截断）与分类切换 */}
+        {/* 3. 排序标签栏（完整展示「动态 · 热门 · 新帖 · 未读 · 关注」，绝不截断）与分类切换 */}
         <div className="lindo-no-drag mt-2 flex items-center justify-between gap-2">
           <div className="no-scrollbar flex flex-1 items-center gap-[18px] overflow-x-auto">
             {visibleSorts.map((tab) => {
@@ -650,7 +675,12 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                 <button
                   key={tab.key}
                   type="button"
-                  onClick={() => onSelectSort(tab.key)}
+                  title={tab.title}
+                  aria-current={selected ? "page" : undefined}
+                  onClick={() => {
+                    scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+                    onSelectSort(tab.key);
+                  }}
                   className="relative flex h-[28px] shrink-0 items-center justify-center text-[13.5px] cursor-pointer transition-colors select-none"
                   style={{
                     color: selected ? "var(--ink-primary)" : "var(--ink-secondary)",
@@ -893,11 +923,13 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
             )}
           </div>
         )}
+        </div>
       </div>
 
       {pendingNewCount > 0 && !isLoading && (
         <button
           type="button"
+          data-pending-feed-pill="1"
           onClick={() => {
             scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
             onApplyPendingNew();
@@ -905,7 +937,7 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
           className="lindo-glass-pill lindo-updates-pill pointer-events-auto absolute top-full left-1/2 mt-1.5 inline-flex h-[30px] -translate-x-1/2 items-center gap-1.5 whitespace-nowrap px-3.5 text-xs font-medium tabular-nums"
         >
           <SmoothRefreshIcon spinning={false} size={13} />
-          <span>{formatPendingNewCount(pendingNewCount)} 条新动态</span>
+          <span>{formatPendingFeedBannerText(currentSort, pendingNewCount)}</span>
         </button>
       )}
     </div>
@@ -913,13 +945,14 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
 
   return (
     <section
-      className="lindo-hairline-r relative flex h-full w-full flex-col"
+      data-reader-collapsed={readerCollapsed ? "true" : "false"}
+      className="lindo-pane-divider-r relative flex h-full w-full flex-col"
       style={{ backgroundColor: "var(--feed-surface)" }}
     >
       <div ref={scrollRef} className="lindo-scroll flex min-h-0 flex-1 flex-col" style={{ scrollPaddingTop: header.height }}>
         {topBar}
         {openTopicBar}
-        <div className="flex grow shrink-0 flex-col">
+        <div className="lindo-feed-centered-track flex grow shrink-0 flex-col" style={centeredTrackStyle}>
           {isLoading && topics.length === 0 ? (
             /* 无缝 GPU 流光骨架屏（适配宽松双行 / 紧凑单行双模式，循环首尾 100% 无跳帧） */
             <div>
@@ -960,7 +993,7 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                   ? `请求较频繁，${feedRetrySecs} 秒后自动恢复…`
                   : errorMessage}
               </p>
-              {showFeedVerifyEscape ? (
+              {showFeedVerifyEscape || feedRecoveryAction === "去验证" ? (
                 <div className="mt-3.5 flex items-center justify-center gap-2.5">
                   <button
                     type="button"
@@ -979,14 +1012,16 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                       markManualRetryIntent();
                       onRefresh();
                     }}
-                    className="rounded-full px-4 py-1.5 text-[12.5px] font-semibold cursor-pointer transition-opacity hover:opacity-90"
+                    title="直接刷新重试（误判时无需验证）"
+                    className="inline-flex items-center gap-1 rounded-full px-4 py-1.5 text-[12.5px] font-semibold cursor-pointer transition-opacity hover:opacity-90"
                     style={{
                       backgroundColor: "var(--subtle-surface)",
                       color: "var(--ink-primary)",
                       border: "0.5px solid var(--hairline)",
                     }}
                   >
-                    重试
+                    <LinDoIcons.Refresh size={12.5} />
+                    <span>重试</span>
                   </button>
                 </div>
               ) : (
@@ -1030,7 +1065,7 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                       ? `刷新较频繁，${feedRetrySecs} 秒后自动恢复…`
                       : errorMessage}
                   </span>
-                  {showFeedVerifyEscape ? (
+                  {showFeedVerifyEscape || feedRecoveryAction === "去验证" ? (
                     <div className="flex shrink-0 items-center gap-1.5">
                       <button
                         type="button"
@@ -1049,14 +1084,16 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                           markManualRetryIntent();
                           onRefresh();
                         }}
-                        className="shrink-0 rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold cursor-pointer"
+                        title="直接刷新重试（误判时无需验证）"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold cursor-pointer"
                         style={{
                           backgroundColor: "var(--subtle-surface)",
                           color: "var(--ink-primary)",
                           border: "0.5px solid var(--hairline)",
                         }}
                       >
-                        重试
+                        <LinDoIcons.Refresh size={11} />
+                        <span>重试</span>
                       </button>
                     </div>
                   ) : (
@@ -1084,7 +1121,7 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                 </div>
               )}
 
-              {/* 置顶单行静默收纳条（无外框无背景底色，自然融入列表顶部的极简分隔流） */}
+              {/* 置顶单行静默收纳条（低对比中性细描边，避免高亮金底抢占视觉焦点） */}
               {pinnedTopics.length > 0 && (
                 <div>
                   {!pinnedExpanded ? (
@@ -1094,18 +1131,20 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                     >
                       <button
                         type="button"
+                        data-pinned-badge="1"
                         onClick={() =>
                           pinnedTopics.length > 1
                             ? setPinnedExpanded(true)
                             : onSelectTopic(pinnedTopics[0])
                         }
-                        className="inline-flex shrink-0 items-center gap-1 rounded-[5px] px-1.5 py-[1.5px] text-[10.8px] font-semibold tabular-nums cursor-pointer"
+                        className="lindo-interactive inline-flex shrink-0 items-center gap-1 rounded-[5px] px-1.5 py-[1.5px] text-[10.8px] font-medium tabular-nums cursor-pointer"
                         style={{
-                          backgroundColor: "var(--active-chip-bg)",
-                          color: "var(--active-chip-text)",
+                          backgroundColor: "color-mix(in srgb, var(--subtle-surface) 55%, transparent)",
+                          border: "0.5px solid var(--hairline)",
+                          color: "var(--ink-secondary)",
                         }}
                       >
-                        <LinDoIcons.PinFilled size={10} />
+                        <LinDoIcons.Pin size={10} style={{ color: "var(--ink-tertiary)" }} />
                         <span>
                           {pinnedTopics.length > 1 ? `${pinnedTopics.length} 置顶` : "置顶"}
                         </span>
@@ -1175,7 +1214,9 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                               type="button"
                               data-topic-id={pinned.id}
                               onClick={() => onSelectTopic(pinned)}
-                              className="cursor-pointer flex w-full items-center gap-2 px-4 py-2 text-left transition-colors"
+                              className={`cursor-pointer flex w-full items-center gap-2 px-4 py-2 text-left transition-colors ${
+                                selected ? "" : "lindo-interactive"
+                              }`}
                               style={{
                                 backgroundColor: selected
                                   ? "var(--selected-card-bg)"
@@ -1183,13 +1224,15 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                               }}
                             >
                               <span
-                                className="inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-[1px] text-[10.5px] font-semibold"
+                                data-pinned-badge="1"
+                                className="inline-flex shrink-0 items-center gap-0.5 rounded-[5px] px-1.5 py-[1px] text-[10.5px] font-medium"
                                 style={{
-                                  backgroundColor: "var(--active-chip-bg)",
-                                  color: "var(--active-chip-text)",
+                                  backgroundColor: "color-mix(in srgb, var(--subtle-surface) 55%, transparent)",
+                                  border: "0.5px solid var(--hairline)",
+                                  color: "var(--ink-secondary)",
                                 }}
                               >
-                                <LinDoIcons.PinFilled size={10} />
+                                <LinDoIcons.Pin size={10} style={{ color: "var(--ink-tertiary)" }} />
                                 <span>置顶</span>
                               </span>
                               <span
@@ -1271,7 +1314,7 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
               {/* 底部触底加载栏 / 错误与站点验证恢复栏 */}
               <div ref={sentinelRef} className="flex min-h-[52px] items-center justify-center px-4 py-3">
                 {loadMoreError ? (
-                  showMoreVerifyEscape ? (
+                  showMoreVerifyEscape || moreRecoveryAction === "去验证" ? (
                     <div className="flex flex-wrap items-center justify-center gap-2 rounded-full px-3 py-1.5 text-[12px]">
                       <MascotIllustration pose="retry" sizePx={22} />
                       <span style={{ color: "var(--ink-secondary)" }}>{loadMoreError}</span>
@@ -1289,14 +1332,16 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                       <button
                         type="button"
                         onClick={onLoadMore}
-                        className="rounded-full px-2.5 py-0.5 font-semibold cursor-pointer"
+                        title="直接刷新重试（误判时无需验证）"
+                        className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-semibold cursor-pointer"
                         style={{
                           backgroundColor: "var(--subtle-surface)",
                           color: "var(--ink-primary)",
                           border: "0.5px solid var(--hairline)",
                         }}
                       >
-                        重试
+                        <LinDoIcons.Refresh size={11} />
+                        <span>重试</span>
                       </button>
                     </div>
                   ) : (

@@ -1,6 +1,5 @@
 package do_.linux.lindo.ui.components
 
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -32,7 +31,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -41,23 +39,12 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.geometry.lerp
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.LinearGradientShader
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathFillType
-import androidx.compose.ui.graphics.Shader
-import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
@@ -176,26 +163,11 @@ fun SmartAvatar(
     val baseMotionAllowed = enableAnimations &&
         LocalLinDoAnimations.current &&
         LocalWindowInfo.current.isWindowFocused
-    // 仅在头像存在动态光晕或动态帧时才订阅滚动状态，避免列表起停瞬间触发全屏静态头像同步重组
-    val motionEnabled = if (baseMotionAllowed && (glowPreset != null || hasAnimated)) {
+    // 仅在头像存在动态帧（GIF/WebP）时订阅滚动状态，光晕采用零闲置开销的静态柔和描边光环
+    val motionEnabled = if (baseMotionAllowed && hasAnimated) {
         !LocalLinDoListScrolling.current
     } else {
         false
-    }
-    // 对齐官方 common_theme_138 `@keyframes pulse`：冰蓝 3s 往返 (单程 1500ms)、鎏金 5s 往返 (单程 2500ms)，列表滚动禁用动效时保留静态光晕
-    val pulseProgress = if (glowPreset != null && motionEnabled) {
-        val pulse = rememberInfiniteTransition(label = "official_avatar_glow")
-        pulse.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = glowPreset.pulseDurationMs, easing = officialTitleEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "glow_pulse"
-        )
-    } else {
-        rememberUpdatedState(0.72f)
     }
 
     val palette = LocalPalette.current
@@ -266,30 +238,36 @@ fun SmartAvatar(
                 if (glowColor == null) {
                     Modifier
                 } else {
-                    Modifier.drawBehind {
-                        val p = pulseProgress.value
-                        val opacity = 0.5f + 0.5f * p
-                        val scale = 0.95f + 0.05f * p
+                    Modifier.drawWithCache {
+                        // 静态柔和光环（等价原稳态 p = 0.72f），缓存层几何与颜色避免闲置时 60/120fps 重绘
+                        val opacity = 0.86f
+                        val scale = 0.986f
                         val minDim = this.size.minDimension
                         val maxSpread = (minDim * 0.20f).coerceIn(3.dp.toPx(), 8.dp.toPx())
                         val baseCorner = minDim * 0.10f
-                        for (layer in 5 downTo 1) {
+                        val layers = Array(5) { idx ->
+                            val layer = 5 - idx
                             val t = layer / 5f
                             val spread = maxSpread * t * scale
                             val alpha = (0.048f + (1f - t) * 0.068f) * opacity
-                            if (isSquare) {
-                                drawRoundRect(
-                                    color = glowColor.copy(alpha = alpha),
-                                    topLeft = Offset(-spread, -spread),
-                                    size = Size(this.size.width + spread * 2f, this.size.height + spread * 2f),
-                                    cornerRadius = CornerRadius(baseCorner + spread, baseCorner + spread)
-                                )
-                            } else {
-                                drawCircle(
-                                    color = glowColor.copy(alpha = alpha),
-                                    radius = minDim * 0.5f + spread,
-                                    center = center
-                                )
+                            spread to glowColor.copy(alpha = alpha)
+                        }
+                        onDrawBehind {
+                            for ((spread, layerColor) in layers) {
+                                if (isSquare) {
+                                    drawRoundRect(
+                                        color = layerColor,
+                                        topLeft = Offset(-spread, -spread),
+                                        size = Size(this.size.width + spread * 2f, this.size.height + spread * 2f),
+                                        cornerRadius = CornerRadius(baseCorner + spread, baseCorner + spread)
+                                    )
+                                } else {
+                                    drawCircle(
+                                        color = layerColor,
+                                        radius = minDim * 0.5f + spread,
+                                        center = center
+                                    )
+                                }
                             }
                         }
                     }
@@ -306,14 +284,13 @@ fun SmartAvatar(
                         val cornerPx = minDim * 0.10f
                         val strokePx = borderStrokeWidth.toPx()
                         val halfStroke = strokePx * 0.5f
+                        val strokeColor = if (glowColor != null) {
+                            glowColor.copy(alpha = 0.50f)
+                        } else {
+                            subtleBorderColor
+                        }
                         onDrawWithContent {
                             drawContent()
-                            val strokeColor = if (glowColor != null) {
-                                val opacity = 0.5f + 0.5f * pulseProgress.value
-                                glowColor.copy(alpha = (0.58f * opacity).coerceIn(0.25f, 0.72f))
-                            } else {
-                                subtleBorderColor
-                            }
                             if (isSquare) {
                                 val insetCorner = (cornerPx - halfStroke).coerceAtLeast(0f)
                                 drawRoundRect(
@@ -462,55 +439,22 @@ fun UserTitleTag(
     val isHolographic = remember(title) { LinuxDoSiteRules.isHolographicTitle(title) }
     val neutral = palette.inkSecondary
     if (isHolographic && animatePostTitle != null) {
-        val isListScrolling = LocalLinDoListScrolling.current
-        val animate = animatePostTitle &&
-            LocalLinDoAnimations.current &&
-            LocalWindowInfo.current.isWindowFocused &&
-            !isListScrolling
-        val phaseState = if (animate) {
-            val transition = rememberInfiniteTransition(label = "official_title")
-            transition.animateFloat(
-                0f, 4f, infiniteRepeatable(tween(15000, easing = LinearEasing)),
-                label = "official_title_position"
+        val holographicBrush = remember(palette.isDark) {
+            Brush.linearGradient(
+                colors = if (palette.isDark) officialTitleDarkColors else officialTitleLightColors
             )
-        } else {
-            rememberUpdatedState(0f)
         }
         Text(
             text = title,
-            fontSize = 12.sp,
-            lineHeight = 14.sp,
-            color = Color.White,
+            style = TextStyle(
+                brush = holographicBrush,
+                fontSize = 12.sp,
+                lineHeight = 14.sp,
+                fontWeight = FontWeight.Medium
+            ),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = modifier
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .drawWithCache {
-                    val corner = size.width + size.height
-                    val diagonal = Offset(corner, corner)
-                    onDrawWithContent {
-                        drawContent()
-                        val phase = phaseState.value
-                        val stop = phase.toInt().coerceAtMost(3)
-                        val position = lerp(
-                            officialTitlePositions[stop],
-                            officialTitlePositions[stop + 1],
-                            officialTitleEasing.transform(phase - stop)
-                        )
-                        val center = Offset(
-                            size.width * (2 - 3 * position.x),
-                            size.height * (2 - 3 * position.y)
-                        )
-                        drawRect(
-                            brush = Brush.linearGradient(
-                                colors = officialTitleColors,
-                                start = center - diagonal,
-                                end = center + diagonal
-                            ),
-                            blendMode = BlendMode.SrcIn
-                        )
-                    }
-                }
         )
     } else {
         Text(
@@ -705,11 +649,10 @@ private fun forgetLoadedAvatarUrl(url: String) {
 
 private val avatarThumbnailSizes = intArrayOf(24, 48, 96, 144, 288)
 
-private val officialTitleColors = listOf(
-    Color.Magenta, Color.Cyan, Color.Yellow, Color.Magenta, Color.Cyan
+private val officialTitleDarkColors = listOf(
+    Color(0xFFE879F9), Color(0xFF38BDF8), Color(0xFFFACC15), Color(0xFFE879F9)
 )
 
-private val officialTitleEasing = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)
-private val officialTitlePositions = listOf(
-    Offset(0f, 0.5f), Offset(1f, 0f), Offset(1f, 1f), Offset(0f, 1f), Offset(0f, 0.5f)
+private val officialTitleLightColors = listOf(
+    Color(0xFFC026D3), Color(0xFF0284C7), Color(0xFFD97706), Color(0xFFC026D3)
 )

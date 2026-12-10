@@ -1,5 +1,10 @@
 import { MascotIllustration } from "./MascotIllustration";
-import { NavigationOrderSettings } from "./NavigationOrderSettings";
+import {
+  DiscoverSectionOrderSettings,
+  NavigationOrderSettings,
+} from "./NavigationOrderSettings";
+import { discoverSectionOrder } from "../lib/customization";
+import type { DiscoverSectionId } from "../lib/types";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -1089,6 +1094,7 @@ function resolveVerifyRecoveryLabel(err: SubLoadErrorState | null): string | nul
 export const DiscoverView: React.FC<{
   categories: CategoryMeta[];
   isAuthorized: boolean;
+  sectionOrder?: readonly string[];
   onSelectTopic: (topic: TopicSummary) => void;
   onSelectCategoryInHome: (categoryId: number) => void;
   onSelectTagInHome: (tag: string) => void;
@@ -1104,6 +1110,7 @@ export const DiscoverView: React.FC<{
 }> = ({
   categories,
   isAuthorized,
+  sectionOrder,
   onSelectTopic,
   onSelectCategoryInHome,
   onSelectTagInHome,
@@ -1282,133 +1289,12 @@ export const DiscoverView: React.FC<{
           data-discover-container="1"
           className="mx-auto w-full max-w-5xl space-y-6 px-5 py-5 pb-12"
         >
-        {/* 1. 社区版块 */}
-        <section>
-          <div
-            className="mb-2.5 text-[13px] font-semibold"
-            style={{ color: "var(--ink-secondary)" }}
-          >
-            社区版块
-          </div>
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-            {parentCats.map((cat) => {
-              const vis = resolveCategoryVisual(cat.name, cat.colorHex);
-              const offVis = resolveOfficialCategoryVisual(
-                cat.name,
-                vis.dotColor,
-                undefined,
-                cat.readRestricted
-              );
-              const CatIcon = offVis.Icon;
-              const subs = categories.filter((s) => s.parentId === cat.id);
-              const isExpanded = expandedParentId === cat.id;
-              return (
-                <div
-                  key={cat.id}
-                  className="rounded-xl overflow-hidden"
-                  style={{
-                    backgroundColor: "var(--subtle-surface)",
-                    border: "0.5px solid var(--hairline)",
-                  }}
-                >
-                  <div className="flex items-center justify-between px-3.5 py-3">
-                    <button
-                      type="button"
-                      onClick={() => onSelectCategoryInHome(cat.id)}
-                      className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
-                    >
-                      <CatIcon size={14} style={{ color: offVis.color }} />
-                      <span
-                        className="truncate text-[13.8px] font-semibold"
-                        style={{ color: "var(--ink-primary)" }}
-                      >
-                        {cat.name}
-                      </span>
-                      {cat.readRestricted && (
-                        <LinDoIcons.FaLock size={11} style={{ color: "var(--ink-tertiary)" }} />
-                      )}
-                    </button>
-                    {subs.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setExpandedParentId(isExpanded ? null : cat.id)}
-                        className="lindo-interactive ml-1 inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px]"
-                        style={{ color: "var(--ink-tertiary)" }}
-                      >
-                        <span>{subs.length} 子项</span>
-                        {isExpanded ? (
-                          <LinDoIcons.ChevronUp size={11} />
-                        ) : (
-                          <LinDoIcons.ChevronDown size={11} />
-                        )}
-                      </button>
-                    )}
-                  </div>
-                  {isExpanded && subs.length > 0 && (
-                    <div
-                      className="lindo-hairline-t flex flex-wrap gap-1.5 px-3 py-2"
-                      style={{ backgroundColor: "var(--card-surface)" }}
-                    >
-                      {subs.map((sub) => (
-                        <button
-                          key={sub.id}
-                          type="button"
-                          onClick={() => onSelectCategoryInHome(sub.id)}
-                          className="lindo-interactive inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11.5px]"
-                          style={{
-                            border: "0.5px solid var(--hairline)",
-                            color: "var(--ink-secondary)",
-                          }}
-                        >
-                          {sub.readRestricted && <LinDoIcons.FaLock size={9.5} />}
-                          <span>{sub.subLabel || sub.name}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </section>
-
-        {/* 2. 热门标签（1:1 对齐移动端官方矢量标签图标） */}
-        <section>
-          <div
-            className="mb-2.5 text-[13px] font-semibold"
-            style={{ color: "var(--ink-secondary)" }}
-          >
-            热门标签
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {popularTags.map((tg) => {
-              const tVis = resolveOfficialTagVisual(tg);
-              const TagIcon = tVis ? tVis.Icon : LinDoIcons.FaTag;
-              return (
-                <button
-                  key={tg}
-                  type="button"
-                  onClick={() => onSelectTagInHome(tg)}
-                  className="lindo-interactive inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12.8px] font-medium"
-                  style={{
-                    backgroundColor: "var(--subtle-surface)",
-                    border: "0.5px solid var(--hairline)",
-                    color: "var(--ink-primary)",
-                  }}
-                >
-                  <TagIcon
-                    size={12}
-                    style={{ color: tVis ? tVis.color : "var(--ink-tertiary)" }}
-                  />
-                  <span>{tg}</span>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-
-        {/* 3. 热门话题榜（支持 今日 / 本周 切换） */}
-        <section>
+        {(() => {
+          const orderedSections = discoverSectionOrder(sectionOrder);
+          const sectionNodes: Record<DiscoverSectionId, React.ReactNode> = {
+            "hot-topics": (
+              /* 1. 热门话题榜（默认置顶第一板块，支持 今日 / 本周 切换） */
+              <section key="hot-topics" data-discover-section="hot-topics">
           <div className="mb-2.5 flex items-center justify-between">
             <div className="flex items-center gap-3">
               <div
@@ -1572,10 +1458,138 @@ export const DiscoverView: React.FC<{
               </>
             )}
           </div>
-        </section>
-
-        {/* 4. 官方生态 */}
-        <section>
+              </section>
+            ),
+            categories: (
+              /* 2. 社区版块 */
+              <section key="categories" data-discover-section="categories">
+          <div
+            className="mb-2.5 text-[13px] font-semibold"
+            style={{ color: "var(--ink-secondary)" }}
+          >
+            社区版块
+          </div>
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+            {parentCats.map((cat) => {
+              const vis = resolveCategoryVisual(cat.name, cat.colorHex);
+              const offVis = resolveOfficialCategoryVisual(
+                cat.name,
+                vis.dotColor,
+                undefined,
+                cat.readRestricted
+              );
+              const CatIcon = offVis.Icon;
+              const subs = categories.filter((s) => s.parentId === cat.id);
+              const isExpanded = expandedParentId === cat.id;
+              return (
+                <div
+                  key={cat.id}
+                  className="rounded-xl overflow-hidden"
+                  style={{
+                    backgroundColor: "var(--subtle-surface)",
+                    border: "0.5px solid var(--hairline)",
+                  }}
+                >
+                  <div className="flex items-center justify-between px-3.5 py-3">
+                    <button
+                      type="button"
+                      onClick={() => onSelectCategoryInHome(cat.id)}
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
+                    >
+                      <CatIcon size={14} style={{ color: offVis.color }} />
+                      <span
+                        className="truncate text-[13.8px] font-semibold"
+                        style={{ color: "var(--ink-primary)" }}
+                      >
+                        {cat.name}
+                      </span>
+                      {cat.readRestricted && (
+                        <LinDoIcons.FaLock size={11} style={{ color: "var(--ink-tertiary)" }} />
+                      )}
+                    </button>
+                    {subs.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setExpandedParentId(isExpanded ? null : cat.id)}
+                        className="lindo-interactive ml-1 inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px]"
+                        style={{ color: "var(--ink-tertiary)" }}
+                      >
+                        <span>{subs.length} 子项</span>
+                        {isExpanded ? (
+                          <LinDoIcons.ChevronUp size={11} />
+                        ) : (
+                          <LinDoIcons.ChevronDown size={11} />
+                        )}
+                      </button>
+                    )}
+                  </div>
+                  {isExpanded && subs.length > 0 && (
+                    <div
+                      className="lindo-hairline-t flex flex-wrap gap-1.5 px-3 py-2"
+                      style={{ backgroundColor: "var(--card-surface)" }}
+                    >
+                      {subs.map((sub) => (
+                        <button
+                          key={sub.id}
+                          type="button"
+                          onClick={() => onSelectCategoryInHome(sub.id)}
+                          className="lindo-interactive inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11.5px]"
+                          style={{
+                            border: "0.5px solid var(--hairline)",
+                            color: "var(--ink-secondary)",
+                          }}
+                        >
+                          {sub.readRestricted && <LinDoIcons.FaLock size={9.5} />}
+                          <span>{sub.subLabel || sub.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+              </section>
+            ),
+            tags: (
+              /* 3. 热门标签（1:1 对齐移动端官方矢量标签图标） */
+              <section key="tags" data-discover-section="tags">
+          <div
+            className="mb-2.5 text-[13px] font-semibold"
+            style={{ color: "var(--ink-secondary)" }}
+          >
+            热门标签
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {popularTags.map((tg) => {
+              const tVis = resolveOfficialTagVisual(tg);
+              const TagIcon = tVis ? tVis.Icon : LinDoIcons.FaTag;
+              return (
+                <button
+                  key={tg}
+                  type="button"
+                  onClick={() => onSelectTagInHome(tg)}
+                  className="lindo-interactive inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12.8px] font-medium"
+                  style={{
+                    backgroundColor: "var(--subtle-surface)",
+                    border: "0.5px solid var(--hairline)",
+                    color: "var(--ink-primary)",
+                  }}
+                >
+                  <TagIcon
+                    size={12}
+                    style={{ color: tVis ? tVis.color : "var(--ink-tertiary)" }}
+                  />
+                  <span>{tg}</span>
+                </button>
+              );
+            })}
+          </div>
+              </section>
+            ),
+            ecosystem: (
+              /* 4. 官方生态 */
+              <section key="ecosystem" data-discover-section="ecosystem">
           <div
             className="mb-2.5 text-[13px] font-semibold"
             style={{ color: "var(--ink-secondary)" }}
@@ -1616,12 +1630,41 @@ export const DiscoverView: React.FC<{
               </button>
             ))}
           </div>
-        </section>
+              </section>
+            ),
+          };
+          return orderedSections.map((id) => sectionNodes[id]);
+        })()}
         </div>
       </div>
     </div>
   );
 };
+
+export const PanelRightToggleIcon: React.FC<{ collapsed?: boolean; size?: number }> = ({
+  collapsed = false,
+  size = 16,
+}) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    aria-hidden="true"
+  >
+    <path
+      d={
+        collapsed
+          ? "M5 4 H19 C20.1 4 21 4.9 21 6 V18 C21 19.1 20.1 20 19 20 H5 C3.9 20 3 19.1 3 18 V6 C3 4.9 3.9 4 5 4 Z M15 4 V20 M10 15 L7 12 L10 9"
+          : "M5 4 H19 C20.1 4 21 4.9 21 6 V18 C21 19.1 20.1 20 19 20 H5 C3.9 20 3 19.1 3 18 V6 C3 4.9 3.9 4 5 4 Z M15 4 V20 M8 9 L11 12 L8 15"
+      }
+      stroke="currentColor"
+      strokeWidth={1.85}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
 
 /* ==================== 2. 消息中心 (CommunityMessagesScreen 1:1 对齐) ==================== */
 export const MessagesView: React.FC<{
@@ -1649,6 +1692,9 @@ export const MessagesView: React.FC<{
   onTriggerVerify?: () => void;
   cfAttentionNeeded?: boolean;
   lastVerifiedAtMs?: number | null;
+  readerCollapsed?: boolean;
+  centeredFeedMaxWidthPx?: number;
+  onToggleReaderCollapse?: () => void;
 }> = ({
   isAuthorized,
   isDark = true,
@@ -1668,6 +1714,9 @@ export const MessagesView: React.FC<{
   onOpenChat,
   onTriggerVerify,
   lastVerifiedAtMs = null,
+  readerCollapsed = false,
+  centeredFeedMaxWidthPx,
+  onToggleReaderCollapse,
 }) => {
   const [subTab, setSubTab] = useState<"NOTIFICATIONS" | "PM" | "COMPOSE_PM">("NOTIFICATIONS");
   const [catFilter, setCatFilter] = useState<
@@ -2101,15 +2150,21 @@ export const MessagesView: React.FC<{
     return () => observer.disconnect();
   }, [selectedTopicId, msgSelectedInList, loading, subTab, catFilter, pmBox, pmList.length, filteredItems.length]);
 
+  const centeredTrackStyle = centeredFeedMaxWidthPx
+    ? { maxWidth: `${centeredFeedMaxWidthPx}px` }
+    : undefined;
+
   return (
     <div
-      className="lindo-hairline-r relative flex h-full w-full flex-col"
+      data-reader-collapsed={readerCollapsed ? "true" : "false"}
+      className="lindo-pane-divider-r relative flex h-full w-full flex-col"
       style={{ backgroundColor: "var(--feed-surface)" }}
     >
       <div
         onMouseDown={handleTitlebarMouseDown}
-        className="lindo-hairline-b shrink-0 px-4 pt-3 pb-0"
+        className="lindo-hairline-b shrink-0"
       >
+        <div className="lindo-feed-centered-track px-4 pt-3 pb-0" style={centeredTrackStyle}>
         <div className="flex h-9 items-center justify-between">
           <h2
             className="text-[19px] font-bold tracking-tight"
@@ -2187,6 +2242,19 @@ export const MessagesView: React.FC<{
                 )}
               </button>
             )}
+            {onToggleReaderCollapse && (
+              <button
+                type="button"
+                onClick={onToggleReaderCollapse}
+                title={readerCollapsed ? "展开右侧阅读栏 (⌘⇧\\)" : "收起右侧阅读栏，居中浏览 (⌘⇧\\)"}
+                aria-label={readerCollapsed ? "展开右侧阅读栏" : "收起右侧阅读栏"}
+                aria-pressed={readerCollapsed}
+                className="lindo-interactive flex h-7 w-7 items-center justify-center rounded-full"
+                style={{ color: readerCollapsed ? "var(--brand-gold)" : "var(--ink-secondary)" }}
+              >
+                <PanelRightToggleIcon collapsed={readerCollapsed} size={16} />
+              </button>
+            )}
           </div>
         </div>
 
@@ -2232,11 +2300,13 @@ export const MessagesView: React.FC<{
             })}
           </div>
         )}
+        </div>
       </div>
 
       {/* 通知筛选胶囊条：no-scrollbar 彻底消灭水平黑色滚动槽！ */}
       {isAuthorized && subTab === "NOTIFICATIONS" && (
-        <div className="lindo-hairline-b no-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto px-3.5 py-2">
+        <div className="lindo-hairline-b shrink-0">
+        <div className="lindo-feed-centered-track no-scrollbar flex items-center gap-1.5 overflow-x-auto px-3.5 py-2" style={centeredTrackStyle}>
           {[
             { key: "ALL", label: "全部" },
             { key: "UNREAD", label: "未读" },
@@ -2262,11 +2332,13 @@ export const MessagesView: React.FC<{
             );
           })}
         </div>
+        </div>
       )}
 
       {/* 私信箱三级切换：收件箱 | 已发送 | 归档 */}
       {isAuthorized && subTab === "PM" && (
-        <div className="lindo-hairline-b no-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto px-3.5 py-2">
+        <div className="lindo-hairline-b shrink-0">
+        <div className="lindo-feed-centered-track no-scrollbar flex items-center gap-1.5 overflow-x-auto px-3.5 py-2" style={centeredTrackStyle}>
           {[
             { key: "inbox", label: "收件箱" },
             { key: "sent", label: "已发送" },
@@ -2288,6 +2360,7 @@ export const MessagesView: React.FC<{
               </button>
             );
           })}
+        </div>
         </div>
       )}
 
@@ -2316,6 +2389,7 @@ export const MessagesView: React.FC<{
         </div>
       ) : (
         <div ref={msgScrollRef} className="lindo-scroll flex-1 min-h-0">
+          <div className="lindo-feed-centered-track" style={centeredTrackStyle}>
           {subTab === "COMPOSE_PM" ? (
             <div className="space-y-3 p-4">
               <div className="text-[14.5px] font-bold" style={{ color: "var(--ink-primary)" }}>
@@ -2836,7 +2910,7 @@ export const MessagesView: React.FC<{
                   ? `请求较频繁，${msgRetrySecs} 秒后自动恢复…`
                   : loadError}
               </p>
-              {showMessageVerifyEscape && onTriggerVerify ? (
+              {(showMessageVerifyEscape || messageRecoveryAction === "去验证") && onTriggerVerify ? (
                 <div className="mt-3 flex items-center justify-center gap-2.5">
                   <button
                     type="button"
@@ -2856,14 +2930,16 @@ export const MessagesView: React.FC<{
                       if (subTab === "PM") void loadPms(pmBox);
                       else void loadNotifications(true);
                     }}
-                    className="rounded-full px-4 py-1.5 text-[12px] font-semibold cursor-pointer"
+                    title="直接刷新重试（误判时无需验证）"
+                    className="inline-flex items-center gap-1 rounded-full px-4 py-1.5 text-[12px] font-semibold cursor-pointer"
                     style={{
                       backgroundColor: "var(--subtle-surface)",
                       color: "var(--ink-primary)",
                       border: "0.5px solid var(--hairline)",
                     }}
                   >
-                    重试
+                    <LinDoIcons.Refresh size={12} />
+                    <span>重试</span>
                   </button>
                 </div>
               ) : (
@@ -3225,6 +3301,7 @@ export const MessagesView: React.FC<{
               )}
             </div>
           )}
+          </div>
         </div>
       )}
 
@@ -3819,6 +3896,10 @@ export const ProfileSettingsView: React.FC<{
   updateInfo?: DesktopUpdateInfo | null;
   checkingUpdate?: boolean;
   onCheckUpdate?: () => void;
+  checkingBetaUpdate?: boolean;
+  installingBetaUpdate?: boolean;
+  betaUpdateProgress?: UpdateProgressPayload | null;
+  onConfirmBetaUpdate?: () => void;
   onOpenMessages?: () => void;
   openSheetRequest?: {
     sheet: "activity";
@@ -3859,6 +3940,10 @@ export const ProfileSettingsView: React.FC<{
   updateInfo,
   checkingUpdate = false,
   onCheckUpdate,
+  checkingBetaUpdate = false,
+  installingBetaUpdate = false,
+  betaUpdateProgress = null,
+  onConfirmBetaUpdate,
   onOpenMessages,
   openSheetRequest,
   onConsumeOpenSheetRequest,
@@ -3880,6 +3965,7 @@ export const ProfileSettingsView: React.FC<{
     | null
   >(null);
   const [showAuthorFeedback, setShowAuthorFeedback] = useState(false);
+  const [showBetaConfirm, setShowBetaConfirm] = useState(false);
   const [diagFilter, setDiagFilter] = useState<DiagCategory | "ALL">("ALL");
   const [diagQuery, setDiagQuery] = useState("");
   const [diagSnapshot, setDiagSnapshot] = useState<DiagRuntimeSnapshot | null>(null);
@@ -4681,6 +4767,10 @@ export const ProfileSettingsView: React.FC<{
                   onChange={(keepOpenTopics) => onUpdatePreferences({ ...preferences, keepOpenTopics })} />
                 <NavigationOrderSettings saved={preferences.navOrder}
                   onChange={(navOrder) => onUpdatePreferences({ ...preferences, navOrder })} />
+                <DiscoverSectionOrderSettings saved={preferences.discoverSectionOrder}
+                  onChange={(discoverSectionOrder) =>
+                    onUpdatePreferences({ ...preferences, discoverSectionOrder })
+                  } />
               </div>
             </ExpandableSetting>
           </div>
@@ -4789,6 +4879,27 @@ export const ProfileSettingsView: React.FC<{
               }}
             />
             <SettingRow
+              icon={
+                checkingBetaUpdate || installingBetaUpdate ? (
+                  <SmoothRefreshIcon spinning size={19} />
+                ) : (
+                  <LinDoIcons.Rocket size={19} />
+                )
+              }
+              title="Beta 版本"
+              value={
+                checkingBetaUpdate
+                  ? "检查中..."
+                  : installingBetaUpdate
+                    ? `更新中 ${Math.max(1, Math.min(100, betaUpdateProgress?.percent ?? 1))}%`
+                    : "抢先体验测试版"
+              }
+              onClick={() => {
+                if (checkingBetaUpdate || installingBetaUpdate) return;
+                setShowBetaConfirm(true);
+              }}
+            />
+            <SettingRow
               icon={<LinDoIcons.InfoCircle size={19} />}
               title="关于 Lindo"
               hideDivider
@@ -4810,6 +4921,17 @@ export const ProfileSettingsView: React.FC<{
           )}
         </div>
       </div>
+
+      {/* Beta 测试版体验确认框 */}
+      {showBetaConfirm && (
+        <BetaUpdateConfirmModal
+          onCancel={() => setShowBetaConfirm(false)}
+          onConfirm={() => {
+            setShowBetaConfirm(false);
+            onConfirmBetaUpdate?.();
+          }}
+        />
+      )}
 
       {/* 清理缓存确认框 */}
       {showClearCacheConfirm && (
@@ -11106,14 +11228,112 @@ export function DesktopUpdateNotice({ version, onView, onLater }: {
   );
 }
 
+export const BetaUpdateConfirmModal: React.FC<{
+  onCancel: () => void;
+  onConfirm: () => void;
+}> = ({ onCancel, onConfirm }) => (
+  <div
+    className="fixed inset-0 z-50 flex items-center justify-center bg-black/58 p-4"
+    onClick={onCancel}
+  >
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="beta-update-confirm-title"
+      className="w-[384px] max-w-full rounded-2xl p-5 shadow-2xl"
+      style={{
+        backgroundColor: "var(--card-surface)",
+        border: "0.5px solid var(--hairline)",
+      }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div className="flex items-center gap-2">
+        <span
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+          style={{
+            backgroundColor: "var(--active-chip-bg)",
+            color: "var(--brand-gold)",
+          }}
+        >
+          <LinDoIcons.Rocket size={15} />
+        </span>
+        <div
+          id="beta-update-confirm-title"
+          className="text-[16px] font-semibold leading-snug"
+          style={{ color: "var(--ink-primary)" }}
+        >
+          体验 Beta 测试版
+        </div>
+      </div>
+
+      <ul
+        className="mt-3.5 space-y-2 text-[13px] leading-[1.58]"
+        style={{ color: "var(--ink-secondary)" }}
+      >
+        <li className="flex items-start gap-2">
+          <span
+            className="mt-[8px] h-1 w-1 shrink-0 rounded-full"
+            style={{ backgroundColor: "var(--brand-gold)" }}
+          />
+          <span>
+            Beta 版本包含尚未正式发布的新功能与问题修复，可能存在不稳定、闪退或界面调整等情况，建议按需体验。
+          </span>
+        </li>
+        <li className="flex items-start gap-2">
+          <span
+            className="mt-[8px] h-1 w-1 shrink-0 rounded-full"
+            style={{ backgroundColor: "var(--ink-tertiary)" }}
+          />
+          <span>Beta 版本仅支持在此手动获取，不会触发全局更新弹窗提醒。</span>
+        </li>
+        <li className="flex items-start gap-2">
+          <span
+            className="mt-[8px] h-1 w-1 shrink-0 rounded-full"
+            style={{ backgroundColor: "var(--ink-tertiary)" }}
+          />
+          <span>
+            正式版发布后，应用仍会照常推送正式版更新提示，并可直接覆盖升级回正式版，不影响现有数据。
+          </span>
+        </li>
+      </ul>
+
+      <div className="mt-5 grid grid-cols-2 gap-2.5">
+        <button
+          type="button"
+          onClick={onCancel}
+          className="lindo-interactive flex h-9 items-center justify-center rounded-lg text-[13px] font-medium whitespace-nowrap cursor-pointer"
+          style={{
+            backgroundColor: "var(--subtle-surface)",
+            color: "var(--ink-secondary)",
+          }}
+        >
+          取消
+        </button>
+        <button
+          type="button"
+          onClick={onConfirm}
+          className="flex h-9 items-center justify-center rounded-lg text-[13px] font-semibold whitespace-nowrap cursor-pointer"
+          style={{
+            backgroundColor: "var(--publish-btn-bg)",
+            color: "var(--publish-btn-fg)",
+          }}
+        >
+          确定
+        </button>
+      </div>
+    </div>
+  </div>
+);
+
 export const DesktopUpdateModal: React.FC<{
   info: DesktopUpdateInfo;
+  isBeta?: boolean;
   installing: boolean;
   progress: UpdateProgressPayload | null;
   error: string | null;
   onStartInstall: () => void;
   onClose: () => void;
-}> = ({ info, installing, progress, error, onStartInstall, onClose }) => {
+}> = ({ info, isBeta = false, installing, progress, error, onStartInstall, onClose }) => {
   const cleanNotes = useMemo(() => sanitizeDesktopUpdateNotes(info.notes || []), [info.notes]);
   const pct = Math.max(2, Math.min(100, progress?.percent ?? 2));
 
@@ -11133,8 +11353,19 @@ export const DesktopUpdateModal: React.FC<{
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div id="desktop-update-title" className="text-[16px] font-semibold leading-snug" style={{ color: "var(--ink-primary)" }}>
-          发现新版本 v{info.latestVersion}
+        <div id="desktop-update-title" className="flex items-center gap-2 text-[16px] font-semibold leading-snug" style={{ color: "var(--ink-primary)" }}>
+          <span>{isBeta ? `Beta 测试版 v${info.latestVersion}` : `发现新版本 v${info.latestVersion}`}</span>
+          {isBeta && (
+            <span
+              className="rounded px-1.5 py-0.5 text-[10.5px] font-semibold leading-none"
+              style={{
+                backgroundColor: "var(--active-chip-bg)",
+                color: "var(--brand-gold)",
+              }}
+            >
+              BETA
+            </span>
+          )}
         </div>
         <div className="mt-1 text-[12.5px]" style={{ color: "var(--ink-tertiary)" }}>
           当前 v{info.currentVersion}
@@ -11164,7 +11395,11 @@ export const DesktopUpdateModal: React.FC<{
           <div className="mt-4 space-y-1.5">
             <div className="flex items-center justify-between text-[12px]">
               <span className="truncate" style={{ color: "var(--ink-secondary)" }}>
-                {pct >= 96 ? "正在校验与安装..." : "正在下载更新..."}
+                {pct >= 96
+                  ? "正在校验与安装..."
+                  : isBeta
+                    ? "正在下载 Beta 测试版..."
+                    : "正在下载更新..."}
               </span>
               <span className="ml-2 shrink-0 tabular-nums font-medium" style={{ color: "var(--ink-primary)" }}>
                 {pct}%
@@ -11244,7 +11479,7 @@ export const DesktopUpdateModal: React.FC<{
                   color: "var(--publish-btn-fg)",
                 }}
               >
-                下载更新
+                {isBeta ? "下载 Beta" : "下载更新"}
               </button>
             </div>
           )}

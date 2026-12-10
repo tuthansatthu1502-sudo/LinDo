@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Manager, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tokio::sync::oneshot;
 use url::Url;
@@ -443,7 +444,17 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
             let app_clone = app_for_nav.clone();
             let left_site_window = window_label == BRIDGE_WINDOW_LABEL;
             if left_site_window { VERIFY_CANCELLED.store(true, Ordering::SeqCst); }
-            if let Some(window) = app_for_nav.get_webview_window(window_label) { let _ = window.hide(); }
+            if let Some(window) = app_for_nav.get_webview_window(window_label) {
+                let _ = window.hide();
+                if !left_site_window {
+                    let _ = window.with_webview(|platform_wv| {
+                        use webkit2gtk::WebViewExt;
+                        let inner = platform_wv.inner();
+                        inner.stop_loading();
+                        inner.load_uri("about:blank");
+                    });
+                }
+            }
             tauri::async_runtime::spawn(async move {
                 if let Some(eng) = app_clone.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>() {
                     let _ = eng.handle_window_redirect(&app_clone, &raw, left_site_window).await;
@@ -501,8 +512,19 @@ fn ensure_bridge_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     Ok(wv)
 }
 
-fn open_or_reuse_browser_window(app: &AppHandle, target_url: Url, dark: bool) -> Result<(), String> {
+fn open_or_reuse_browser_window(
+    app: &AppHandle,
+    target_url: Url,
+    dark: bool,
+    compact: bool,
+) -> Result<(), String> {
     let theme = if dark { Theme::Dark } else { Theme::Light };
+    let (width, height, min_w, min_h) = if compact {
+        (460.0, 680.0, 380.0, 520.0)
+    } else {
+        (1120.0, 780.0, 720.0, 520.0)
+    };
+    let initial_title = target_url.host_str().unwrap_or("linux.do").to_string();
     let mode_pref = app
         .try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>()
         .map(|e| e.state.lock().unwrap().preferences.ech_routing_mode.clone())
@@ -512,6 +534,10 @@ fn open_or_reuse_browser_window(app: &AppHandle, target_url: Url, dark: bool) ->
 
     if let Some(existing) = app.get_webview_window(BROWSER_WINDOW_LABEL) {
         let _ = existing.set_theme(Some(theme));
+        let _ = existing.set_title(&initial_title);
+        let _ = existing.set_min_size(Some(tauri::LogicalSize::new(min_w, min_h)));
+        let _ = existing.set_size(tauri::LogicalSize::new(width, height));
+        let _ = existing.center();
         let target_str = target_url.as_str().to_string();
         let _ = existing.with_webview(move |platform_wv| {
             use webkit2gtk::WebViewExt;
@@ -528,14 +554,32 @@ fn open_or_reuse_browser_window(app: &AppHandle, target_url: Url, dark: bool) ->
     let blank_url: Url = "about:blank"
         .parse()
         .map_err(|e| format!("Invalid blank URL: {e}"))?;
+    let new_win_app = app.clone();
     let browser = configure_forum_webview(
         WebviewWindowBuilder::new(app, BROWSER_WINDOW_LABEL, WebviewUrl::External(blank_url)),
         app,
         BROWSER_WINDOW_LABEL,
     )
-    .title("linux.do")
-    .inner_size(1120.0, 780.0)
-    .min_inner_size(720.0, 520.0)
+    .on_document_title_changed(|window, title| {
+        let clean = title.trim();
+        if !clean.is_empty() {
+            let _ = window.set_title(clean);
+        }
+    })
+    .on_new_window(move |url, _features| {
+        if matches!(url.scheme(), "https" | "http") {
+            let host = new_win_app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Some(browser) = host.get_webview_window(BROWSER_WINDOW_LABEL) {
+                    let _ = browser.navigate(url);
+                }
+            });
+        }
+        NewWindowResponse::Deny
+    })
+    .title(initial_title)
+    .inner_size(width, height)
+    .min_inner_size(min_w, min_h)
     .resizable(true)
     .theme(Some(theme))
     .center()
@@ -553,6 +597,13 @@ fn open_or_reuse_browser_window(app: &AppHandle, target_url: Url, dark: bool) ->
                 if !crate::EXPLICIT_QUIT_REQUESTED.load(Ordering::SeqCst) {
                     api.prevent_close();
                     let _ = b_clone.hide();
+                    // Unload closed in-app Chat / Red Envelope / Connect SPAs so hidden WebKitGTK processes stop burning CPU.
+                    let _ = b_clone.with_webview(|platform_wv| {
+                        use webkit2gtk::WebViewExt;
+                        let inner = platform_wv.inner();
+                        inner.stop_loading();
+                        inner.load_uri("about:blank");
+                    });
                 }
             }
         }
@@ -595,6 +646,21 @@ fn is_connect_cookie_domain(domain: &str) -> bool {
         .unwrap_or(domain)
         .trim_end_matches('.')
         .eq_ignore_ascii_case("connect.linux.do")
+}
+
+fn is_ecosystem_subdomain_cookie(domain: &str) -> bool {
+    if is_connect_cookie_domain(domain) {
+        return true;
+    }
+    let clean = domain
+        .strip_prefix('.')
+        .unwrap_or(domain)
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    matches!(
+        clean.as_str(),
+        "credit.linux.do" | "cdk.linux.do" | "hub.linux.do" | "lottery.linux.do"
+    )
 }
 
 fn soup_to_linux_cookie(mut sc: soup::Cookie) -> LinuxForumCookie {
@@ -702,10 +768,15 @@ pub(crate) async fn clear_connect_cookies_native(wv: &WebviewWindow) -> Result<(
         "https://connect.linux.do/oauth2/authorize",
         "https://connect.linux.do/login",
         "https://connect.linux.do/session",
+        "https://credit.linux.do/",
+        "https://credit.linux.do/api/v1/redenvelope",
+        "https://cdk.linux.do/",
+        "https://hub.linux.do/",
+        "https://lottery.linux.do/",
     ] {
         let list = read_cookies_for_uri_async(wv, uri).await?;
         for c in list {
-            if is_connect_cookie_domain(&c.domain)
+            if is_ecosystem_subdomain_cookie(&c.domain)
                 && seen.insert((c.name.clone(), c.domain.clone(), c.path.clone()))
             {
                 to_delete.push(c);
@@ -1043,7 +1114,8 @@ pub async fn native_call(
                 return Err("仅允许在内置浏览器打开 linux.do 域名".to_string());
             }
             let dark = params.get("dark").and_then(|v| v.as_bool()).unwrap_or(true);
-            open_or_reuse_browser_window(&app, parsed, dark)?;
+            let compact = params.get("compact").and_then(|v| v.as_bool()).unwrap_or(false);
+            open_or_reuse_browser_window(&app, parsed, dark, compact)?;
             Ok(json!({}))
         }
         "show" => {

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
@@ -27,12 +28,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -62,6 +64,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import do_.linux.lindo.KeystorePreferences
+import do_.linux.lindo.ui.components.LinDoIcons
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -129,6 +132,7 @@ private fun saveTranslationSecret(context: Context, key: String, value: String) 
 internal actual fun TranslationLanguagePicker() {
     val context = LocalContext.current
     val preferences = remember { context.getSharedPreferences("translation", Context.MODE_PRIVATE) }
+    val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
     var open by remember { mutableStateOf(false) }
     var selectedProvider by remember { mutableStateOf(preferences.getString("provider", "google") ?: "google") }
@@ -144,7 +148,7 @@ internal actual fun TranslationLanguagePicker() {
     var providerMenu by remember { mutableStateOf(false) }
     var languageMenu by remember { mutableStateOf(false) }
 
-    TextButton(onClick = {
+    TextButton(colors = ButtonDefaults.textButtonColors(contentColor = palette.activeChipText), onClick = {
         val settings = readTranslationSettings(context, preferences)
         selectedProvider = settings.provider.id
         selectedTarget = settings.target
@@ -153,111 +157,140 @@ internal actual fun TranslationLanguagePicker() {
         openAiApiKey = settings.openAiApiKey
         baseUrl = settings.baseUrl
         model = settings.model
+        models = emptyList()
         error = null
         open = true
     }) { Text("Dịch trang") }
 
     if (open) {
+        val fieldColors = OutlinedTextFieldDefaults.colors(
+            focusedTextColor = palette.inkPrimary,
+            unfocusedTextColor = palette.inkPrimary,
+            focusedBorderColor = palette.brandGold,
+            unfocusedBorderColor = palette.hairline,
+            focusedLabelColor = palette.activeChipText,
+            unfocusedLabelColor = palette.inkSecondary,
+            cursorColor = palette.brandGold
+        )
         AlertDialog(
             onDismissRequest = { open = false },
-            title = { Text("Cài đặt dịch trang") },
+            containerColor = palette.cardSurface,
+            title = { LinDoScaledPopupContent { LinDoDialogTitle("Cài đặt dịch trang") } },
             text = {
-                Column(
-                    modifier = Modifier.heightIn(max = 540.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text("Nhà cung cấp", style = MaterialTheme.typography.labelLarge)
-                    Box {
-                        TextButton(onClick = { providerMenu = true }) {
-                            Text(TranslationProvider.entries.firstOrNull { it.id == selectedProvider }?.label ?: TranslationProvider.GOOGLE.label)
-                        }
-                        DropdownMenu(expanded = providerMenu, onDismissRequest = { providerMenu = false }) {
-                            TranslationProvider.entries.forEach { provider ->
-                                DropdownMenuItem(
-                                    text = { Text(provider.label) },
-                                    onClick = {
-                                        selectedProvider = provider.id
-                                        error = null
-                                        providerMenu = false
-                                    }
-                                )
-                            }
-                        }
-                    }
-
-                    Text("Ngôn ngữ nguồn: Tự động phát hiện", style = MaterialTheme.typography.labelLarge)
-                    Text("Ngôn ngữ đích", style = MaterialTheme.typography.labelLarge)
-                    Box {
-                        TextButton(onClick = { languageMenu = true }) {
-                            Text(translationLanguages.firstOrNull { it.id == selectedTarget }?.label ?: translationLanguages.first().label)
-                        }
-                        DropdownMenu(expanded = languageMenu, onDismissRequest = { languageMenu = false }) {
-                            translationLanguages.forEach { language ->
-                                DropdownMenuItem(
-                                    text = { Text(language.label) },
-                                    onClick = { selectedTarget = language.id; languageMenu = false }
-                                )
-                            }
-                        }
-                    }
-
-                    PreferenceSwitch("Nút dịch nổi", floatingEnabled) { floatingEnabled = it }
-                    PreferenceSwitch("Tự động dịch toàn bộ trang", autoTranslate) { autoTranslate = it }
-
-                    if (selectedProvider == "openai") {
-                        OutlinedTextField(
-                            value = openAiApiKey,
-                            onValueChange = { openAiApiKey = it },
-                            label = { Text("API key") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true
-                        )
-                        OutlinedTextField(
-                            value = baseUrl,
-                            onValueChange = { baseUrl = it },
-                            label = { Text("Base URL") },
-                            singleLine = true
-                        )
-                        OutlinedTextField(
-                            value = model,
-                            onValueChange = { model = it },
-                            label = { Text("Model") },
-                            singleLine = true
-                        )
-                        Button(
-                            enabled = !loadingModels,
-                            onClick = {
-                                loadingModels = true
-                                error = null
-                                scope.launch {
-                                    try {
-                                        models = fetchOpenAiModels(baseUrl, openAiApiKey)
-                                        if (models.isNotEmpty() && model.trim() !in models) model = models.first()
-                                    } catch (failure: Exception) {
-                                        error = failure.message ?: "Không tải được model."
-                                    } finally {
-                                        loadingModels = false
-                                    }
+                LinDoScaledPopupContent {
+                    Column(
+                        modifier = Modifier.heightIn(max = 540.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        TranslationSectionTitle("Ngôn ngữ và nhà cung cấp")
+                        Box {
+                            LinDoSettingRow(
+                                icon = LinDoIcons.Sparkles,
+                                title = "Nhà cung cấp",
+                                value = (TranslationProvider.entries.firstOrNull { it.id == selectedProvider } ?: TranslationProvider.GOOGLE).label,
+                                onClick = { providerMenu = true }
+                            )
+                            DropdownMenu(expanded = providerMenu, onDismissRequest = { providerMenu = false }) {
+                                TranslationProvider.entries.forEach { provider ->
+                                    DropdownMenuItem(
+                                        text = { Text(provider.label) },
+                                        onClick = {
+                                            selectedProvider = provider.id
+                                            error = null
+                                            providerMenu = false
+                                        }
+                                    )
                                 }
                             }
-                        ) { Text(if (loadingModels) "Đang tải model…" else "Tải model") }
-                        models.forEach { option ->
-                            TextButton(onClick = { model = option }) {
-                                Text(if (model.trim() == option) "✓  $option" else option)
+                        }
+
+                        Text("Ngôn ngữ nguồn: Tự động phát hiện", fontSize = 13.sp, color = palette.inkSecondary)
+                        Box {
+                            LinDoSettingRow(
+                                icon = LinDoIcons.Globe,
+                                title = "Dịch sang",
+                                value = (translationLanguages.firstOrNull { it.id == selectedTarget } ?: translationLanguages.first()).label,
+                                onClick = { languageMenu = true }
+                            )
+                            DropdownMenu(expanded = languageMenu, onDismissRequest = { languageMenu = false }) {
+                                translationLanguages.forEach { language ->
+                                    DropdownMenuItem(
+                                        text = { Text(language.label) },
+                                        onClick = { selectedTarget = language.id; languageMenu = false }
+                                    )
+                                }
                             }
                         }
-                    } else {
-                        Text(
-                            "Dùng tính năng dịch miễn phí, không cần API key hay Base URL.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+
+                        TranslationSectionTitle("Tùy chọn hiển thị")
+                        SettingsToggleRow(null, "Nút dịch nổi", floatingEnabled) { floatingEnabled = it }
+                        SettingsToggleRow(null, "Tự động dịch toàn bộ trang", autoTranslate) { autoTranslate = it }
+
+                        if (selectedProvider == "openai") {
+                            TranslationSectionTitle("Kết nối OpenAI tương thích")
+                            OutlinedTextField(
+                                value = openAiApiKey,
+                                onValueChange = { openAiApiKey = it },
+                                label = { Text("API key") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = fieldColors,
+                                singleLine = true
+                            )
+                            OutlinedTextField(
+                                value = baseUrl,
+                                onValueChange = { baseUrl = it },
+                                label = { Text("Base URL") },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = fieldColors,
+                                singleLine = true
+                            )
+                            OutlinedTextField(
+                                value = model,
+                                onValueChange = { model = it },
+                                label = { Text("Model") },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = fieldColors,
+                                singleLine = true
+                            )
+                            Button(
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.activeChipBg, contentColor = palette.activeChipText),
+                                enabled = !loadingModels,
+                                onClick = {
+                                    loadingModels = true
+                                    error = null
+                                    scope.launch {
+                                        try {
+                                            models = fetchOpenAiModels(baseUrl, openAiApiKey)
+                                            if (models.isNotEmpty() && model.trim() !in models) model = models.first()
+                                        } catch (cancelled: CancellationException) {
+                                            throw cancelled
+                                        } catch (failure: Exception) {
+                                            error = failure.message ?: "Không tải được model."
+                                        } finally {
+                                            loadingModels = false
+                                        }
+                                    }
+                                }
+                            ) { Text(if (loadingModels) "Đang tải model…" else "Tải model") }
+                            models.forEach { option ->
+                                TextButton(colors = ButtonDefaults.textButtonColors(contentColor = palette.activeChipText), onClick = { model = option }) {
+                                    Text(if (model.trim() == option) "✓  $option" else option)
+                                }
+                            }
+                        } else {
+                            Text(
+                                "Dùng tính năng dịch miễn phí, không cần API key hay Base URL.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.inkSecondary
+                            )
+                        }
+                        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     }
-                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                Button(colors = ButtonDefaults.buttonColors(containerColor = palette.brandGold, contentColor = palette.onAccent), onClick = {
                     if (selectedProvider == "openai") {
                         saveTranslationSecret(context, "translation_openai_key", openAiApiKey)
                     }
@@ -273,17 +306,14 @@ internal actual fun TranslationLanguagePicker() {
                     open = false
                 }) { Text("Lưu") }
             },
-            dismissButton = { TextButton(onClick = { open = false }) { Text("Hủy") } }
+            dismissButton = { TextButton(colors = ButtonDefaults.textButtonColors(contentColor = palette.inkSecondary), onClick = { open = false }) { Text("Hủy") } }
         )
     }
 }
 
 @Composable
-private fun PreferenceSwitch(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(label, modifier = Modifier.weight(1f), fontSize = 14.sp)
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
-    }
+private fun TranslationSectionTitle(title: String) {
+    Text(title, color = LocalPalette.current.inkSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
 }
 
 @Composable

@@ -277,6 +277,164 @@ class AppUpdateManagerTest {
             currentVersionCode = 157
         )
         assertFalse(blockedPrerelease.hasUpdate, "Stable Android client must never auto-prompt a pre-release payload")
+
+        // Same build code Beta -> Stable upgrade must still succeed via SemVer precedence
+        val sameBuildStable158 = """
+            {
+              "tag_name": "v1.1.58",
+              "prerelease": false,
+              "draft": false,
+              "published_at": "2026-12-10T12:00:00Z",
+              "assets": [
+                {
+                  "name": "lindo-1.1.58-build158.apk",
+                  "size": 15000000,
+                  "digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+                  "browser_download_url": "https://github.com/lucaslus/LinDo/releases/download/v1.1.58/lindo-1.1.58-build158.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+        val sameBuildUpgrade = AppUpdateManager.parseGithubRelease(
+            releaseRawJson = sameBuildStable158,
+            currentVersionName = "1.1.58-beta.1",
+            currentVersionCode = 158
+        )
+        assertTrue(sameBuildUpgrade.hasUpdate, "Beta 1.1.58-beta.1 must upgrade to Stable 1.1.58 even with matching build code")
+    }
+
+    @Test
+    fun parseBetaReleasesListSelectsHighestSemverPrereleasePreventsDowngradeAndValidatesUrls() {
+        val sha2 = "2".repeat(64)
+        val sha10 = "a".repeat(64)
+        val shaRc = "c".repeat(64)
+        val releasesJson = """
+            [
+              {
+                "tag_name": "v1.1.60-beta.99",
+                "draft": true,
+                "prerelease": true,
+                "published_at": "2026-12-10T15:00:00Z",
+                "assets": [
+                  {
+                    "name": "lindo-1.1.60-beta.99-build200.apk",
+                    "size": 15000000,
+                    "digest": "sha256:$shaRc",
+                    "browser_download_url": "https://github.com/lucaslus/LinDo/releases/download/v1.1.60-beta.99/lindo-1.1.60-beta.99-build200.apk"
+                  }
+                ]
+              },
+              {
+                "tag_name": "v1.1.60",
+                "draft": false,
+                "prerelease": false,
+                "published_at": "2026-12-10T14:00:00Z",
+                "assets": [
+                  {
+                    "name": "lindo-1.1.60-build190.apk",
+                    "size": 15000000,
+                    "digest": "sha256:$shaRc",
+                    "browser_download_url": "https://github.com/lucaslus/LinDo/releases/download/v1.1.60/lindo-1.1.60-build190.apk"
+                  }
+                ]
+              },
+              {
+                "tag_name": "v1.1.60-beta.1",
+                "draft": false,
+                "prerelease": true,
+                "published_at": "2026-12-10T13:30:00Z",
+                "assets": [
+                  {
+                    "name": "lindo-1.1.60-beta.1-build189.apk",
+                    "size": 15000000,
+                    "digest": "sha256:$shaRc",
+                    "browser_download_url": "https://evil.example/lindo-1.1.60-beta.1-build189.apk"
+                  }
+                ]
+              },
+              {
+                "tag_name": "v1.1.59-beta.2",
+                "draft": false,
+                "prerelease": true,
+                "published_at": "2026-12-10T10:00:00Z",
+                "assets": [
+                  {
+                    "name": "lindo-1.1.59-beta.2-build162.apk",
+                    "size": 15000000,
+                    "digest": "sha256:$sha2",
+                    "browser_download_url": "https://github.com/lucaslus/LinDo/releases/download/v1.1.59-beta.2/lindo-1.1.59-beta.2-build162.apk"
+                  }
+                ]
+              },
+              {
+                "tag_name": "v1.1.59-beta.10",
+                "draft": false,
+                "prerelease": true,
+                "published_at": "2026-12-10T11:00:00Z",
+                "body": "- Beta 10 性能优化",
+                "assets": [
+                  {
+                    "name": "lindo-1.1.59-beta.10-build170.apk",
+                    "size": 15500000,
+                    "digest": "sha256:$sha10",
+                    "browser_download_url": "https://github.com/lucaslus/LinDo/releases/download/v1.1.59-beta.10/lindo-1.1.59-beta.10-build170.apk"
+                  }
+                ]
+              }
+            ]
+        """.trimIndent()
+
+        // Numeric prerelease precedence picks beta.10 over beta.2 and ignores draft, stable, and untrusted URLs
+        val fromStable = AppUpdateManager.parseBetaReleasesList(
+            releasesRawJson = releasesJson,
+            currentVersionName = "1.1.58",
+            currentVersionCode = 158
+        )
+        assertTrue(fromStable.hasUpdate)
+        assertTrue(fromStable.isPrerelease)
+        assertEquals("1.1.59-beta.10", fromStable.latestVersionName)
+        assertEquals(sha10, fromStable.sha256)
+        assertEquals(listOf("Beta 10 性能优化"), fromStable.notes)
+
+        // From beta.2 -> beta.10 is an upgrade
+        val fromOlderBeta = AppUpdateManager.parseBetaReleasesList(
+            releasesRawJson = releasesJson,
+            currentVersionName = "1.1.59-beta.2",
+            currentVersionCode = 162
+        )
+        assertTrue(fromOlderBeta.hasUpdate)
+        assertEquals("1.1.59-beta.10", fromOlderBeta.latestVersionName)
+
+        // Same beta version -> up to date
+        val sameBeta = AppUpdateManager.parseBetaReleasesList(
+            releasesRawJson = releasesJson,
+            currentVersionName = "1.1.59-beta.10",
+            currentVersionCode = 170
+        )
+        assertFalse(sameBeta.hasUpdate)
+
+        // Stable 1.1.59 MUST NEVER downgrade to 1.1.59-beta.10 even if beta build code is higher
+        val noDowngradeFromStable = AppUpdateManager.parseBetaReleasesList(
+            releasesRawJson = releasesJson,
+            currentVersionName = "1.1.59",
+            currentVersionCode = 159
+        )
+        assertFalse(noDowngradeFromStable.hasUpdate, "Stable 1.1.59 must never downgrade to 1.1.59-beta.10")
+
+        // No prerelease published -> empty cleanly
+        val noPrerelease = AppUpdateManager.parseBetaReleasesList(
+            releasesRawJson = """[{"tag_name":"v1.1.60","draft":false,"prerelease":false,"assets":[]}]""",
+            currentVersionName = "1.1.58",
+            currentVersionCode = 158
+        )
+        assertFalse(noPrerelease.hasUpdate)
+        assertEquals("", noPrerelease.latestVersionName)
+
+        // URL allowlist enforcement
+        assertTrue(AppUpdateManager.isAllowedUpdateDownloadUrl("https://github.com/lucaslus/LinDo/releases/download/v1.1.59-beta.1/app.apk"))
+        assertTrue(AppUpdateManager.isAllowedUpdateDownloadUrl("https://objects.githubusercontent.com/github-production-release-asset/app.apk"))
+        assertFalse(AppUpdateManager.isAllowedUpdateDownloadUrl("http://github.com/lucaslus/LinDo/releases/download/v1.1.59-beta.1/app.apk"))
+        assertFalse(AppUpdateManager.isAllowedUpdateDownloadUrl("https://evil.example/app.apk"))
     }
 
     @Test

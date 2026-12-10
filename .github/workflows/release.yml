@@ -452,6 +452,7 @@ jobs:
       - name: Download all platform artifacts
         uses: actions/download-artifact@v4
         with:
+          pattern: release-*
           path: release-assets
           merge-multiple: true
 
@@ -477,6 +478,7 @@ jobs:
           RAW_NOTES_FILE="${RUNNER_TEMP}/raw-notes.md"
           NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
           # An annotated release tag can carry the exact user-facing notes used by both updaters.
+          git fetch --force origin "refs/tags/${TARGET_TAG}:refs/tags/${TARGET_TAG}" 2>/dev/null || true
           git for-each-ref --format='%(contents:body)' "refs/tags/$TARGET_TAG" \
             | grep '^- ' > "$RAW_NOTES_FILE" || true
           if [ ! -s "$RAW_NOTES_FILE" ]; then

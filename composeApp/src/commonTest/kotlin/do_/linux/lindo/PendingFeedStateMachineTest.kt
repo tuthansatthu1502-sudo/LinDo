@@ -219,4 +219,37 @@ class PendingFeedStateMachineTest {
         )
         assertIs<PendingFeedApplyDecision.FetchLivePageZero>(afterOneHour)
     }
+
+    @Test
+    fun emptySyncedNewOrUnreadFeedDetectsAndAppliesIncomingTopics() {
+        val incoming = listOf(
+            makeTopic(id = 502, postsCount = 1, unseen = true),
+            makeTopic(id = 501, postsCount = 1, unseen = true)
+        )
+
+        // Default allowEmptyCurrent=false stays inert before initial load
+        val blocked = evaluatePendingFeedPoll(
+            prev = PendingFeedSnapshot(),
+            currentTopics = emptyList(),
+            freshPage0 = incoming,
+            nowMs = 10_000L
+        )
+        assertEquals(0, countEffectivePendingTopics(blocked, emptyList()))
+
+        // Synced empty 「新帖 / 未读」 list with allowEmptyCurrent=true captures incoming topics
+        val snapshot = evaluatePendingFeedPoll(
+            prev = PendingFeedSnapshot(),
+            currentTopics = emptyList(),
+            freshPage0 = incoming,
+            nowMs = 10_000L,
+            allowEmptyCurrent = true
+        )
+        assertEquals(2, countEffectivePendingTopics(snapshot, emptyList()))
+        assertEquals("2", formatPendingNewCount(countEffectivePendingTopics(snapshot, emptyList())))
+
+        val decision = resolvePendingFeedApply(snapshot, emptyList(), nowMs = 20_000L)
+        val instant = assertIs<PendingFeedApplyDecision.ApplyInstant>(decision)
+        assertTrue(instant.resetPageToZero)
+        assertEquals(listOf(502, 501), instant.nextTopics.map { it.id })
+    }
 }

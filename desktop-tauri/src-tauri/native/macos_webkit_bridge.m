@@ -181,8 +181,12 @@ __attribute__((visibility("default"))) void lindo_macos_detect_proxy_json(const 
 
 typedef void (*LindoBridgeReply)(long long request, const char *json);
 static LindoBridgeReply gEventReply = NULL;
+static void lindoNotifyBridgeRequestCompleted(long long request);
 
 static void sendReply(LindoBridgeReply callback, long long request, id value, NSString *error) {
+    if (request > 0) {
+        lindoNotifyBridgeRequestCompleted(request);
+    }
     if (!callback) return;
     NSMutableDictionary *payload = [NSMutableDictionary new];
     if (error) {
@@ -232,6 +236,16 @@ static void installNetworkPathMonitorOnce(void) {
         nw_path_monitor_set_queue(monitor, q);
         nw_path_monitor_start(monitor);
     });
+}
+
+static BOOL isEcosystemSubdomain(NSString *domain) {
+    NSString *clean = domain.lowercaseString;
+    if ([clean hasPrefix:@"."]) clean = [clean substringFromIndex:1];
+    return [clean isEqualToString:@"connect.linux.do"] ||
+           [clean isEqualToString:@"credit.linux.do"] ||
+           [clean isEqualToString:@"cdk.linux.do"] ||
+           [clean isEqualToString:@"hub.linux.do"] ||
+           [clean isEqualToString:@"lottery.linux.do"];
 }
 
 static BOOL isForumHost(NSString *host) {
@@ -499,6 +513,11 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
 @property BOOL processTerminated;
 @property NSString *navigationError;
 @property id<NSObject> activityToken;
+@property NSMutableSet<NSNumber *> *activeBridgeRequests;
+@property NSUInteger activityLeaseGen;
+- (void)beginBridgeActivityForRequest:(long long)request;
+- (void)endBridgeActivityForRequest:(long long)request;
+- (void)scheduleBridgeActivityIdleRelease;
 - (void)handleCfScriptEvent:(NSString *)eventName;
 @end
 
@@ -514,9 +533,11 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
 - (instancetype)init {
     self = [super init];
     if (self) {
-        _activityToken = [[NSProcessInfo processInfo]
-            beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
-                              reason:@"Lindo active network bridge"];
+        // Scope App Nap suppression strictly to active bridge requests and visible verification/login panels
+        // (with a 5s grace window) so backgrounded idle sessions allow macOS timer coalescing & App Nap.
+        _activeBridgeRequests = [NSMutableSet new];
+        _activityLeaseGen = 0;
+        _activityToken = nil;
         WKWebsiteDataStore *store = WKWebsiteDataStore.defaultDataStore;
         WKWebViewConfiguration *config = [WKWebViewConfiguration new];
         config.websiteDataStore = store;
@@ -896,6 +917,42 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
     if (_web.superview) {
         [_web removeFromSuperview];
     }
+    [self scheduleBridgeActivityIdleRelease];
+}
+- (void)beginBridgeActivityForRequest:(long long)request {
+    if (request > 0) {
+        [_activeBridgeRequests addObject:@(request)];
+    }
+    _activityLeaseGen += 1;
+    if (!_activityToken) {
+        _activityToken = [[NSProcessInfo processInfo]
+            beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
+                              reason:@"Lindo active network bridge"];
+    }
+}
+- (void)endBridgeActivityForRequest:(long long)request {
+    if (request > 0) {
+        [_activeBridgeRequests removeObject:@(request)];
+    }
+    [self scheduleBridgeActivityIdleRelease];
+}
+- (void)scheduleBridgeActivityIdleRelease {
+    if (_activeBridgeRequests.count > 0 || (_panel && _panel.isVisible)) {
+        return;
+    }
+    NSUInteger gen = ++_activityLeaseGen;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        LindoBridgeHost *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        if (strongSelf.activityLeaseGen != gen) return;
+        if (strongSelf.activeBridgeRequests.count > 0) return;
+        if (strongSelf.panel && strongSelf.panel.isVisible) return;
+        if (strongSelf.activityToken) {
+            [[NSProcessInfo processInfo] endActivity:strongSelf.activityToken];
+            strongSelf.activityToken = nil;
+        }
+    });
 }
 - (BOOL)windowShouldClose:(NSWindow *)sender {
     self.cancelled = YES;
@@ -906,6 +963,7 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
     return NO;
 }
 - (void)show:(BOOL)dark loginMode:(BOOL)loginMode {
+    [self beginBridgeActivityForRequest:0];
     self.cancelled = NO;
     self.loginModeState = loginMode;
     // Both /login and the browser's OTP confirmation need the WebView to receive clicks.
@@ -1093,6 +1151,17 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
 
 static LindoBridgeHost *gHost = nil;
 
+static void lindoNotifyBridgeRequestCompleted(long long request) {
+    if (request <= 0) return;
+    if ([NSThread isMainThread]) {
+        if (gHost) [gHost endBridgeActivityForRequest:request];
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (gHost) [gHost endBridgeActivityForRequest:request];
+        });
+    }
+}
+
 @interface LindoBrowseWindow : NSWindow
 @property (weak) WKWebView *webRef;
 @end
@@ -1115,6 +1184,9 @@ static LindoBridgeHost *gHost = nil;
     }
     return [super performKeyEquivalent:event];
 }
+- (void)cancelOperation:(id)sender {
+    [self performClose:sender];
+}
 @end
 
 @interface LindoAttachmentSave : NSObject
@@ -1135,6 +1207,8 @@ static LindoBridgeHost *gHost = nil;
 @property NSButton *backBtn;
 @property NSButton *fwdBtn;
 @property WKNavigation *pendingOpen;
+@property BOOL pendingCompact;
+@property BOOL currentCompact;
 @property NSMapTable<WKDownload *, LindoAttachmentSave *> *downloads API_AVAILABLE(macos(11.3));
 @property BOOL invalidated;
 - (void)invalidate;
@@ -1257,7 +1331,7 @@ static LindoBridgeHost *gHost = nil;
     if (u) [[NSWorkspace sharedWorkspace] openURL:u];
 }
 
-- (void)openUrl:(NSURL *)url dark:(BOOL)dark {
+- (void)openUrl:(NSURL *)url dark:(BOOL)dark compact:(BOOL)compact {
     NSColor *bg = dark
         ? [NSColor colorWithRed:0.063 green:0.071 blue:0.090 alpha:1.0]
         : [NSColor colorWithRed:0.97 green:0.975 blue:0.985 alpha:1.0];
@@ -1268,18 +1342,26 @@ static LindoBridgeHost *gHost = nil;
             [_web setUnderPageBackgroundColor:bg];
         }
     }
+    _pendingCompact = compact;
     _titleLabel.stringValue = url.host ?: @"linux.do";
     // Attachment responses never commit a document. Keep the previous page in the
     // background until the requested navigation actually has a page to present.
     _pendingOpen = [_web loadRequest:[NSURLRequest requestWithURL:url]];
 }
 - (void)presentPage {
-    if (!_window.isVisible) {
+    BOOL modeChanged = (_currentCompact != _pendingCompact);
+    _currentCompact = _pendingCompact;
+    _window.minSize = _currentCompact ? NSMakeSize(380, 520) : NSMakeSize(720, 520);
+    if (!_window.isVisible || modeChanged) {
         NSScreen *screen = NSScreen.mainScreen;
         if (screen) {
             NSRect vis = screen.visibleFrame;
-            CGFloat w = MIN(1160.0, MAX(820.0, vis.size.width * 0.80));
-            CGFloat h = MIN(820.0, MAX(580.0, vis.size.height * 0.84));
+            CGFloat w = _currentCompact
+                ? MIN(460.0, MAX(380.0, vis.size.width * 0.92))
+                : MIN(1160.0, MAX(820.0, vis.size.width * 0.80));
+            CGFloat h = _currentCompact
+                ? MIN(680.0, MAX(520.0, vis.size.height * 0.86))
+                : MIN(820.0, MAX(580.0, vis.size.height * 0.84));
             [_window setFrame:NSMakeRect(
                 vis.origin.x + (vis.size.width - w) * 0.5,
                 vis.origin.y + (vis.size.height - h) * 0.5,
@@ -1299,8 +1381,23 @@ static LindoBridgeHost *gHost = nil;
     [_progress startAnimation:nil];
     [self syncNavState];
 }
+- (void)parkWebViewToBlankIfNoDownloads {
+    BOOL hasActiveDownloads = NO;
+    if (@available(macOS 11.3, *)) {
+        hasActiveDownloads = (_downloads.count > 0);
+    }
+    if (hasActiveDownloads) return;
+    [_progress stopAnimation:nil];
+    [_web stopLoading];
+    NSString *cur = _web.URL.absoluteString ?: @"";
+    if (![cur isEqualToString:@"about:blank"]) {
+        [_web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"about:blank"]]];
+    }
+}
 - (void)windowWillClose:(NSNotification *)notification {
     _pendingOpen = nil;
+    // Unload closed in-app Chat / Red Envelope / Connect SPAs so hidden Discourse pages do not burn CPU.
+    [self parkWebViewToBlankIfNoDownloads];
 }
 - (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)nav {
     if (!_invalidated && nav == _pendingOpen) {
@@ -1459,6 +1556,9 @@ static LindoBridgeHost *gHost = nil;
     [fm removeItemAtURL:save.stagedFile.URLByDeletingLastPathComponent error:nil];
     if (saved) [self revealFile:save.destination];
     else [self reportError:@"文件未能保存" detail:error.localizedDescription];
+    if (!_window.isVisible) {
+        [self parkWebViewToBlankIfNoDownloads];
+    }
 }
 - (void)download:(WKDownload *)download didFailWithError:(NSError *)error resumeData:(NSData *)resumeData API_AVAILABLE(macos(11.3)) {
     LindoAttachmentSave *save = [_downloads objectForKey:download];
@@ -1468,13 +1568,18 @@ static LindoBridgeHost *gHost = nil;
     if (save.stagedFile) [NSFileManager.defaultManager removeItemAtURL:save.stagedFile.URLByDeletingLastPathComponent error:nil];
     if (![error.domain isEqual:NSURLErrorDomain] || error.code != NSURLErrorCancelled)
         [self reportError:@"下载未完成" detail:error.localizedDescription];
+    if (!_window.isVisible) {
+        [self parkWebViewToBlankIfNoDownloads];
+    }
 }
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decision {
     NSURL *url = action.request.URL;
     NSString *scheme = url.scheme.lowercaseString;
     if ([scheme isEqualToString:@"discourse"] || [scheme isEqualToString:@"lindo"]) {
         if (gEventReply) sendReply(gEventReply, 0, @{@"redirect": url.absoluteString}, nil);
+        _pendingOpen = nil;
         [_window orderOut:nil];
+        [self parkWebViewToBlankIfNoDownloads];
         decision(WKNavigationActionPolicyCancel);
         return;
     }
@@ -1661,6 +1766,7 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
     NSString *input = raw ? [NSString stringWithUTF8String:raw] : @"{}";
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gHost) gHost = [LindoBridgeHost new];
+        [gHost beginBridgeActivityForRequest:request];
         NSDictionary *c = [NSJSONSerialization JSONObjectWithData:[input dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
         NSString *method = c[@"method"] ?: @"";
         NSDictionary *p = c[@"params"] ?: @{};
@@ -1679,8 +1785,7 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
             [store getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
                 dispatch_group_t removed = dispatch_group_create();
                 for (NSHTTPCookie *cookie in cookies) {
-                    NSString *domain = cookie.domain.lowercaseString;
-                    if ([domain isEqualToString:@"connect.linux.do"] || [domain isEqualToString:@".connect.linux.do"]) {
+                    if (isEcosystemSubdomain(cookie.domain)) {
                         dispatch_group_enter(removed);
                         [store deleteCookie:cookie completionHandler:^{ dispatch_group_leave(removed); }];
                     }
@@ -1695,7 +1800,7 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
                 return;
             }
             if (!gBrowser) gBrowser = [LindoBrowseHost new];
-            [gBrowser openUrl:url dark:[p[@"dark"] boolValue]];
+            [gBrowser openUrl:url dark:[p[@"dark"] boolValue] compact:[p[@"compact"] boolValue]];
             sendReply(callback, request, @{}, nil);
         } else if ([method isEqualToString:@"show"]) {
             gHost.showingForumConnection = [p[@"forumConnection"] boolValue];

@@ -1,5 +1,7 @@
 export type MainTab = "HOME" | "DISCOVER" | "MESSAGES" | "PROFILE";
 
+export type DiscoverSectionId = "hot-topics" | "categories" | "tags" | "ecosystem";
+
 export type FeedSort = "latest" | "top" | "new" | "unread" | "follow";
 export type TopPeriod = "daily" | "weekly" | "monthly" | "quarterly" | "yearly" | "all";
 
@@ -38,6 +40,7 @@ export interface UserPreferences {
   keepOpenTopics?: boolean;
   autoOpenFirstTopic?: boolean;
   navOrder?: string[];
+  discoverSectionOrder?: DiscoverSectionId[];
   echRoutingMode?: EchRoutingModePref | "smart_bypass" | "direct_only";
 }
 

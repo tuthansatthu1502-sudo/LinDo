@@ -12,8 +12,6 @@ interface SideRailProps {
   unreadCount: number;
   hasUpdate?: boolean;
   isMacos: boolean;
-  showFeedToggle?: boolean;
-  feedCollapsed?: boolean;
   cfAttentionNeeded?: boolean;
   connectionPending?: boolean;
   verifyActive?: boolean;
@@ -21,7 +19,6 @@ interface SideRailProps {
   onOpenSearch?: () => void;
   onPublishClick: () => void;
   onToggleTheme: () => void;
-  onToggleFeedCollapse?: () => void;
   onTriggerVerify?: () => void;
 }
 
@@ -33,8 +30,6 @@ export const SideRail: React.FC<SideRailProps> = ({
   unreadCount,
   hasUpdate = false,
   isMacos,
-  showFeedToggle = false,
-  feedCollapsed = false,
   cfAttentionNeeded = false,
   connectionPending = false,
   verifyActive = false,
@@ -42,11 +37,8 @@ export const SideRail: React.FC<SideRailProps> = ({
   onOpenSearch,
   onPublishClick,
   onToggleTheme,
-  onToggleFeedCollapse,
   onTriggerVerify,
 }) => {
-  const [earHovered, setEarHovered] = React.useState(false);
-  const hasOrganicEar = Boolean(showFeedToggle && onToggleFeedCollapse);
 
   const renderTab = (
     tab: MainTab | "SEARCH",
@@ -199,9 +191,7 @@ export const SideRail: React.FC<SideRailProps> = ({
   return (
     <aside
       data-fixed-scale="1"
-      className={`lindo-glass-rail relative z-20 flex h-full shrink-0 flex-col items-center justify-between select-none ${
-        hasOrganicEar ? "" : "lindo-hairline-r"
-      }`}
+      className="lindo-glass-rail lindo-hairline-r relative z-20 flex h-full shrink-0 flex-col items-center justify-between select-none"
       style={{
         width: isMacos ? 76 : 72,
         paddingBottom: 14,
@@ -263,103 +253,6 @@ export const SideRail: React.FC<SideRailProps> = ({
           )}
         </div>
       </div>
-
-      {hasOrganicEar && (
-        <div className="pointer-events-none absolute inset-y-0 right-0 flex w-[22px] flex-col">
-          <div
-            className="ml-auto w-[0.5px] flex-1"
-            style={{ backgroundColor: "var(--hairline)" }}
-          />
-          <button
-            type="button"
-            onClick={onToggleFeedCollapse}
-            onMouseEnter={() => setEarHovered(true)}
-            onMouseLeave={() => setEarHovered(false)}
-            title={feedCollapsed ? "展开话题流 (⌘\\)" : "收起话题流，整屏阅读 (⌘\\)"}
-            aria-label={feedCollapsed ? "展开话题流" : "收起话题流"}
-            className="lindo-no-drag pointer-events-auto relative h-[48px] w-[22px] shrink-0 cursor-pointer focus:outline-none"
-          >
-            <svg
-              width="22"
-              height="48"
-              viewBox="0 0 22 48"
-              className="block h-full w-full overflow-visible"
-            >
-              <defs>
-                <linearGradient id="lindo-feed-ear-fill" x1="0" y1="0" x2="1" y2="0">
-                  <stop
-                    offset="0%"
-                    stopColor={
-                      earHovered
-                        ? "color-mix(in srgb, var(--subtle-surface) 88%, var(--brand-gold) 14%)"
-                        : feedCollapsed
-                          ? "color-mix(in srgb, var(--subtle-surface) 62%, var(--canvas) 38%)"
-                          : "color-mix(in srgb, var(--subtle-surface) 44%, var(--feed-surface) 56%)"
-                    }
-                  />
-                  <stop
-                    offset="100%"
-                    stopColor={feedCollapsed ? "var(--canvas)" : "var(--feed-surface)"}
-                  />
-                </linearGradient>
-                <linearGradient id="lindo-feed-ear-stroke" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="var(--hairline)" />
-                  <stop
-                    offset="22%"
-                    stopColor={
-                      earHovered
-                        ? "color-mix(in srgb, var(--brand-gold) 62%, var(--hairline))"
-                        : feedCollapsed
-                          ? "color-mix(in srgb, var(--brand-gold) 40%, var(--hairline))"
-                          : "color-mix(in srgb, var(--ink-tertiary) 34%, var(--hairline))"
-                    }
-                  />
-                  <stop
-                    offset="78%"
-                    stopColor={
-                      earHovered
-                        ? "color-mix(in srgb, var(--brand-gold) 62%, var(--hairline))"
-                        : feedCollapsed
-                          ? "color-mix(in srgb, var(--brand-gold) 40%, var(--hairline))"
-                          : "color-mix(in srgb, var(--ink-tertiary) 34%, var(--hairline))"
-                    }
-                  />
-                  <stop offset="100%" stopColor="var(--hairline)" />
-                </linearGradient>
-              </defs>
-              <path
-                d="M 22.5 0 L 21.75 0 C 21.75 7, 17.2 9.6, 10 12.4 C 4.8 14.5, 3.2 17.4, 3.2 24 C 3.2 30.6, 4.8 33.5, 10 35.6 C 17.2 38.4, 21.75 41, 21.75 48 L 22.5 48 Z"
-                fill="url(#lindo-feed-ear-fill)"
-              />
-              <path
-                d="M 21.75 0 C 21.75 7, 17.2 9.6, 10 12.4 C 4.8 14.5, 3.2 17.4, 3.2 24 C 3.2 30.6, 4.8 33.5, 10 35.6 C 17.2 38.4, 21.75 41, 21.75 48"
-                fill="none"
-                stroke="url(#lindo-feed-ear-stroke)"
-                strokeWidth="0.85"
-              />
-            </svg>
-            <span
-              className="pointer-events-none absolute inset-0 flex items-center pl-[7px] transition-colors duration-150 ease-out"
-              style={{
-                color:
-                  earHovered || feedCollapsed
-                    ? "var(--brand-gold)"
-                    : "var(--ink-tertiary)",
-              }}
-            >
-              {feedCollapsed ? (
-                <LinDoIcons.ChevronRight size={12} />
-              ) : (
-                <LinDoIcons.ChevronLeft size={12} />
-              )}
-            </span>
-          </button>
-          <div
-            className="ml-auto h-[3px] w-[0.5px] shrink-0"
-            style={{ backgroundColor: "var(--hairline)" }}
-          />
-        </div>
-      )}
     </aside>
   );
 };

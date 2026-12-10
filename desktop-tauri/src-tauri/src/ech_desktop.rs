@@ -414,25 +414,66 @@ pub fn detect_net_env() -> NetEnv {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn probe_linux_route_iface() -> String {
-    let Ok(out) = std::process::Command::new("ip")
-        .args(["-o", "route", "get", "104.18.10.118"])
-        .output()
-    else {
-        return String::new();
-    };
-    if !out.status.success() {
-        return String::new();
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let tokens: Vec<&str> = text.split_whitespace().collect();
-    for win in tokens.windows(2) {
-        if win[0] == "dev" {
-            return win[1].to_string();
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn parse_proc_net_route_for_ipv4(
+    table: &str,
+    target_ip: std::net::Ipv4Addr,
+) -> Option<String> {
+    let target_u32 = u32::from(target_ip);
+    let mut best: Option<(u32, u32, String)> = None; // (prefix_len, metric, iface)
+    for line in table.lines().skip(1) {
+        let mut cols = line.split_whitespace();
+        let Some(iface) = cols.next() else { continue };
+        let Some(dest_hex) = cols.next() else { continue };
+        let Some(_gateway) = cols.next() else { continue };
+        let Some(flags_hex) = cols.next() else { continue };
+        let Some(_refcnt) = cols.next() else { continue };
+        let Some(_use_cnt) = cols.next() else { continue };
+        let Some(metric_str) = cols.next() else { continue };
+        let Some(mask_hex) = cols.next() else { continue };
+
+        let Ok(flags) = u32::from_str_radix(flags_hex, 16) else {
+            continue;
+        };
+        // RTF_UP = 0x1; skip down routes
+        if (flags & 0x1) == 0 {
+            continue;
+        }
+        let Ok(dest_raw) = u32::from_str_radix(dest_hex, 16) else {
+            continue;
+        };
+        let Ok(mask_raw) = u32::from_str_radix(mask_hex, 16) else {
+            continue;
+        };
+        let metric = metric_str.parse::<u32>().unwrap_or(u32::MAX);
+        // Linux `/proc/net/route` prints `__be32` values using host-order `%08X`.
+        let dest_u32 = u32::from(std::net::Ipv4Addr::from(dest_raw.to_ne_bytes()));
+        let mask_u32 = u32::from(std::net::Ipv4Addr::from(mask_raw.to_ne_bytes()));
+        if (target_u32 & mask_u32) != (dest_u32 & mask_u32) {
+            continue;
+        }
+        let prefix_len = mask_u32.count_ones();
+        let is_better = match &best {
+            None => true,
+            Some((best_prefix, best_metric, _)) => {
+                prefix_len > *best_prefix || (prefix_len == *best_prefix && metric < *best_metric)
+            }
+        };
+        if is_better {
+            best = Some((prefix_len, metric, iface.to_string()));
         }
     }
-    String::new()
+    best.map(|(_, _, iface)| iface)
+}
+
+#[cfg(target_os = "linux")]
+fn probe_linux_route_iface() -> String {
+    // Parse `/proc/net/route` in-process (zero external `ip` subprocess fork!).
+    let Ok(table) = std::fs::read_to_string("/proc/net/route") else {
+        return String::new();
+    };
+    parse_proc_net_route_for_ipv4(&table, std::net::Ipv4Addr::new(104, 18, 10, 118))
+        .unwrap_or_default()
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -1116,6 +1157,55 @@ mod tests {
         assert!(!is_linux_tun_iface_name("wlan0"));
         assert!(!is_linux_tun_iface_name("enp8s0"));
         assert!(!is_linux_tun_iface_name(""));
+    }
+
+    #[test]
+    fn test_parse_proc_net_route_for_ipv4_longest_prefix_and_tun_precedence() {
+        let hex_ip = |a: u8, b: u8, c: u8, d: u8| -> String {
+            format!("{:08X}", u32::from_ne_bytes([a, b, c, d]))
+        };
+        let target = std::net::Ipv4Addr::new(104, 18, 10, 118);
+
+        // 1. Default routes: picks lowest metric, skips blank/malformed lines and down routes
+        let table_default = format!(
+            "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n\
+             \n\
+             broken_line\n\
+             dead0\t{exact}\t00000000\t0000\t0\t0\t1\t{mask32}\t0\t0\t0\n\
+             wlan0\t00000000\t{gw}\t0003\t0\t0\t600\t00000000\t0\t0\t0\n\
+             eth0\t00000000\t{gw}\t0003\t0\t0\t100\t00000000\t0\t0\t0\n",
+            exact = hex_ip(104, 18, 10, 118),
+            mask32 = hex_ip(255, 255, 255, 255),
+            gw = hex_ip(192, 168, 1, 1),
+        );
+        assert_eq!(
+            parse_proc_net_route_for_ipv4(&table_default, target).as_deref(),
+            Some("eth0")
+        );
+
+        // 2. Split-default 0.0.0.0/1 TUN route beats 0.0.0.0/0 default route regardless of metric
+        let table_split_tun = format!(
+            "{table_default}\
+             mihomo0\t00000000\t00000000\t0001\t0\t0\t500\t{mask1}\t0\t0\t0\n",
+            mask1 = hex_ip(128, 0, 0, 0),
+        );
+        assert_eq!(
+            parse_proc_net_route_for_ipv4(&table_split_tun, target).as_deref(),
+            Some("mihomo0")
+        );
+        assert!(is_linux_tun_iface_name("mihomo0"));
+
+        // 3. More-specific /16 route beats /1 split-default route
+        let table_specific = format!(
+            "{table_split_tun}\
+             tun0\t{net16}\t00000000\t0001\t0\t0\t900\t{mask16}\t0\t0\t0\n",
+            net16 = hex_ip(104, 18, 0, 0),
+            mask16 = hex_ip(255, 255, 0, 0),
+        );
+        assert_eq!(
+            parse_proc_net_route_for_ipv4(&table_specific, target).as_deref(),
+            Some("tun0")
+        );
     }
 
     #[test]

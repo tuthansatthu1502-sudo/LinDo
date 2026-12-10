@@ -94,6 +94,17 @@ sealed interface PostBlockNode {
     data object Divider : PostBlockNode
 }
 
+enum class ForumSpecialEmbedKind { RED_ENVELOPE, CDK, MINI_APP }
+
+data class ForumSpecialEmbedSpec(
+    val kind: ForumSpecialEmbedKind,
+    val host: String,
+    val title: String,
+    val subtitle: String,
+    val ctaLabel: String,
+    val compactSheet: Boolean
+)
+
 /** DOM parsing runs off the UI thread; cache identity includes full content, not just a hash. */
 object DiscourseAstParser {
     private const val MAX_CACHE_ENTRIES = 256
@@ -268,7 +279,108 @@ object DiscourseAstParser {
         )
     }
 
+    private val redEnvelopeHintRegex = Regex(
+        """(?:红包|red[-_]?envelope|red[-_]?packet|hongbao|\bldc\b)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val creditRedEnvelopePathRegex = Regex("""^/red-?envelopes?(?:/|$)""", RegexOption.IGNORE_CASE)
+    private val forumMiniAppPathRegex = Regex("""^/(?:apps(?:-sandbox)?|mapp|mini-?apps?)(?:/|$)""", RegexOption.IGNORE_CASE)
+    private val forumNonAppAssetPathRegex = Regex(
+        """^/(?:uploads|images|user_avatar|letter_avatar|t|c|u|users|p|tag|tags)/""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun sanitizeSpecialHintTitle(raw: String?): String {
+        val clean = raw.orEmpty().replace(Regex("\\s+"), " ").trim()
+        if (clean.isEmpty()) return ""
+        if (clean.startsWith("http://", ignoreCase = true) ||
+            clean.startsWith("https://", ignoreCase = true) ||
+            clean.startsWith("//")
+        ) return ""
+        if (clean.equals("外部嵌入内容", ignoreCase = true) ||
+            clean.equals("嵌入内容", ignoreCase = true) ||
+            clean.startsWith("嵌入内容 ·") ||
+            clean.equals("iframe", ignoreCase = true) ||
+            clean.equals("embed", ignoreCase = true)
+        ) return ""
+        return clean.take(48)
+    }
+
+    /**
+     * Classifies LINUX DO ecosystem interactive links and embeds (LDC red envelopes, CDK giveaways,
+     * and Discourse Mini Apps / MAPPs) in parity with Desktop `classifyForumSpecialEmbed`.
+     */
+    fun classifyForumSpecialEmbed(
+        rawUrl: String?,
+        fromIframe: Boolean = false,
+        hintTitle: String? = null
+    ): ForumSpecialEmbedSpec? {
+        val resolved = safeUrl(rawUrl.orEmpty(), allowMailto = false) ?: return null
+        val uri = runCatching { URI(resolved) }.getOrNull() ?: return null
+        val host = uri.host.orEmpty().lowercase().removePrefix("www.")
+        val path = uri.path.orEmpty().replace(Regex("/{2,}"), "/")
+        val lowerPath = path.lowercase()
+        val hint = sanitizeSpecialHintTitle(hintTitle)
+
+        if (host == "credit.linux.do" && creditRedEnvelopePathRegex.containsMatchIn(lowerPath)) {
+            return ForumSpecialEmbedSpec(
+                kind = ForumSpecialEmbedKind.RED_ENVELOPE,
+                host = host,
+                title = hint.ifBlank { "LDC 积分红包" },
+                subtitle = "点击拆开领取 · credit.linux.do",
+                ctaLabel = "领取",
+                compactSheet = true
+            )
+        }
+
+        if (host == "cdk.linux.do" && (fromIframe || (lowerPath.isNotEmpty() && lowerPath != "/"))) {
+            return ForumSpecialEmbedSpec(
+                kind = ForumSpecialEmbedKind.CDK,
+                host = host,
+                title = hint.ifBlank { "CDK 福利分发" },
+                subtitle = "点击前往领取 · cdk.linux.do",
+                ctaLabel = "领取",
+                compactSheet = true
+            )
+        }
+
+        val isForumAppHost = host == "linux.do" || host == "mapp.linux.do" || host == "app.linux.do"
+        val isMiniAppPath = forumMiniAppPathRegex.containsMatchIn(lowerPath)
+        val isNonAppAsset = forumNonAppAssetPathRegex.containsMatchIn(lowerPath)
+        if (isForumAppHost && (isMiniAppPath || (fromIframe && !isNonAppAsset))) {
+            val combinedHint = "$hint $lowerPath ${uri.query.orEmpty().lowercase()}"
+            if (redEnvelopeHintRegex.containsMatchIn(combinedHint)) {
+                return ForumSpecialEmbedSpec(
+                    kind = ForumSpecialEmbedKind.RED_ENVELOPE,
+                    host = host,
+                    title = hint.ifBlank { "LDC 红包分发" },
+                    subtitle = "LINUX DO 微应用 · 点击拆开领取",
+                    ctaLabel = "领取",
+                    compactSheet = true
+                )
+            }
+            return ForumSpecialEmbedSpec(
+                kind = ForumSpecialEmbedKind.MINI_APP,
+                host = host,
+                title = hint.ifBlank { "LINUX DO 社区微应用" },
+                subtitle = "点击在浮窗中打开 · linux.do",
+                ctaLabel = "打开",
+                compactSheet = true
+            )
+        }
+
+        return null
+    }
+
+    fun isCompactWebBrowseUrl(rawUrl: String?): Boolean =
+        classifyForumSpecialEmbed(rawUrl)?.compactSheet == true
+
     private fun friendlyMediaLabel(rawUrl: String?, mediaKind: MediaBlockKind, fallbackAttrTitle: String): String {
+        if (mediaKind == MediaBlockKind.IFRAME) {
+            classifyForumSpecialEmbed(rawUrl, fromIframe = true, hintTitle = fallbackAttrTitle)?.let {
+                return it.title
+            }
+        }
         if (fallbackAttrTitle.isNotBlank()) return fallbackAttrTitle
         if (mediaKind.isAudio) return LinDoReaderCopy.AST_AUDIO.text
         val host = rawUrl?.let { runCatching { URI(it).host.orEmpty().lowercase() }.getOrNull() }.orEmpty()
@@ -390,8 +502,19 @@ object DiscourseAstParser {
                         .ifBlank { node.text().removePrefix(title).trim().take(180) }
                     val domain = node.selectFirst("header .source, header a")?.text().orEmpty()
                         .ifBlank { runCatching { URI(safeLink).host.orEmpty() }.getOrDefault("") }
-                    val thumb = node.selectFirst("img.thumbnail, .onebox-body img")?.let {
-                        safeUrl(it.attr("src").ifBlank { it.attr("data-src") }, allowMailto = false)
+                    val thumb = node.selectFirst(
+                        ".onebox-body .aspect-image-full-size img, .onebox-body .aspect-image img, .onebox-body img.onebox-full-image, .onebox-body img.thumbnail, .onebox-body img:not(.site-icon):not(.emoji):not(.avatar):not(.onebox-avatar):not(.favicon)"
+                    )?.let { imgEl ->
+                        val cls = imgEl.classNames()
+                        val isDecorative = cls.any {
+                            it.equals("site-icon", ignoreCase = true) ||
+                                it.equals("avatar", ignoreCase = true) ||
+                                it.equals("onebox-avatar", ignoreCase = true) ||
+                                it.equals("emoji", ignoreCase = true) ||
+                                it.equals("favicon", ignoreCase = true)
+                        }
+                        if (isDecorative) null
+                        else safeUrl(imgEl.attr("src").ifBlank { imgEl.attr("data-src") }, allowMailto = false)
                     }
                     if (safeLink.isNotBlank()) {
                         result += PostBlockNode.OneboxCard(
@@ -552,8 +675,12 @@ object DiscourseAstParser {
                         ""
                     }
                     val resolvedPoster = safeUrl(rawPoster, allowMailto = false)
+                    val attrTitle = node.attr("title")
+                        .ifBlank { node.attr("aria-label") }
+                        .ifBlank { node.attr("data-app-name") }
+                        .trim()
                     result += PostBlockNode.Media(
-                        label = friendlyMediaLabel(resolved, mediaKind, node.attr("title").trim()),
+                        label = friendlyMediaLabel(resolved, mediaKind, attrTitle),
                         url = resolved,
                         kind = mediaKind.wireKey,
                         posterUrl = resolvedPoster

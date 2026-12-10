@@ -505,9 +505,10 @@ fun LinDoStatePanel(
         showActionIcon && !isPermissionOrAuth && !isSiteVerify -> LinDoIcons.Refresh
         else -> null
     }
-    val effectiveSecondaryLabel = if (offerDualVerifyAndRetry && onRetry != null) actionLabel else secondaryActionLabel
-    val effectiveSecondaryIcon = if (offerDualVerifyAndRetry && onRetry != null && showActionIcon) LinDoIcons.Refresh else null
-    val effectiveSecondaryAction = if (offerDualVerifyAndRetry && onRetry != null) onRetry else onSecondaryAction
+    val offerRefreshAlongsideVerify = (offerDualVerifyAndRetry || isSiteVerify) && onRetry != null
+    val effectiveSecondaryLabel = if (offerRefreshAlongsideVerify && secondaryActionLabel == null) actionLabel else secondaryActionLabel
+    val effectiveSecondaryIcon = if (offerRefreshAlongsideVerify && secondaryActionLabel == null && showActionIcon) LinDoIcons.Refresh else null
+    val effectiveSecondaryAction = if (offerRefreshAlongsideVerify && secondaryActionLabel == null) onRetry else onSecondaryAction
     val showLoopGuidance = (offerDualVerifyAndRetry || isSiteVerify) && NetworkPolicyEngine.challengeLoopHintVisible
     Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         LinDoStatusNotice(
@@ -812,7 +813,7 @@ fun LinDoLoadFailure(
             lineHeight = 18.sp,
             color = secondaryText
         )
-        if (offerDualVerifyAndRetry) {
+        if (offerDualVerifyAndRetry || isSiteVerify) {
             TextButton(
                 onClick = verifyCallback!!,
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
@@ -830,31 +831,29 @@ fun LinDoLoadFailure(
         TextButton(
             onClick = {
                 when {
-                    isSiteVerify -> verifyCallback?.invoke()
                     isGuestLogin -> requestGuestLogin?.invoke(LinDoAuthCopy.GUEST_VIEW_CONTENT_TITLE.text, message)
                     else -> onRetry()
                 }
             },
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
         ) {
-            if (!highlightAction) {
+            if (!isGuestLogin) {
                 Icon(
                     imageVector = LinDoIcons.Refresh,
                     contentDescription = null,
                     modifier = Modifier.size(13.dp),
-                    tint = actionColor
+                    tint = if (isSiteVerify) palette.inkSecondary else actionColor
                 )
                 Spacer(Modifier.width(4.dp))
             }
             Text(
                 text = when {
-                    isSiteVerify -> LinDoCommonCopy.GO_VERIFY.text
                     isGuestLogin -> LinDoCommonCopy.GO_LOGIN.text
                     else -> LinDoCommonCopy.RETRY.text
                 },
                 fontSize = 11.8.sp,
-                fontWeight = if (highlightAction) FontWeight.SemiBold else FontWeight.Normal,
-                color = actionColor,
+                fontWeight = if (isGuestLogin) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (isSiteVerify) palette.inkSecondary else actionColor,
                 maxLines = 1,
                 softWrap = false
             )

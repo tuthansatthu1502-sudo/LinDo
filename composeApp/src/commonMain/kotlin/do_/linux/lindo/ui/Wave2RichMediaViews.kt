@@ -345,8 +345,16 @@ data class FootnoteDefinition(
     val text: String
 )
 
+internal fun hasLikelyFootnoteMarkup(cookedHtml: String): Boolean {
+    return cookedHtml.contains("footnote", ignoreCase = true) ||
+        cookedHtml.contains("id=\"fn", ignoreCase = true) ||
+        cookedHtml.contains("id='fn", ignoreCase = true) ||
+        cookedHtml.contains("href=\"#fn", ignoreCase = true) ||
+        cookedHtml.contains("href='#fn", ignoreCase = true)
+}
+
 internal fun extractFootnotesFromHtml(cookedHtml: String): Map<String, FootnoteDefinition> {
-    if (!cookedHtml.contains("fn", ignoreCase = true) && !cookedHtml.contains("footnote", ignoreCase = true)) {
+    if (!hasLikelyFootnoteMarkup(cookedHtml)) {
         return emptyMap()
     }
     val doc = runCatching { Jsoup.parseBodyFragment(cookedHtml) }.getOrNull() ?: return emptyMap()

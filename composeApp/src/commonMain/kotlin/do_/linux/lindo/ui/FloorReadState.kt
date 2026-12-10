@@ -1,6 +1,7 @@
 package do_.linux.lindo.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import do_.linux.lindo.core.connect.ScreenTrackEngine
 import do_.linux.lindo.core.model.PostItemModel
@@ -44,72 +45,75 @@ internal fun resolveDiscourseTopicUnread(
 
 @Composable
 internal fun rememberTopicUnreadInFeed(topic: TopicSummary): Boolean {
-    val localVersion = ScreenTrackEngine.localReadVersion
-    val repositoryVersion = LinuxDoRepository.readTopicsVersion
     return remember(
         topic.id,
         topic.unseen,
         topic.unreadPosts,
         topic.highestPostNumber,
-        topic.postsCount,
-        localVersion,
-        repositoryVersion
+        topic.postsCount
     ) {
-        val visited = ScreenTrackEngine.isTopicVisitedLocally(topic.id)
-        val floor = maxOf(
-            ScreenTrackEngine.getLocalViewedMaxFloor(topic.id),
-            LinuxDoRepository.getServerConfirmedReadFloor(topic.id) ?: 0
-        )
-        resolveDiscourseTopicUnread(
-            rawUnseen = topic.unseen,
-            rawUnreadPosts = topic.unreadPosts,
-            highestPostNumber = topic.highestPostNumber,
-            postsCount = topic.postsCount,
-            visitedLocally = visited,
-            effectiveReadFloor = floor
-        ).isUnread
-    }
+        derivedStateOf {
+            ScreenTrackEngine.localReadVersion
+            LinuxDoRepository.readTopicsVersion
+            val visited = ScreenTrackEngine.isTopicVisitedLocally(topic.id)
+            val floor = maxOf(
+                ScreenTrackEngine.getLocalViewedMaxFloor(topic.id),
+                LinuxDoRepository.getServerConfirmedReadFloor(topic.id) ?: 0
+            )
+            resolveDiscourseTopicUnread(
+                rawUnseen = topic.unseen,
+                rawUnreadPosts = topic.unreadPosts,
+                highestPostNumber = topic.highestPostNumber,
+                postsCount = topic.postsCount,
+                visitedLocally = visited,
+                effectiveReadFloor = floor
+            ).isUnread
+        }
+    }.value
 }
 
 @Composable
 internal fun rememberTopicReadDimmedInFeed(topic: TopicSummary): Boolean {
-    val localVersion = ScreenTrackEngine.localReadVersion
-    val repositoryVersion = LinuxDoRepository.readTopicsVersion
     return remember(
         topic.id,
         topic.unseen,
         topic.unreadPosts,
         topic.highestPostNumber,
-        topic.postsCount,
-        localVersion,
-        repositoryVersion
+        topic.postsCount
     ) {
-        val visited = ScreenTrackEngine.isTopicVisitedLocally(topic.id)
-        val floor = maxOf(
-            ScreenTrackEngine.getLocalViewedMaxFloor(topic.id),
-            LinuxDoRepository.getServerConfirmedReadFloor(topic.id) ?: 0
-        )
-        val res = resolveDiscourseTopicUnread(
-            rawUnseen = topic.unseen,
-            rawUnreadPosts = topic.unreadPosts,
-            highestPostNumber = topic.highestPostNumber,
-            postsCount = topic.postsCount,
-            visitedLocally = visited,
-            effectiveReadFloor = floor
-        )
-        !res.isUnread && (visited || floor >= 1)
-    }
+        derivedStateOf {
+            ScreenTrackEngine.localReadVersion
+            LinuxDoRepository.readTopicsVersion
+            val visited = ScreenTrackEngine.isTopicVisitedLocally(topic.id)
+            val floor = maxOf(
+                ScreenTrackEngine.getLocalViewedMaxFloor(topic.id),
+                LinuxDoRepository.getServerConfirmedReadFloor(topic.id) ?: 0
+            )
+            val res = resolveDiscourseTopicUnread(
+                rawUnseen = topic.unseen,
+                rawUnreadPosts = topic.unreadPosts,
+                highestPostNumber = topic.highestPostNumber,
+                postsCount = topic.postsCount,
+                visitedLocally = visited,
+                effectiveReadFloor = floor
+            )
+            !res.isUnread && (visited || floor >= 1)
+        }
+    }.value
 }
 
 /** Only a viewed floor fades locally; server timings continue syncing asynchronously in the background. */
 @Composable
 internal fun rememberFloorUnread(topicId: Int, post: PostItemModel, isAuthorized: Boolean): Boolean {
-    val localVersion = ScreenTrackEngine.localReadVersion
-    val confirmedVersion = ScreenTrackEngine.serverConfirmedReadVersion
-    val repositoryVersion = LinuxDoRepository.readTopicsVersion
-    return isAuthorized && !post.isRead && remember(topicId, post.postNumber, localVersion, confirmedVersion, repositoryVersion) {
-        !ScreenTrackEngine.isPostViewedLocally(topicId, post.postNumber) &&
-            !ScreenTrackEngine.isPostConfirmedReadByServer(topicId, post.postNumber) &&
-            (LinuxDoRepository.getServerConfirmedReadFloor(topicId) ?: 0) < post.postNumber
-    }
+    if (!isAuthorized || post.isRead) return false
+    return remember(topicId, post.postNumber) {
+        derivedStateOf {
+            ScreenTrackEngine.localReadVersion
+            ScreenTrackEngine.serverConfirmedReadVersion
+            LinuxDoRepository.readTopicsVersion
+            !ScreenTrackEngine.isPostViewedLocally(topicId, post.postNumber) &&
+                !ScreenTrackEngine.isPostConfirmedReadByServer(topicId, post.postNumber) &&
+                (LinuxDoRepository.getServerConfirmedReadFloor(topicId) ?: 0) < post.postNumber
+        }
+    }.value
 }

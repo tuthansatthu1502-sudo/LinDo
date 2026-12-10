@@ -168,6 +168,43 @@ select:disabled {
 .lindo-hairline-r {
   border-right: 0.5px solid var(--hairline);
 }
+.lindo-pane-divider-r {
+  border-right: 0.5px solid var(--hairline);
+  transition: border-color 180ms ease;
+}
+.lindo-pane-divider-r[data-reader-collapsed="true"] {
+  border-right-color: transparent;
+}
+.lindo-split-pane {
+  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease-out;
+}
+.lindo-split-pane-inner {
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.lindo-feed-centered-track,
+.lindo-reader-header-track {
+  width: 100%;
+  margin-inline: auto;
+  transition: max-width 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.lindo-split-pane--dragging,
+.lindo-split-pane--dragging .lindo-split-pane-inner,
+.lindo-split-pane--dragging .lindo-feed-centered-track,
+.lindo-split-pane--dragging .lindo-reader-header-track,
+html.lindo-reduce-motion .lindo-split-pane,
+html.lindo-reduce-motion .lindo-split-pane-inner,
+html.lindo-reduce-motion .lindo-feed-centered-track,
+html.lindo-reduce-motion .lindo-reader-header-track {
+  transition: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .lindo-split-pane,
+  .lindo-split-pane-inner,
+  .lindo-feed-centered-track,
+  .lindo-reader-header-track {
+    transition: none !important;
+  }
+}
 .lindo-divider {
   height: 0.5px;
   background-color: var(--hairline);
@@ -277,7 +314,9 @@ html.lindo-page-hidden .lindo-avatar-anim {
   display: none !important;
 }
 html.lindo-scrolling .lindo-avatar-halo,
+html.lindo-scrolling .lindo-title-holo,
 html.lindo-pane-animating .lindo-avatar-halo,
+html.lindo-pane-animating .lindo-title-holo,
 html.lindo-page-hidden .lindo-avatar-halo,
 html.lindo-page-hidden .lindo-title-holo,
 html.lindo-page-hidden .lindo-shimmer::after,
@@ -886,13 +925,19 @@ html:not(.dark) .lindo-cooked ins {
   margin: 0 0.06em;
 }
 
-.lindo-cooked img.site-icon {
+.lindo-cooked img.site-icon,
+.lindo-cooked aside.onebox header.source img {
   display: inline-block;
   width: 15px;
   height: 15px;
+  max-width: 15px;
+  max-height: 15px;
+  min-width: 0;
+  min-height: 0;
   border-radius: 3px;
   border: none;
   margin: 0 5px 0 0;
+  padding: 0;
   vertical-align: -2px;
   background: transparent;
   cursor: inherit;
@@ -942,12 +987,13 @@ html:not(.dark) .lindo-cooked ins {
   cursor: default;
 }
 
+/* Compositor-only opacity pulse (zero per-frame background-position main-thread paint!) */
 @keyframes lindo-img-skeleton-shimmer {
-  0%, 16.67% {
-    background-position: -100% 0;
+  0%, 100% {
+    opacity: 0.48;
   }
-  100% {
-    background-position: 200% 0;
+  50% {
+    opacity: 0.92;
   }
 }
 
@@ -968,7 +1014,7 @@ html:not(.dark) .lindo-cooked ins {
   max-width: 100%;
 }
 
-.lindo-cooked img.lindo-img-loading {
+.lindo-cooked img.lindo-img-loading:where(:not(.emoji):not(.avatar):not(.site-icon):not(.onebox-avatar):not(.favicon)) {
   display: block;
   width: min(100%, var(--lindo-img-w, 100%), calc(440px * var(--lindo-img-ar, 100)));
   max-width: 100%;
@@ -977,12 +1023,19 @@ html:not(.dark) .lindo-cooked ins {
   border-radius: 10px;
   border: 0.5px solid var(--hairline);
   --lindo-img-highlight: rgb(255 255 255 / 8%);
-  background-image: linear-gradient(90deg, transparent, var(--lindo-img-highlight), transparent);
-  background-size: 50% 100%;
-  background-position: -100% 0;
+  background-image: linear-gradient(110deg, transparent 10%, var(--lindo-img-highlight) 50%, transparent 90%);
+  background-size: 85% 100%;
+  background-position: 50% 0;
   background-repeat: no-repeat;
-  animation: lindo-img-skeleton-shimmer 1.8s linear infinite;
+  animation: lindo-img-skeleton-shimmer 1.8s ease-in-out infinite;
   color: transparent;
+}
+
+.lindo-cooked img.lindo-img-loading[data-lindo-img-offscreen="1"],
+html.lindo-scrolling .lindo-cooked img.lindo-img-loading,
+html.lindo-pane-animating .lindo-cooked img.lindo-img-loading,
+html.lindo-page-hidden .lindo-cooked img.lindo-img-loading {
+  animation-play-state: paused;
 }
 
 html:not(.dark) .lindo-cooked img.lindo-img-loading {
@@ -1005,7 +1058,7 @@ html:not(.dark) .lindo-cooked img.lindo-img-loading {
   animation: lindo-img-fade-in 180ms ease-out;
 }
 
-.lindo-cooked img.lindo-img-error {
+.lindo-cooked img.lindo-img-error:where(:not(.emoji):not(.avatar):not(.site-icon):not(.onebox-avatar):not(.favicon)) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1021,12 +1074,24 @@ html:not(.dark) .lindo-cooked img.lindo-img-loading {
   animation: none;
 }
 
-html.lindo-reduce-motion .lindo-cooked img.lindo-img-loading,
+.lindo-cooked img[data-lindo-icon-error="1"] {
+  display: none !important;
+}
+
+html.lindo-reduce-motion .lindo-cooked img.lindo-img-loading {
+  animation: none;
+  background-position: -100% 0;
+  opacity: 1;
+}
 html.lindo-reduce-motion .lindo-cooked img.lindo-img-loaded {
   animation: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  .lindo-cooked img.lindo-img-loading,
+  .lindo-cooked img.lindo-img-loading {
+    animation: none;
+    background-position: -100% 0;
+    opacity: 1;
+  }
   .lindo-cooked img.lindo-img-loaded {
     animation: none;
   }
@@ -1040,12 +1105,69 @@ html.lindo-reduce-motion .lindo-cooked img.lindo-img-loaded {
 
 .lindo-cooked a[data-image-link="1"],
 .lindo-cooked a:has(> img:not(.emoji):not(.avatar):not(.site-icon)) {
+  position: relative;
   display: inline-block;
   width: fit-content;
   max-width: 100%;
   vertical-align: top;
   border-bottom: none;
   line-height: 0;
+}
+.lindo-cooked a[data-image-link="1"][data-special-kind="redenvelope"] > img {
+  border-color: rgba(239, 68, 68, 0.45);
+  box-shadow: 0 4px 16px -4px rgba(220, 38, 38, 0.22);
+}
+.lindo-cooked a[data-image-link="1"][data-special-kind="cdk"] > img {
+  border-color: rgba(236, 72, 153, 0.42);
+  box-shadow: 0 4px 16px -4px rgba(219, 39, 119, 0.2);
+}
+.lindo-cooked a[data-image-link="1"][data-special-kind="mapp"] > img {
+  border-color: rgba(245, 158, 11, 0.42);
+}
+.lindo-cooked a[data-image-link="1"][data-image-link-label]::after {
+  content: attr(data-image-link-label);
+  position: absolute;
+  right: 8px;
+  bottom: calc(0.55em + 8px);
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0.01em;
+  color: #f8fafc;
+  background: rgba(15, 23, 42, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 0.5px solid rgba(255, 255, 255, 0.18);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(2px);
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+.lindo-cooked a[data-image-link="1"][data-image-link-label]:hover::after {
+  opacity: 1;
+  transform: translateY(0);
+}
+.lindo-cooked a[data-image-link="1"][data-special-kind][data-image-link-label]::after {
+  opacity: 0.96;
+  transform: translateY(0);
+}
+.lindo-cooked a[data-image-link="1"][data-special-kind="redenvelope"][data-image-link-label]::after {
+  background: linear-gradient(135deg, rgba(217, 56, 58, 0.94), rgba(185, 28, 28, 0.94));
+  color: #fef3c7;
+  border-color: rgba(253, 224, 71, 0.42);
+  box-shadow: 0 2px 8px rgba(153, 27, 27, 0.35);
+}
+.lindo-cooked a[data-image-link="1"][data-special-kind="cdk"][data-image-link-label]::after {
+  background: linear-gradient(135deg, rgba(219, 39, 119, 0.92), rgba(190, 24, 93, 0.92));
+  color: #fdf2f8;
+  border-color: rgba(251, 207, 232, 0.36);
+}
+.lindo-cooked a[data-image-link="1"][data-special-kind="mapp"][data-image-link-label]::after {
+  background: linear-gradient(135deg, rgba(217, 119, 6, 0.92), rgba(180, 83, 9, 0.92));
+  color: #fffbeb;
+  border-color: rgba(253, 230, 138, 0.36);
 }
 
 .lindo-cooked ul,
@@ -1343,9 +1465,47 @@ html:not(.dark) .lindo-cooked .lindo-callout-example {
   background: color-mix(in srgb, var(--subtle-surface) 72%, transparent);
   transition: border-color 140ms ease, background-color 140ms ease;
 }
-.lindo-cooked aside.onebox[data-internal-onebox-href]:hover {
+.lindo-cooked aside.onebox[data-internal-onebox-href],
+.lindo-cooked aside.onebox[data-onebox-href] {
+  cursor: pointer;
+}
+.lindo-cooked aside.onebox[data-internal-onebox-href]:hover,
+.lindo-cooked aside.onebox[data-onebox-href]:hover {
   background: color-mix(in srgb, var(--subtle-surface) 95%, transparent);
   border-color: color-mix(in srgb, var(--ink-tertiary) 45%, var(--hairline));
+}
+.lindo-cooked aside.onebox[data-special-kind="redenvelope"] {
+  border-color: rgba(239, 68, 68, 0.34);
+  background: linear-gradient(
+    135deg,
+    rgba(220, 38, 38, 0.14),
+    rgba(245, 158, 11, 0.08) 65%,
+    color-mix(in srgb, var(--subtle-surface) 88%, transparent)
+  );
+}
+html:not(.dark) .lindo-cooked aside.onebox[data-special-kind="redenvelope"] {
+  border-color: rgba(220, 38, 38, 0.28);
+  background: linear-gradient(135deg, rgba(254, 242, 242, 0.95), rgba(255, 251, 235, 0.92));
+}
+.lindo-cooked aside.onebox[data-special-kind="cdk"] {
+  border-color: rgba(236, 72, 153, 0.32);
+  background: linear-gradient(
+    135deg,
+    rgba(236, 72, 153, 0.12),
+    color-mix(in srgb, var(--subtle-surface) 88%, transparent)
+  );
+}
+html:not(.dark) .lindo-cooked aside.onebox[data-special-kind="cdk"] {
+  border-color: rgba(219, 39, 119, 0.26);
+  background: linear-gradient(135deg, rgba(253, 242, 248, 0.95), rgba(255, 255, 255, 0.92));
+}
+.lindo-cooked aside.onebox[data-special-kind="mapp"] {
+  border-color: rgba(245, 158, 11, 0.32);
+  background: linear-gradient(
+    135deg,
+    rgba(245, 158, 11, 0.11),
+    color-mix(in srgb, var(--subtle-surface) 88%, transparent)
+  );
 }
 .lindo-cooked aside.onebox header.source {
   display: flex;
@@ -1372,6 +1532,10 @@ html:not(.dark) .lindo-cooked .lindo-callout-example {
   font-size: 0.9em;
   color: var(--ink-secondary);
   margin: 0.25em 0 0;
+}
+.lindo-cooked aside.onebox .onebox-body img:not(.site-icon):not(.emoji):not(.avatar):not(.favicon) {
+  max-height: 320px;
+  border-radius: 8px;
 }
 
 .lindo-cooked .lindo-table-wrap,
@@ -1480,6 +1644,182 @@ html:not(.dark) .lindo-cooked .lindo-callout-example {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Native LINUX DO Red Envelope / CDK / Mini-App interactive cards */
+.lindo-cooked .lindo-embed-card--special {
+  max-width: 420px;
+}
+.lindo-cooked .lindo-special-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  text-decoration: none;
+  border-bottom: none;
+  transition: transform 140ms ease, border-color 140ms ease, box-shadow 140ms ease, background 140ms ease;
+}
+.lindo-cooked .lindo-special-card:hover {
+  transform: translateY(-1px);
+}
+.lindo-cooked .lindo-special-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  flex-shrink: 0;
+}
+.lindo-cooked .lindo-special-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.lindo-cooked .lindo-special-body .lindo-embed-title {
+  font-size: 0.94em;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lindo-cooked .lindo-special-body .lindo-embed-url {
+  font-size: 0.78em;
+  line-height: 1.3;
+}
+.lindo-cooked .lindo-special-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  flex-shrink: 0;
+}
+.lindo-cooked .lindo-special-svg,
+.lindo-cooked .lindo-special-chevron {
+  display: block;
+  flex-shrink: 0;
+}
+
+/* Red Envelope card — refined crimson & champagne gold matching Lindo's obsidian/paper palette */
+.lindo-cooked .lindo-special-card--redenvelope {
+  border: 0.5px solid rgba(248, 113, 113, 0.36);
+  background: linear-gradient(135deg, rgba(185, 28, 28, 0.28) 0%, rgba(127, 29, 29, 0.22) 58%, rgba(217, 119, 6, 0.14) 100%);
+  box-shadow: 0 2px 10px -2px rgba(185, 28, 28, 0.24);
+}
+.lindo-cooked .lindo-special-card--redenvelope:hover {
+  border-color: rgba(252, 165, 165, 0.56);
+  background: linear-gradient(135deg, rgba(220, 38, 38, 0.34) 0%, rgba(153, 27, 27, 0.26) 58%, rgba(245, 158, 11, 0.18) 100%);
+  box-shadow: 0 6px 18px -4px rgba(220, 38, 38, 0.32);
+}
+.lindo-cooked .lindo-special-card--redenvelope .lindo-special-icon {
+  background: linear-gradient(135deg, #dc2626, #b91c1c);
+  color: #fde68a;
+  box-shadow: inset 0 0 0 0.5px rgba(253, 224, 71, 0.35);
+}
+.lindo-cooked .lindo-special-card--redenvelope .lindo-embed-title {
+  color: #fef3c7;
+}
+.lindo-cooked .lindo-special-card--redenvelope .lindo-embed-url {
+  color: rgba(254, 215, 170, 0.78);
+}
+.lindo-cooked .lindo-special-card--redenvelope .lindo-special-cta {
+  background: linear-gradient(135deg, #f59e0b, #d97706);
+  color: #1c1917;
+}
+
+html:not(.dark) .lindo-cooked .lindo-special-card--redenvelope {
+  border-color: rgba(220, 38, 38, 0.26);
+  background: linear-gradient(135deg, #fff5f5 0%, #fef2f2 55%, #fffbeb 100%);
+  box-shadow: 0 2px 10px -3px rgba(220, 38, 38, 0.14);
+}
+html:not(.dark) .lindo-cooked .lindo-special-card--redenvelope:hover {
+  border-color: rgba(220, 38, 38, 0.42);
+  background: linear-gradient(135deg, #fee2e2 0%, #fef2f2 55%, #fef3c7 100%);
+}
+html:not(.dark) .lindo-cooked .lindo-special-card--redenvelope .lindo-embed-title {
+  color: #991b1b;
+}
+html:not(.dark) .lindo-cooked .lindo-special-card--redenvelope .lindo-embed-url {
+  color: #b45309;
+}
+html:not(.dark) .lindo-cooked .lindo-special-card--redenvelope .lindo-special-cta {
+  background: linear-gradient(135deg, #dc2626, #b91c1c);
+  color: #fef3c7;
+}
+
+/* CDK giveaway card */
+.lindo-cooked .lindo-special-card--cdk {
+  border: 0.5px solid rgba(244, 114, 182, 0.32);
+  background: linear-gradient(135deg, rgba(190, 24, 93, 0.22) 0%, color-mix(in srgb, var(--subtle-surface) 82%, transparent) 100%);
+}
+.lindo-cooked .lindo-special-card--cdk:hover {
+  border-color: rgba(244, 114, 182, 0.5);
+  background: linear-gradient(135deg, rgba(219, 39, 119, 0.26) 0%, var(--subtle-surface) 100%);
+}
+.lindo-cooked .lindo-special-card--cdk .lindo-special-icon {
+  background: linear-gradient(135deg, #ec4899, #be185d);
+  color: #fdf2f8;
+}
+.lindo-cooked .lindo-special-card--cdk .lindo-embed-title {
+  color: #fce7f3;
+}
+.lindo-cooked .lindo-special-card--cdk .lindo-special-cta {
+  background: rgba(236, 72, 153, 0.24);
+  color: #fbcfe8;
+  border: 0.5px solid rgba(244, 114, 182, 0.36);
+}
+html:not(.dark) .lindo-cooked .lindo-special-card--cdk {
+  border-color: rgba(219, 39, 119, 0.24);
+  background: linear-gradient(135deg, #fdf2f8 0%, #ffffff 100%);
+}
+html:not(.dark) .lindo-cooked .lindo-special-card--cdk .lindo-embed-title {
+  color: #9d174d;
+}
+html:not(.dark) .lindo-cooked .lindo-special-card--cdk .lindo-special-cta {
+  background: #db2777;
+  color: #ffffff;
+  border-color: transparent;
+}
+
+/* LINUX DO Mini-App card */
+.lindo-cooked .lindo-special-card--mapp {
+  border: 0.5px solid rgba(251, 191, 36, 0.32);
+  background: linear-gradient(135deg, rgba(217, 119, 6, 0.18) 0%, color-mix(in srgb, var(--subtle-surface) 85%, transparent) 100%);
+}
+.lindo-cooked .lindo-special-card--mapp:hover {
+  border-color: rgba(251, 191, 36, 0.5);
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.22) 0%, var(--subtle-surface) 100%);
+}
+.lindo-cooked .lindo-special-card--mapp .lindo-special-icon {
+  background: linear-gradient(135deg, #f59e0b, #d97706);
+  color: #1c1917;
+}
+.lindo-cooked .lindo-special-card--mapp .lindo-embed-title {
+  color: var(--ink-primary);
+}
+.lindo-cooked .lindo-special-card--mapp .lindo-special-cta {
+  background: rgba(245, 158, 11, 0.18);
+  color: var(--active-chip-text);
+  border: 0.5px solid rgba(251, 191, 36, 0.32);
+}
+html:not(.dark) .lindo-cooked .lindo-special-card--mapp {
+  border-color: rgba(217, 119, 6, 0.26);
+  background: linear-gradient(135deg, #fffbeb 0%, #ffffff 100%);
+}
+html:not(.dark) .lindo-cooked .lindo-special-card--mapp .lindo-special-icon {
+  color: #ffffff;
+}
+html:not(.dark) .lindo-cooked .lindo-special-card--mapp .lindo-special-cta {
+  background: #d97706;
+  color: #ffffff;
+  border-color: transparent;
 }
 
 /* Mermaid SVG card & KaTeX math display */

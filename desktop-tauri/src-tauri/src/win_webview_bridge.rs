@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
-use tauri::webview::PageLoadEvent;
+use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Manager, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tokio::sync::oneshot;
 use url::Url;
@@ -351,6 +351,17 @@ fn is_forum_host(host: Option<&str>) -> bool {
     lower == "linux.do" || lower.ends_with(".linux.do")
 }
 
+fn is_ecosystem_subdomain(clean_domain: &str) -> bool {
+    matches!(
+        clean_domain.to_ascii_lowercase().as_str(),
+        "connect.linux.do"
+            | "credit.linux.do"
+            | "cdk.linux.do"
+            | "hub.linux.do"
+            | "lottery.linux.do"
+    )
+}
+
 fn register_windows_url_protocols_once() {
     PROTOCOL_REGISTERED.get_or_init(|| {
         let Ok(exe_path) = std::env::current_exe() else {
@@ -428,11 +439,26 @@ fn ensure_bridge_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     Ok(wv)
 }
 
-fn open_or_reuse_browser_window(app: &AppHandle, target_url: Url, dark: bool) -> Result<(), String> {
+fn open_or_reuse_browser_window(
+    app: &AppHandle,
+    target_url: Url,
+    dark: bool,
+    compact: bool,
+) -> Result<(), String> {
     let theme = if dark { Theme::Dark } else { Theme::Light };
+    let (width, height, min_w, min_h) = if compact {
+        (460.0, 680.0, 380.0, 520.0)
+    } else {
+        (1120.0, 780.0, 720.0, 520.0)
+    };
+    let initial_title = target_url.host_str().unwrap_or("linux.do").to_string();
     if let Some(existing) = app.get_webview_window(BROWSER_WINDOW_LABEL) {
         set_window_memory_low(&existing, false);
         let _ = existing.set_theme(Some(theme));
+        let _ = existing.set_title(&initial_title);
+        let _ = existing.set_min_size(Some(tauri::LogicalSize::new(min_w, min_h)));
+        let _ = existing.set_size(tauri::LogicalSize::new(width, height));
+        let _ = existing.center();
         let _ = existing.navigate(target_url);
         let _ = existing.unminimize();
         let _ = existing.show();
@@ -440,8 +466,9 @@ fn open_or_reuse_browser_window(app: &AppHandle, target_url: Url, dark: bool) ->
         return Ok(());
     }
 
-    // Allow `lindo-forum-browser` (Chat / in-app forum web panel) to destroy cleanly when closed
+    // Allow `lindo-forum-browser` (Chat / Red Envelope / in-app forum web panel) to destroy cleanly when closed
     // so full Discourse SPAs never stay resident in hidden WebView2 renderer RAM.
+    let new_win_app = app.clone();
     let _browser = configure_forum_webview(
         WebviewWindowBuilder::new(
             app,
@@ -451,9 +478,27 @@ fn open_or_reuse_browser_window(app: &AppHandle, target_url: Url, dark: bool) ->
         app,
         BROWSER_WINDOW_LABEL,
     )
-    .title("linux.do")
-    .inner_size(1120.0, 780.0)
-    .min_inner_size(720.0, 520.0)
+    .on_document_title_changed(|window, title| {
+        let clean = title.trim();
+        if !clean.is_empty() {
+            let _ = window.set_title(clean);
+        }
+    })
+    .on_new_window(move |url, _features| {
+        if matches!(url.scheme(), "https" | "http") {
+            // Dispatch asynchronously to avoid re-entrant WebView2 callback deadlocks on Windows.
+            let host = new_win_app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Some(browser) = host.get_webview_window(BROWSER_WINDOW_LABEL) {
+                    let _ = browser.navigate(url);
+                }
+            });
+        }
+        NewWindowResponse::Deny
+    })
+    .title(initial_title)
+    .inner_size(width, height)
+    .min_inner_size(min_w, min_h)
     .resizable(true)
     .theme(Some(theme))
     .center()
@@ -780,10 +825,10 @@ pub(crate) async fn clear_connect_cookies_native(wv: &WebviewWindow) -> Result<(
     // `connect.linux.do` host-only cookies AND dot-prefixed `.connect.linux.do` domain cookies.
     with_cookie_manager_cookies(wv, None, |cm, items| {
         for (meta, raw) in items {
-            if meta.clean_domain().eq_ignore_ascii_case("connect.linux.do") {
+            if is_ecosystem_subdomain(meta.clean_domain()) {
                 unsafe {
                     cm.DeleteCookie(&raw)
-                        .map_err(|e| format!("清理 Connect 会话失败: {e}"))?;
+                        .map_err(|e| format!("清理子域会话失败: {e}"))?;
                 }
             }
         }
@@ -832,7 +877,8 @@ pub async fn native_call(
                 return Err("仅允许在内置浏览器打开 linux.do 域名".to_string());
             }
             let dark = params.get("dark").and_then(|v| v.as_bool()).unwrap_or(true);
-            open_or_reuse_browser_window(&app, parsed, dark)?;
+            let compact = params.get("compact").and_then(|v| v.as_bool()).unwrap_or(false);
+            open_or_reuse_browser_window(&app, parsed, dark, compact)?;
             Ok(json!({}))
         }
         "show" => {

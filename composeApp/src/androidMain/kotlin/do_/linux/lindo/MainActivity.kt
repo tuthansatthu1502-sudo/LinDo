@@ -13,6 +13,7 @@ import do_.linux.lindo.core.network.CallDeadline
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.ConnectivityManager
@@ -95,6 +96,7 @@ import do_.linux.lindo.core.network.ForegroundChallenge429Action
 import do_.linux.lindo.core.network.NetworkPolicyEngine
 import do_.linux.lindo.core.network.VerifyPresentation
 import do_.linux.lindo.core.network.WebPagePurpose
+import do_.linux.lindo.core.network.isCompactBrowseWebUrl
 import do_.linux.lindo.core.network.webPagePurpose
 import do_.linux.lindo.core.network.webPageToolbarLabel
 import do_.linux.lindo.core.network.NetworkRecoveryPolicy
@@ -113,6 +115,8 @@ import do_.linux.lindo.ui.LinDoReadRegressionPreview
 import do_.linux.lindo.ui.LinDoApp
 import do_.linux.lindo.ui.RecentSearches
 import do_.linux.lindo.ui.CommunityCustomization
+import do_.linux.lindo.ui.CustomizationPreferences
+import do_.linux.lindo.ui.DiscoverSection
 import do_.linux.lindo.ui.LinDoBrandWordmark
 import do_.linux.lindo.ui.LinDoMascotLoginTransitionView
 import do_.linux.lindo.ui.LinDoLoadingIndicator
@@ -234,15 +238,46 @@ private fun csrfOwnerTag(rawCookieHeader: String?): String {
 }
 
 private fun releaseNativeWebView(view: WebView, rendererGone: Boolean = false) {
-    (view.parent as? ViewGroup)?.removeView(view)
+    if (!NativeWebViewReleaseGuard.tryClaimRelease(view)) return
+    runCatching { view.visibility = View.GONE }
+    runCatching { view.onPause() }
+    runCatching { androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(view, null) }
+    runCatching { (view.parent as? ViewGroup)?.removeView(view) }
     if (!rendererGone) {
-        view.stopLoading()
-        view.removeJavascriptInterface("LinDoJsBridge")
-        view.webChromeClient = null
-        view.webViewClient = WebViewClient()
-        view.loadUrl("about:blank")
+        runCatching { view.stopLoading() }
+        runCatching { view.setDownloadListener(null) }
+        runCatching { view.removeJavascriptInterface("LinDoJsBridge") }
+        runCatching { view.webChromeClient = null }
+        runCatching { view.webViewClient = WebViewClient() }
+        runCatching { view.loadUrl("about:blank") }
+        runCatching { view.removeAllViews() }
     }
-    view.destroy()
+    runCatching { view.destroy() }
+}
+
+internal fun persistAndroidCommunityCustomization(
+    prefs: SharedPreferences,
+    custom: CustomizationPreferences
+) {
+    prefs.edit()
+        .putBoolean("ui_show_home_motto", custom.showHomeMotto)
+        .putBoolean("ui_keep_open_topics", custom.keepOpenTopics)
+        .putBoolean("ui_auto_open_first_topic", custom.autoOpenFirstTopic)
+        .putBoolean("ui_remember_reading_floor", custom.rememberReadingFloor)
+        .putString("ui_nav_order", custom.navOrder.joinToString(",") { it.name })
+        .putString("ui_discover_section_order", DiscoverSection.serialize(custom.discoverSectionOrder))
+        .apply()
+}
+
+internal fun restoreAndroidCommunityCustomization(prefs: SharedPreferences) {
+    CommunityCustomization.restore(
+        showMotto = prefs.getBoolean("ui_show_home_motto", false),
+        keepTopics = prefs.getBoolean("ui_keep_open_topics", false),
+        order = prefs.getString("ui_nav_order", null),
+        autoOpenFirstTopic = prefs.getBoolean("ui_auto_open_first_topic", false),
+        rememberReadingFloor = prefs.getBoolean("ui_remember_reading_floor", true),
+        discoverSectionOrder = prefs.getString("ui_discover_section_order", null)
+    )
 }
 
 class MainActivity : ComponentActivity() {
@@ -1853,11 +1888,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         CommunityCustomization.onPersist = { custom ->
-            prefs.edit().putBoolean("ui_show_home_motto", custom.showHomeMotto)
-                .putBoolean("ui_keep_open_topics", custom.keepOpenTopics)
-                .putBoolean("ui_auto_open_first_topic", custom.autoOpenFirstTopic)
-                .putBoolean("ui_remember_reading_floor", custom.rememberReadingFloor)
-                .putString("ui_nav_order", custom.navOrder.joinToString(",") { it.name }).apply()
+            persistAndroidCommunityCustomization(prefs, custom)
         }
         UserApiKeyAuthManager.onPersistHomeSearchExpanded = { expanded ->
             prefs.edit().putBoolean("ui_home_search_expanded", expanded).apply()
@@ -2684,7 +2715,8 @@ class MainActivity : ComponentActivity() {
     private fun initPersistentApiWebView() {
         if (apiWebView != null) return
         runCatching {
-            val wv = WebView(this)
+            val wv = createSafeWebView(this, tag = "WebViewBridge").value
+                ?: error("Android WebView provider unavailable")
             bindWebViewToActiveProfile(wv)
             // 统一剥离 Android WebView 身份标记 ("; wv" 与遗留 "Version/4.0")，对齐 FluxDO / CFluxDo 稳定版策略：
             // 应用内所有 WebView（API 桥 + 验证页 + 登录页）严格共享同一清理后 UA，避免站点/OAuth 识别为嵌入式 WebView，
@@ -2698,7 +2730,8 @@ class MainActivity : ComponentActivity() {
             wv.settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
-                databaseEnabled = true
+                @Suppress("DEPRECATION")
+                runCatching { databaseEnabled = true }
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 applyRequestedWithHeaderPolicy(this)
             }
@@ -4629,10 +4662,7 @@ class MainActivity : ComponentActivity() {
             UserApiKeyAuthManager.uiDarkTheme = prefs.getBoolean("ui_dark_theme", false)
             UserApiKeyAuthManager.uiEnableAnimations = prefs.getBoolean("ui_enable_animations", true)
             UserApiKeyAuthManager.uiThemeAccent = prefs.getString("ui_theme_accent", "WARM_ORANGE") ?: "WARM_ORANGE"
-            CommunityCustomization.restore(prefs.getBoolean("ui_show_home_motto", false),
-                prefs.getBoolean("ui_keep_open_topics", false), prefs.getString("ui_nav_order", null),
-                prefs.getBoolean("ui_auto_open_first_topic", false),
-                prefs.getBoolean("ui_remember_reading_floor", true))
+            restoreAndroidCommunityCustomization(prefs)
             UserApiKeyAuthManager.uiCompactFeed = prefs.getBoolean("ui_compact_feed", true)
             UserApiKeyAuthManager.uiHomeSearchExpanded = prefs.getBoolean("ui_home_search_expanded", true)
             // 移动端默认对半分栏：分隔线与折叠屏铰链对齐，仍可拖拽调整
@@ -5585,7 +5615,20 @@ class MainActivity : ComponentActivity() {
                 do_.linux.lindo.core.network.NetworkPolicyEngine.noteUserTyping()
             }
         }
-        return super.dispatchKeyEvent(event)
+        return try {
+            super.dispatchKeyEvent(event)
+        } catch (err: IllegalStateException) {
+            if (isComposeWebViewKeyDispatchCrash(err)) {
+                LinDoDiagnosticLogger.warn(
+                    DiagnosticCategory.SYSTEM,
+                    "Input",
+                    "Recovered Compose/WebView key dispatch race: ${err.message.orEmpty().take(160)}"
+                )
+                false
+            } else {
+                throw err
+            }
+        }
     }
 }
 
@@ -5620,6 +5663,7 @@ internal fun AndroidWebLoginModal(
     val purpose = remember(initialUrl) { webPagePurpose(initialUrl) }
     val verifying = purpose == WebPagePurpose.VERIFICATION
     val login = purpose == WebPagePurpose.LOGIN
+    val compactSheet = remember(initialUrl) { isCompactBrowseWebUrl(initialUrl) }
     val forumUrl = remember(initialUrl, verifyPageUrl) {
         AndroidVerificationEnginePolicy.resolveVerificationStartUrl(verifyPageUrl)
     }
@@ -5651,7 +5695,9 @@ internal fun AndroidWebLoginModal(
     var isLoading by remember(initialUrl) { mutableStateOf(true) }
     var pageError by remember(initialUrl) { mutableStateOf<String?>(null) }
     var currentUrl by remember(initialUrl) { mutableStateOf(startUrl) }
-    var host by remember(initialUrl) { mutableStateOf(Uri.parse(startUrl).host.orEmpty()) }
+    var host by remember(initialUrl) { mutableStateOf(runCatching { Uri.parse(startUrl).host.orEmpty() }.getOrDefault("")) }
+    var pageTitle by remember(initialUrl) { mutableStateOf<String?>(null) }
+    var canGoBack by remember(initialUrl) { mutableStateOf(false) }
     var webViewRef by remember(initialUrl) { mutableStateOf<WebView?>(null) }
     var completed by remember(initialUrl) { mutableStateOf(false) }
     var dismissed by remember(initialUrl) { mutableStateOf(false) }
@@ -5863,8 +5909,9 @@ internal fun AndroidWebLoginModal(
         pageError = null
         isLoading = true
         progress = 15
-        val live = webViewRef
+        val live = webViewRef?.takeUnless(NativeWebViewReleaseGuard::isReleased)
         if (live == null) {
+            webViewRef = null
             webViewRecreationKey++
             return
         }
@@ -5872,23 +5919,47 @@ internal fun AndroidWebLoginModal(
             LinDoDiagnosticLogger.info(DiagnosticCategory.NETWORK, "SiteVerify", "User reloaded the verification page")
             loadTrigger++
         } else {
-            if (live.url.isNullOrBlank()) live.loadUrl(startUrl) else live.reload()
+            val reloaded = runCatching {
+                if (live.url.isNullOrBlank()) live.loadUrl(startUrl) else live.reload()
+                true
+            }.getOrDefault(false)
+            if (!reloaded) {
+                webViewRef = null
+                webViewRecreationKey++
+            }
         }
     }
 
-    BackHandler { closePage() }
+    BackHandler {
+        val live = webViewRef?.takeUnless(NativeWebViewReleaseGuard::isReleased)
+        val navigatedBack = if (!verifying && live != null) {
+            runCatching {
+                if (live.canGoBack()) {
+                    live.goBack()
+                    true
+                } else {
+                    false
+                }
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+        if (!navigatedBack) {
+            closePage()
+        }
+    }
 
     DisposableEffect(initialUrl) {
         if (verifying) {
             NetworkRecoveryPolicy.androidVerifying = true
-            val webViewPkg = androidx.webkit.WebViewCompat.getCurrentWebViewPackage(context)
+            val webViewPkg = runCatching { androidx.webkit.WebViewCompat.getCurrentWebViewPackage(context) }.getOrNull()
             LinDoDiagnosticLogger.info(
                 DiagnosticCategory.NETWORK,
                 "SiteVerify",
                 "Visible verification page opened (webViewPkg=${webViewPkg?.packageName}, webViewVer=${webViewPkg?.versionName}, profile=${MainActivity.currentProfileName()}, suffix=${BrowserEnvironmentReset.activeDataDirectorySuffix}, target=${LinDoDiagnosticLogger.sanitizeUrl(startUrl)})"
             )
         } else if (login) {
-            val webViewPkg = androidx.webkit.WebViewCompat.getCurrentWebViewPackage(context)
+            val webViewPkg = runCatching { androidx.webkit.WebViewCompat.getCurrentWebViewPackage(context) }.getOrNull()
             LinDoDiagnosticLogger.info(
                 DiagnosticCategory.AUTH,
                 "WebLogin",
@@ -5927,6 +5998,7 @@ internal fun AndroidWebLoginModal(
     webViewRef?.let { view ->
         LaunchedEffect(view, initialUrl, webViewRecreationKey, loadTrigger) {
             if (completed || dismissed || circuitBroken || autoResetInProgress) return@LaunchedEffect
+            if (NativeWebViewReleaseGuard.isReleased(view)) return@LaunchedEffect
             val loadKey = System.identityHashCode(view) to loadTrigger
             if (lastLoadedKeyRef.get() == loadKey) return@LaunchedEffect
             if (verifying) {
@@ -5934,19 +6006,29 @@ internal fun AndroidWebLoginModal(
                 preVerifyClearanceValues = MainActivity.readCurrentClearanceValues().toSet()
                 val preSnap = BrowserEnvironmentReset.readCloudflareCookieSnapshot()
                 rejectionTracker.seedInitialClearance(preSnap.clearanceTag)
-                if (completed || dismissed || circuitBroken || autoResetInProgress || webViewRef !== view) return@LaunchedEffect
+                if (completed || dismissed || circuitBroken || autoResetInProgress || webViewRef !== view || NativeWebViewReleaseGuard.isReleased(view)) return@LaunchedEffect
                 if (lastLoadedKeyRef.getAndSet(loadKey) == loadKey) return@LaunchedEffect
                 val targetLoadUrl = nextLoadOverrideUrl ?: forumUrl
                 nextLoadOverrideUrl = null
-                view.loadUrl(targetLoadUrl)
+                runCatching { view.loadUrl(targetLoadUrl) }.onFailure { err ->
+                    isLoading = false
+                    progress = 100
+                    pageError = "页面加载失败，请点击重新加载。"
+                    LinDoDiagnosticLogger.warn(DiagnosticCategory.NETWORK, "SiteVerify", "Modal verify loadUrl failed: ${err.javaClass.simpleName}")
+                }
             } else if (loadTrigger == 0) {
                 if (lastLoadedKeyRef.getAndSet(loadKey) == loadKey) return@LaunchedEffect
-                view.loadUrl(startUrl)
+                runCatching { view.loadUrl(startUrl) }.onFailure { err ->
+                    isLoading = false
+                    progress = 100
+                    pageError = "页面加载失败，请点击重新加载，或点击右上角在系统浏览器中打开。"
+                    LinDoDiagnosticLogger.warn(DiagnosticCategory.SYSTEM, "WebModal", "Modal browse loadUrl failed: ${err.javaClass.simpleName}")
+                }
             }
         }
     }
 
-    val toolbarTitle = if (verifying) "安全确认" else webPageToolbarLabel(initialUrl, currentUrl.ifBlank { startUrl })
+    val toolbarTitle = if (verifying) "安全确认" else webPageToolbarLabel(initialUrl, currentUrl.ifBlank { startUrl }, pageTitle)
     val deepResetSupported = BrowserEnvironmentReset.isDeepResetSupported()
     val effectiveErrorMessage = when {
         circuitBroken && confirmingDeepReset ->
@@ -6000,6 +6082,17 @@ internal fun AndroidWebLoginModal(
         progress = progress,
         isLoading = isLoading,
         expanded = false,
+        compactSheet = compactSheet,
+        canGoBack = !verifying && !login && canGoBack,
+        onGoBack = if (!verifying && !login) ({
+            webViewRef?.takeUnless(NativeWebViewReleaseGuard::isReleased)?.let { live ->
+                runCatching { live.goBack() }
+            }
+        }) else null,
+        onOpenExternal = if (!verifying && !login) ({
+            val target = currentUrl.ifBlank { startUrl }
+            UserApiKeyAuthManager.openExternalUrlLauncher?.invoke(target)
+        }) else null,
         showRecoveryHint = verifying && showRecovery && !circuitBroken && !noChallengePrompted && !autoResetInProgress,
         errorMessage = effectiveErrorMessage,
         errorPrimaryLabel = effectiveErrorPrimaryLabel,
@@ -6052,7 +6145,10 @@ internal fun AndroidWebLoginModal(
             if (!verifying && !login) {
                 val listener = SiteAttachmentDownloadControl(downloadClient) {
                     // A direct attachment navigation leaves no document behind the save controls.
-                    if (webViewRef?.copyBackForwardList()?.currentItem == null) closePage()
+                    val currentItem = runCatching {
+                        webViewRef?.takeUnless(NativeWebViewReleaseGuard::isReleased)?.copyBackForwardList()?.currentItem
+                    }.getOrNull()
+                    if (currentItem == null) closePage()
                 }
                 androidx.compose.runtime.SideEffect {
                     if (downloadListener !== listener) downloadListener = listener
@@ -6061,76 +6157,116 @@ internal fun AndroidWebLoginModal(
         }
     ) {
         androidx.compose.runtime.key(webViewRecreationKey) {
+            val jsDialogPresenter = remember(initialUrl, webViewRecreationKey) {
+                SafeModalJsDialogPresenter(hostContextProvider = { context })
+            }
+            DisposableEffect(jsDialogPresenter) {
+                onDispose { jsDialogPresenter.dismissActive() }
+            }
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { viewContext ->
-                    WebView(viewContext).also { view ->
+                    val hostContainer = ModalWebViewHostContainer(viewContext)
+                    runCatching { hostContainer.setBackgroundColor(surfaceColorArgb) }
+                    val createOutcome = createSafeWebView(
+                        context = viewContext,
+                        tag = if (verifying) "SiteVerify" else "WebModal"
+                    )
+                    val view = createOutcome.value
+                    if (view == null) {
+                        isLoading = false
+                        progress = 100
+                        pageError = if (verifying) {
+                            "内置安全校验组件初始化异常，请点击重新加载。"
+                        } else {
+                            "内置浏览器组件初始化异常，请点击右上角在系统浏览器中打开，或点击重新加载。"
+                        }
+                    } else {
                         val createSeq = factoryCreateCount.incrementAndGet()
-                        view.layoutParams = ViewGroup.LayoutParams(
+                        view.layoutParams = FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
                         // VerificationPageSurface already applies Compose WindowInsets.safeDrawing
                         // (statusBars + navigationBars + displayCutout + ime). Consume raw platform
-                        // WindowInsets on the embedded WebView so Android 15/16 (SDK 35/36) Chromium
+                        // WindowInsets on the embedded WebView so Android 15/16/17 (SDK 35/36/37) Chromium
                         // WebView does not apply a second inset pass that double-squishes the viewport.
                         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(view) { _, _ ->
                             androidx.core.view.WindowInsetsCompat.CONSUMED
                         }
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                            runCatching {
+                                view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
+                            }
+                        }
                         MainActivity.bindWebViewToActiveProfile(view)
                         var xrwSupported = false
                         var xrwApplied = false
-                        view.settings.apply {
-                            val sanitizedUa = sanitizeAndroidWebViewUserAgent(userAgentString)
-                            if (sanitizedUa.isNotBlank() && userAgentString != sanitizedUa) {
-                                userAgentString = sanitizedUa
-                            }
-                            javaScriptEnabled = true
-                            domStorageEnabled = true
-                            databaseEnabled = true
-                            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                            javaScriptCanOpenWindowsAutomatically = true
-                            setSupportMultipleWindows(false)
-                            allowFileAccess = false
-                            allowContentAccess = false
-                            useWideViewPort = true
-                            loadWithOverviewMode = true
-                            val xrwResult = MainActivity.applyRequestedWithHeaderPolicy(this)
-                            xrwSupported = xrwResult.first
-                            xrwApplied = xrwResult.second
-                            if (verifying) {
-                                setSupportZoom(false)
-                                builtInZoomControls = false
-                                displayZoomControls = false
-                            } else {
-                                // Enable pinch-to-zoom without legacy zoom buttons on login/general web
-                                // modals so oversized third-party verification/OAuth dialogs remain reachable.
-                                setSupportZoom(true)
-                                builtInZoomControls = true
-                                displayZoomControls = false
+                        runCatching {
+                            view.settings.apply {
+                                val sanitizedUa = sanitizeAndroidWebViewUserAgent(userAgentString)
+                                if (sanitizedUa.isNotBlank() && userAgentString != sanitizedUa) {
+                                    userAgentString = sanitizedUa
+                                }
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                @Suppress("DEPRECATION")
+                                runCatching { databaseEnabled = true }
+                                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                javaScriptCanOpenWindowsAutomatically = true
+                                setSupportMultipleWindows(false)
+                                allowFileAccess = false
+                                allowContentAccess = false
+                                useWideViewPort = true
+                                loadWithOverviewMode = true
+                                val xrwResult = MainActivity.applyRequestedWithHeaderPolicy(this)
+                                xrwSupported = xrwResult.first
+                                xrwApplied = xrwResult.second
+                                if (verifying) {
+                                    setSupportZoom(false)
+                                    builtInZoomControls = false
+                                    displayZoomControls = false
+                                } else {
+                                    // Enable pinch-to-zoom without legacy zoom buttons on login/general web
+                                    // modals so oversized third-party verification/OAuth dialogs remain reachable.
+                                    setSupportZoom(true)
+                                    builtInZoomControls = true
+                                    displayZoomControls = false
+                                }
                             }
                         }
-                        val cm = MainActivity.currentWebViewCookieManager()
-                        cm.setAcceptCookie(true)
-                        cm.setAcceptThirdPartyCookies(view, true)
+                        runCatching {
+                            val cm = MainActivity.currentWebViewCookieManager()
+                            cm.setAcceptCookie(true)
+                            cm.setAcceptThirdPartyCookies(view, true)
+                        }
                         val darkeningEnabled = isDark && !verifying
                         applyModalWebViewTheme(view, surfaceColorArgb, darkeningEnabled)
                         if (verifying) {
-                            val webViewPkg = androidx.webkit.WebViewCompat.getCurrentWebViewPackage(viewContext)
+                            val webViewPkg = runCatching { androidx.webkit.WebViewCompat.getCurrentWebViewPackage(viewContext) }.getOrNull()
                             LinDoDiagnosticLogger.info(
                                 DiagnosticCategory.NETWORK,
                                 "SiteVerify",
-                                "Visible verification WebView created (seq=$createSeq, viewId=${System.identityHashCode(view)}, webViewPkg=${webViewPkg?.packageName}, webViewVer=${webViewPkg?.versionName}, xrwSupported=$xrwSupported, xrwApplied=$xrwApplied, darkening=$darkeningEnabled, profile=${MainActivity.currentProfileName()}, suffix=${BrowserEnvironmentReset.activeDataDirectorySuffix})"
+                                "Visible verification WebView created (seq=$createSeq, viewId=${System.identityHashCode(view)}, webViewPkg=${webViewPkg?.packageName}, webViewVer=${webViewPkg?.versionName}, xrwSupported=$xrwSupported, xrwApplied=$xrwApplied, darkening=$darkeningEnabled, fallbackCtx=${createOutcome.usedApplicationContextFallback}, profile=${MainActivity.currentProfileName()}, suffix=${BrowserEnvironmentReset.activeDataDirectorySuffix})"
                             )
                         }
                         val modalConsoleErrorCount = java.util.concurrent.atomic.AtomicInteger(0)
                         val modalSubresourceHttpErrCount = java.util.concurrent.atomic.AtomicInteger(0)
-                        downloadListener?.let(view::setDownloadListener)
+                        downloadListener?.let { listener -> runCatching { view.setDownloadListener(listener) } }
                         view.webChromeClient = object : WebChromeClient() {
                             override fun onProgressChanged(v: WebView?, newProgress: Int) {
                                 if (webViewRef === v && !circuitBroken && !noChallengePrompted) {
                                     progress = newProgress.coerceIn(0, 100)
                                     if (newProgress >= 100) isLoading = false
+                                }
+                            }
+
+                            override fun onReceivedTitle(v: WebView?, title: String?) {
+                                if (webViewRef === v && !verifying) {
+                                    val clean = title?.trim().orEmpty()
+                                    if (clean.isNotBlank() && !clean.equals("about:blank", ignoreCase = true)) {
+                                        pageTitle = clean
+                                    }
                                 }
                             }
 
@@ -6160,15 +6296,70 @@ internal fun AndroidWebLoginModal(
                                 v: WebView?,
                                 callback: ValueCallback<Array<Uri>>?,
                                 params: FileChooserParams?
-                            ) = onLaunchFileChooser?.invoke(callback, params) ?: false
+                            ): Boolean = runCatching {
+                                onLaunchFileChooser?.invoke(callback, params) ?: false
+                            }.getOrDefault(false)
+
+                            override fun onJsAlert(
+                                v: WebView?,
+                                url: String?,
+                                message: String?,
+                                result: android.webkit.JsResult?
+                            ): Boolean = jsDialogPresenter.showAlert(message, result)
+
+                            override fun onJsConfirm(
+                                v: WebView?,
+                                url: String?,
+                                message: String?,
+                                result: android.webkit.JsResult?
+                            ): Boolean = jsDialogPresenter.showConfirm(message, result)
+
+                            override fun onJsPrompt(
+                                v: WebView?,
+                                url: String?,
+                                message: String?,
+                                defaultValue: String?,
+                                result: android.webkit.JsPromptResult?
+                            ): Boolean = jsDialogPresenter.showPrompt(message, defaultValue, result)
+
+                            override fun onJsBeforeUnload(
+                                v: WebView?,
+                                url: String?,
+                                message: String?,
+                                result: android.webkit.JsResult?
+                            ): Boolean = jsDialogPresenter.handleBeforeUnload(result)
+
+                            override fun onPermissionRequest(request: android.webkit.PermissionRequest?) {
+                                runCatching { request?.deny() }
+                            }
+
+                            override fun onGeolocationPermissionsShowPrompt(
+                                origin: String?,
+                                callback: android.webkit.GeolocationPermissions.Callback?
+                            ) {
+                                runCatching { callback?.invoke(origin, false, false) }
+                            }
+
+                            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                                runCatching { callback?.onCustomViewHidden() }
+                            }
+
+                            override fun onCreateWindow(
+                                view: WebView?,
+                                isDialog: Boolean,
+                                isUserGesture: Boolean,
+                                resultMsg: android.os.Message?
+                            ): Boolean = false
                         }
                         view.webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(v: WebView?, request: WebResourceRequest?): Boolean =
-                                !AndroidVerificationEnginePolicy.shouldAllowModalNavigation(
-                                    isForMainFrame = request?.isForMainFrame == true,
-                                    scheme = request?.url?.scheme,
-                                    fullUrl = request?.url?.toString()
-                                )
+                                runCatching {
+                                    !AndroidVerificationEnginePolicy.shouldAllowModalNavigation(
+                                        isForMainFrame = request?.isForMainFrame == true,
+                                        scheme = request?.url?.scheme,
+                                        fullUrl = request?.url?.toString()
+                                    )
+                                }.getOrDefault(true)
 
                             override fun onPageStarted(v: WebView?, url: String?, icon: Bitmap?) {
                                 if (v != null && webViewRef !== v) return
@@ -6179,6 +6370,7 @@ internal fun AndroidWebLoginModal(
                                 val target = url.orEmpty()
                                 currentUrl = target
                                 host = runCatching { Uri.parse(target).host.orEmpty() }.getOrDefault(host)
+                                canGoBack = runCatching { v?.canGoBack() == true }.getOrDefault(false)
                                 isLoading = true
                                 progress = progress.coerceAtLeast(10)
                                 pageError = null
@@ -6222,6 +6414,13 @@ internal fun AndroidWebLoginModal(
                                 }
                                 currentUrl = url
                                 host = runCatching { Uri.parse(url).host.orEmpty() }.getOrDefault(host)
+                                canGoBack = runCatching { v.canGoBack() }.getOrDefault(false)
+                                if (!verifying) {
+                                    val finishedTitle = runCatching { v.title?.trim().orEmpty() }.getOrDefault("")
+                                    if (finishedTitle.isNotBlank() && !finishedTitle.equals("about:blank", ignoreCase = true)) {
+                                        pageTitle = finishedTitle
+                                    }
+                                }
                                 isLoading = false
                                 progress = 100
                                 if (verifying) {
@@ -6248,6 +6447,17 @@ internal fun AndroidWebLoginModal(
                                         "WebLogin",
                                         "Login page finished (host=$host, viewportPx=${v.width}x${v.height}, imeVisible=$imeVisibleLatest)"
                                     )
+                                }
+                            }
+
+                            override fun doUpdateVisitedHistory(v: WebView?, url: String?, isReload: Boolean) {
+                                super.doUpdateVisitedHistory(v, url, isReload)
+                                if (v != null && webViewRef === v) {
+                                    canGoBack = runCatching { v.canGoBack() }.getOrDefault(false)
+                                    if (!url.isNullOrBlank()) {
+                                        currentUrl = url
+                                        host = runCatching { Uri.parse(url).host.orEmpty() }.getOrDefault(host)
+                                    }
                                 }
                             }
 
@@ -6364,8 +6574,10 @@ internal fun AndroidWebLoginModal(
                                         "Sub-path returned non-challenge HTTP ${response.statusCode}; redirecting verification to forum root"
                                     )
                                     v.post {
-                                        if (webViewRef === v && !completed && !dismissed && !circuitBroken && !noChallengePrompted && !autoResetInProgress) {
-                                            v.loadUrl(AndroidVerificationEnginePolicy.DEFAULT_FORUM_URL)
+                                        if (webViewRef === v && !completed && !dismissed && !circuitBroken && !noChallengePrompted && !autoResetInProgress &&
+                                            !NativeWebViewReleaseGuard.isReleased(v)
+                                        ) {
+                                            runCatching { v.loadUrl(AndroidVerificationEnginePolicy.DEFAULT_FORUM_URL) }
                                         }
                                     }
                                 }
@@ -6452,7 +6664,11 @@ internal fun AndroidWebLoginModal(
                                 epochGate.onMainFrameNetworkError(epochGate.currentEpoch())
                                 isLoading = false
                                 progress = 100
-                                pageError = "页面加载失败，请检查网络后重新加载。"
+                                pageError = if (verifying) {
+                                    "页面加载失败，请检查网络后重新加载。"
+                                } else {
+                                    "页面加载失败，请检查网络后重新加载，或点击右上角在系统浏览器中打开。"
+                                }
                                 LinDoDiagnosticLogger.warn(
                                     DiagnosticCategory.NETWORK,
                                     "SiteVerify",
@@ -6474,17 +6690,28 @@ internal fun AndroidWebLoginModal(
                             }
 
                             override fun onRenderProcessGone(v: WebView, detail: RenderProcessGoneDetail): Boolean {
+                                val prio = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                                    runCatching { detail.rendererPriorityAtExit() }.getOrDefault(-1)
+                                } else {
+                                    -1
+                                }
                                 LinDoDiagnosticLogger.error(
                                     DiagnosticCategory.SYSTEM,
-                                    "SiteVerify",
-                                    "Modal WebView renderer process gone (didCrash=${detail.didCrash()}, verifying=$verifying)"
+                                    if (verifying) "SiteVerify" else "WebModal",
+                                    "Modal WebView renderer process gone (didCrash=${detail.didCrash()}, priority=$prio, verifying=$verifying, compactSheet=$compactSheet, host=$host)"
                                 )
+                                jsDialogPresenter.dismissActive()
+                                hostContainer.detachAndClearWebView(v)
                                 MainActivity.clearActiveModalWebView(v)
                                 if (webViewRef === v) {
                                     webViewRef = null
                                     isLoading = false
                                     progress = 100
-                                    pageError = "页面渲染异常中断，请点击重新加载。"
+                                    pageError = if (verifying) {
+                                        "页面渲染异常中断，请点击重新加载。"
+                                    } else {
+                                        "页面渲染异常中断，请点击重新加载，或点击右上角在系统浏览器中打开。"
+                                    }
                                 }
                                 runCatching { releaseNativeWebView(v, rendererGone = true) }
                                 return true
@@ -6500,18 +6727,32 @@ internal fun AndroidWebLoginModal(
                                 view.resumeTimers()
                             }
                         }
+                        hostContainer.attachWebView(
+                            view = view,
+                            backgroundArgb = surfaceColorArgb,
+                            darkeningEnabled = darkeningEnabled,
+                            downloadListener = downloadListener
+                        )
                         MainActivity.activeModalWebView = view
                         webViewRef = view
                     }
+                    hostContainer
                 },
-                onRelease = { view ->
-                    MainActivity.clearActiveModalWebView(view)
-                    if (webViewRef === view) webViewRef = null
-                    releaseNativeWebView(view)
+                onRelease = { hostContainer ->
+                    jsDialogPresenter.dismissActive()
+                    hostContainer.detachAndClearWebView()?.let { view ->
+                        MainActivity.clearActiveModalWebView(view)
+                        if (webViewRef === view) webViewRef = null
+                        releaseNativeWebView(view)
+                    }
                 },
-                update = { view ->
-                    applyModalWebViewTheme(view, surfaceColorArgb, isDark && !verifying)
-                    downloadListener?.let(view::setDownloadListener)
+                update = { hostContainer ->
+                    hostContainer.syncIfNeeded(
+                        backgroundArgb = surfaceColorArgb,
+                        darkeningEnabled = isDark && !verifying,
+                        downloadListener = downloadListener,
+                        applyTheme = ::applyModalWebViewTheme
+                    )
                 }
             )
         }

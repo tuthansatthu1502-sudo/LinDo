@@ -41,6 +41,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -55,14 +56,17 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.TextUnit
@@ -95,7 +99,7 @@ import do_.linux.lindo.ui.components.LinDoIcons
 @Composable
 private fun Modifier.postImageSkeleton(palette: LinDoThemePalette): Modifier {
     val base = background(palette.subtleSurface.copy(alpha = 0.78f))
-    if (!LocalLinDoAnimations.current) return base
+    if (!LocalLinDoAnimations.current || !LocalWindowInfo.current.isWindowFocused) return base
 
     val progress = rememberInfiniteTransition(label = "postImageLoading").animateFloat(
         initialValue = 0f,
@@ -544,7 +548,19 @@ private fun PostRichContentBody(
         nodes.forEachIndexed { nodeIdx, node ->
             val nodeTocStart = siblingTocStarts?.get(nodeIdx)
             when (node) {
-            is PostBlockNode.Paragraph -> RichPostText(node.rich, palette, onOpenLink, onSelectionChange = onSelectionChange)
+            is PostBlockNode.Paragraph -> {
+                val standaloneSpecial = remember(node.rich) { extractStandaloneSpecialLink(node.rich) }
+                if (standaloneSpecial != null) {
+                    ForumSpecialEmbedCard(
+                        spec = standaloneSpecial.second,
+                        url = standaloneSpecial.first,
+                        palette = palette,
+                        onOpenLink = onOpenLink
+                    )
+                } else {
+                    RichPostText(node.rich, palette, onOpenLink, onSelectionChange = onSelectionChange)
+                }
+            }
             is PostBlockNode.Heading -> {
                 if (nodeTocStart != null && tocController != null && node.text.isNotBlank()) {
                     val headingIdx = nodeTocStart
@@ -946,14 +962,44 @@ private fun PostRichContentBody(
                                     .border(0.5.dp, palette.hairline, shape)
                                     .testTag("post_image_skeleton_$index")
                             } else Modifier
+                            val specialImageLink = remember(linkTarget, isExternalArticleLink, alt) {
+                                if (isExternalArticleLink) {
+                                    DiscourseAstParser.classifyForumSpecialEmbed(linkTarget, hintTitle = alt)
+                                } else null
+                            }
+                            val imageLinkBorderColor = when (specialImageLink?.kind) {
+                                ForumSpecialEmbedKind.RED_ENVELOPE -> Color(0xFFEF4444).copy(alpha = if (palette.isDark) 0.52f else 0.42f)
+                                ForumSpecialEmbedKind.CDK -> Color(0xFFEC4899).copy(alpha = if (palette.isDark) 0.48f else 0.38f)
+                                ForumSpecialEmbedKind.MINI_APP -> Color(0xFFF59E0B).copy(alpha = if (palette.isDark) 0.48f else 0.38f)
+                                null -> null
+                            }
+                            val imageBadgeLabel = when (specialImageLink?.kind) {
+                                ForumSpecialEmbedKind.RED_ENVELOPE -> "LDC 红包 · 点击领取 ›"
+                                ForumSpecialEmbedKind.CDK -> "CDK 福利 · 点击领取 ›"
+                                ForumSpecialEmbedKind.MINI_APP -> "社区微应用 · 点击打开 ›"
+                                null -> if (isExternalArticleLink) {
+                                    runCatching { java.net.URI(linkTarget).host.orEmpty().removePrefix("www.") }
+                                        .getOrDefault("")
+                                        .takeIf { it.isNotBlank() }
+                                        ?.let { "$it ↗" }
+                                } else null
+                            }
                             Box(
-                                modifier = boxSize.clip(shape).then(skeleton).clickable {
-                                    if (isExternalArticleLink) {
-                                        onOpenLink(linkTarget)
-                                    } else {
-                                        lightboxIndex = index
-                                    }
-                                },
+                                modifier = boxSize
+                                    .clip(shape)
+                                    .then(skeleton)
+                                    .then(
+                                        if (imageLinkBorderColor != null) {
+                                            Modifier.border(0.8.dp, imageLinkBorderColor, shape)
+                                        } else Modifier
+                                    )
+                                    .clickable {
+                                        if (isExternalArticleLink) {
+                                            onOpenLink(linkTarget)
+                                        } else {
+                                            lightboxIndex = index
+                                        }
+                                    },
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (isLoading) {
@@ -992,6 +1038,39 @@ private fun PostRichContentBody(
                                         Modifier.widthIn(max = 560.dp).heightIn(max = 360.dp)
                                     }
                                 )
+                                if (imageBadgeLabel != null) {
+                                    val badgeBg = when (specialImageLink?.kind) {
+                                        ForumSpecialEmbedKind.RED_ENVELOPE -> Color(0xFFDC2626).copy(alpha = 0.92f)
+                                        ForumSpecialEmbedKind.CDK -> Color(0xFFDB2777).copy(alpha = 0.90f)
+                                        ForumSpecialEmbedKind.MINI_APP -> Color(0xFFD97706).copy(alpha = 0.90f)
+                                        null -> Color(0xFF0F172A).copy(alpha = 0.72f)
+                                    }
+                                    val badgeFg = when (specialImageLink?.kind) {
+                                        ForumSpecialEmbedKind.RED_ENVELOPE -> Color(0xFFFEF3C7)
+                                        else -> Color.White
+                                    }
+                                    val badgeBorder = when (specialImageLink?.kind) {
+                                        ForumSpecialEmbedKind.RED_ENVELOPE -> Color(0xFFFDE047).copy(alpha = 0.42f)
+                                        else -> Color.White.copy(alpha = 0.18f)
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(8.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(badgeBg)
+                                            .border(0.5.dp, badgeBorder, RoundedCornerShape(999.dp))
+                                            .padding(horizontal = 9.dp, vertical = 3.dp)
+                                    ) {
+                                        Text(
+                                            text = imageBadgeLabel,
+                                            color = badgeFg,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1017,12 +1096,59 @@ private fun PostRichContentBody(
                 }
             }
             is PostBlockNode.Table -> Column(Modifier.horizontalScroll(rememberScrollState())) {
-                node.rows.forEachIndexed { index, cells -> Row(Modifier.height(IntrinsicSize.Min)) {
-                    cells.forEach { cell -> Column(Modifier.width(160.dp).fillMaxHeight().border(.5.dp, palette.hairline)
-                        .background(if (index in node.headerRows) palette.subtleSurface else palette.cardSurface).padding(10.dp)) {
-                        PostRichContent(cell, palette, onOpenLink, originalUrl, postId, onSelectionChange, onRequestLogin)
-                    } }
-                } }
+                val cellWidth = 160.dp
+                node.rows.forEachIndexed { index, cells ->
+                    val rowBg = if (index in node.headerRows) palette.subtleSurface else palette.cardSurface
+                    Layout(
+                        content = {
+                            cells.forEach { cell ->
+                                Column(
+                                    Modifier
+                                        .width(cellWidth)
+                                        .padding(10.dp)
+                                ) {
+                                    PostRichContent(cell, palette, onOpenLink, originalUrl, postId, onSelectionChange, onRequestLogin)
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .background(rowBg)
+                            .drawBehind {
+                                if (size.width <= 0f || size.height <= 0f) return@drawBehind
+                                val stroke = 0.5.dp.toPx()
+                                val cellPx = cellWidth.toPx()
+                                drawRect(
+                                    color = palette.hairline,
+                                    style = Stroke(width = stroke)
+                                )
+                                for (col in 1 until cells.size) {
+                                    val x = col * cellPx
+                                    drawLine(
+                                        color = palette.hairline,
+                                        start = Offset(x, 0f),
+                                        end = Offset(x, size.height),
+                                        strokeWidth = stroke
+                                    )
+                                }
+                            }
+                    ) { measurables, constraints ->
+                        val cellWidthPx = cellWidth.roundToPx()
+                        val cellConstraints = Constraints(
+                            minWidth = cellWidthPx,
+                            maxWidth = cellWidthPx,
+                            minHeight = 0,
+                            maxHeight = constraints.maxHeight
+                        )
+                        val placeables = measurables.map { it.measure(cellConstraints) }
+                        val rowHeight = placeables.maxOfOrNull { it.height } ?: 0
+                        val rowWidth = cellWidthPx * placeables.size
+                        layout(rowWidth, rowHeight) {
+                            placeables.forEachIndexed { col, placeable ->
+                                placeable.placeRelative(x = col * cellWidthPx, y = 0)
+                            }
+                        }
+                    }
+                }
             }
             is PostBlockNode.Media -> {
                 val mediaKind = MediaBlockKind.fromKey(node.kind)
@@ -1033,6 +1159,34 @@ private fun PostRichContentBody(
                         fallbackUrl = originalUrl,
                         onOpenExternal = onOpenLink
                     )
+                } else if (
+                    mediaKind == MediaBlockKind.IFRAME ||
+                    mediaKind == MediaBlockKind.OBJECT ||
+                    mediaKind == MediaBlockKind.EMBED
+                ) {
+                    val targetUrl = node.url ?: originalUrl
+                    val specialEmbed = remember(node.url, node.label) {
+                        DiscourseAstParser.classifyForumSpecialEmbed(
+                            rawUrl = node.url,
+                            fromIframe = true,
+                            hintTitle = node.label
+                        )
+                    }
+                    if (specialEmbed != null && !targetUrl.isNullOrBlank()) {
+                        ForumSpecialEmbedCard(
+                            spec = specialEmbed,
+                            url = targetUrl,
+                            palette = palette,
+                            onOpenLink = onOpenLink
+                        )
+                    } else {
+                        GenericIframeEmbedCard(
+                            label = node.label,
+                            url = targetUrl,
+                            palette = palette,
+                            onOpenLink = onOpenLink
+                        )
+                    }
                 } else {
                     InlineVideoPlayerCard(
                         label = node.label,
@@ -1044,7 +1198,23 @@ private fun PostRichContentBody(
                     )
                 }
             }
-            is PostBlockNode.OneboxCard -> Column(
+            is PostBlockNode.OneboxCard -> {
+                val specialOnebox = remember(node.url, node.title) {
+                    DiscourseAstParser.classifyForumSpecialEmbed(node.url, hintTitle = node.title)
+                }
+                if (specialOnebox != null) {
+                    val effectiveSpec = if (node.description.isNotBlank() && node.description.length <= 64) {
+                        specialOnebox.copy(subtitle = node.description)
+                    } else {
+                        specialOnebox
+                    }
+                    ForumSpecialEmbedCard(
+                        spec = effectiveSpec,
+                        url = node.url,
+                        palette = palette,
+                        onOpenLink = onOpenLink
+                    )
+                } else Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
@@ -1052,7 +1222,7 @@ private fun PostRichContentBody(
                     .border(0.5.dp, palette.hairline, RoundedCornerShape(12.dp))
                     .clickable { onOpenLink(node.url) }
                     .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (node.domain.isNotBlank()) {
                     Text(
@@ -1062,6 +1232,45 @@ private fun PostRichContentBody(
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1
                     )
+                }
+                val coverUrl = node.imageUrl?.trim().orEmpty()
+                if (coverUrl.isNotEmpty()) {
+                    var coverFailed by remember(coverUrl) { mutableStateOf(false) }
+                    var coverAspectRatio by remember(coverUrl) { mutableStateOf<Float?>(null) }
+                    if (!coverFailed) {
+                        val platformCtx = LocalPlatformContext.current
+                        val densityVal = androidx.compose.ui.platform.LocalDensity.current.density
+                        val coverReq = remember(platformCtx, coverUrl, densityVal) {
+                            ImageRequest.Builder(platformCtx)
+                                .data(coverUrl)
+                                .size(coil3.size.Size((560 * densityVal).toInt(), (260 * densityVal).toInt()))
+                                .precision(coil3.size.Precision.INEXACT)
+                                .build()
+                        }
+                        val effectiveRatio = (coverAspectRatio ?: (16f / 9f)).coerceIn(1.1f, 2.4f)
+                        AsyncImage(
+                            model = coverReq,
+                            contentDescription = node.title,
+                            contentScale = ContentScale.Crop,
+                            filterQuality = FilterQuality.Medium,
+                            onSuccess = { success ->
+                                val w = success.result.image.width
+                                val h = success.result.image.height
+                                if (w > 0 && h > 0) {
+                                    coverAspectRatio = w.toFloat() / h.toFloat()
+                                }
+                            },
+                            onError = { coverFailed = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(effectiveRatio)
+                                .heightIn(max = 220.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.cardSurface.copy(alpha = 0.45f))
+                                .border(0.5.dp, palette.hairline, RoundedCornerShape(8.dp))
+                                .testTag("onebox_cover_image")
+                        )
+                    }
                 }
                 Text(
                     text = node.title,
@@ -1080,6 +1289,7 @@ private fun PostRichContentBody(
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                     )
                 }
+            }
             }
             is PostBlockNode.CalloutBlock -> {
                 val accentColor = when (CalloutBlockKind.fromKey(node.kind)) {
@@ -2166,4 +2376,215 @@ internal object PostImageDimensionCache {
     }
 
     fun clear() = synchronized(cache) { cache.clear() }
+}
+
+private fun extractStandaloneSpecialLink(rich: RichText): Pair<String, ForumSpecialEmbedSpec>? {
+    val meaningful = rich.runs.filter { it.imageUrl != null || it.text.isNotBlank() }
+    if (meaningful.isEmpty()) return null
+    val firstHref = meaningful.first().href?.trim().orEmpty()
+    if (firstHref.isEmpty()) return null
+    if (meaningful.any { it.imageUrl != null || !it.href.equals(firstHref, ignoreCase = false) }) {
+        return null
+    }
+    val combinedText = meaningful.joinToString("") { it.text }.trim()
+    val spec = DiscourseAstParser.classifyForumSpecialEmbed(firstHref, hintTitle = combinedText) ?: return null
+    return firstHref to spec
+}
+
+@Composable
+private fun ForumSpecialEmbedCard(
+    spec: ForumSpecialEmbedSpec,
+    url: String,
+    palette: LinDoThemePalette,
+    onOpenLink: (String) -> Unit
+) {
+    val shape = RoundedCornerShape(12.dp)
+    val isDark = palette.isDark
+    val bgBrush = when (spec.kind) {
+        ForumSpecialEmbedKind.RED_ENVELOPE -> if (isDark) {
+            Brush.linearGradient(listOf(Color(0x47B91C1C), Color(0x387F1D1D), Color(0x24D97706)))
+        } else {
+            Brush.linearGradient(listOf(Color(0xFFFFF5F5), Color(0xFFFEF2F2), Color(0xFFFFFBEB)))
+        }
+        ForumSpecialEmbedKind.CDK -> if (isDark) {
+            Brush.linearGradient(listOf(Color(0x38BE185D), palette.subtleSurface))
+        } else {
+            Brush.linearGradient(listOf(Color(0xFFFDF2F8), Color(0xFFFFFFFF)))
+        }
+        ForumSpecialEmbedKind.MINI_APP -> if (isDark) {
+            Brush.linearGradient(listOf(Color(0x2ED97706), palette.subtleSurface))
+        } else {
+            Brush.linearGradient(listOf(Color(0xFFFFFBEB), Color(0xFFFFFFFF)))
+        }
+    }
+    val borderColor = when (spec.kind) {
+        ForumSpecialEmbedKind.RED_ENVELOPE -> Color(0xFFEF4444).copy(alpha = if (isDark) 0.42f else 0.28f)
+        ForumSpecialEmbedKind.CDK -> Color(0xFFEC4899).copy(alpha = if (isDark) 0.36f else 0.26f)
+        ForumSpecialEmbedKind.MINI_APP -> Color(0xFFF59E0B).copy(alpha = if (isDark) 0.36f else 0.28f)
+    }
+    val iconBg = when (spec.kind) {
+        ForumSpecialEmbedKind.RED_ENVELOPE -> Brush.linearGradient(listOf(Color(0xFFDC2626), Color(0xFFB91C1C)))
+        ForumSpecialEmbedKind.CDK -> Brush.linearGradient(listOf(Color(0xFFEC4899), Color(0xFFBE185D)))
+        ForumSpecialEmbedKind.MINI_APP -> Brush.linearGradient(listOf(Color(0xFFF59E0B), Color(0xFFD97706)))
+    }
+    val iconTint = when (spec.kind) {
+        ForumSpecialEmbedKind.RED_ENVELOPE -> Color(0xFFFDE68A)
+        ForumSpecialEmbedKind.CDK -> Color(0xFFFDF2F8)
+        ForumSpecialEmbedKind.MINI_APP -> if (isDark) Color(0xFF1C1917) else Color.White
+    }
+    val iconVector = when (spec.kind) {
+        ForumSpecialEmbedKind.RED_ENVELOPE -> LinDoIcons.Gift
+        ForumSpecialEmbedKind.CDK -> LinDoIcons.Gift
+        ForumSpecialEmbedKind.MINI_APP -> LinDoIcons.Sparkles
+    }
+    val titleColor = when (spec.kind) {
+        ForumSpecialEmbedKind.RED_ENVELOPE -> if (isDark) Color(0xFFFEF3C7) else Color(0xFF991B1B)
+        ForumSpecialEmbedKind.CDK -> if (isDark) Color(0xFFFCE7F3) else Color(0xFF9D174D)
+        ForumSpecialEmbedKind.MINI_APP -> palette.inkPrimary
+    }
+    val subColor = when (spec.kind) {
+        ForumSpecialEmbedKind.RED_ENVELOPE -> if (isDark) Color(0xCCFED7AA) else Color(0xFFB45309)
+        else -> palette.inkSecondary
+    }
+    val ctaBg = when (spec.kind) {
+        ForumSpecialEmbedKind.RED_ENVELOPE -> if (isDark) Color(0xFFF59E0B) else Color(0xFFDC2626)
+        ForumSpecialEmbedKind.CDK -> if (isDark) Color(0x3DEC4899) else Color(0xFFDB2777)
+        ForumSpecialEmbedKind.MINI_APP -> if (isDark) Color(0x2EF59E0B) else Color(0xFFD97706)
+    }
+    val ctaFg = when (spec.kind) {
+        ForumSpecialEmbedKind.RED_ENVELOPE -> if (isDark) Color(0xFF1C1917) else Color(0xFFFEF3C7)
+        ForumSpecialEmbedKind.CDK -> if (isDark) Color(0xFFFBCFE8) else Color.White
+        ForumSpecialEmbedKind.MINI_APP -> if (isDark) palette.brandGold else Color.White
+    }
+    val cardTag = "forum_special_embed_card_${spec.kind.name.lowercase()}"
+
+    Row(
+        modifier = Modifier
+            .widthIn(max = 440.dp)
+            .fillMaxWidth()
+            .testTag(cardTag)
+            .clip(shape)
+            .background(bgBrush)
+            .border(0.6.dp, borderColor, shape)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable { onOpenLink(url) }
+            .padding(horizontal = 13.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(iconBg),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = iconVector,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = iconTint
+            )
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = spec.title,
+                color = titleColor,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = spec.subtitle,
+                color = subColor,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(ctaBg)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = spec.ctaLabel,
+                color = ctaFg,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
+            Icon(
+                imageVector = LinDoIcons.ChevronRight,
+                contentDescription = null,
+                modifier = Modifier.size(13.dp),
+                tint = ctaFg
+            )
+        }
+    }
+}
+
+@Composable
+private fun GenericIframeEmbedCard(
+    label: String,
+    url: String?,
+    palette: LinDoThemePalette,
+    onOpenLink: (String) -> Unit
+) {
+    val shape = RoundedCornerShape(11.dp)
+    val host = remember(url) {
+        url?.let { runCatching { java.net.URI(it).host.orEmpty().removePrefix("www.") }.getOrNull() }.orEmpty()
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("generic_iframe_embed_card")
+            .clip(shape)
+            .background(palette.subtleSurface)
+            .border(0.5.dp, palette.hairline, shape)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(enabled = !url.isNullOrBlank()) { url?.let(onOpenLink) }
+            .padding(horizontal = 13.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = LinDoIcons.Globe,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+            tint = palette.activeChipText
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                text = label.ifBlank { "外部嵌入内容" },
+                color = palette.inkPrimary,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (host.isNotBlank()) {
+                Text(
+                    text = host,
+                    color = palette.inkTertiary,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Icon(
+            imageVector = LinDoIcons.ExternalLink,
+            contentDescription = null,
+            modifier = Modifier.size(15.dp),
+            tint = palette.inkTertiary
+        )
+    }
 }

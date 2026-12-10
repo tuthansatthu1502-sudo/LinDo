@@ -82,7 +82,7 @@ internal fun LindoAppUpdateDialog(
     val downloading = AppUpdateManager.downloading
     val progress = AppUpdateManager.progress
     val error = AppUpdateManager.errorMessage
-    val readyToInstall = AppUpdateManager.cachedApkReady
+    val readyToInstall = !info.isPrerelease && AppUpdateManager.cachedApkReady
 
     fun formatMb(bytes: Long): String {
         val mb = bytes.toDouble() / (1024.0 * 1024.0)
@@ -111,7 +111,11 @@ internal fun LindoAppUpdateDialog(
         ) {
             Column(modifier = Modifier.padding(20.dp)) {
                 Text(
-                    text = "发现新版本 v${info.latestVersionName}",
+                    text = if (info.isPrerelease) {
+                        "Beta 测试版 v${info.latestVersionName}"
+                    } else {
+                        "发现新版本 v${info.latestVersionName}"
+                    },
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.inkPrimary,
@@ -295,7 +299,11 @@ internal fun LindoAppUpdateDialog(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = if (readyToInstall) platformCopy("立即安装", "Cài đặt ngay") else platformCopy("下载更新", "Tải bản cập nhật"),
+                                text = when {
+                                    readyToInstall -> platformCopy("立即安装", "Cài đặt ngay")
+                                    info.isPrerelease && !error.isNullOrBlank() -> platformCopy("重试下载", "Thử tải lại")
+                                    else -> platformCopy("下载更新", "Tải bản cập nhật")
+                                },
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = palette.publishBtnContent,

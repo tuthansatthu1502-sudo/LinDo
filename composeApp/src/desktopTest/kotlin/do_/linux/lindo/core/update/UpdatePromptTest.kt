@@ -20,6 +20,7 @@ class UpdatePromptTest {
         val oldPersist = manager.persistPromptedRelease
         val oldInstaller = manager.apkInstaller
         val oldCache = manager.cacheDirProvider
+        val oldVersionName = LinDoDiagnosticLogger.APP_VERSION_NAME
         val cache = Files.createTempDirectory("lindo-update-test").toFile()
         val saved = mutableListOf<String>()
         val bytes = ByteArray(120_000) { it.toByte() }
@@ -43,6 +44,9 @@ class UpdatePromptTest {
         }
         server.start()
         try {
+            // Pin a stable baseline matching mock tag_name v1.5.0 so same-build check is
+            // deterministic even when the repo manifest is on a pre-release (e.g. 1.1.59-beta.1).
+            LinDoDiagnosticLogger.bindInstalledVersion("1.5.0", installedBuild)
             manager.cacheDirProvider = { cache }
             manager.lastPromptedRelease = ""
             manager.persistPromptedRelease = { saved.add(it) }
@@ -99,6 +103,7 @@ class UpdatePromptTest {
                 manager.persistPromptedRelease = oldPersist
                 manager.apkInstaller = oldInstaller
                 manager.cacheDirProvider = oldCache
+                LinDoDiagnosticLogger.bindInstalledVersion(oldVersionName, installedBuild)
                 cache.deleteRecursively()
             }
         }

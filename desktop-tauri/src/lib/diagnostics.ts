@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { DiagRuntimeSnapshot } from "./types";
 
-export const DESKTOP_APP_VERSION = "1.1.58";
+export const DESKTOP_APP_VERSION = "1.1.59";
 
 export type DiagCategory = "NETWORK" | "AUTH" | "ERROR" | "SYSTEM";
 export type DiagLevel = "INFO" | "WARN" | "ERROR";
@@ -26,6 +26,8 @@ export interface DiagEntry extends DiagEntryMeta {
 
 const STORAGE_KEY = "lindo_desktop_diag_v1";
 const MAX_ENTRIES = 1200;
+const MAX_PERSISTED_ENTRIES = 400;
+const PERSIST_DEBOUNCE_MS = 1500;
 const DUPLICATE_FOLD_WINDOW_MS = 30_000;
 const MAX_TRAFFIC_SAMPLES = 120;
 const MAX_BREADCRUMBS = 40;
@@ -113,6 +115,7 @@ let nextId = Date.now();
 let memoryEntries: DiagEntry[] | null = null;
 const listeners = new Set<() => void>();
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let diagUnloadHookInstalled = false;
 const memoryCollectors = new Map<string, () => Record<string, number>>();
 const apiTrafficRing: ApiTrafficSample[] = [];
 const diagBreadcrumbs: DiagBreadcrumb[] = [];
@@ -280,20 +283,23 @@ function ensureLoaded(): DiagEntry[] {
   return memoryEntries;
 }
 
-function flushPersistNow(): void {
+export function flushDiagPersistenceNow(): void {
   if (persistTimer !== null) {
     clearTimeout(persistTimer);
     persistTimer = null;
   }
   try {
     if (memoryEntries) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(memoryEntries.slice(0, MAX_ENTRIES)));
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify(memoryEntries.slice(0, MAX_PERSISTED_ENTRIES))
+      );
     }
   } catch {
     // Trim oldest half if storage quota is tight
     try {
       if (memoryEntries && memoryEntries.length > 100) {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(memoryEntries.slice(0, 200)));
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(memoryEntries.slice(0, 150)));
       }
     } catch {
       // ignore
@@ -302,10 +308,18 @@ function flushPersistNow(): void {
 }
 
 function persistAndNotify(immediate = false): void {
+  if (!diagUnloadHookInstalled && typeof window !== "undefined") {
+    diagUnloadHookInstalled = true;
+    const flush = () => {
+      if (persistTimer !== null) flushDiagPersistenceNow();
+    };
+    window.addEventListener("pagehide", flush);
+    window.addEventListener("beforeunload", flush);
+  }
   if (immediate) {
-    flushPersistNow();
+    flushDiagPersistenceNow();
   } else if (persistTimer === null) {
-    persistTimer = setTimeout(flushPersistNow, 150);
+    persistTimer = setTimeout(flushDiagPersistenceNow, PERSIST_DEBOUNCE_MS);
   }
   listeners.forEach((fn) => fn());
 }
@@ -552,7 +566,7 @@ export function installGlobalDiagHooks(appVersion: string): void {
       recordDiagBreadcrumb("Lifecycle", `visibility=${document.visibilityState}`);
     });
   }
-  window.addEventListener("beforeunload", flushPersistNow);
+  window.addEventListener("beforeunload", flushDiagPersistenceNow);
   window.addEventListener("error", (ev) => {
     diagLog(
       "ERROR",

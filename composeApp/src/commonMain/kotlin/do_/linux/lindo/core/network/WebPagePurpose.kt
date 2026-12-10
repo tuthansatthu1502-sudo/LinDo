@@ -1,5 +1,6 @@
 package do_.linux.lindo.core.network
 
+import do_.linux.lindo.core.render.DiscourseAstParser
 import java.net.URI
 
 /** The entry intent survives redirects; visiting Connect must never complete app login. */
@@ -18,11 +19,22 @@ internal fun webPagePurpose(url: String): WebPagePurpose {
     } else WebPagePurpose.BROWSE
 }
 
-internal fun webPageToolbarLabel(initialUrl: String, currentUrl: String): String {
+internal fun isCompactBrowseWebUrl(url: String): Boolean =
+    webPagePurpose(url) == WebPagePurpose.BROWSE && DiscourseAstParser.isCompactWebBrowseUrl(url)
+
+internal fun webPageToolbarLabel(initialUrl: String, currentUrl: String, pageTitle: String? = null): String {
+    val purpose = webPagePurpose(initialUrl)
+    val cleanTitle = pageTitle?.trim().orEmpty()
+    if (purpose == WebPagePurpose.BROWSE && cleanTitle.isNotBlank() && !cleanTitle.startsWith("http", ignoreCase = true)) {
+        return cleanTitle
+    }
     val host = runCatching { URI(currentUrl).host }.getOrNull().orEmpty()
+    if (purpose == WebPagePurpose.BROWSE) {
+        DiscourseAstParser.classifyForumSpecialEmbed(currentUrl)?.let { return it.title }
+    }
     // Preserve the actual origin on third-party auth pages; never duplicate their page heading.
     if (!host.equals("linux.do", true)) return host
-    return when (webPagePurpose(initialUrl)) {
+    return when (purpose) {
         WebPagePurpose.LOGIN -> "登录"
         WebPagePurpose.VERIFICATION -> host
         WebPagePurpose.BROWSE -> host

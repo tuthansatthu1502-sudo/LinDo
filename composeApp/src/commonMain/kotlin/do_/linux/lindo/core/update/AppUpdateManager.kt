@@ -35,7 +35,8 @@ data class MobileUpdateInfo(
     val sha256: String,
     val sizeBytes: Long,
     val notes: List<String>,
-    val updatedAt: String
+    val updatedAt: String,
+    val isPrerelease: Boolean = false
 )
 
 data class UpdateDownloadProgress(
@@ -56,6 +57,8 @@ data class UpdateDownloadProgress(
 object AppUpdateManager {
     const val GITHUB_LATEST_RELEASE_API: String =
         "https://api.github.com/repos/lucaslus/LinDo/releases/latest"
+    const val GITHUB_RELEASES_LIST_API: String =
+        "https://api.github.com/repos/lucaslus/LinDo/releases?per_page=20"
     const val DOWNLOAD_PAGE_URL: String =
         "https://github.com/lucaslus/LinDo/releases"
 
@@ -82,6 +85,18 @@ object AppUpdateManager {
     var dialogVisible by mutableStateOf(false)
         private set
 
+    var betaChecking by mutableStateOf(false)
+        private set
+
+    var betaUpdateInfo by mutableStateOf<MobileUpdateInfo?>(null)
+        private set
+
+    var betaDialogVisible by mutableStateOf(false)
+        private set
+
+    @Volatile
+    internal var betaApiEndpointOverrideForTest: String? = null
+
     internal var lastPromptedRelease by mutableStateOf("")
     internal var persistPromptedRelease: (String) -> Unit = {}
 
@@ -90,7 +105,9 @@ object AppUpdateManager {
 
     private data class CompletedCheck(val result: Result<MobileUpdateInfo>, val finishedAt: Long)
     private val checkMutex = Mutex()
+    private val betaCheckMutex = Mutex()
     @Volatile private var completedCheck: CompletedCheck? = null
+    @Volatile private var lastEndpointWasLoopback: Boolean = false
 
     @Volatile
     var cacheDirProvider: (() -> File)? = null
@@ -100,8 +117,31 @@ object AppUpdateManager {
 
     private val sha256Hex = Regex("[0-9A-Fa-f]{64}")
 
-    private fun expectedApkFileName(info: MobileUpdateInfo): String =
-        "Lindo-v${info.latestVersionName}-build${info.latestVersionCode}.apk"
+    internal fun isAllowedUpdateDownloadUrl(url: String, allowLoopbackForTest: Boolean = false): Boolean {
+        val uri = runCatching { URI.create(url.trim()) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase() ?: return false
+        val host = uri.host?.lowercase() ?: return false
+        if (allowLoopbackForTest && scheme == "http" && (host == "127.0.0.1" || host == "localhost")) {
+            return true
+        }
+        if (scheme != "https") return false
+        return host == "github.com" || host.endsWith(".githubusercontent.com")
+    }
+
+    private fun isLoopbackEndpoint(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val uri = runCatching { URI.create(url.trim()) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase() ?: return false
+        return uri.scheme?.lowercase() == "http" && (host == "127.0.0.1" || host == "localhost")
+    }
+
+    private fun expectedApkFileName(info: MobileUpdateInfo): String {
+        val safeVersion = info.latestVersionName
+            .replace(Regex("[^0-9A-Za-z._-]"), "_")
+            .ifBlank { "unknown" }
+        val channelSuffix = if (info.isPrerelease && !safeVersion.contains('-')) "-prerelease" else ""
+        return "Lindo-v${safeVersion}-build${info.latestVersionCode}${channelSuffix}.apk"
+    }
 
     /**
      * 启动时与检查更新后自动回收已过期的本地安装包缓存：
@@ -147,7 +187,7 @@ object AppUpdateManager {
     }
 
     suspend fun refreshIfStale() {
-        if (apkInstaller == null || downloading || dialogVisible || timeUntilNextCheck() > 0) return
+        if (apkInstaller == null || downloading || dialogVisible || betaDialogVisible || timeUntilNextCheck() > 0) return
         checkForUpdates()
     }
 
@@ -167,7 +207,18 @@ object AppUpdateManager {
         acknowledgeNotice(info)
         runUiSafeStateWrite {
             errorMessage = null
+            betaDialogVisible = false
             dialogVisible = true
+        }
+    }
+
+    fun openBetaDownloadDialog(info: MobileUpdateInfo) {
+        if (!info.hasUpdate || !info.isPrerelease) return
+        runUiSafeStateWrite {
+            betaUpdateInfo = info
+            errorMessage = null
+            dialogVisible = false
+            betaDialogVisible = true
         }
     }
 
@@ -175,9 +226,127 @@ object AppUpdateManager {
         if (downloading) return
         runUiSafeStateWrite {
             dialogVisible = false
+            betaDialogVisible = false
             errorMessage = null
         }
     }
+
+    /**
+     * 仅在用户主动通过「我的 -> Beta 版本」确认后调用：
+     * - 查询 `/releases?per_page=20` 过滤 `!draft && prerelease`，选出 SemVer 最高的测试版；
+     * - 严格按 SemVer `beta > current` 判定是否有更新（永不降级）；
+     * - 绝不写入 `latestInfo` / `lastPromptedRelease` / 全局更新提示状态。
+     */
+    suspend fun checkBetaUpdate(
+        apiEndpointOverride: String? = betaApiEndpointOverrideForTest
+    ): Result<MobileUpdateInfo> = betaCheckMutex.withLock {
+        val allowLoopback = isLoopbackEndpoint(apiEndpointOverride)
+        lastEndpointWasLoopback = allowLoopback
+        runUiSafeStateWrite { betaChecking = true }
+        try {
+            val info = withContext(Dispatchers.IO) {
+                val baseEndpoint = apiEndpointOverride ?: GITHUB_RELEASES_LIST_API
+                val sep = if (baseEndpoint.contains('?')) '&' else '?'
+                val targetEndpoint = "$baseEndpoint${sep}_t=${System.currentTimeMillis()}"
+                val conn = (URI.create(targetEndpoint).toURL().openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = true
+                    connectTimeout = 10000
+                    readTimeout = 12000
+                    useCaches = false
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("Cache-Control", "no-cache")
+                    setRequestProperty("User-Agent", "Lindo-Android/${LinDoDiagnosticLogger.APP_VERSION_NAME}")
+                }
+                try {
+                    val status = conn.responseCode
+                    if (status == 404) {
+                        return@withContext emptyBetaResult()
+                    }
+                    if (status !in 200..299) {
+                        throw IllegalStateException("GitHub Release 接口响应异常 (HTTP $status)")
+                    }
+                    val releasesRaw = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val selected = selectLatestBetaReleaseObject(
+                        releasesRawJson = releasesRaw,
+                        allowLoopbackAssetUrls = allowLoopback
+                    ) ?: return@withContext emptyBetaResult()
+
+                    val (releaseObj, initialParsed) = selected
+                    val assetsArr = releaseObj["assets"]?.jsonArray
+                        ?.mapNotNull { it as? JsonObject }
+                        .orEmpty()
+                    val manifestUrl = assetsArr
+                        .firstOrNull {
+                            it["name"]?.jsonPrimitive?.content.equals("latest.json", ignoreCase = true)
+                        }
+                        ?.get("browser_download_url")?.jsonPrimitive?.content
+                        ?.takeIf { isAllowedUpdateDownloadUrl(it, allowLoopbackForTest = allowLoopback) }
+                    val manifestRaw = manifestUrl?.let { fetchOptionalText(it) }
+                    var parsed = if (manifestRaw != null) {
+                        parseGithubReleaseObject(
+                            root = releaseObj,
+                            manifestRawJson = manifestRaw,
+                            allowPrerelease = true,
+                            allowLoopbackAssetUrls = allowLoopback
+                        )
+                    } else {
+                        initialParsed
+                    }
+                    if (parsed.apkUrl.isNotBlank() && parsed.sha256.isBlank()) {
+                        val sumsUrl = assetsArr
+                            .firstOrNull {
+                                it["name"]?.jsonPrimitive?.content.equals("SHA256SUMS.txt", ignoreCase = true)
+                            }
+                            ?.get("browser_download_url")?.jsonPrimitive?.content
+                            ?.takeIf { isAllowedUpdateDownloadUrl(it, allowLoopbackForTest = allowLoopback) }
+                        val sumsRaw = sumsUrl?.let { fetchOptionalText(it) }
+                        if (!sumsRaw.isNullOrBlank()) {
+                            parsed = parseGithubReleaseObject(
+                                root = releaseObj,
+                                manifestRawJson = manifestRaw,
+                                sha256SumsRaw = sumsRaw,
+                                allowPrerelease = true,
+                                allowLoopbackAssetUrls = allowLoopback
+                            )
+                        }
+                    }
+                    parsed
+                } finally {
+                    conn.disconnect()
+                }
+            }
+            Result.success(info)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (t: Throwable) {
+            LinDoDiagnosticLogger.warn(
+                category = DiagnosticCategory.SYSTEM,
+                tag = "AppUpdate",
+                message = "GitHub Beta Release 检查未成功: ${t.message ?: t::class.simpleName}"
+            )
+            Result.failure(t)
+        } finally {
+            runUiSafeStateWrite { betaChecking = false }
+        }
+    }
+
+    private fun emptyBetaResult(
+        currentVersionName: String = LinDoDiagnosticLogger.APP_VERSION_NAME,
+        currentVersionCode: Int = LinDoDiagnosticLogger.APP_BUILD
+    ): MobileUpdateInfo = MobileUpdateInfo(
+        hasUpdate = false,
+        currentVersionName = currentVersionName,
+        currentVersionCode = currentVersionCode,
+        latestVersionName = "",
+        latestVersionCode = currentVersionCode,
+        apkUrl = "",
+        sha256 = "",
+        sizeBytes = 0L,
+        notes = emptyList(),
+        updatedAt = "",
+        isPrerelease = true
+    )
 
     suspend fun checkForUpdates(
         openDialogWhenAvailable: Boolean = false,
@@ -196,6 +365,8 @@ object AppUpdateManager {
     }
 
     private suspend fun fetchUpdate(apiEndpointOverride: String?): Result<MobileUpdateInfo> {
+        val allowLoopback = isLoopbackEndpoint(apiEndpointOverride)
+        lastEndpointWasLoopback = allowLoopback
         runUiSafeStateWrite { checking = true }
         return try {
             val info = withContext(Dispatchers.IO) {
@@ -245,20 +416,29 @@ object AppUpdateManager {
                             it["name"]?.jsonPrimitive?.content.equals("latest.json", ignoreCase = true)
                         }
                         ?.get("browser_download_url")?.jsonPrimitive?.content
-                        ?.takeIf { it.isNotBlank() }
+                        ?.takeIf { isAllowedUpdateDownloadUrl(it, allowLoopbackForTest = allowLoopback) }
 
                     val manifestRaw = manifestUrl?.let { fetchOptionalText(it) }
-                    var parsed = parseGithubRelease(releaseRaw, manifestRaw)
+                    var parsed = parseGithubRelease(
+                        releaseRawJson = releaseRaw,
+                        manifestRawJson = manifestRaw,
+                        allowLoopbackAssetUrls = allowLoopback
+                    )
                     if (parsed.apkUrl.isNotBlank() && parsed.sha256.isBlank()) {
                         val sumsUrl = assetsArr
                             .firstOrNull {
                                 it["name"]?.jsonPrimitive?.content.equals("SHA256SUMS.txt", ignoreCase = true)
                             }
                             ?.get("browser_download_url")?.jsonPrimitive?.content
-                            ?.takeIf { it.isNotBlank() }
+                            ?.takeIf { isAllowedUpdateDownloadUrl(it, allowLoopbackForTest = allowLoopback) }
                         val sumsRaw = sumsUrl?.let { fetchOptionalText(it) }
                         if (!sumsRaw.isNullOrBlank()) {
-                            parsed = parseGithubRelease(releaseRaw, manifestRaw, sumsRaw)
+                            parsed = parseGithubRelease(
+                                releaseRawJson = releaseRaw,
+                                manifestRawJson = manifestRaw,
+                                sha256SumsRaw = sumsRaw,
+                                allowLoopbackAssetUrls = allowLoopback
+                            )
                         }
                     }
                     parsed
@@ -314,6 +494,7 @@ object AppUpdateManager {
         if (downloading) return
         val installer = apkInstaller
         if (installer == null) {
+            runUiSafeStateWrite { betaDialogVisible = false }
             onFallbackOpenBrowser(info.apkUrl.ifBlank { DOWNLOAD_PAGE_URL })
             return
         }
@@ -348,6 +529,7 @@ object AppUpdateManager {
                 runUiSafeStateWrite {
                     downloading = false
                     dialogVisible = false
+                    betaDialogVisible = false
                 }
                 return
             }
@@ -364,9 +546,14 @@ object AppUpdateManager {
 
     internal suspend fun downloadAndVerifyApkToCache(info: MobileUpdateInfo): File =
         withContext(Dispatchers.IO) {
+            if (!isAllowedUpdateDownloadUrl(info.apkUrl, allowLoopbackForTest = lastEndpointWasLoopback)) {
+                error("安装包下载地址不在受信任的 GitHub Releases 域名内，已拦截下载")
+            }
             val expectedSha = info.sha256.trim()
             if (!sha256Hex.matches(expectedSha)) {
-                runUiSafeStateWrite { cachedApkReady = false }
+                if (!info.isPrerelease) {
+                    runUiSafeStateWrite { cachedApkReady = false }
+                }
                 error("更新包缺少有效的 SHA-256 校验值，请重新检查更新")
             }
             val baseDir = cacheDirProvider?.invoke()
@@ -479,7 +666,9 @@ object AppUpdateManager {
                 }
 
                 runUiSafeStateWrite {
-                    cachedApkReady = true
+                    if (!info.isPrerelease) {
+                        cachedApkReady = true
+                    }
                     progress = UpdateDownloadProgress(
                         stage = "installing",
                         downloadedBytes = targetFile.length(),
@@ -494,17 +683,87 @@ object AppUpdateManager {
             }
         }
 
+    internal fun parseBetaReleasesList(
+        releasesRawJson: String,
+        currentVersionName: String = LinDoDiagnosticLogger.APP_VERSION_NAME,
+        currentVersionCode: Int = LinDoDiagnosticLogger.APP_BUILD,
+        allowLoopbackAssetUrls: Boolean = false
+    ): MobileUpdateInfo {
+        return selectLatestBetaReleaseObject(
+            releasesRawJson = releasesRawJson,
+            currentVersionName = currentVersionName,
+            currentVersionCode = currentVersionCode,
+            allowLoopbackAssetUrls = allowLoopbackAssetUrls
+        )?.second ?: emptyBetaResult(currentVersionName, currentVersionCode)
+    }
+
+    internal fun selectLatestBetaReleaseObject(
+        releasesRawJson: String,
+        currentVersionName: String = LinDoDiagnosticLogger.APP_VERSION_NAME,
+        currentVersionCode: Int = LinDoDiagnosticLogger.APP_BUILD,
+        allowLoopbackAssetUrls: Boolean = false
+    ): Pair<JsonObject, MobileUpdateInfo>? {
+        val list = json.parseToJsonElement(releasesRawJson).jsonArray
+            .mapNotNull { it as? JsonObject }
+        val candidates = list.mapNotNull { obj ->
+            val isDraft = obj["draft"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() == true
+            val isPre = obj["prerelease"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() == true
+            if (isDraft || !isPre) return@mapNotNull null
+            val parsed = parseGithubReleaseObject(
+                root = obj,
+                currentVersionName = currentVersionName,
+                currentVersionCode = currentVersionCode,
+                allowPrerelease = true,
+                allowLoopbackAssetUrls = allowLoopbackAssetUrls
+            )
+            obj to parsed
+        }
+        if (candidates.isEmpty()) return null
+        val withApk = candidates.filter { it.second.apkUrl.isNotBlank() }
+        val pool = withApk.ifEmpty { candidates }
+        return pool.maxWithOrNull { (_, a), (_, b) ->
+            val semver = compareSemver(a.latestVersionName, b.latestVersionName)
+            if (semver != 0) semver
+            else {
+                val code = a.latestVersionCode.compareTo(b.latestVersionCode)
+                if (code != 0) code else a.updatedAt.compareTo(b.updatedAt)
+            }
+        }
+    }
+
     internal fun parseGithubRelease(
         releaseRawJson: String,
         manifestRawJson: String? = null,
         sha256SumsRaw: String? = null,
         currentVersionName: String = LinDoDiagnosticLogger.APP_VERSION_NAME,
-        currentVersionCode: Int = LinDoDiagnosticLogger.APP_BUILD
+        currentVersionCode: Int = LinDoDiagnosticLogger.APP_BUILD,
+        allowPrerelease: Boolean = false,
+        allowLoopbackAssetUrls: Boolean = false
     ): MobileUpdateInfo {
         val root = json.parseToJsonElement(releaseRawJson).jsonObject
+        return parseGithubReleaseObject(
+            root = root,
+            manifestRawJson = manifestRawJson,
+            sha256SumsRaw = sha256SumsRaw,
+            currentVersionName = currentVersionName,
+            currentVersionCode = currentVersionCode,
+            allowPrerelease = allowPrerelease,
+            allowLoopbackAssetUrls = allowLoopbackAssetUrls
+        )
+    }
+
+    private fun parseGithubReleaseObject(
+        root: JsonObject,
+        manifestRawJson: String? = null,
+        sha256SumsRaw: String? = null,
+        currentVersionName: String = LinDoDiagnosticLogger.APP_VERSION_NAME,
+        currentVersionCode: Int = LinDoDiagnosticLogger.APP_BUILD,
+        allowPrerelease: Boolean = false,
+        allowLoopbackAssetUrls: Boolean = false
+    ): MobileUpdateInfo {
         val tagName = root["tag_name"]?.jsonPrimitive?.content.orEmpty().trim()
-        val isPrerelease = root["prerelease"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() == true ||
-            root["draft"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() == true
+        val isDraft = root["draft"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() == true
+        val rawPrerelease = root["prerelease"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() == true
         val publishedAt = root["published_at"]?.jsonPrimitive?.content.orEmpty().take(10)
         val bodyMd = root["body"]?.jsonPrimitive?.content.orEmpty()
 
@@ -516,6 +775,8 @@ object AppUpdateManager {
 
         val apkName = apkAsset?.get("name")?.jsonPrimitive?.content.orEmpty()
         var apkUrl = apkAsset?.get("browser_download_url")?.jsonPrimitive?.content.orEmpty()
+            .takeIf { isAllowedUpdateDownloadUrl(it, allowLoopbackForTest = allowLoopbackAssetUrls) }
+            .orEmpty()
         var sizeBytes = apkAsset?.get("size")?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
         var sha256 = apkAsset?.get("digest")?.jsonPrimitive?.content.orEmpty()
             .removePrefix("sha256:").trim().takeIf(sha256Hex::matches).orEmpty()
@@ -524,8 +785,12 @@ object AppUpdateManager {
         val versionInAssetName = semverInNameRegex.find(apkName)?.groupValues?.getOrNull(1)
         val cleanTagVersion = tagName.trimStart('v', 'V')
 
-        var latestVersionName = versionInAssetName
-            ?: cleanTagVersion.ifBlank { currentVersionName }
+        var latestVersionName = when {
+            rawPrerelease && cleanTagVersion.contains('-') &&
+                (versionInAssetName.isNullOrBlank() || !versionInAssetName.contains('-')) -> cleanTagVersion
+            !versionInAssetName.isNullOrBlank() -> versionInAssetName
+            else -> cleanTagVersion.ifBlank { currentVersionName }
+        }
         var latestVersionCode = buildInAssetName ?: currentVersionCode
         var updatedAt = publishedAt
         var notes = extractNotesFromMarkdown(bodyMd)
@@ -547,7 +812,7 @@ object AppUpdateManager {
                     }
                     if (apkUrl.isBlank()) {
                         androidObj["apkUrl"]?.jsonPrimitive?.content
-                            ?.takeIf { it.startsWith("https://github.com/") }
+                            ?.takeIf { isAllowedUpdateDownloadUrl(it, allowLoopbackForTest = allowLoopbackAssetUrls) }
                             ?.let { apkUrl = it }
                     }
                     androidObj["sha256"]?.jsonPrimitive?.content?.trim()?.takeIf(sha256Hex::matches)?.let {
@@ -568,15 +833,25 @@ object AppUpdateManager {
             sha256 = extractSha256FromSums(sha256SumsRaw, apkName)
         }
 
-        val isNewerByCode = latestVersionCode > currentVersionCode
-        val isNewerBySemver = buildInAssetName == null && manifestRawJson.isNullOrBlank() &&
-            compareSemver(latestVersionName, currentVersionName) > 0
-
-        if (isNewerBySemver && latestVersionCode <= currentVersionCode) {
-            latestVersionCode = currentVersionCode + 1
+        val semverCmp = compareSemver(latestVersionName, currentVersionName)
+        val hasUpdate = if (allowPrerelease) {
+            val isNewerBeta = semverCmp > 0
+            if (isNewerBeta && latestVersionCode <= currentVersionCode) {
+                latestVersionCode = currentVersionCode + 1
+            }
+            !isDraft && rawPrerelease && apkUrl.isNotBlank() && isNewerBeta
+        } else {
+            val isNewerByCode = latestVersionCode > currentVersionCode
+            val isBetaToStableUpgrade = currentVersionName.contains('-') &&
+                semverCmp > 0 &&
+                latestVersionCode >= currentVersionCode
+            val isNewerBySemver = (buildInAssetName == null && manifestRawJson.isNullOrBlank() && semverCmp > 0) ||
+                isBetaToStableUpgrade
+            if (isNewerBySemver && latestVersionCode <= currentVersionCode) {
+                latestVersionCode = currentVersionCode + 1
+            }
+            !isDraft && !rawPrerelease && apkUrl.isNotBlank() && (isNewerByCode || isNewerBySemver)
         }
-
-        val hasUpdate = !isPrerelease && apkUrl.isNotBlank() && (isNewerByCode || isNewerBySemver)
 
         return MobileUpdateInfo(
             hasUpdate = hasUpdate,
@@ -588,7 +863,8 @@ object AppUpdateManager {
             sha256 = sha256,
             sizeBytes = sizeBytes,
             notes = notes,
-            updatedAt = updatedAt
+            updatedAt = updatedAt,
+            isPrerelease = rawPrerelease
         )
     }
 

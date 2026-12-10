@@ -21,8 +21,11 @@ const loggedMediaFailures = new Set<string>();
 
 const UPLOAD_SHORT_URL_STORAGE_KEY = "lindo.upload_short_url_cache.v1";
 const MAX_SHORT_URL_CACHE_ENTRIES = 300;
+const SHORT_URL_PERSIST_DEBOUNCE_MS = 1500;
 const uploadShortUrlCache = new Map<string, string>();
 let shortUrlCacheHydrated = false;
+let shortUrlPersistTimer: ReturnType<typeof setTimeout> | null = null;
+let shortUrlUnloadHookInstalled = false;
 type ShortUrlResolverFn = (shortUrls: string[]) => Promise<Record<string, string>>;
 let registeredShortUrlResolver: ShortUrlResolverFn | null = null;
 
@@ -45,7 +48,11 @@ function hydrateUploadShortUrlCacheOnce(): void {
   }
 }
 
-function persistUploadShortUrlCache(): void {
+export function flushUploadShortUrlCachePersistence(): void {
+  if (shortUrlPersistTimer !== null) {
+    clearTimeout(shortUrlPersistTimer);
+    shortUrlPersistTimer = null;
+  }
   try {
     if (typeof localStorage === "undefined") return;
     const obj: Record<string, string> = {};
@@ -56,6 +63,24 @@ function persistUploadShortUrlCache(): void {
   } catch {
     // ignore storage quota errors
   }
+}
+
+function schedulePersistUploadShortUrlCache(): void {
+  if (typeof localStorage === "undefined") return;
+  if (!shortUrlUnloadHookInstalled && typeof window !== "undefined") {
+    shortUrlUnloadHookInstalled = true;
+    const flush = () => {
+      if (shortUrlPersistTimer !== null) flushUploadShortUrlCachePersistence();
+    };
+    window.addEventListener("pagehide", flush);
+    window.addEventListener("beforeunload", flush);
+  }
+  if (shortUrlPersistTimer !== null) {
+    clearTimeout(shortUrlPersistTimer);
+  }
+  shortUrlPersistTimer = setTimeout(() => {
+    flushUploadShortUrlCachePersistence();
+  }, SHORT_URL_PERSIST_DEBOUNCE_MS);
 }
 
 export function registerShortUrlResolver(fn: ShortUrlResolverFn): void {
@@ -94,10 +119,14 @@ export function rememberUploadShortUrl(shortUrl: string, resolvedUrl: string): v
     if (!oldest) break;
     uploadShortUrlCache.delete(oldest);
   }
-  persistUploadShortUrlCache();
+  schedulePersistUploadShortUrlCache();
 }
 
 export function clearUploadShortUrlCache(): void {
+  if (shortUrlPersistTimer !== null) {
+    clearTimeout(shortUrlPersistTimer);
+    shortUrlPersistTimer = null;
+  }
   uploadShortUrlCache.clear();
   shortUrlCacheHydrated = true;
   try {
@@ -361,6 +390,7 @@ export function useForumImageSrc(
 }
 
 let sharedCookedObserver: IntersectionObserver | null = null;
+let sharedExternalSkeletonObserver: IntersectionObserver | null = null;
 
 const MAX_IMAGE_DIM_CACHE = 500;
 const imageNaturalDimCache = new Map<string, { width: number; height: number }>();
@@ -397,6 +427,8 @@ export function getCachedImageNaturalDimensions(
 export function markCookedImageLoaded(img: HTMLImageElement): void {
   img.classList.remove("lindo-img-loading", "lindo-img-loading-fallback", "lindo-img-error");
   img.removeAttribute("data-lindo-loading");
+  img.removeAttribute("data-lindo-img-offscreen");
+  sharedExternalSkeletonObserver?.unobserve(img);
   img.style.removeProperty("aspect-ratio");
 
   const nw = img.naturalWidth;
@@ -424,6 +456,26 @@ export function markCookedImageLoaded(img: HTMLImageElement): void {
   img.classList.add("lindo-img-loaded");
 }
 
+function isSmallDecorativeCookedImage(img: HTMLImageElement): boolean {
+  const cls = img.classList;
+  if (
+    cls.contains("site-icon") ||
+    cls.contains("favicon") ||
+    cls.contains("emoji") ||
+    cls.contains("avatar") ||
+    cls.contains("onebox-avatar") ||
+    cls.contains("badge-icon") ||
+    cls.contains("flair-icon") ||
+    cls.contains("user-flair") ||
+    cls.contains("d-icon")
+  ) {
+    return true;
+  }
+  return Boolean(
+    img.closest("aside.onebox header.source, aside.quote .title, .badge-category__wrapper, .hashtag-cooked")
+  );
+}
+
 export function markCookedImageError(img: HTMLImageElement): void {
   img.classList.remove(
     "lindo-img-loading",
@@ -432,9 +484,21 @@ export function markCookedImageError(img: HTMLImageElement): void {
     "lindo-img-sized"
   );
   img.removeAttribute("data-lindo-loading");
+  img.removeAttribute("data-lindo-img-offscreen");
+  sharedExternalSkeletonObserver?.unobserve(img);
   img.style.removeProperty("aspect-ratio");
   img.style.removeProperty("--lindo-img-w");
   img.style.removeProperty("--lindo-img-ar");
+  // Decorative icons (onebox site-icon/favicon, emoji, avatars) and onebox thumbnails must NEVER
+  // blow up into a 160x72 dashed error slab when a remote icon fails to load — hide cleanly instead.
+  if (
+    isSmallDecorativeCookedImage(img) ||
+    (img.classList.contains("thumbnail") && Boolean(img.closest("aside.onebox")))
+  ) {
+    img.classList.remove("lindo-img-error");
+    img.setAttribute("data-lindo-icon-error", "1");
+    return;
+  }
   img.classList.add("lindo-img-error");
 }
 
@@ -493,6 +557,7 @@ function getSharedCookedObserver(): IntersectionObserver | null {
         for (const entry of entries) {
           if (entry.isIntersecting) {
             const img = entry.target as HTMLImageElement;
+            img.removeAttribute("data-lindo-img-offscreen");
             sharedCookedObserver?.unobserve(img);
             hydrateImageElement(img);
           }
@@ -504,9 +569,36 @@ function getSharedCookedObserver(): IntersectionObserver | null {
   return sharedCookedObserver;
 }
 
+function getSharedExternalSkeletonObserver(): IntersectionObserver | null {
+  if (typeof IntersectionObserver === "undefined") return null;
+  if (!sharedExternalSkeletonObserver) {
+    sharedExternalSkeletonObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const img = entry.target as HTMLImageElement;
+          if (!img.classList.contains("lindo-img-loading")) {
+            img.removeAttribute("data-lindo-img-offscreen");
+            sharedExternalSkeletonObserver?.unobserve(img);
+            continue;
+          }
+          if (entry.isIntersecting) {
+            img.removeAttribute("data-lindo-img-offscreen");
+          } else {
+            img.setAttribute("data-lindo-img-offscreen", "1");
+          }
+        }
+      },
+      { rootMargin: "220px 0px" }
+    );
+  }
+  return sharedExternalSkeletonObserver;
+}
+
 export function observeCookedForumImages(container: HTMLElement | null): () => void {
   if (!container) return () => {};
   const cleanups: Array<() => void> = [];
+  const externalSkeletonObserver = getSharedExternalSkeletonObserver();
+  const observedExternal: HTMLImageElement[] = [];
 
   // 1. Track direct/external images marked with skeleton loading state (cached or still fetching)
   const externalLoading = Array.from(
@@ -520,9 +612,39 @@ export function observeCookedForumImages(container: HTMLElement | null): () => v
         markCookedImageError(img);
       } else {
         cleanups.push(attachDecodeCleanupOnce(img));
+        if (externalSkeletonObserver) {
+          img.setAttribute("data-lindo-img-offscreen", "1");
+          externalSkeletonObserver.observe(img);
+          observedExternal.push(img);
+        }
       }
     } else {
       cleanups.push(attachDecodeCleanupOnce(img));
+      if (externalSkeletonObserver) {
+        img.setAttribute("data-lindo-img-offscreen", "1");
+        externalSkeletonObserver.observe(img);
+        observedExternal.push(img);
+      }
+    }
+  }
+
+  // 1b. Hide broken external onebox favicons/site-icons cleanly so broken images never clutter onebox headers
+  const decorativeIcons = Array.from(
+    container.querySelectorAll<HTMLImageElement>(
+      "aside.onebox header.source img:not([data-lindo-src]), img.site-icon:not([data-lindo-src])"
+    )
+  );
+  for (const icon of decorativeIcons) {
+    const srcAttr = icon.getAttribute("src") || "";
+    if (!srcAttr || srcAttr.startsWith("data:image/gif")) continue;
+    if (icon.complete && icon.naturalWidth === 0) {
+      icon.setAttribute("data-lindo-icon-error", "1");
+    } else if (!icon.complete) {
+      const onIconError = () => {
+        icon.setAttribute("data-lindo-icon-error", "1");
+      };
+      icon.addEventListener("error", onIconError, { once: true });
+      cleanups.push(() => icon.removeEventListener("error", onIconError));
     }
   }
 
@@ -530,18 +652,22 @@ export function observeCookedForumImages(container: HTMLElement | null): () => v
   const pending = Array.from(
     container.querySelectorAll<HTMLImageElement>("img[data-lindo-src]")
   );
+  const cleanupExternal = () => {
+    cleanups.forEach((fn) => fn());
+    if (externalSkeletonObserver) {
+      for (const img of observedExternal) {
+        externalSkeletonObserver.unobserve(img);
+      }
+    }
+  };
   if (pending.length === 0) {
-    return () => {
-      cleanups.forEach((fn) => fn());
-    };
+    return cleanupExternal;
   }
 
   const observer = getSharedCookedObserver();
   if (!observer) {
     pending.forEach(hydrateImageElement);
-    return () => {
-      cleanups.forEach((fn) => fn());
-    };
+    return cleanupExternal;
   }
 
   for (const img of pending) {
@@ -551,12 +677,13 @@ export function observeCookedForumImages(container: HTMLElement | null): () => v
     if (syncHit) {
       applyResolvedBlobToImage(img, syncHit);
     } else {
+      img.setAttribute("data-lindo-img-offscreen", "1");
       observer.observe(img);
     }
   }
 
   return () => {
-    cleanups.forEach((fn) => fn());
+    cleanupExternal();
     for (const img of pending) {
       observer.unobserve(img);
     }

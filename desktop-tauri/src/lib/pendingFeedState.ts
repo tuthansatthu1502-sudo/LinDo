@@ -62,6 +62,20 @@ export function formatPendingNewCount(count: number): string {
   return String(count);
 }
 
+/**
+ * 按当前排序流返回语义清晰的新内容提示文案：
+ * - `latest`（动态）-> `N 条新动态`
+ * - `new`（新帖）-> `N 篇新帖`
+ * - `unread`（未读）-> `N 条未读更新`
+ */
+export function formatPendingFeedBannerText(sort: string, count: number): string {
+  const formatted = formatPendingNewCount(count);
+  if (!formatted) return "";
+  if (sort === "new") return `${formatted} 篇新帖`;
+  if (sort === "unread") return `${formatted} 条未读更新`;
+  return `${formatted} 条新动态`;
+}
+
 function isWatermarkAheadOfTopic<T extends PendingFeedTopicItem>(
   watermark: PendingTopicWatermark,
   current: T | undefined
@@ -93,7 +107,6 @@ export function countEffectivePendingTopics<T extends PendingFeedTopicItem>(
   currentTopics: readonly T[]
 ): number {
   if (
-    currentTopics.length === 0 ||
     snapshot.freshPage0.length === 0 ||
     snapshot.seenChanges.size === 0
   ) {
@@ -119,9 +132,10 @@ export function evaluatePendingFeedPoll<T extends PendingFeedTopicItem>(
   prev: PendingFeedSnapshot<T>,
   currentTopics: readonly T[],
   freshPage0: readonly T[],
-  nowMs: number
+  nowMs: number,
+  options?: { allowEmptyCurrent?: boolean }
 ): PendingFeedSnapshot<T> {
-  if (currentTopics.length === 0 || freshPage0.length === 0) {
+  if (freshPage0.length === 0 || (currentTopics.length === 0 && !options?.allowEmptyCurrent)) {
     return createEmptyPendingFeedSnapshot();
   }
   const currentById = new Map<number, T>();

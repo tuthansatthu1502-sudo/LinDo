@@ -543,7 +543,7 @@ class PreLaunchFullAppUiE2ETest {
         waitUntil(timeoutMillis = 5_000L) { backend.topFeedRequestCount.get() > topBefore }
 
         val latestBefore = backend.latestFeedRequestCount.get()
-        onNodeWithText("最新").edtClick()
+        onNodeWithText("动态").edtClick()
         waitUntil(timeoutMillis = 5_000L) { backend.latestFeedRequestCount.get() > latestBefore }
 
         // Category Filter: Expand -> Resource (14) -> Clear filter
@@ -896,7 +896,7 @@ class PreLaunchFullAppUiE2ETest {
                 return node.fetchSemanticsNode().positionInRoot.y + layouts.single().firstBaseline
             }
             val categoryBaseline = baseline("分类")
-            for (label in listOf("最新", "热门")) {
+            for (label in listOf("动态", "热门")) {
                 assertTrue(kotlin.math.abs(baseline(label) - categoryBaseline) <= 1f,
                     "$label and 分类 must share a baseline")
             }
@@ -976,23 +976,20 @@ class PreLaunchFullAppUiE2ETest {
         verifySharedAppearance("shared_compact_settings.png")
     }
 
-    @Test fun homeSearchRespectsSavedDefaultAfterRecreation() = runDesktopComposeUiTest(width = 390, height = 840) {
-        UserApiKeyAuthManager.uiHomeSearchExpanded = false
-        val generation = androidx.compose.runtime.mutableIntStateOf(0)
-        setContent {
-            androidx.compose.runtime.key(generation.intValue) { LinDoApp(systemAnimationsEnabled = false) }
-        }
+    @Test fun homeTopSearchButtonOpensGlobalSearchDirectlyWithoutInlineBar() = runDesktopComposeUiTest(width = 390, height = 840) {
+        setContent { LinDoApp(systemAnimationsEnabled = false) }
         waitForText("先逛逛")
         onNodeWithText("先逛逛").edtClick()
-        waitForContentDescription("展开搜索")
-        onNodeWithContentDescription("展开搜索").edtClick()
-        waitForContentDescription("收起搜索")
-        assertFalse(UserApiKeyAuthManager.uiHomeSearchExpanded)
-        onEdt { generation.intValue++ }
-        waitForText("先逛逛")
-        onNodeWithText("先逛逛").edtClick()
-        waitForContentDescription("展开搜索")
+        waitForContentDescription("全站搜索")
+        assertEquals(0, onAllNodesWithContentDescription("展开搜索").edtCount())
         assertEquals(0, onAllNodesWithContentDescription("收起搜索").edtCount())
+        assertEquals(0, onAllNodesWithText("搜索话题、标签或用户").edtCount())
+        onNodeWithTag("home_top_search_btn").edtClick()
+        waitForText("全站搜索")
+        waitForText("搜索话题、标签或用户")
+        onEdt { assertTrue(BackNavigationBridge.dispatchBack()) }
+        waitForTextGone("全站搜索")
+        assertEquals(0, onAllNodesWithText("搜索话题、标签或用户").edtCount())
     }
 
     @Test fun sharedAppearanceWideViewport() = runDesktopComposeUiTest(width = 1280, height = 900) {
@@ -1022,11 +1019,9 @@ class PreLaunchFullAppUiE2ETest {
         waitForText("先逛逛")
         onNodeWithText("先逛逛").edtClick()
         waitForText("我的")
-        waitForContentDescription("收起搜索")
-        onNodeWithContentDescription("收起搜索").edtClick()
-        waitForContentDescription("展开搜索")
-        assertTrue(UserApiKeyAuthManager.uiHomeSearchExpanded)
-        onNodeWithContentDescription("展开搜索").edtClick()
+        waitForContentDescription("全站搜索")
+        assertEquals(0, onAllNodesWithContentDescription("收起搜索").edtCount())
+        assertEquals(0, onAllNodesWithContentDescription("展开搜索").edtCount())
         onNodeWithText("我的").edtClick()
         waitForText("外观")
         onEdt { onNodeWithText("深色").assertDoesNotExist() }
@@ -1051,15 +1046,7 @@ class PreLaunchFullAppUiE2ETest {
         pickSetting("首页列表视图")
         pickSetting("紧凑")
         onEdt { onNodeWithText("紧凑").assertIsSelected() }
-        val persistedSearchDefaults = mutableListOf<Boolean>()
-        UserApiKeyAuthManager.onPersistHomeSearchExpanded = { persistedSearchDefaults.add(it) }
-        pickSetting("首页搜索框")
-        assertFalse(UserApiKeyAuthManager.uiHomeSearchExpanded)
-        onEdt { onNodeWithText("首页搜索框").assertIsOff() }
-        pickSetting("首页搜索框")
-        onEdt { onNodeWithText("首页搜索框").assertIsOn() }
-        assertTrue(UserApiKeyAuthManager.uiHomeSearchExpanded)
-        assertEquals(listOf(false, true), persistedSearchDefaults)
+        assertEquals(0, onAllNodesWithText("首页搜索框").edtCount())
         pickSetting("阅读字号")
         for (step in listOf(3f, 2f)) {
             onEdt {

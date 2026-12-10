@@ -82,7 +82,7 @@ fun countEffectivePendingTopics(
     snapshot: PendingFeedSnapshot,
     currentTopics: List<TopicSummary>
 ): Int {
-    if (currentTopics.isEmpty() || snapshot.freshPage0.isEmpty() || snapshot.seenChanges.isEmpty()) {
+    if (snapshot.freshPage0.isEmpty() || snapshot.seenChanges.isEmpty()) {
         return 0
     }
     val currentById = currentTopics.associateBy { it.id }
@@ -93,14 +93,17 @@ fun countEffectivePendingTopics(
 
 /**
  * 评估一次后台静默轮询 `page = 0` 的结果，按唯一 `topic.id` 跨轮次去重累加活跃水位。
+ * 当 `allowEmptyCurrent = true`（例如已完成同步但当前为空的「新帖 / 未读」列表）时，
+ * 服务端新出现的话题同样会计入待应用快照。
  */
 fun evaluatePendingFeedPoll(
     prev: PendingFeedSnapshot,
     currentTopics: List<TopicSummary>,
     freshPage0: List<TopicSummary>,
-    nowMs: Long
+    nowMs: Long,
+    allowEmptyCurrent: Boolean = false
 ): PendingFeedSnapshot {
-    if (currentTopics.isEmpty() || freshPage0.isEmpty()) {
+    if (freshPage0.isEmpty() || (!allowEmptyCurrent && currentTopics.isEmpty())) {
         return PendingFeedSnapshot()
     }
     val currentById = currentTopics.associateBy { it.id }

@@ -23,7 +23,7 @@ enum class LinDoFeedCopy(original: String, vietnamese: String = original) : LinD
     SWITCH_TO_DARK_MODE_DESC("切换至深色模式", "Chuyển sang chế độ tối"),
 
     // 话题排序与热门周期
-    SORT_LATEST("最新", "Mới nhất"),
+    SORT_LATEST("动态", "Hoạt động"),
     SORT_TOP("热门", "phổ biến"),
     SORT_NEW("新帖", "bài đăng mới"),
     SORT_UNREAD("未读", "chưa đọc"),
@@ -48,6 +48,8 @@ enum class LinDoFeedCopy(original: String, vietnamese: String = original) : LinD
     CLEAR_CATEGORY_FILTER_LABEL("清除分类筛选", "Xóa bộ lọc danh mục"),
     CLEAR_TAG_FILTER_LABEL("清除标签筛选", "Xóa bộ lọc thẻ"),
     NEW_ACTIVITY_BANNER("{0} 条新动态", "{0} bản cập nhật mới"),
+    NEW_TOPICS_BANNER("{0} 篇新帖", "{0} bài đăng mới"),
+    NEW_UNREAD_BANNER("{0} 条未读更新", "{0} cập nhật chưa đọc"),
     EMPTY_TOPICS("暂无话题", "Chưa có chủ đề"),
     PINNED_BADGE("置顶", "ghim lên trên"),
 

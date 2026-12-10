@@ -79,6 +79,32 @@ const MAX_MEDIA_CACHE_TOTAL_BYTES: usize = 36 * 1024 * 1024;
 /// Prevents huge uploaded videos/GIFs from multiplying 6-8x across WebView2 + Rust IPC heaps.
 pub(crate) const MAX_MEDIA_BRIDGE_FETCH_BYTES: usize = 12 * 1024 * 1024;
 
+static MAIN_WINDOW_ACTIVE: AtomicBool = AtomicBool::new(true);
+static NET_ENV_WAKE: OnceLock<tokio::sync::Notify> = OnceLock::new();
+
+fn net_env_wake() -> &'static tokio::sync::Notify {
+    NET_ENV_WAKE.get_or_init(tokio::sync::Notify::new)
+}
+
+pub fn set_main_window_active(active: bool) {
+    let prev = MAIN_WINDOW_ACTIVE.swap(active, Ordering::AcqRel);
+    if active && !prev {
+        net_env_wake().notify_one();
+    }
+}
+
+pub(crate) fn net_env_poll_interval(
+    window_active: bool,
+    has_native_path_monitor: bool,
+) -> Duration {
+    match (window_active, has_native_path_monitor) {
+        (true, true) => Duration::from_secs(20),
+        (true, false) => Duration::from_secs(15),
+        (false, true) => Duration::from_secs(60),
+        (false, false) => Duration::from_secs(45),
+    }
+}
+
 /// Stops Discourse's internal MessageBus on hidden bridge pages immediately and re-checks for 12s
 /// in case deferred Ember bundles boot after initial DOM ready. Never runs on `/challenge`.
 const QUIET_DISCOURSE_MESSAGE_BUS_JS: &str = r#"try {
@@ -925,6 +951,14 @@ enum SiteWindowResult {
     SessionExpired(ConfirmedGuestSession),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LoginProbeRecoveryAction {
+    Continue,
+    NavigateToLoginInPlace { notice: &'static str },
+    ReloadInPlace { notice: &'static str },
+    Fail(&'static str),
+}
+
 pub struct BridgeEngine {
     pub state: StdMutex<PersistedState>,
     bootstrap_lock: Mutex<()>,
@@ -1437,13 +1471,25 @@ impl BridgeEngine {
             let _ = eng.ensure_ready(false).await;
         });
 
-        // Adaptive network / proxy / VPN watcher (3s poll, zero-cost when idle) for macOS & Windows:
-        // heals stale rate-limit / challenge cooldowns across ALL routing modes (including `system_default`)!
+        // Adaptive network / proxy / VPN watcher (backed off: 15–20s active, 45–60s hidden/unfocused;
+        // macOS also receives instant `nw_path_monitor_t` interface/VPN callbacks).
         let eng_net = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
+            let has_native_path_monitor = cfg!(target_os = "macos");
             let mut last_sig = crate::ech_desktop::detect_net_env().signature();
+            let mut last_probe_at = Instant::now();
             loop {
-                tokio::time::sleep(Duration::from_secs(3)).await;
+                let active = MAIN_WINDOW_ACTIVE.load(Ordering::Acquire);
+                let delay = net_env_poll_interval(active, has_native_path_monitor);
+                tokio::select! {
+                    _ = tokio::time::sleep(delay) => {}
+                    _ = net_env_wake().notified() => {
+                        if last_probe_at.elapsed() < Duration::from_secs(5) {
+                            continue;
+                        }
+                    }
+                }
+                last_probe_at = Instant::now();
                 let new_sig = crate::ech_desktop::detect_net_env().signature();
                 if new_sig != last_sig {
                     last_sig = new_sig.clone();
@@ -4669,6 +4715,46 @@ impl BridgeEngine {
             .unwrap_or_else(|| "https://linux.do/".to_string())
     }
 
+    fn decide_login_probe_recovery(
+        state: Option<&str>,
+        is_otp_window: bool,
+        has_rate_limit_attempt: bool,
+        fallback_to_login_attempted: bool,
+        lookup_challenge_reloads: u8,
+    ) -> LoginProbeRecoveryAction {
+        match state {
+            Some("error") if has_rate_limit_attempt => {
+                LoginProbeRecoveryAction::Fail("站点暂时限制了登录状态查询，请稍后重试")
+            }
+            Some("guest") => {
+                if !fallback_to_login_attempted {
+                    LoginProbeRecoveryAction::NavigateToLoginInPlace {
+                        notice: if is_otp_window {
+                            "一次性授权链接在人机验证期间已失效，已保留当前验证状态并跳转登录页，请直接完成登录。"
+                        } else {
+                            "站点尚未确认登录账号，已在当前窗口重新打开登录页，请继续完成登录。"
+                        },
+                    }
+                } else {
+                    LoginProbeRecoveryAction::Fail("站点页面尚未确认登录账号，请重新打开登录。")
+                }
+            }
+            Some("lookupChallenge") => {
+                if lookup_challenge_reloads < 2 {
+                    LoginProbeRecoveryAction::ReloadInPlace {
+                        notice: "站点要求继续完成安全确认，请在当前窗口操作。",
+                    }
+                } else {
+                    LoginProbeRecoveryAction::Fail("站点要求确认登录状态，请重新打开登录并按站点页面提示操作。")
+                }
+            }
+            Some("error" | "denied") => {
+                LoginProbeRecoveryAction::Fail("站点未能确认当前登录账号，请稍后重试")
+            }
+            _ => LoginProbeRecoveryAction::Continue,
+        }
+    }
+
     async fn run_verify_loop(
         &self,
         app: &AppHandle,
@@ -4707,19 +4793,25 @@ impl BridgeEngine {
         native_call("navigate", json!({ "url": target }), 10).await?;
         native_call("show", json!({ "dark": is_dark, "login": needs_user, "forumConnection": !needs_user }), 8).await?;
         let opened = Instant::now();
-        let probe = if needs_user {
-            let login_probe = include_str!("../../../composeApp/src/androidMain/assets/visible-login-session.js");
-            format!("JSON.parse(({})({}, {FORUM_DOCUMENT}))", login_probe.trim(), json!(leaving))
-        } else {
-            let inspect_identity = if self.state.lock().unwrap().current_user.is_some() { FORUM_DOCUMENT } else { "null" };
-            format!("({DESKTOP_VERIFY_PAGE_PROBE_JS})(document, {inspect_identity})")
+        let is_otp_window = matches!(window, SiteWindow::Otp(_));
+        let make_login_check = |nonce: &str| -> String {
+            let probe = if needs_user {
+                let login_probe = include_str!("../../../composeApp/src/androidMain/assets/visible-login-session.js");
+                format!("JSON.parse(({})({}, {FORUM_DOCUMENT}))", login_probe.trim(), json!(nonce))
+            } else {
+                let inspect_identity = if self.state.lock().unwrap().current_user.is_some() { FORUM_DOCUMENT } else { "null" };
+                format!("({DESKTOP_VERIFY_PAGE_PROBE_JS})(document, {inspect_identity})")
+            };
+            format!("window.__lindoLeavingNonce === {} ? null : ({probe})", json!(nonce))
         };
-        let mut check = format!("window.__lindoLeavingNonce === {} ? null : ({probe})", json!(leaving));
+        let mut check = make_login_check(&leaving);
         let mut identity_ready_since = None;
         let mut reported_cookie_wait = false;
         let mut guest_checked = false;
         let mut challenge_active = false;
         let mut fallback_to_root_attempted = false;
+        let mut login_fallback_to_login_attempted = false;
+        let mut lookup_challenge_reloads: u8 = 0;
         let mut settled_subpath_non_forum_ticks: u8 = 0;
         let mut consecutive_eval_errors: u8 = 0;
         let mut next_poll_delay = Self::verify_poll_interval(true, false, needs_user);
@@ -4764,7 +4856,7 @@ impl BridgeEngine {
                 self.inner.lock().unwrap().last_challenge_url = None;
                 leaving = self.next_nav_nonce();
                 self.stamp_leaving_nonce(&leaving).await;
-                check = format!("window.__lindoLeavingNonce === {} ? null : ({probe})", json!(leaving));
+                check = make_login_check(&leaving);
                 emit_diag(app, "INFO", "AUTH", "SiteWindow", "验证子路径返回非挑战错误，自动回落论坛首页确认", None);
                 native_call("navigate", json!({ "url": target }), 10).await?;
                 next_poll_delay = Self::verify_poll_interval(true, false, needs_user);
@@ -4819,12 +4911,58 @@ impl BridgeEngine {
                         };
                         login_cookie_store = Some(store);
                     }
-                    Some("error") if page.get("rateLimitAttempt").is_some() =>
-                        return Err("站点暂时限制了登录状态查询，请稍后重试".into()),
-                    Some("guest") => return Err("站点页面尚未确认登录账号，请重新打开登录。".into()),
-                    Some("lookupChallenge") => return Err("站点要求确认登录状态，请重新打开登录并按站点页面提示操作。".into()),
-                    Some("error" | "denied") => return Err("站点未能确认当前登录账号，请稍后重试".into()),
-                    _ => continue,
+                    other_state => match Self::decide_login_probe_recovery(
+                        other_state,
+                        is_otp_window,
+                        page.get("rateLimitAttempt").is_some(),
+                        login_fallback_to_login_attempted,
+                        lookup_challenge_reloads,
+                    ) {
+                        LoginProbeRecoveryAction::Continue => continue,
+                        LoginProbeRecoveryAction::NavigateToLoginInPlace { notice } => {
+                            login_fallback_to_login_attempted = true;
+                            target = "https://linux.do/login".to_string();
+                            leaving = self.next_nav_nonce();
+                            self.stamp_leaving_nonce(&leaving).await;
+                            check = make_login_check(&leaving);
+                            let _ = app.emit("lindo://auth-notice", notice);
+                            emit_diag(
+                                app,
+                                "WARN",
+                                "AUTH",
+                                "SiteWindow",
+                                "登录窗落地为游客态，保留已通过验证窗口并同窗跳转 /login",
+                                Some(&format!("otp={is_otp_window}")),
+                            );
+                            native_call("navigate", json!({ "url": target }), 10).await?;
+                            next_poll_delay = Self::verify_poll_interval(true, false, true);
+                            continue;
+                        }
+                        LoginProbeRecoveryAction::ReloadInPlace { notice } => {
+                            lookup_challenge_reloads = lookup_challenge_reloads.saturating_add(1);
+                            let reload_target = if is_otp_window && !login_fallback_to_login_attempted {
+                                "https://linux.do/"
+                            } else {
+                                "https://linux.do/login"
+                            };
+                            leaving = self.next_nav_nonce();
+                            self.stamp_leaving_nonce(&leaving).await;
+                            check = make_login_check(&leaving);
+                            let _ = app.emit("lindo://auth-notice", notice);
+                            emit_diag(
+                                app,
+                                "WARN",
+                                "AUTH",
+                                "SiteWindow",
+                                "登录状态查询再次触发站点验证，保留窗口同窗重载继续确认",
+                                Some(&format!("attempt={lookup_challenge_reloads}")),
+                            );
+                            native_call("navigate", json!({ "url": reload_target }), 10).await?;
+                            next_poll_delay = Self::verify_poll_interval(true, false, true);
+                            continue;
+                        }
+                        LoginProbeRecoveryAction::Fail(msg) => return Err(msg.into()),
+                    },
                 }
                 let _ = native_call("hide", json!({}), 5).await;
             } else {
@@ -4875,7 +5013,7 @@ impl BridgeEngine {
                         self.inner.lock().unwrap().last_challenge_url = None;
                         leaving = self.next_nav_nonce();
                         self.stamp_leaving_nonce(&leaving).await;
-                        check = format!("window.__lindoLeavingNonce === {} ? null : ({probe})", json!(leaving));
+                        check = make_login_check(&leaving);
                         emit_diag(app, "INFO", "AUTH", "SiteWindow", "验证子路径未进入常规论坛文档，回落首页确认", None);
                         native_call("navigate", json!({ "url": target }), 10).await?;
                         next_poll_delay = Self::verify_poll_interval(true, false, needs_user);
@@ -5982,7 +6120,7 @@ impl BridgeEngine {
         self.verify_internal(app, SiteWindow::ImportedAccount(&cookie_str), is_dark).await
     }
 
-    pub async fn open_forum_web_panel(&self, url: &str, is_dark: bool) -> Result<(), String> {
+    pub async fn open_forum_web_panel(&self, url: &str, is_dark: bool, compact: bool) -> Result<(), String> {
         let generation = self.session_generation.load(Ordering::Acquire);
         let initialized = self.inner.lock().unwrap().initialized;
         if !initialized {
@@ -5995,7 +6133,7 @@ impl BridgeEngine {
         if generation != self.session_generation.load(Ordering::Acquire) {
             return Err("账号已变更，请重新打开网页".into());
         }
-        native_call("openBrowser", json!({ "url": url, "dark": is_dark }), 10).await?;
+        native_call("openBrowser", json!({ "url": url, "dark": is_dark, "compact": compact }), 10).await?;
         Ok(())
     }
 }
@@ -6937,5 +7075,62 @@ mod tests {
 
         clear_native_diag_ring();
         assert!(snapshot_native_diag_ring().is_empty());
+    }
+
+    #[test]
+    fn login_probe_recovery_preserves_verified_window_for_otp_guest_and_lookup_challenge() {
+        // 1. After 3x Cloudflare Turnstile, an expired OTP landing on guest homepage MUST
+        //    redirect in-place to /login instead of closing the verified window.
+        let otp_guest = BridgeEngine::decide_login_probe_recovery(
+            Some("guest"),
+            true,
+            false,
+            false,
+            0,
+        );
+        match otp_guest {
+            LoginProbeRecoveryAction::NavigateToLoginInPlace { notice } => {
+                assert!(notice.contains("一次性授权链接"));
+            }
+            other => panic!("expected NavigateToLoginInPlace for OTP guest, got {other:?}"),
+        }
+
+        // 2. If guest happens again AFTER we already fell back to /login once, fail cleanly.
+        assert!(matches!(
+            BridgeEngine::decide_login_probe_recovery(Some("guest"), true, false, true, 0),
+            LoginProbeRecoveryAction::Fail(_)
+        ));
+
+        // 3. lookupChallenge gets up to 2 in-place reloads before failing.
+        assert!(matches!(
+            BridgeEngine::decide_login_probe_recovery(Some("lookupChallenge"), true, false, false, 0),
+            LoginProbeRecoveryAction::ReloadInPlace { .. }
+        ));
+        assert!(matches!(
+            BridgeEngine::decide_login_probe_recovery(Some("lookupChallenge"), true, false, false, 1),
+            LoginProbeRecoveryAction::ReloadInPlace { .. }
+        ));
+        assert!(matches!(
+            BridgeEngine::decide_login_probe_recovery(Some("lookupChallenge"), true, false, false, 2),
+            LoginProbeRecoveryAction::Fail(_)
+        ));
+
+        // 4. Explicit rate limit or denied still fail immediately.
+        assert!(matches!(
+            BridgeEngine::decide_login_probe_recovery(Some("error"), false, true, false, 0),
+            LoginProbeRecoveryAction::Fail(_)
+        ));
+        assert!(matches!(
+            BridgeEngine::decide_login_probe_recovery(Some("denied"), false, false, false, 0),
+            LoginProbeRecoveryAction::Fail(_)
+        ));
+    }
+
+    #[test]
+    fn net_env_poll_interval_backs_off_when_hidden_or_using_native_path_monitor() {
+        assert_eq!(net_env_poll_interval(true, false), Duration::from_secs(15));
+        assert_eq!(net_env_poll_interval(true, true), Duration::from_secs(20));
+        assert_eq!(net_env_poll_interval(false, false), Duration::from_secs(45));
+        assert_eq!(net_env_poll_interval(false, true), Duration::from_secs(60));
     }
 }

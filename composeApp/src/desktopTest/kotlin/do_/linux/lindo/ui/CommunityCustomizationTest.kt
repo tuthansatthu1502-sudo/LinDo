@@ -2,7 +2,9 @@ package do_.linux.lindo.ui
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.geometry.Offset
@@ -268,4 +270,146 @@ class CommunityCustomizationTest {
             waitForIdle()
             onNodeWithText("置顶公告四").assertExists()
         }
+
+    @Test fun discoverSectionOrderCustomizesAndReordersPortraitAndWideDiscoverImmediately() {
+        val original = CommunityCustomization.preferences
+        val previousPersist = CommunityCustomization.onPersist
+        val previousAndroidOverride = isAndroidRuntimeOverrideForTest
+        val writes = mutableListOf<CustomizationPreferences>()
+        val sampleHotTopics = listOf(
+            TopicSummary(
+                id = 701,
+                title = "热榜第一测试话题",
+                originalPoster = TopicUser(id = 1, username = "neo"),
+                postsCount = 12,
+                replyCount = 11,
+                views = 420
+            )
+        )
+        try {
+            CommunityCustomization.restore(false, false, null)
+            CommunityCustomization.onPersist = { writes.add(it) }
+
+            // 1. Reorder in 「佬友定制」 via drag and verify live update on Portrait Discover (390x1400)
+            runDesktopComposeUiTest(width = 390, height = 1400) {
+                isAndroidRuntimeOverrideForTest = true
+                var showDiscover by mutableStateOf(false)
+                setContent {
+                    if (!showDiscover) {
+                        Column { CustomizationSetting() }
+                    } else {
+                        CommunityDiscoverScreen(
+                            hotTopics = sampleHotTopics,
+                            onSelectCategory = {},
+                            onSelectTopic = {}
+                        )
+                    }
+                }
+
+                edt { onNodeWithText("佬友定制").performClick() }
+                waitForIdle()
+                onNodeWithTag("customization_discover_order_toggle").assertExists()
+                onNodeWithText("热门话题 · 社区版块 · 热门标签 · 官方生态").assertExists()
+                onAllNodesWithContentDescription("拖动排序：社区版块", useUnmergedTree = true).assertCountEquals(0)
+
+                edt { onNodeWithTag("customization_discover_order_toggle").performClick() }
+                waitForIdle()
+                onAllNodesWithTag("discover_order_reset_btn").assertCountEquals(0)
+
+                val categoriesHandle = onNodeWithContentDescription("拖动排序：社区版块", useUnmergedTree = true)
+                edt {
+                    categoriesHandle.performTouchInput {
+                        down(center)
+                        moveBy(Offset(0f, -height.toFloat() * 1.25f))
+                        up()
+                    }
+                }
+                waitForIdle()
+
+                val reordered = listOf(
+                    DiscoverSection.CATEGORIES,
+                    DiscoverSection.HOT_TOPICS,
+                    DiscoverSection.TAGS,
+                    DiscoverSection.ECOSYSTEM
+                )
+                assertEquals(reordered, CommunityCustomization.preferences.discoverSectionOrder)
+                assertEquals(reordered, writes.last().discoverSectionOrder)
+                onNodeWithTag("discover_order_reset_btn").assertExists()
+
+                // Collapse summary reflects new order
+                edt { onNodeWithTag("customization_discover_order_toggle").performClick() }
+                waitForIdle()
+                onNodeWithText("社区版块 · 热门话题 · 热门标签 · 官方生态").assertExists()
+
+                // Switch to Portrait Discover -> 社区版块 renders ABOVE 热门话题
+                edt { showDiscover = true }
+                waitForIdle()
+                val portraitCatTop = onNodeWithTag("discover_categories_section").fetchSemanticsNode().boundsInRoot.top
+                val portraitHotTop = onNodeWithTag("discover_hot_topics_section").fetchSemanticsNode().boundsInRoot.top
+                assertTrue(
+                    portraitCatTop < portraitHotTop,
+                    "Expected portrait discover_categories_section ($portraitCatTop) above discover_hot_topics_section ($portraitHotTop)"
+                )
+
+                // Reset via 「恢复默认」 restores 热门话题 first
+                edt { showDiscover = false }
+                waitForIdle()
+                edt { onNodeWithText("佬友定制").performClick() }
+                waitForIdle()
+                edt { onNodeWithTag("customization_discover_order_toggle").performClick() }
+                waitForIdle()
+                edt { onNodeWithTag("discover_order_reset_btn").performClick() }
+                waitForIdle()
+                assertEquals(DiscoverSection.entries.toList(), CommunityCustomization.preferences.discoverSectionOrder)
+
+                edt { showDiscover = true }
+                waitForIdle()
+                val resetHotTop = onNodeWithTag("discover_hot_topics_section").fetchSemanticsNode().boundsInRoot.top
+                val resetCatTop = onNodeWithTag("discover_categories_section").fetchSemanticsNode().boundsInRoot.top
+                assertTrue(
+                    resetHotTop < resetCatTop,
+                    "After reset, expected portrait discover_hot_topics_section ($resetHotTop) above discover_categories_section ($resetCatTop)"
+                )
+            }
+
+            // 2. Verify Wide-Screen Discover (1280x960) immediately honors reordered sections + restore round-trip
+            val customWideOrder = listOf(
+                DiscoverSection.TAGS,
+                DiscoverSection.CATEGORIES,
+                DiscoverSection.HOT_TOPICS,
+                DiscoverSection.ECOSYSTEM
+            )
+            CommunityCustomization.restore(
+                showMotto = false,
+                keepTopics = false,
+                order = null,
+                autoOpenFirstTopic = false,
+                rememberReadingFloor = true,
+                discoverSectionOrder = DiscoverSection.serialize(customWideOrder)
+            )
+            assertEquals(customWideOrder, CommunityCustomization.preferences.discoverSectionOrder)
+
+            runDesktopComposeUiTest(width = 1280, height = 1400) {
+                isAndroidRuntimeOverrideForTest = false
+                setContent {
+                    CommunityDiscoverScreen(
+                        hotTopics = sampleHotTopics,
+                        onSelectCategory = {},
+                        onSelectTopic = {}
+                    )
+                }
+                waitForIdle()
+                val tagsTop = onNodeWithTag("discover_tags_section").fetchSemanticsNode().boundsInRoot.top
+                val catTop = onNodeWithTag("discover_categories_section").fetchSemanticsNode().boundsInRoot.top
+                val hotTop = onNodeWithTag("discover_hot_topics_section").fetchSemanticsNode().boundsInRoot.top
+                assertTrue(tagsTop < catTop, "Wide Discover: TAGS ($tagsTop) must render above CATEGORIES ($catTop)")
+                assertTrue(catTop < hotTop, "Wide Discover: CATEGORIES ($catTop) must render above HOT_TOPICS ($hotTop)")
+            }
+        } finally {
+            isAndroidRuntimeOverrideForTest = previousAndroidOverride
+            CommunityCustomization.onPersist = null
+            CommunityCustomization.update(original)
+            CommunityCustomization.onPersist = previousPersist
+        }
+    }
 }
