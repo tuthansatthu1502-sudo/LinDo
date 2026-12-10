@@ -14,7 +14,6 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle
-      - run: ./gradlew :composeApp:testDebugUnitTest --tests "do_.linux.lindo.ui.TranslationTextTest" --tests "do_.linux.lindo.core.update.AppUpdateManagerTest" --console=plain
       - name: Restore the persistent Vietnamese signing key
         env:
           KEYSTORE_B64: ${{ secrets.LINDO_VI_KEYSTORE_BASE64 }}
@@ -28,15 +27,23 @@ jobs:
           printf '%s' "$KEYSTORE_B64" | base64 --decode > "$keystore"
           keytool -list -keystore "$keystore" -storepass android -alias androiddebugkey >/dev/null
           echo "LINDO_KEYSTORE_PATH=$keystore" >> "$GITHUB_ENV"
-      - run: ./gradlew :composeApp:assembleRelease --console=plain
+      - run: ./gradlew :composeApp:testDebugUnitTest --tests "do_.linux.lindo.ui.TranslationTextTest" --tests "do_.linux.lindo.core.update.AppUpdateManagerTest" --console=plain
+      - run: ./gradlew :composeApp:assembleRelease --no-daemon --console=plain
       - name: Verify Vietnamese APK signer
         env:
           EXPECTED_CERTIFICATE: 22b612becbf827db5aa77b51f8e65f2049a34a1ec3dfb572792b265a4cb121c8
         run: |
           apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          set -o pipefail
+          key_certificate=$(keytool -exportcert -keystore "$LINDO_KEYSTORE_PATH" -storepass android -alias androiddebugkey | sha256sum | cut -d ' ' -f 1)
+          if [[ "$key_certificate" != "$EXPECTED_CERTIFICATE" ]]; then
+            echo "::error::The keystore does not match the pinned Vietnamese signing certificate."
+            exit 1
+          fi
           for apk in composeApp/build/outputs/apk/release/*.apk; do
             verified=$("$apksigner" verify --print-certs "$apk")
-            certificate=$(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' <<< "$verified")
+            printf '%s\n' "$verified"
+            certificate=$(sed -nE 's/^Signer #[0-9]+( \([^)]*\))? certificate SHA-256 digest: ([[:xdigit:]]{64})[[:space:]]*$/\2/p' <<< "$verified" | tr 'A-F' 'a-f' | sort -u)
             if [[ "$certificate" != "$EXPECTED_CERTIFICATE" ]]; then
               echo "::error::APK does not match the pinned Vietnamese signing certificate."
               exit 1
