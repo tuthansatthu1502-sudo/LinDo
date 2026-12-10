@@ -12,3 +12,10 @@ internal actual fun ReaderTranslateButton(
     pageHtml: List<Pair<Int, String>>,
     onTranslated: (Map<Int, String>) -> Unit
 ) {}
+
+@Composable
+internal actual fun FeedTranslateButton(
+    modifier: Modifier,
+    topics: List<Triple<Int, String, String>>,
+    onTranslated: (titles: Map<Int, String>, excerpts: Map<Int, String>) -> Unit
+) {}

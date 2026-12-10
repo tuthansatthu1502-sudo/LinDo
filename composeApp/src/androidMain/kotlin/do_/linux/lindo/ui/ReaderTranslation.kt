@@ -2,8 +2,15 @@ package do_.linux.lindo.ui
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -14,6 +21,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -21,7 +29,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -42,9 +49,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -65,6 +74,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 private const val MOBILE_USER_AGENT =
@@ -221,7 +231,7 @@ internal actual fun TranslationLanguagePicker() {
                                 scope.launch {
                                     try {
                                         models = fetchOpenAiModels(baseUrl, openAiApiKey)
-                                        if (models.isNotEmpty() && model !in models) model = models.first()
+                                        if (models.isNotEmpty() && model.trim() !in models) model = models.first()
                                     } catch (failure: Exception) {
                                         error = failure.message ?: "Không tải được model."
                                     } finally {
@@ -232,7 +242,7 @@ internal actual fun TranslationLanguagePicker() {
                         ) { Text(if (loadingModels) "Đang tải model…" else "Tải model") }
                         models.forEach { option ->
                             TextButton(onClick = { model = option }) {
-                                Text(if (model == option) "✓  $option" else option)
+                                Text(if (model.trim() == option) "✓  $option" else option)
                             }
                         }
                     } else {
@@ -257,6 +267,7 @@ internal actual fun TranslationLanguagePicker() {
                         .putBoolean("auto_translate", autoTranslate)
                         .putString("openai_base_url", baseUrl.trim())
                         .putString("openai_model", model.trim())
+                        .putLong("updated_at", System.currentTimeMillis())
                         .apply()
                     open = false
                 }) { Text("Lưu") }
@@ -286,6 +297,7 @@ internal actual fun ReaderTranslateButton(
     var translated by remember { mutableStateOf(false) }
     var pauseAutoTranslation by remember { mutableStateOf(false) }
     var translating by remember { mutableStateOf(false) }
+    var progressText by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var retryCount by remember { mutableIntStateOf(0) }
     val translatedCache = remember { mutableStateMapOf<String, String>() }
@@ -296,113 +308,351 @@ internal actual fun ReaderTranslateButton(
     ) {
         val shouldTranslate = translated || (settings.autoTranslate && !pauseAutoTranslation)
         if (!shouldTranslate) {
+            translating = false
+            progressText = null
             onTranslated(emptyMap())
             return@LaunchedEffect
         }
+        if (pageHtml.isEmpty()) return@LaunchedEffect
         translating = true
         error = null
-        onTranslated(emptyMap())
+        progressText = "Đang dịch 0/${pageHtml.size}…"
         try {
             val current = LinkedHashMap<Int, String>()
-            val configKey = if (settings.provider == TranslationProvider.OPENAI) {
-                "${settings.model}:${sha256(settings.baseUrl)}:${sha256(settings.openAiApiKey)}"
-            } else {
-                "free"
-            }
-            pageHtml.forEach { (postId, html) ->
+            val configKey = settings.cacheKey()
+            pageHtml.forEachIndexed { index, (postId, html) ->
                 val cacheKey = "${settings.provider.id}:${settings.target}:$configKey:$postId:${sha256(html)}"
                 val localized = translatedCache[cacheKey] ?: translateHtml(html, settings).also {
                     if (translatedCache.size >= 200) translatedCache.clear()
                     translatedCache[cacheKey] = it
                 }
                 current[postId] = localized
+                progressText = "Đang dịch ${index + 1}/${pageHtml.size}…"
+                onTranslated(HashMap(current))
             }
-            onTranslated(current)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
             error = failure.message ?: "Không thể dịch trang. Kiểm tra cài đặt và kết nối mạng."
-            if (!settings.autoTranslate) translated = false
-            onTranslated(emptyMap())
+            if (!settings.autoTranslate && !translated) onTranslated(emptyMap())
         } finally {
             translating = false
+            progressText = null
         }
     }
     LaunchedEffect(settings.autoTranslate) {
         if (!settings.autoTranslate) pauseAutoTranslation = false
     }
 
-    if (!settings.floatingEnabled && error == null && !(translating && settings.autoTranslate)) return
+    val isActive = translated || translating || (settings.autoTranslate && !pauseAutoTranslation)
+    FloatingTranslateOverlay(
+        modifier = modifier,
+        preferences = preferences,
+        floatingEnabled = settings.floatingEnabled,
+        isActive = isActive,
+        translating = translating,
+        progressText = progressText,
+        error = error,
+        onToggle = {
+            error = null
+            if (translated || translating) {
+                translated = false
+                pauseAutoTranslation = settings.autoTranslate
+                onTranslated(emptyMap())
+            } else if (settings.autoTranslate && !pauseAutoTranslation) {
+                pauseAutoTranslation = true
+                onTranslated(emptyMap())
+            } else {
+                translated = true
+                pauseAutoTranslation = false
+            }
+        },
+        onRetry = {
+            error = null
+            if (!settings.autoTranslate) translated = true
+            retryCount++
+        },
+        onDismissError = { error = null }
+    )
+}
 
+@Composable
+internal actual fun FeedTranslateButton(
+    modifier: Modifier,
+    topics: List<Triple<Int, String, String>>,
+    onTranslated: (titles: Map<Int, String>, excerpts: Map<Int, String>) -> Unit
+) {
+    val context = LocalContext.current
+    val preferences = remember { context.getSharedPreferences("translation", Context.MODE_PRIVATE) }
+    val settings = rememberTranslationSettings(context, preferences)
+    var translated by remember { mutableStateOf(false) }
+    var pauseAutoTranslation by remember { mutableStateOf(false) }
+    var translating by remember { mutableStateOf(false) }
+    var progressText by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var retryCount by remember { mutableIntStateOf(0) }
+    val titleCache = remember { mutableStateMapOf<String, String>() }
+    val excerptCache = remember { mutableStateMapOf<String, String>() }
+
+    LaunchedEffect(
+        settings.provider, settings.target, settings.openAiApiKey, settings.baseUrl, settings.model,
+        topics, translated, settings.autoTranslate, pauseAutoTranslation, retryCount
+    ) {
+        val shouldTranslate = translated || (settings.autoTranslate && !pauseAutoTranslation)
+        if (!shouldTranslate) {
+            translating = false
+            progressText = null
+            onTranslated(emptyMap(), emptyMap())
+            return@LaunchedEffect
+        }
+        if (topics.isEmpty()) return@LaunchedEffect
+        translating = true
+        error = null
+        progressText = "Đang dịch 0/${topics.size}…"
+        try {
+            val titlesOut = LinkedHashMap<Int, String>()
+            val excerptsOut = LinkedHashMap<Int, String>()
+            val configKey = settings.cacheKey()
+            val missing = mutableListOf<Triple<Int, String, String>>()
+            topics.forEach { item ->
+                val (id, title, excerpt) = item
+                val tKey = "${settings.provider.id}:${settings.target}:$configKey:t:$id:${sha256(title)}"
+                val eKey = "${settings.provider.id}:${settings.target}:$configKey:e:$id:${sha256(excerpt)}"
+                val cachedTitle = titleCache[tKey]
+                val cachedExcerpt = if (excerpt.isBlank()) "" else excerptCache[eKey]
+                if (cachedTitle != null && cachedExcerpt != null) {
+                    titlesOut[id] = cachedTitle
+                    if (cachedExcerpt.isNotEmpty()) excerptsOut[id] = cachedExcerpt
+                } else {
+                    missing += item
+                }
+            }
+            if (titlesOut.isNotEmpty()) {
+                onTranslated(HashMap(titlesOut), HashMap(excerptsOut))
+            }
+            missing.chunked(8).forEachIndexed { batchIdx, group ->
+                val stringsToTranslate = mutableListOf<String>()
+                val targets = mutableListOf<Pair<Int, Boolean>>() // (topicId, isExcerpt)
+                group.forEach { (id, title, excerpt) ->
+                    if (title.isNotBlank()) {
+                        stringsToTranslate += title
+                        targets += id to false
+                    }
+                    if (excerpt.isNotBlank()) {
+                        stringsToTranslate += excerpt
+                        targets += id to true
+                    }
+                }
+                if (stringsToTranslate.isNotEmpty()) {
+                    val translatedList = withContext(Dispatchers.IO) {
+                        translateBatch(stringsToTranslate, settings)
+                    }
+                    if (translatedList.size != stringsToTranslate.size) {
+                        error("Nhà cung cấp trả về số đoạn dịch không khớp.")
+                    }
+                    targets.zip(translatedList).forEach { (target, value) ->
+                        val (id, isExcerpt) = target
+                        val original = group.first { it.first == id }
+                        if (isExcerpt) {
+                            val eKey = "${settings.provider.id}:${settings.target}:$configKey:e:$id:${sha256(original.third)}"
+                            if (excerptCache.size >= 400) excerptCache.clear()
+                            excerptCache[eKey] = value
+                            excerptsOut[id] = value
+                        } else {
+                            val tKey = "${settings.provider.id}:${settings.target}:$configKey:t:$id:${sha256(original.second)}"
+                            if (titleCache.size >= 400) titleCache.clear()
+                            titleCache[tKey] = value
+                            titlesOut[id] = value
+                        }
+                    }
+                    onTranslated(HashMap(titlesOut), HashMap(excerptsOut))
+                }
+                val done = (titlesOut.size).coerceAtMost(topics.size)
+                progressText = "Đang dịch $done/${topics.size}…"
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            error = failure.message ?: "Không thể dịch danh sách bài viết."
+            if (!settings.autoTranslate && !translated) onTranslated(emptyMap(), emptyMap())
+        } finally {
+            translating = false
+            progressText = null
+        }
+    }
+    LaunchedEffect(settings.autoTranslate) {
+        if (!settings.autoTranslate) pauseAutoTranslation = false
+    }
+
+    val isActive = translated || translating || (settings.autoTranslate && !pauseAutoTranslation)
+    FloatingTranslateOverlay(
+        modifier = modifier,
+        preferences = preferences,
+        floatingEnabled = settings.floatingEnabled,
+        isActive = isActive,
+        translating = translating,
+        progressText = progressText,
+        error = error,
+        onToggle = {
+            error = null
+            if (translated || translating) {
+                translated = false
+                pauseAutoTranslation = settings.autoTranslate
+                onTranslated(emptyMap(), emptyMap())
+            } else if (settings.autoTranslate && !pauseAutoTranslation) {
+                pauseAutoTranslation = true
+                onTranslated(emptyMap(), emptyMap())
+            } else {
+                translated = true
+                pauseAutoTranslation = false
+            }
+        },
+        onRetry = {
+            error = null
+            if (!settings.autoTranslate) translated = true
+            retryCount++
+        },
+        onDismissError = { error = null }
+    )
+}
+
+@Composable
+private fun FloatingTranslateOverlay(
+    modifier: Modifier,
+    preferences: SharedPreferences,
+    floatingEnabled: Boolean,
+    isActive: Boolean,
+    translating: Boolean,
+    progressText: String?,
+    error: String?,
+    onToggle: () -> Unit,
+    onRetry: () -> Unit,
+    onDismissError: () -> Unit
+) {
+    if (!floatingEnabled && error == null && !translating) return
+
+    val palette = LocalPalette.current
     var xFraction by remember { mutableFloatStateOf(preferences.getFloat("button_x", .88f)) }
     var yFraction by remember { mutableFloatStateOf(preferences.getFloat("button_y", .55f)) }
     val density = LocalDensity.current
     val buttonPixels = with(density) { 48.dp.roundToPx() }
+    val activeGlowAlpha = if (translating) {
+        val pulseTransition = rememberInfiniteTransition(label = "translateButtonGlow")
+        pulseTransition.animateFloat(
+            initialValue = 0.52f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse),
+            label = "translateGlowAlpha"
+        ).value
+    } else {
+        0.96f
+    }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val maxX = with(density) { maxWidth.roundToPx() - buttonPixels }.coerceAtLeast(0)
         val maxY = with(density) { maxHeight.roundToPx() - buttonPixels }.coerceAtLeast(0)
+
         if (error != null) {
             Surface(
-                modifier = Modifier.align(Alignment.TopCenter).padding(8.dp),
-                shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.errorContainer
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 60.dp, start = 16.dp, end = 16.dp),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.errorContainer,
+                tonalElevation = 4.dp
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Column {
-                        Text(error.orEmpty(), color = MaterialTheme.colorScheme.onErrorContainer)
-                        TextButton(onClick = {
-                            error = null
-                            if (!settings.autoTranslate) translated = true
-                            retryCount++
-                        }) { Text("Thử lại") }
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    Text(error, color = MaterialTheme.colorScheme.onErrorContainer, fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = onRetry) { Text("Thử lại") }
+                        TextButton(onClick = onDismissError) { Text("Đóng") }
                     }
                 }
             }
-        }
-        if (translating && settings.autoTranslate) {
-            Text("Đang dịch trang…", modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp), fontSize = 12.sp)
-        }
-        if (settings.floatingEnabled && error == null) {
-            FilledTonalIconButton(
-                onClick = {
-                    error = null
-                    if (translated) {
-                        translated = false
-                        pauseAutoTranslation = settings.autoTranslate
-                        onTranslated(emptyMap())
-                    } else if (settings.autoTranslate && !pauseAutoTranslation) {
-                        pauseAutoTranslation = true
-                        onTranslated(emptyMap())
-                    } else {
-                        translated = true
-                        pauseAutoTranslation = false
-                    }
-                },
+        } else if (translating && !progressText.isNullOrBlank()) {
+            Box(
                 modifier = Modifier
-                    .offset { IntOffset((maxX * xFraction).roundToInt(), (maxY * yFraction).roundToInt()) }
-                    .size(48.dp)
-                    .pointerInput(maxX, maxY) {
-                        detectDragGestures { change, amount ->
-                            change.consume()
-                            xFraction = (xFraction + amount.x / maxX.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            yFraction = (yFraction + amount.y / maxY.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 60.dp)
+                    .floatingGlass(palette, CircleShape, elevation = 4.dp)
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = progressText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.brandGold
+                )
+            }
+        }
+
+        if (floatingEnabled) {
+            val buttonModifier = Modifier
+                .offset { IntOffset((maxX * xFraction).roundToInt(), (maxY * yFraction).roundToInt()) }
+                .size(48.dp)
+                .then(
+                    if (isActive) {
+                        Modifier
+                            .shadow(
+                                elevation = 10.dp,
+                                shape = CircleShape,
+                                clip = false,
+                                ambientColor = palette.brandGold,
+                                spotColor = palette.brandGold
+                            )
+                            .floatingGlass(palette, CircleShape, elevation = 4.dp)
+                            .background(
+                                palette.brandGold.copy(alpha = (if (palette.isDark) 0.28f else 0.20f) * activeGlowAlpha),
+                                CircleShape
+                            )
+                            .border(1.5.dp, palette.brandGold.copy(alpha = activeGlowAlpha), CircleShape)
+                    } else {
+                        Modifier.floatingGlass(palette, CircleShape, elevation = 4.dp)
+                    }
+                )
+                .clip(CircleShape)
+                .pointerHoverIcon(PointerIcon.Hand)
+                .pointerInput(maxX, maxY) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var dragged = false
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        val touchSlop = viewConfiguration.touchSlop
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                            if (change == null || !change.pressed) break
+                            val delta = change.positionChange()
+                            totalDx += delta.x
+                            totalDy += delta.y
+                            if (!dragged && hypot(totalDx, totalDy) > touchSlop) {
+                                dragged = true
+                            }
+                            if (dragged) {
+                                change.consume()
+                                xFraction = (xFraction + delta.x / maxX.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                yFraction = (yFraction + delta.y / maxY.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            }
+                        }
+                        if (dragged) {
                             preferences.edit().putFloat("button_x", xFraction).putFloat("button_y", yFraction).apply()
+                        } else {
+                            onToggle()
                         }
                     }
-                    .pointerHoverIcon(PointerIcon.Hand)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.secondaryContainer)
+                }
+            Box(
+                modifier = buttonModifier,
+                contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = "文A",
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                    fontSize = 18.sp,
+                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
+                    color = if (isActive) palette.brandGold else palette.inkPrimary
                 )
             }
         }
@@ -417,7 +667,13 @@ private data class LiveTranslationSettings(
     val model: String,
     val floatingEnabled: Boolean,
     val autoTranslate: Boolean
-)
+) {
+    fun cacheKey(): String = if (provider == TranslationProvider.OPENAI) {
+        "${model}:${sha256(baseUrl)}:${sha256(openAiApiKey)}"
+    } else {
+        "free"
+    }
+}
 
 private data class TranslationSegment(
     val postTextNode: Int,
@@ -475,7 +731,7 @@ private suspend fun translateHtml(html: String, settings: LiveTranslationSetting
     var length = 0
     segments.forEachIndexed { index, segment ->
         if (segment.text.isNotEmpty()) {
-            if (chunk.size >= 20 || (length + segment.text.length > 3500 && chunk.isNotEmpty())) {
+            if (chunk.size >= 15 || (length + segment.text.length > 3000 && chunk.isNotEmpty())) {
                 chunks += chunk
                 chunk = mutableListOf()
                 length = 0
@@ -505,61 +761,98 @@ private suspend fun translateBatch(texts: List<String>, settings: LiveTranslatio
         TranslationProvider.GOOGLE -> translateGoogleFree(texts, settings.target)
         TranslationProvider.MICROSOFT -> translateMicrosoftFree(texts, settings.target)
         TranslationProvider.BAIDU -> translateBaiduFree(texts, settings.target)
-        TranslationProvider.OPENAI -> {
-            require(settings.openAiApiKey.isNotBlank()) { "Nhập API key trong Cá nhân." }
-            require(settings.model.isNotBlank() && settings.model.length <= 200) { "Chọn model OpenAI hợp lệ trong Cá nhân." }
-            val base = normalizeOpenAiBaseUrl(settings.baseUrl)
-            val targetLabel = translationLanguages.firstOrNull { it.id == settings.target }?.label ?: "Tiếng Việt"
-            val response = httpJson(
-                "$base/chat/completions",
-                JSONObject()
-                    .put("model", settings.model)
-                    .put("messages", JSONArray()
-                        .put(JSONObject().put("role", "system").put("content", "Translate every string in the JSON array into $targetLabel. Return only a JSON object with a translations array. Preserve order, meaning, names, and markup-like text."))
-                        .put(JSONObject().put("role", "user").put("content", JSONObject().put("texts", JSONArray(texts)).toString()))),
-                mapOf("Authorization" to "Bearer ${settings.openAiApiKey}")
-            )
-            val content = response.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
-            val json = content.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
-            JSONObject(json).getJSONArray("translations").let { items ->
-                (0 until items.length()).map { items.getString(it) }
+        TranslationProvider.OPENAI -> translateOpenAiBatch(texts, settings)
+    }
+}
+
+private fun translateOpenAiBatch(texts: List<String>, settings: LiveTranslationSettings): List<String> {
+    require(settings.openAiApiKey.isNotBlank()) { "Nhập API key trong Cá nhân." }
+    require(settings.model.isNotBlank() && settings.model.length <= 200) { "Chọn model OpenAI hợp lệ trong Cá nhân." }
+    val endpoint = buildOpenAiEndpoint(validateOpenAiBaseUrl(settings.baseUrl), "chat/completions")
+    val targetLabel = translationLanguages.firstOrNull { it.id == settings.target }?.label ?: "Tiếng Việt"
+    val authHeader = mapOf("Authorization" to "Bearer ${settings.openAiApiKey.trim()}")
+
+    if (texts.size > 1) {
+        val response = httpJson(
+            endpoint,
+            JSONObject()
+                .put("model", settings.model.trim())
+                .put("messages", JSONArray()
+                    .put(JSONObject().put("role", "system").put("content", "Translate every string in the JSON array into $targetLabel. Return only a JSON object {\"translations\":[...]} with the exact same item count. Preserve order, meaning, names, and markup-like text."))
+                    .put(JSONObject().put("role", "user").put("content", JSONObject().put("texts", JSONArray(texts)).toString()))),
+            authHeader
+        )
+        val content = extractOpenAiMessageContent(response)
+        val extracted = extractOpenAiTranslations(content)
+        if (extracted != null && extracted.size == texts.size) return extracted
+    }
+
+    return texts.map { item ->
+        val response = httpJson(
+            endpoint,
+            JSONObject()
+                .put("model", settings.model.trim())
+                .put("messages", JSONArray()
+                    .put(JSONObject().put("role", "system").put("content", "Translate the user's text into $targetLabel. Output only the translated text with no explanation."))
+                    .put(JSONObject().put("role", "user").put("content", item))),
+            authHeader
+        )
+        val content = extractOpenAiMessageContent(response)
+        val extracted = extractOpenAiTranslations(content)
+        if (extracted != null && extracted.size == 1) extracted.first()
+        else stripThinkAndCodeFences(content)
+    }
+}
+
+private fun extractOpenAiMessageContent(response: JSONObject): String {
+    val message = response.getJSONArray("choices").getJSONObject(0).getJSONObject("message")
+    val raw = message.opt("content")
+    return when (raw) {
+        is String -> raw
+        is JSONArray -> buildString {
+            for (i in 0 until raw.length()) {
+                val part = raw.optJSONObject(i)
+                val text = part?.optString("text").orEmpty()
+                if (text.isNotEmpty()) append(text)
             }
         }
+        else -> message.optString("content", "")
     }
 }
 
 private fun translateGoogleFree(texts: List<String>, target: String): List<String> {
     val tl = encode(googleLanguage(target))
+    val endpoints = listOf(
+        "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&sl=auto&tl=$tl&dt=t",
+        "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$tl&dt=t",
+        "https://translate.google.com/translate_a/single?client=dict-chrome-ex&sl=auto&tl=$tl&dt=t"
+    )
     return texts.map { text ->
-        var raw = runCatching {
-            httpText(
-                url = "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&sl=auto&tl=$tl&dt=t",
-                method = "POST",
-                body = "q=${encode(text)}",
-                headers = mapOf(
-                    "User-Agent" to MOBILE_USER_AGENT,
-                    "Content-Type" to "application/x-www-form-urlencoded; charset=utf-8"
+        var lastError: Exception? = null
+        var translated: String? = null
+        for (endpoint in endpoints) {
+            try {
+                val raw = httpText(
+                    url = endpoint,
+                    method = "POST",
+                    body = "q=${encode(text)}",
+                    headers = mapOf(
+                        "User-Agent" to MOBILE_USER_AGENT,
+                        "Content-Type" to "application/x-www-form-urlencoded; charset=utf-8"
+                    )
                 )
-            )
-        }.getOrElse {
-            httpText(
-                url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$tl&dt=t",
-                method = "POST",
-                body = "q=${encode(text)}",
-                headers = mapOf(
-                    "User-Agent" to MOBILE_USER_AGENT,
-                    "Content-Type" to "application/x-www-form-urlencoded; charset=utf-8"
-                )
-            )
-        }
-        val root = JSONArray(raw.body)
-        val sentences = root.getJSONArray(0)
-        buildString {
-            for (i in 0 until sentences.length()) {
-                val piece = sentences.optJSONArray(i)?.optString(0).orEmpty()
-                append(piece)
+                val sentences = JSONArray(raw.body).getJSONArray(0)
+                translated = buildString {
+                    for (i in 0 until sentences.length()) {
+                        append(sentences.optJSONArray(i)?.optString(0).orEmpty())
+                    }
+                }
+                break
+            } catch (e: Exception) {
+                lastError = e
             }
         }
+        translated ?: throw (lastError ?: IllegalStateException("Google Dịch thất bại."))
     }
 }
 
@@ -568,6 +861,7 @@ private data class BingSession(
     val key: String,
     val token: String,
     val cookies: String,
+    val hostUrl: String,
     val createdAtMs: Long
 )
 
@@ -591,11 +885,14 @@ private fun getBingSession(forceRefresh: Boolean = false): BingSession = synchro
         ?: error("Không lấy được phiên Bing Translator.")
     val params = bingParamsRegex.find(page.body)
         ?: error("Không lấy được mã xác thực Bing Translator.")
+    val parsedFinal = URL(page.finalUrl)
+    val hostBase = "${parsedFinal.protocol}://${parsedFinal.authority}"
     val fresh = BingSession(
         ig = ig,
         key = params.groupValues[1],
         token = params.groupValues[2],
         cookies = page.cookies,
+        hostUrl = hostBase,
         createdAtMs = System.currentTimeMillis()
     )
     cachedBingSession = fresh
@@ -611,13 +908,13 @@ private fun translateMicrosoftFree(texts: List<String>, target: String): List<St
             try {
                 val session = getBingSession(forceRefresh = attempt > 0)
                 val response = httpText(
-                    url = "https://www.bing.com/ttranslatev3?isVertical=1&&IG=${encode(session.ig)}&IID=translator.5028",
+                    url = "${session.hostUrl}/ttranslatev3?isVertical=1&&IG=${encode(session.ig)}&IID=translator.5028",
                     method = "POST",
                     body = "fromLang=auto-detect&to=$to&text=${encode(text)}&token=${encode(session.token)}&key=${encode(session.key)}",
                     headers = mapOf(
                         "User-Agent" to MOBILE_USER_AGENT,
                         "Content-Type" to "application/x-www-form-urlencoded; charset=utf-8",
-                        "Referer" to "https://www.bing.com/translator",
+                        "Referer" to "${session.hostUrl}/translator",
                         "Cookie" to session.cookies
                     )
                 )
@@ -734,8 +1031,9 @@ private fun parseBaiduSse(sseBody: String): String {
 
 private suspend fun fetchOpenAiModels(baseUrl: String, apiKey: String): List<String> = withContext(Dispatchers.IO) {
     require(apiKey.isNotBlank()) { "Nhập API key trước khi tải model." }
+    val endpoint = buildOpenAiEndpoint(validateOpenAiBaseUrl(baseUrl), "models")
     val response = httpJson(
-        "${normalizeOpenAiBaseUrl(baseUrl)}/models",
+        endpoint,
         null,
         mapOf("Authorization" to "Bearer ${apiKey.trim()}")
     )
@@ -743,7 +1041,48 @@ private suspend fun fetchOpenAiModels(baseUrl: String, apiKey: String): List<Str
     (0 until data.length()).mapNotNull { data.optJSONObject(it)?.optString("id")?.takeIf(String::isNotBlank) }.sorted()
 }
 
-private data class HttpTextResponse(val body: String, val cookies: String)
+private data class HttpTextResponse(val body: String, val cookies: String, val finalUrl: String)
+
+private fun openHttpsConnectionFollowingRedirects(
+    startUrl: String,
+    method: String,
+    bodyBytes: ByteArray?,
+    headers: Map<String, String>
+): Pair<HttpURLConnection, String> {
+    var currentUrl = startUrl
+    var currentMethod = method
+    var currentBody = bodyBytes
+    for (hop in 0..3) {
+        val target = URL(currentUrl)
+        require(target.protocol == "https") { "Dịch qua mạng chỉ được dùng HTTPS." }
+        val connection = target.openConnection() as HttpURLConnection
+        connection.instanceFollowRedirects = false
+        connection.connectTimeout = 20_000
+        connection.readTimeout = 45_000
+        connection.requestMethod = currentMethod
+        headers.forEach { (k, v) -> if (v.isNotEmpty()) connection.setRequestProperty(k, v) }
+        if (currentBody != null && currentMethod != "GET" && currentMethod != "HEAD") {
+            connection.doOutput = true
+            connection.outputStream.use { it.write(currentBody) }
+        }
+        val status = connection.responseCode
+        if (status in listOf(301, 302, 303, 307, 308)) {
+            val location = connection.getHeaderField("Location")?.trim().orEmpty()
+            connection.disconnect()
+            if (location.isEmpty()) error("Chuyển hướng HTTP $status không hợp lệ.")
+            val nextUrl = URL(target, location)
+            require(nextUrl.protocol == "https") { "Chuyển hướng phải giữ HTTPS." }
+            currentUrl = nextUrl.toString()
+            if (status == 303) {
+                currentMethod = "GET"
+                currentBody = null
+            }
+            continue
+        }
+        return connection to currentUrl
+    }
+    error("Quá nhiều chuyển hướng HTTP.")
+}
 
 private fun httpText(
     url: String,
@@ -751,28 +1090,22 @@ private fun httpText(
     body: String? = null,
     headers: Map<String, String> = emptyMap()
 ): HttpTextResponse {
-    val target = URL(url)
-    require(target.protocol == "https") { "Dịch qua mạng chỉ được dùng HTTPS." }
-    val connection = target.openConnection() as HttpURLConnection
+    val bodyBytes = body?.toByteArray(Charsets.UTF_8)
+    val (connection, finalUrl) = openHttpsConnectionFollowingRedirects(url, method, bodyBytes, headers)
     try {
-        connection.instanceFollowRedirects = false
-        connection.connectTimeout = 20_000
-        connection.readTimeout = 45_000
-        connection.requestMethod = method
-        headers.forEach { (k, v) -> if (v.isNotEmpty()) connection.setRequestProperty(k, v) }
-        if (body != null) {
-            connection.doOutput = true
-            connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-        }
         val status = connection.responseCode
-        if (status !in 200..299) error("Dịch thất bại (HTTP $status).")
+        val text = readBoundedResponse(connection, status)
+        if (status !in 200..299) {
+            val detail = text.trim().take(160)
+            error(if (detail.isNotEmpty()) "Dịch thất bại (HTTP $status): $detail" else "Dịch thất bại (HTTP $status).")
+        }
         val cookies = connection.headerFields.entries
             .firstOrNull { it.key.equals("Set-Cookie", ignoreCase = true) }
             ?.value
             .orEmpty()
             .mapNotNull { it.substringBefore(';').trim().takeIf(String::isNotEmpty) }
             .joinToString("; ")
-        return HttpTextResponse(readBoundedResponse(connection, status), cookies)
+        return HttpTextResponse(text, cookies, finalUrl)
     } finally {
         connection.disconnect()
     }
@@ -782,29 +1115,32 @@ private fun httpJson(url: String, body: Any?, headers: Map<String, String> = emp
     httpJsonResponse(url, body, headers) as? JSONObject ?: error("Phản hồi API JSON không hợp lệ.")
 
 private fun httpJsonResponse(url: String, body: Any?, headers: Map<String, String> = emptyMap()): Any {
-    val parsedUrl = URL(url)
-    require(parsedUrl.protocol == "https") { "Base URL phải dùng HTTPS." }
-    val connection = parsedUrl.openConnection() as HttpURLConnection
+    val requestHeaders = LinkedHashMap<String, String>().apply {
+        put("Accept", "application/json")
+        putAll(headers)
+        if (body != null) put("Content-Type", "application/json; charset=utf-8")
+    }
+    val bytes = when (body) {
+        null -> null
+        is JSONObject -> body.toString().toByteArray(Charsets.UTF_8)
+        is JSONArray -> body.toString().toByteArray(Charsets.UTF_8)
+        else -> error("Invalid JSON request body")
+    }
+    val (connection, _) = openHttpsConnectionFollowingRedirects(
+        startUrl = url,
+        method = if (body == null) "GET" else "POST",
+        bodyBytes = bytes,
+        headers = requestHeaders
+    )
     try {
-        connection.instanceFollowRedirects = false
-        connection.connectTimeout = 20_000
-        connection.readTimeout = 45_000
-        connection.requestMethod = if (body == null) "GET" else "POST"
-        connection.setRequestProperty("Accept", "application/json")
-        headers.forEach(connection::setRequestProperty)
-        if (body != null) {
-            connection.doOutput = true
-            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            val bytes = when (body) {
-                is JSONObject -> body.toString().toByteArray(Charsets.UTF_8)
-                is JSONArray -> body.toString().toByteArray(Charsets.UTF_8)
-                else -> error("Invalid JSON request body")
-            }
-            connection.outputStream.use { it.write(bytes) }
-        }
         val status = connection.responseCode
-        if (status !in 200..299) error("Dịch thất bại (HTTP $status). Kiểm tra API key và cấu hình.")
         val response = readBoundedResponse(connection, status)
+        if (status !in 200..299) {
+            val apiError = runCatching {
+                JSONObject(response).optJSONObject("error")?.optString("message")
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: response.trim().take(180)
+            error(if (apiError.isNotEmpty()) "Dịch thất bại (HTTP $status): $apiError" else "Dịch thất bại (HTTP $status). Kiểm tra API key và cấu hình.")
+        }
         return if (response.trimStart().startsWith("[")) JSONArray(response) else JSONObject(response)
     } finally {
         connection.disconnect()
@@ -829,14 +1165,14 @@ private fun readBoundedResponse(connection: HttpURLConnection, status: Int): Str
 
 private fun encode(value: String): String = URLEncoder.encode(value, Charsets.UTF_8.name())
 
-private fun normalizeOpenAiBaseUrl(value: String): String {
+private fun validateOpenAiBaseUrl(value: String): String {
     val base = value.trim().trimEnd('/')
     require(base.isNotBlank() && !base.contains('@')) { "Base URL không hợp lệ." }
     val parsed = URL(base)
     require(parsed.protocol == "https" && parsed.userInfo == null && parsed.query == null && parsed.ref == null) {
         "Base URL phải dùng HTTPS và không được chứa thông tin xác thực, query hoặc fragment."
     }
-    return if (base.endsWith("/v1")) base else "$base/v1"
+    return base
 }
 
 private fun googleLanguage(target: String) = if (target == "zh") "zh-CN" else target

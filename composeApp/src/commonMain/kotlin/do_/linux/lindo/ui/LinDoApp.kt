@@ -7030,6 +7030,8 @@ internal fun CommunityHomeFeedPane(
     val palette = LocalPalette.current
     val density = LocalDensity.current
     val isCompact = isCompactFeed
+    val translatedTopicTitles = remember { mutableStateMapOf<Int, String>() }
+    val translatedTopicExcerpts = remember { mutableStateMapOf<Int, String>() }
     val pinnedTopics = remember(topics, selectedCategoryId, selectedTag, searchQuery, currentSort) {
         if (selectedCategoryId == null && selectedTag == null && searchQuery.isBlank() && currentSort == FeedSortFilter.LATEST) {
             topics.filter { it.pinned }
@@ -8098,7 +8100,7 @@ internal fun CommunityHomeFeedPane(
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 Text(
-                                                    text = firstPinned.title,
+                                                    text = translatedTopicTitles[firstPinned.id] ?: firstPinned.title,
                                                     fontSize = if (isCompact) 13.sp else 13.6.sp,
                                                     fontWeight = FontWeight.Medium,
                                                     color = if (selectedTopicId == firstPinned.id) {
@@ -8232,7 +8234,7 @@ internal fun CommunityHomeFeedPane(
                                                         verticalAlignment = Alignment.CenterVertically
                                                     ) {
                                                         Text(
-                                                            text = pinned.title,
+                                                            text = translatedTopicTitles[pinned.id] ?: pinned.title,
                                                             fontSize = if (isCompact) 13.2.sp else 13.8.sp,
                                                             fontWeight = FontWeight.Medium,
                                                             color = palette.inkPrimary,
@@ -8258,7 +8260,7 @@ internal fun CommunityHomeFeedPane(
                                                     }
                                                     Spacer(modifier = Modifier.width(8.dp))
                                                     Text(
-                                                        text = "${formatCompactNumber(pinnedReplies)} 回复",
+                                                        text = "${formatCompactNumber(pinnedReplies)} trả lời",
                                                         fontSize = 11.5.sp,
                                                         color = palette.inkTertiary,
                                                         maxLines = 1,
@@ -8305,6 +8307,8 @@ internal fun CommunityHomeFeedPane(
                         itemsIndexed(regularTopics, key = { _, item -> item.id }, contentType = { _, _ -> isCompact }) { idx, topic ->
                             CommunityTopicItem(
                                 topic = topic,
+                                translatedTitle = translatedTopicTitles[topic.id],
+                                translatedExcerpt = translatedTopicExcerpts[topic.id],
                                 isSelected = topic.id == selectedTopicId,
                                 isCompact = isCompact,
                                 showExcerpt = currentSort == FeedSortFilter.FOLLOW && searchQuery.isBlank(),
@@ -8531,6 +8535,22 @@ internal fun CommunityHomeFeedPane(
                 )
             }
         }
+        val feedShowExcerpt = currentSort == FeedSortFilter.FOLLOW && searchQuery.isBlank()
+        val feedTranslationItems = remember(topics, feedShowExcerpt) {
+            topics.map { topic ->
+                Triple(topic.id, topic.title, if (feedShowExcerpt) topic.excerpt.orEmpty() else "")
+            }
+        }
+        FeedTranslateButton(
+            modifier = Modifier.align(Alignment.TopStart),
+            topics = feedTranslationItems,
+            onTranslated = { titles, excerpts ->
+                translatedTopicTitles.clear()
+                translatedTopicTitles.putAll(titles)
+                translatedTopicExcerpts.clear()
+                translatedTopicExcerpts.putAll(excerpts)
+            }
+        )
     }
 }
 
@@ -8960,6 +8980,8 @@ private fun GoogleM3FilterPill(
 @Composable
 private fun CommunityTopicItem(
     topic: TopicSummary,
+    translatedTitle: String? = null,
+    translatedExcerpt: String? = null,
     isSelected: Boolean,
     isCompact: Boolean = false,
     showExcerpt: Boolean = false,
@@ -9012,9 +9034,10 @@ private fun CommunityTopicItem(
     }
     val unreadDotColor = palette.brandGold
     val hasRelaxedInlineBadges = topic.hasAcceptedAnswer || showUnreadDotSlot
-    val titleAnnotated = remember(topic.title, topic.hasAcceptedAnswer, showUnreadDotSlot) {
+    val effectiveTitle = translatedTitle ?: topic.title
+    val titleAnnotated = remember(effectiveTitle, topic.hasAcceptedAnswer, showUnreadDotSlot) {
         buildAnnotatedString {
-            append(topic.title)
+            append(effectiveTitle)
             if (topic.hasAcceptedAnswer) {
                 append(" ")
                 appendInlineContent("solved_check", "✓")
@@ -9166,7 +9189,7 @@ private fun CommunityTopicItem(
                         TopicStatusLeadingBadges(topPadding = 0.dp)
                     }
                     Text(
-                        text = topic.title,
+                        text = effectiveTitle,
                         fontSize = LinDoTokens.CompactHeadline,
                         lineHeight = 21.sp,
                         letterSpacing = if (palette.isDark) 0.14.sp else 0.08.sp,
@@ -9327,7 +9350,7 @@ private fun CommunityTopicItem(
                         )
                     } else {
                         Text(
-                            text = topic.title,
+                            text = effectiveTitle,
                             fontSize = LinDoTokens.Headline,
                             fontWeight = FontWeight.SemiBold,
                             lineHeight = 24.sp,
@@ -9378,9 +9401,9 @@ private fun CommunityTopicItem(
                     }
                 }
 
-                val cleanExcerpt = remember(topic.id, topic.excerpt, showExcerpt) {
+                val cleanExcerpt = remember(topic.id, topic.excerpt, translatedExcerpt, showExcerpt) {
                     if (showExcerpt) {
-                        topic.excerpt?.trim()?.takeIf { it.isNotEmpty() }
+                        (translatedExcerpt ?: topic.excerpt)?.trim()?.takeIf { it.isNotEmpty() }
                     } else {
                         null
                     }
