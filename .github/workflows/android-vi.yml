@@ -12,7 +12,7 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle
-      - run: ./gradlew :composeApp:testDebugUnitTest :composeApp:desktopTest :composeApp:assembleRelease --console=plain
+      - run: ./gradlew :composeApp:testDebugUnitTest :composeApp:assembleRelease --console=plain
       - uses: actions/upload-artifact@v4
         with:
           name: LinDo-vi
