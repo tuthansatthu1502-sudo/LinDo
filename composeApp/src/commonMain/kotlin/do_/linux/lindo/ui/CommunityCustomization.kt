@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.copy.platformCopy
+
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -83,27 +85,27 @@ internal object CommunityCustomization {
 internal fun CustomizationSetting() {
     val prefs = CommunityCustomization.preferences
     val palette = LocalPalette.current
-    ExpandableSetting(LinDoIcons.Wrench, "佬友定制", "", fullWidth = true) {
+    ExpandableSetting(LinDoIcons.Wrench, platformCopy("佬友定制", "Tùy chỉnh cá nhân"), "", fullWidth = true) {
         Column(Modifier.fillMaxWidth().padding(start = 34.dp)) {
-            SettingsToggleRow(null, "显示首页标语", prefs.showHomeMotto) {
+            SettingsToggleRow(null, platformCopy("显示首页标语", "Hiện khẩu hiệu trên trang chủ"), prefs.showHomeMotto) {
                 CommunityCustomization.update(prefs.copy(showHomeMotto = it))
             }
-            SettingsToggleRow(null, "自动打开首页第一帖", prefs.autoOpenFirstTopic) {
+            SettingsToggleRow(null, platformCopy("自动打开首页第一帖", "Tự động mở bài đầu tiên trên trang chủ"), prefs.autoOpenFirstTopic) {
                 CommunityCustomization.update(prefs.copy(autoOpenFirstTopic = it))
             }
-            SettingsToggleRow(null, "保留多个打开的帖子", prefs.keepOpenTopics) {
+            SettingsToggleRow(null, platformCopy("保留多个打开的帖子", "Giữ nhiều bài viết đang mở"), prefs.keepOpenTopics) {
                 CommunityCustomization.update(prefs.copy(keepOpenTopics = it))
             }
             var editingOrder by remember { mutableStateOf(false) }
             Row(
                 Modifier.fillMaxWidth()
-                    .semantics { stateDescription = if (editingOrder) "已展开" else "已收起" }
+                    .semantics { stateDescription = if (editingOrder) platformCopy("已展开", "Đã mở rộng") else platformCopy("已收起", "Đã thu gọn") }
                     .clickable(role = Role.Button) { editingOrder = !editingOrder }
                     .heightIn(min = 48.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("导航顺序", fontSize = 15.sp, color = palette.inkPrimary)
+                Text(platformCopy("导航顺序", "Thứ tự điều hướng"), fontSize = 15.sp, color = palette.inkPrimary)
                 Text(
                     if (editingOrder) "拖动排序" else prefs.navOrder.joinToString(" · ") { it.label },
                     Modifier.weight(1f), fontSize = 13.sp, maxLines = 1, textAlign = TextAlign.End,
@@ -155,8 +157,8 @@ private fun NavigationOrderEditor(prefs: CustomizationPreferences) {
                     .then(if (dragging) Modifier.border(1.dp, palette.brandGold.copy(alpha = .65f), shape) else Modifier)
                     .semantics {
                         customActions = buildList {
-                            if (index > 0) add(CustomAccessibilityAction("上移") { move(index, index - 1) })
-                            if (index < order.lastIndex) add(CustomAccessibilityAction("下移") { move(index, index + 1) })
+                            if (index > 0) add(CustomAccessibilityAction(platformCopy("上移", "Di chuyển lên")) { move(index, index - 1) })
+                            if (index < order.lastIndex) add(CustomAccessibilityAction(platformCopy("下移", "Di chuyển xuống")) { move(index, index + 1) })
                         }
                     }.padding(start = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -164,7 +166,7 @@ private fun NavigationOrderEditor(prefs: CustomizationPreferences) {
                 Icon(item.tab?.unselectedIcon ?: LinDoIcons.Plus, null, Modifier.size(16.dp), tint = palette.inkSecondary)
                 Spacer(Modifier.width(10.dp))
                 Text(item.label, Modifier.weight(1f), color = palette.inkPrimary, fontSize = 14.sp)
-                Box(Modifier.size(rowHeight).semantics { contentDescription = "拖动排序：" + item.label }.pointerInput(order) {
+                Box(Modifier.size(rowHeight).semantics { contentDescription = platformCopy("拖动排序：", "Kéo để sắp xếp: ") + item.label }.pointerInput(order) {
                     detectVerticalDragGestures(
                         onDragStart = { held = item; dy = 0f },
                         onDragCancel = { held = null; dy = 0f },
@@ -270,7 +272,7 @@ internal fun OpenTopicBar(
                         fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 IconButton(onClick = { close(topic.id) }, modifier = Modifier.size(48.dp)) {
-                    Icon(LinDoIcons.Close, "关闭帖子：" + topic.title, Modifier.size(17.dp), tint = palette.inkSecondary)
+                    Icon(LinDoIcons.Close, platformCopy("关闭帖子：", "Đóng bài viết: ") + topic.title, Modifier.size(17.dp), tint = palette.inkSecondary)
                 }
             }
         }

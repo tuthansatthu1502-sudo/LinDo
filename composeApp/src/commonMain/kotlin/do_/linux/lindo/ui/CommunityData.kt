@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.copy.platformCopy
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -89,7 +91,7 @@ internal fun UserArchiveExportRow(username: String, onOpenMessages: () -> Unit, 
     }
     LinDoSettingRow(
         icon = LinDoIcons.FileText,
-        title = "导出我的数据",
+        title = platformCopy("导出我的数据", "Xuất dữ liệu cá nhân"),
         value = when {
             pending -> "正在申请…"
             requested -> "查看私信"
@@ -103,16 +105,16 @@ internal fun UserArchiveExportRow(username: String, onOpenMessages: () -> Unit, 
         }
     )
     if (requested) {
-        Text("申请已提交。归档生成后将通过站内私信发送下载链接（包含发帖、互动与逐日访问记录）。",
+        Text(platformCopy("申请已提交。归档生成后将通过站内私信发送下载链接（包含发帖、互动与逐日访问记录）。", "Đã gửi yêu cầu. Bạn sẽ nhận được liên kết tải qua tin nhắn riêng, gồm lịch sử đăng bài, tương tác và truy cập hằng ngày."),
             Modifier.padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 8.dp),
             color = palette.inkTertiary, fontSize = 12.sp, lineHeight = 18.sp)
     } else if (quotaReached) {
         Row(Modifier.fillMaxWidth().padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Text("今日已申请过个人数据导出（社区限制每 24 小时 1 次），请前往站内私信查收下载链接。",
+            Text(platformCopy("今日已申请过个人数据导出（社区限制每 24 小时 1 次），请前往站内私信查收下载链接。", "Bạn đã yêu cầu xuất dữ liệu trong 24 giờ qua. Hãy kiểm tra liên kết tải trong tin nhắn riêng."),
                 Modifier.weight(1f), color = palette.inkTertiary, fontSize = 12.sp, lineHeight = 18.sp)
             TextButton(onClick = onOpenMessages) {
-                Text("查看私信", color = palette.activeChipText, fontSize = 12.sp)
+                Text(platformCopy("查看私信", "Xem tin nhắn riêng"), color = palette.activeChipText, fontSize = 12.sp)
             }
         }
     }
@@ -122,14 +124,14 @@ internal fun UserArchiveExportRow(username: String, onOpenMessages: () -> Unit, 
             verticalAlignment = Alignment.CenterVertically) {
             Text(message, Modifier.weight(1f), color = palette.inkSecondary, fontSize = 12.sp, lineHeight = 18.sp)
             TextButton(onClick = { if (needsVerification) onOpenWeb("https://linux.do/challenge#lindo-verify") else onOpenMessages() }) {
-                Text(if (needsVerification) "去验证" else "查看私信", color = palette.activeChipText, fontSize = 12.sp)
+                Text(if (needsVerification) platformCopy("去验证", "để xác minh") else "查看私信", color = palette.activeChipText, fontSize = 12.sp)
             }
         }
     }
     if (showConfirmDialog) {
         LinDoConfirmDialog(
-            title = "确认导出个人数据？",
-            confirmLabel = if (pending) "正在申请…" else "确认导出",
+            title = platformCopy("确认导出个人数据？", "Xuất dữ liệu cá nhân?"),
+            confirmLabel = if (pending) "正在申请…" else platformCopy("确认导出", "Xác nhận xuất"),
             detail = "社区将在后台打包你的个人数据归档（包含发帖、互动、书签与逐日访问记录），生成完成后会通过「站内私信」发送下载链接给你。\n\n注：社区限制每 24 小时仅可申请导出 1 次。",
             busy = pending,
             onDismiss = { if (!pending) showConfirmDialog = false },

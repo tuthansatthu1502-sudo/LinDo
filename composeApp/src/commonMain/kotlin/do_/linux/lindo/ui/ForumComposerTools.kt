@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.copy.platformCopy
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -71,9 +73,9 @@ internal fun ForumTemplatePicker(
         ForumToolField("搜索模板", query, { query = it })
         val found = templates?.filter { it.matches(query) }
         when {
-            error != null -> { Text(error.orEmpty()); TextButton(onClick = { attempt++ }) { Text("重试") } }
-            found == null -> Text("正在加载模板…")
-            found.isEmpty() -> Text(if (templates.isNullOrEmpty()) "当前账号没有可用模板" else "没有匹配的模板")
+            error != null -> { Text(error.orEmpty()); TextButton(onClick = { attempt++ }) { Text(platformCopy("重试", "Thử lại")) } }
+            found == null -> Text(platformCopy("正在加载模板…", "Đang tải mẫu…"))
+            found.isEmpty() -> Text(if (templates.isNullOrEmpty()) platformCopy("当前账号没有可用模板", "Tài khoản này chưa có mẫu nào") else platformCopy("没有匹配的模板", "Không có mẫu phù hợp"))
             else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
                 items(found, key = { it.id }) { template ->
                     Column(Modifier.fillMaxWidth().clickable { onInsert(template) }.padding(vertical = 10.dp)) {
@@ -110,8 +112,8 @@ internal fun ForumInsertionPanel(panel: WorkbenchSubPanel, selected: String, con
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (e: Exception) { error = e.message ?: "读取原帖失败" }
             }
-            Text(error ?: "正在读取原帖…")
-            if (error != null) TextButton(onClick = { attempt++ }) { Text("重试") }
+            Text(error ?: platformCopy("正在读取原帖…", "Đang đọc bài gốc…"))
+            if (error != null) TextButton(onClick = { attempt++ }) { Text(platformCopy("重试", "Thử lại")) }
         }
         WorkbenchSubPanel.AI_CONTENT -> {
             for ((action, label) in listOf(ForumMarkup.AiQuote to "引用", ForumMarkup.AiDetails to "折叠内容", ForumMarkup.AiCode to "代码")) {
@@ -135,10 +137,10 @@ internal fun ForumInsertionPanel(panel: WorkbenchSubPanel, selected: String, con
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                                 ForumToolField("名称", row.label, { rows[index] = row.copy(label = it) }, modifier = Modifier.weight(1.5f))
                                 ForumToolField("数值", row.value, { rows[index] = row.copy(value = it) }, modifier = Modifier.weight(1f))
-                                if (rows.size > 1) TextButton(onClick = { rows.removeAt(index) }) { Text("删除") }
+                                if (rows.size > 1) TextButton(onClick = { rows.removeAt(index) }) { Text(platformCopy("删除", "Xóa")) }
                             }
                         }
-                        TextButton(onClick = { rows.add(ChartRow()) }) { Text("＋ 添加一行") }
+                        TextButton(onClick = { rows.add(ChartRow()) }) { Text(platformCopy("＋ 添加一行", "＋ Thêm dòng")) }
                         chartMarkup(name, axis, rows)
                     }
                     WorkbenchSubPanel.WRAP -> {
@@ -153,7 +155,7 @@ internal fun ForumInsertionPanel(panel: WorkbenchSubPanel, selected: String, con
                         dateMarkup(date, time, zone.trim())
                     }
                 }
-                TextButton(onClick = { markup?.let { insert(it, panel == WorkbenchSubPanel.DATE_TIME) } }, enabled = markup != null) { Text("插入") }
+                TextButton(onClick = { markup?.let { insert(it, panel == WorkbenchSubPanel.DATE_TIME) } }, enabled = markup != null) { Text(platformCopy("插入", "Chèn")) }
             }
         }
         else -> Unit

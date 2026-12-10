@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.copy.platformCopy
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -89,7 +91,7 @@ internal fun ClearCacheOptionsDialog(onDismiss: () -> Unit, onClearCache: suspen
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     LinDoConfirmDialog(
-        title = "清理缓存？",
+        title = platformCopy("清理缓存？", "Xóa bộ nhớ đệm?"),
         confirmLabel = "清理",
         detail = "图片与临时数据将重新加载。\n账号和草稿会保留。",
         busy = busy,
@@ -301,7 +303,7 @@ internal fun DebugDiagnosticsSheet(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(LinDoIcons.FaClone, null, Modifier.size(11.5.dp), tint = palette.inkSecondary)
-                        Text("复制", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.inkPrimary)
+                        Text(platformCopy("复制", "Sao chép"), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.inkPrimary)
                     }
 
                     Row(
@@ -329,7 +331,7 @@ internal fun DebugDiagnosticsSheet(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(LinDoIcons.FileText, null, Modifier.size(12.dp), tint = palette.activeChipText)
-                        Text("导出", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.activeChipText)
+                        Text(platformCopy("导出", "Xuất"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.activeChipText)
                     }
 
                     if (allEntries.isNotEmpty()) {
@@ -378,7 +380,7 @@ internal fun DebugDiagnosticsSheet(
                     ) {
                         DiagnosticDotPill(
                             dotColor = if (sessionHealthy) Color(0xFF10B981) else palette.inkTertiary,
-                            label = if (sessionHealthy) "会话已保持" else "访客模式"
+                            label = if (sessionHealthy) platformCopy("会话已保持", "Đã duy trì phiên đăng nhập") else platformCopy("访客模式", "Chế độ khách")
                         )
                         DiagnosticDotPill(
                             dotColor = when {
@@ -396,7 +398,7 @@ internal fun DebugDiagnosticsSheet(
                         if (echSnap.supported) {
                             DiagnosticDotPill(
                                 dotColor = if (echSnap.active) Color(0xFF10B981) else palette.inkTertiary,
-                                label = if (echSnap.active) "ECH 已开启" else "ECH 默认"
+                                label = if (echSnap.active) platformCopy("ECH 已开启", "Đã bật ECH") else platformCopy("ECH 默认", "ECH mặc định")
                             )
                         }
                     }
@@ -619,7 +621,7 @@ internal fun DebugDiagnosticsSheet(
                                                     color = palette.inkTertiary
                                                 )
                                                 Text(
-                                                    text = "复制单条",
+                                                    text = platformCopy("复制单条", "Sao chép mục này"),
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.Medium,
                                                     color = palette.activeChipText,
@@ -691,9 +693,9 @@ internal fun DebugDiagnosticsSheet(
 
     if (showClearConfirm) {
         LinDoConfirmDialog(
-            title = "清空诊断日志？",
+            title = platformCopy("清空诊断日志？", "Xóa nhật ký chẩn đoán?"),
             confirmLabel = LinDoMessagesCopy.CLEAR_LOGS_ACTION.text,
-            detail = "本地保存的网络与异常诊断记录将被清空，不影响登录状态与草稿。",
+            detail = platformCopy("本地保存的网络与异常诊断记录将被清空，不影响登录状态与草稿。", "Nhật ký mạng và lỗi trên thiết bị sẽ bị xóa. Phiên đăng nhập và bản nháp vẫn được giữ lại."),
             destructive = true,
             onDismiss = { showClearConfirm = false },
             onConfirm = {

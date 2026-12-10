@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.copy.platformCopy
+
 import androidx.compose.animation.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.horizontalScroll
@@ -55,9 +57,9 @@ internal fun ExpandableSetting(
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = LinDoTokens.SettingRowHeight)
-                .semantics { stateDescription = if (expanded) "已展开" else "已收起" }
+                .semantics { stateDescription = if (expanded) platformCopy("已展开", "Đã mở rộng") else platformCopy("已收起", "Đã thu gọn") }
                 .pointerHoverIcon(PointerIcon.Hand)
-                .rowClickable(role = Role.Button, onClickLabel = if (expanded) "收起" else "展开") { expanded = !expanded }
+                .rowClickable(role = Role.Button, onClickLabel = if (expanded) platformCopy("收起", "Thu gọn") else platformCopy("展开", "Mở rộng")) { expanded = !expanded }
                 .padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -232,11 +234,11 @@ internal fun SettingsFontSlider(selected: ReaderFontScalePreset, onSelect: (Read
         inactiveTrackColor = palette.hairline)
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("最小", fontSize = 12.sp, color = palette.inkSecondary)
+            Text(platformCopy("最小", "Nhỏ nhất"), fontSize = 12.sp, color = palette.inkSecondary)
             Spacer(Modifier.weight(1f))
             Text(preview.labelCopy.text, fontSize = 13.sp, color = palette.activeChipText)
             Spacer(Modifier.weight(1f))
-            Text("最大", fontSize = 12.sp, color = palette.inkSecondary)
+            Text(platformCopy("最大", "Lớn nhất"), fontSize = 12.sp, color = palette.inkSecondary)
         }
         Slider(
             value = position,
@@ -248,7 +250,7 @@ internal fun SettingsFontSlider(selected: ReaderFontScalePreset, onSelect: (Read
             valueRange = 0f..ReaderFontScalePreset.entries.lastIndex.toFloat(),
             steps = ReaderFontScalePreset.entries.size - 2,
             modifier = Modifier.fillMaxWidth().semantics {
-                contentDescription = "阅读字号滑块"
+                contentDescription = platformCopy("阅读字号滑块", "Thanh chỉnh cỡ chữ")
                 stateDescription = preview.labelCopy.text
                 // Accessibility changes are complete actions, with no pointer-release event.
                 setProgress { requested ->
@@ -267,7 +269,7 @@ internal fun SettingsFontSlider(selected: ReaderFontScalePreset, onSelect: (Read
         )
         // Preview locally while dragging; apply the global scale only when interaction finishes.
         // The surrounding density already includes the selected app scale.
-        Text("恰好的字号，让阅读更舒服。", fontSize = (16 * preview.scale / selected.scale).sp,
+        Text(platformCopy("恰好的字号，让阅读更舒服。", "Chọn cỡ chữ vừa mắt để đọc thoải mái hơn."), fontSize = (16 * preview.scale / selected.scale).sp,
             lineHeight = (24 * preview.scale / selected.scale).sp, color = palette.inkSecondary)
     }
 }

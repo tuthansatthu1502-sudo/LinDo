@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.copy.platformCopy
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -223,7 +225,7 @@ internal fun QrLoginSheet(
 
     LinDoFullScreenPage(onBack = onDismiss, containerColor = palette.cardSurface) {
         LinDoPageTopBar(
-            title = if (isAuthorized) "登录二维码" else "扫码 / 口令登录",
+            title = if (isAuthorized) platformCopy("登录二维码", "Mã QR đăng nhập") else platformCopy("扫码 / 口令登录", "Đăng nhập bằng mã QR hoặc mã đăng nhập"),
             onBack = onDismiss
         )
         HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
@@ -305,7 +307,7 @@ internal fun QrLoginSheet(
                     Spacer(Modifier.height(8.dp))
                 }
                 Text(
-                    text = "用另一台设备扫码，或复制口令登录。使用后自动失效，请勿分享给他人。",
+                    text = platformCopy("用另一台设备扫码，或复制口令登录。使用后自动失效，请勿分享给他人。", "Quét mã bằng thiết bị khác hoặc sao chép mã để đăng nhập. Mã hết hiệu lực sau khi dùng; đừng chia sẻ mã."),
                     color = palette.inkSecondary,
                     fontSize = 13.sp,
                     lineHeight = 19.sp,
@@ -330,7 +332,7 @@ internal fun QrLoginSheet(
                             Canvas(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .semantics { contentDescription = "Lindo 跨设备登录二维码" }
+                                    .semantics { contentDescription = platformCopy("Lindo 跨设备登录二维码", "Mã QR đăng nhập LinDo trên thiết bị khác") }
                             ) {
                                 val rows = qrMatrix.size
                                 val cols = if (rows > 0) qrMatrix[0].size else 0
@@ -363,7 +365,7 @@ internal fun QrLoginSheet(
                                     color = palette.brandGold
                                 )
                                 Text(
-                                    text = "生成中…",
+                                    text = platformCopy("生成中…", "Đang tạo…"),
                                     color = Color(0xFF4B5563),
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Medium
@@ -383,7 +385,7 @@ internal fun QrLoginSheet(
                                 )
                                 if (!offerVerification) {
                                     Text(
-                                        text = "点击下方按钮生成登录码",
+                                        text = platformCopy("点击下方按钮生成登录码", "Nhấn nút bên dưới để tạo mã đăng nhập"),
                                         color = Color(0xFF6B7280),
                                         fontSize = 12.sp,
                                         textAlign = TextAlign.Center
@@ -397,7 +399,7 @@ internal fun QrLoginSheet(
                 if (matrix != null && genFailure == null) {
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        text = "约 10 分钟内有效",
+                        text = platformCopy("约 10 分钟内有效", "Có hiệu lực khoảng 10 phút"),
                         color = palette.inkTertiary,
                         fontSize = 12.sp
                     )
@@ -439,7 +441,7 @@ internal fun QrLoginSheet(
                         )
                         Spacer(Modifier.width(7.dp))
                         Text(
-                            text = if (copiedHint) "已复制口令" else "复制登录口令",
+                            text = if (copiedHint) platformCopy("已复制口令", "Đã sao chép mã") else platformCopy("复制登录口令", "Sao chép mã đăng nhập"),
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium
                         )
@@ -547,7 +549,7 @@ internal fun QrLoginSheet(
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
                                     Text(
-                                        text = "在已登录设备的「我的 → 登录二维码」复制口令，粘贴后即可登录。",
+                                        text = platformCopy("在已登录设备的「我的 → 登录二维码」复制口令，粘贴后即可登录。", "Trên thiết bị đã đăng nhập, mở Cá nhân → Mã QR đăng nhập, sao chép mã rồi dán vào đây."),
                                         color = palette.inkSecondary,
                                         fontSize = 13.sp,
                                         lineHeight = 19.sp,
@@ -563,7 +565,7 @@ internal fun QrLoginSheet(
                                             manualText = it
                                             redeemError = null
                                         },
-                                        placeholder = { Text("粘贴 lindo://qr-login?... 登录口令", fontSize = 13.sp) },
+                                        placeholder = { Text(platformCopy("粘贴 lindo://qr-login?... 登录口令", "Dán mã đăng nhập lindo://qr-login?..."), fontSize = 13.sp) },
                                         singleLine = false,
                                         minLines = 4,
                                         maxLines = 5,
@@ -612,11 +614,11 @@ internal fun QrLoginSheet(
                                     ) {
                                         Icon(LinDoIcons.Link, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(7.dp))
-                                        Text("粘贴口令", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                        Text(platformCopy("粘贴口令", "Dán mã đăng nhập"), fontSize = 14.sp, fontWeight = FontWeight.Medium)
                                     }
 
                                     LinDoPrimaryButton(
-                                        label = "确认登录",
+                                        label = platformCopy("确认登录", "Xác nhận đăng nhập"),
                                         onClick = { submitRawPayload(manualText) },
                                         enabled = manualText.isNotBlank() && !redeeming,
                                         busy = redeeming,
@@ -667,7 +669,7 @@ internal fun QrLoginSheet(
                                                 color = palette.brandGold
                                             )
                                             Text(
-                                                text = "正在验证登录…",
+                                                text = platformCopy("正在验证登录…", "Đang xác minh đăng nhập…"),
                                                 color = palette.inkSecondary,
                                                 fontSize = 13.sp,
                                                 fontWeight = FontWeight.Medium
@@ -685,14 +687,14 @@ internal fun QrLoginSheet(
                                                 modifier = Modifier.size(40.dp)
                                             )
                                             Text(
-                                                text = "从相册选择二维码截图",
+                                                text = platformCopy("从相册选择二维码截图", "Chọn ảnh chụp mã QR từ thư viện"),
                                                 color = palette.inkPrimary,
                                                 fontSize = 15.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 textAlign = TextAlign.Center
                                             )
                                             Text(
-                                                text = "自动识别图片中的登录二维码并完成登录",
+                                                text = platformCopy("自动识别图片中的登录二维码并完成登录", "Nhận diện mã QR trong ảnh và đăng nhập"),
                                                 color = palette.inkSecondary,
                                                 fontSize = 12.5.sp,
                                                 lineHeight = 18.sp,
@@ -705,7 +707,7 @@ internal fun QrLoginSheet(
                                 Spacer(Modifier.height(14.dp))
 
                                 LinDoPrimaryButton(
-                                    label = "选择二维码图片",
+                                    label = platformCopy("选择二维码图片", "Chọn ảnh mã QR"),
                                     onClick = launchPicker,
                                     enabled = !redeeming && picker != null,
                                     busy = redeeming,
@@ -741,7 +743,7 @@ internal fun QrLoginSheet(
                                     }
                                     Spacer(Modifier.height(14.dp))
                                     Text(
-                                        text = if (redeeming) "已识别，正在登录…" else "将镜头对准已登录设备的登录二维码",
+                                        text = if (redeeming) platformCopy("已识别，正在登录…", "Đã nhận diện mã. Đang đăng nhập…") else platformCopy("将镜头对准已登录设备的登录二维码", "Hướng camera vào mã QR trên thiết bị đã đăng nhập"),
                                         color = palette.inkSecondary,
                                         fontSize = 13.sp,
                                         lineHeight = 19.sp,

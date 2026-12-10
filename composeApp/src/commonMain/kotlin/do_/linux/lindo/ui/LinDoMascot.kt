@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.copy.platformCopy
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -581,7 +583,7 @@ internal fun ChallengeLoopGuidanceNotice(
                 modifier = Modifier.heightIn(min = 28.dp)
             ) {
                 Text(
-                    text = "查看排查方法",
+                    text = platformCopy("查看排查方法", "Xem cách khắc phục"),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.activeChipText
@@ -593,7 +595,7 @@ internal fun ChallengeLoopGuidanceNotice(
                 modifier = Modifier.heightIn(min = 28.dp)
             ) {
                 Text(
-                    text = "不再提示",
+                    text = platformCopy("不再提示", "Không nhắc lại"),
                     fontSize = 12.sp,
                     color = palette.inkTertiary
                 )

@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.copy.platformCopy
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -61,10 +63,10 @@ internal fun LindoAppUpdateNotice(info: MobileUpdateInfo, modifier: Modifier = M
                 color = palette.inkPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold
             )
             TextButton(onClick = { AppUpdateManager.openDialog() }, contentPadding = PaddingValues(8.dp)) {
-                Text("查看", color = palette.activeChipText)
+                Text(platformCopy("查看", "Xem"), color = palette.activeChipText)
             }
             TextButton(onClick = { AppUpdateManager.acknowledgeNotice(info) }, contentPadding = PaddingValues(8.dp)) {
-                Text("稍后", color = palette.inkSecondary)
+                Text(platformCopy("稍后", "Để sau"), color = palette.inkSecondary)
             }
         }
     }
@@ -178,7 +180,7 @@ internal fun LindoAppUpdateDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (pct >= 97) "正在校验安装包..." else "正在下载更新...",
+                            text = if (pct >= 97) platformCopy("正在校验安装包...", "Đang kiểm tra bộ cài…") else platformCopy("正在下载更新...", "Đang tải bản cập nhật…"),
                             fontSize = 12.sp,
                             color = palette.inkSecondary,
                             maxLines = 1,
@@ -222,7 +224,7 @@ internal fun LindoAppUpdateDialog(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "使用浏览器下载安装包",
+                            text = platformCopy("使用浏览器下载安装包", "Tải bộ cài bằng trình duyệt"),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = palette.brandGold,
@@ -244,7 +246,7 @@ internal fun LindoAppUpdateDialog(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "更新中...",
+                            text = platformCopy("更新中...", "Đang cập nhật…"),
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = palette.inkTertiary,
@@ -268,7 +270,7 @@ internal fun LindoAppUpdateDialog(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "稍后",
+                                text = platformCopy("稍后", "Để sau"),
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = palette.inkSecondary,
@@ -293,7 +295,7 @@ internal fun LindoAppUpdateDialog(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = if (readyToInstall) "立即安装" else "下载更新",
+                                text = if (readyToInstall) platformCopy("立即安装", "Cài đặt ngay") else platformCopy("下载更新", "Tải bản cập nhật"),
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = palette.publishBtnContent,

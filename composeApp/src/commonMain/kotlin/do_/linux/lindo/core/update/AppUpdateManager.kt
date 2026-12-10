@@ -1,5 +1,7 @@
 package do_.linux.lindo.core.update
 
+import do_.linux.lindo.core.copy.platformCopy
+
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -327,7 +329,7 @@ object AppUpdateManager {
                 downloadedBytes = 0L,
                 totalBytes = info.sizeBytes,
                 percent = 1,
-                message = "正在连接 GitHub Release 下载节点..."
+                message = platformCopy("正在连接 GitHub Release 下载节点...", "Đang kết nối tới máy chủ tải GitHub Release…")
             )
         }
 
@@ -389,7 +391,7 @@ object AppUpdateManager {
                             downloadedBytes = targetFile.length(),
                             totalBytes = targetFile.length(),
                             percent = 100,
-                            message = "安装包已就绪，正在打开系统安装器..."
+                            message = platformCopy("安装包已就绪，正在打开系统安装器...", "Bộ cài đã sẵn sàng. Đang mở trình cài đặt…")
                         )
                     }
                     return@withContext targetFile
@@ -444,7 +446,7 @@ object AppUpdateManager {
                                         downloadedBytes = downloaded,
                                         totalBytes = total,
                                         percent = pct,
-                                        message = "正在从 GitHub 下载新版本安装包..."
+                                        message = platformCopy("正在从 GitHub 下载新版本安装包...", "Đang tải bộ cài mới từ GitHub…")
                                     )
                                 }
                             }
@@ -459,7 +461,7 @@ object AppUpdateManager {
                         downloadedBytes = downloaded,
                         totalBytes = total,
                         percent = 97,
-                        message = "正在校验安装包 SHA-256..."
+                        message = platformCopy("正在校验安装包 SHA-256...", "Đang kiểm tra SHA-256 của bộ cài…")
                     )
                 }
 
@@ -482,7 +484,7 @@ object AppUpdateManager {
                         downloadedBytes = targetFile.length(),
                         totalBytes = targetFile.length(),
                         percent = 100,
-                        message = "校验通过，正在调起系统安装程序..."
+                        message = platformCopy("校验通过，正在调起系统安装程序...", "Kiểm tra thành công. Đang mở trình cài đặt…")
                     )
                 }
                 targetFile

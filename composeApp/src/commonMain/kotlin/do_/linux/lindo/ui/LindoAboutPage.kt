@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.copy.platformCopy
+
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -34,7 +36,7 @@ internal fun LindoAboutPage(
     var showLicenses by remember { mutableStateOf(false) }
     val (debugHint, onVersionTap) = rememberDebugUnlockTapState(onUnlocked = onOpenDebugDiagnostics)
     LinDoFullScreenPage(onBack = onDismiss) {
-        LinDoPageTopBar(title = "关于 Lindo", onBack = onDismiss)
+        LinDoPageTopBar(title = platformCopy("关于 Lindo", "Giới thiệu LinDo"), onBack = onDismiss)
         HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             LazyColumn(Modifier.widthIn(max = 600.dp).fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
@@ -99,12 +101,12 @@ private val componentLicenses = listOf(
 private fun LindoLicensesPage(onBack: () -> Unit, onOpenLink: (String) -> Unit) {
     val palette = LocalPalette.current
     LinDoFullScreenPage(onBack = onBack) {
-        LinDoPageTopBar(title = "开源许可", onBack = onBack)
+        LinDoPageTopBar(title = platformCopy("开源许可", "Giấy phép nguồn mở"), onBack = onBack)
         HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             LazyColumn(Modifier.widthIn(max = 600.dp).fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
                 item {
-                    Text("感谢这些开源项目。以下列出主要组件及其许可原文。", fontSize = 13.sp,
+                    Text(platformCopy("感谢这些开源项目。以下列出主要组件及其许可原文。", "Cảm ơn các dự án nguồn mở sau. Dưới đây là các thành phần chính và giấy phép gốc."), fontSize = 13.sp,
                         lineHeight = 20.sp, color = palette.inkSecondary, modifier = Modifier.padding(16.dp))
                 }
                 items(componentLicenses, key = { it.name }) { entry ->
@@ -112,7 +114,7 @@ private fun LindoLicensesPage(onBack: () -> Unit, onOpenLink: (String) -> Unit) 
                         onClick = { onOpenLink(entry.url) })
                 }
                 item {
-                    Text("Font Awesome 图标 © Fonticons, Inc.；社区徽章矢量由原始图标转换。", fontSize = 12.sp,
+                    Text(platformCopy("Font Awesome 图标 © Fonticons, Inc.；社区徽章矢量由原始图标转换。", "Biểu tượng Font Awesome © Fonticons, Inc.; huy hiệu cộng đồng được chuyển từ biểu tượng gốc sang dạng vectơ."), fontSize = 12.sp,
                         lineHeight = 18.sp, color = palette.inkTertiary, modifier = Modifier.padding(16.dp))
                 }
             }

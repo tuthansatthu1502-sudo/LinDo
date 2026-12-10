@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.copy.platformCopy
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -364,7 +366,7 @@ internal fun WebModalTopBar(
             ) {
                 Icon(
                     imageVector = LinDoIcons.Refresh,
-                    contentDescription = "重新加载",
+                    contentDescription = platformCopy("重新加载", "Tải lại"),
                     modifier = Modifier.size(17.dp),
                     tint = palette.inkSecondary
                 )
@@ -425,7 +427,7 @@ internal fun WebModalTopBar(
             ) {
                 Icon(
                     imageVector = LinDoIcons.Refresh,
-                    contentDescription = "重新加载",
+                    contentDescription = platformCopy("重新加载", "Tải lại"),
                     modifier = Modifier.size(17.dp),
                     tint = palette.inkSecondary
                 )
@@ -453,7 +455,7 @@ internal fun VerificationRecoveryFooter(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "加载较慢？可重试验证",
+                text = platformCopy("加载较慢？可重试验证", "Tải chậm? Thử xác minh lại"),
                 fontSize = 12.sp,
                 color = palette.inkSecondary,
                 maxLines = 1,
@@ -468,7 +470,7 @@ internal fun VerificationRecoveryFooter(
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 Text(
-                    text = "重新加载",
+                    text = platformCopy("重新加载", "Tải lại"),
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Medium,
                     color = palette.brandGold,

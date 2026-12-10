@@ -1,5 +1,7 @@
 package do_.linux.lindo.core.model
 
+import do_.linux.lindo.core.copy.platformCopy
+
 /**
  * Replies filter mode inside the topic reader (全部 / 热门回复 / 只看楼主).
  */
@@ -65,7 +67,7 @@ object TopicFilterTransition {
         val totalReplies = ((detail?.postsCount ?: fallbackPostsCount) - 1).coerceAtLeast(0)
         if (mode == TopicRepliesFilterMode.ALL || detail == null) {
             return MobileRepliesFilterBarInfo(
-                label = if (totalReplies > 0) "$totalReplies 条回复" else "回复",
+                label = if (totalReplies > 0) "$totalReplies 条回复" else platformCopy("回复", "trả lời"),
                 filteredReplyCount = totalReplies
             )
         }
@@ -79,11 +81,11 @@ object TopicFilterTransition {
         val filteredCount = maxOf(streamReplyCount, loadedReplyCount)
         return when (mode) {
             TopicRepliesFilterMode.SUMMARY -> MobileRepliesFilterBarInfo(
-                label = if (filteredCount > 0) "热门精选 · $filteredCount 条" else "热门精选回复",
+                label = if (filteredCount > 0) "热门精选 · $filteredCount 条" else platformCopy("热门精选回复", "Câu trả lời nổi bật phổ biến"),
                 filteredReplyCount = filteredCount
             )
             TopicRepliesFilterMode.ONLY_OP -> MobileRepliesFilterBarInfo(
-                label = if (filteredCount > 0) "楼主发言 · $filteredCount 条" else "楼主回复",
+                label = if (filteredCount > 0) "楼主发言 · $filteredCount 条" else platformCopy("楼主回复", "Trả lời từ người đăng ban đầu"),
                 filteredReplyCount = filteredCount
             )
             TopicRepliesFilterMode.ALL -> MobileRepliesFilterBarInfo(

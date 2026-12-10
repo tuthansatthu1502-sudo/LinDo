@@ -188,14 +188,14 @@ internal fun AndroidQrScannerPreview(
             Icon(LinDoIcons.QrCode, contentDescription = null, tint = palette.inkSecondary, modifier = Modifier.size(40.dp))
             Spacer(Modifier.height(10.dp))
             Text(
-                text = "需要相机权限以实时扫描二维码",
+                text = "Cần quyền camera để quét mã QR trực tiếp",
                 color = palette.inkSecondary,
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center
             )
             Spacer(Modifier.height(12.dp))
             OutlinedButton(onClick = { permLauncher.launch(Manifest.permission.CAMERA) }) {
-                Text("授予相机权限", fontSize = 13.sp)
+                Text("Cấp quyền camera", fontSize = 13.sp)
             }
         }
         return

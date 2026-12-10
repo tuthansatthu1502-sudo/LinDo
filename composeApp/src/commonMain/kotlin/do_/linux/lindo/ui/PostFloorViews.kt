@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.copy.platformCopy
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -745,10 +747,10 @@ internal fun PostInlineChildRepliesSection(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (loadingRemoteReplies && mergedChildReplies.isEmpty()) {
-                Text("正在加载回复…", fontSize = 12.sp, color = palette.inkTertiary, modifier = Modifier.padding(vertical = 4.dp))
+                Text(platformCopy("正在加载回复…", "Đang tải phản hồi…"), fontSize = 12.sp, color = palette.inkTertiary, modifier = Modifier.padding(vertical = 4.dp))
             }
             if (emptyResult) {
-                Text("暂无可见回复", fontSize = 12.sp, color = palette.inkSecondary)
+                Text(platformCopy("暂无可见回复", "Chưa có phản hồi hiển thị"), fontSize = 12.sp, color = palette.inkSecondary)
             }
             if (failure != null) {
                 val offerVerify = openWeb != null && (failure.isSiteVerificationError() ||
@@ -957,12 +959,12 @@ internal fun PostInlineChildRepliesSection(
                             ) {
                                 Icon(
                                     imageVector = if (childLiked) LinDoIcons.HeartFilled else LinDoIcons.Heart,
-                                    contentDescription = "点赞回复",
+                                    contentDescription = platformCopy("点赞回复", "Thích phản hồi"),
                                     modifier = Modifier.size(13.dp),
                                     tint = if (childLiked) Color(0xFFE11D48) else palette.inkTertiary
                                 )
                                 Text(
-                                    text = if (displayLikes > 0) "$displayLikes" else "赞",
+                                    text = if (displayLikes > 0) "$displayLikes" else platformCopy("赞", "Lượt thích"),
                                     fontSize = 11.5.sp,
                                     color = if (childLiked) Color(0xFFE11D48) else palette.inkTertiary
                                 )
@@ -978,11 +980,11 @@ internal fun PostInlineChildRepliesSection(
                             ) {
                                 Icon(
                                     imageVector = LinDoIcons.Reply,
-                                    contentDescription = "回复",
+                                    contentDescription = platformCopy("回复", "trả lời"),
                                     modifier = Modifier.size(12.5.dp),
                                     tint = palette.inkTertiary
                                 )
-                                Text("回复", fontSize = 11.5.sp, color = palette.inkTertiary)
+                                Text(platformCopy("回复", "trả lời"), fontSize = 11.5.sp, color = palette.inkTertiary)
                             }
                         }
                     }

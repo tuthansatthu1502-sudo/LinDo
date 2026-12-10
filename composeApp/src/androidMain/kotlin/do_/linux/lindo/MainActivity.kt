@@ -935,7 +935,7 @@ class MainActivity : ComponentActivity() {
             activityScope.launch {
                 val valid = withContext(Dispatchers.IO) { runCatching { AppUpdateManager.cachedFileMatches(pendingApk, expected) }.getOrDefault(false) }
                 if (valid) runCatching { launchApkViewInstaller(pendingApk) }
-                else android.widget.Toast.makeText(applicationContext, "安装包校验失败，请重新下载", android.widget.Toast.LENGTH_LONG).show()
+                else android.widget.Toast.makeText(applicationContext, "Bộ cài không vượt qua kiểm tra. Vui lòng tải lại.", android.widget.Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -4408,7 +4408,7 @@ class MainActivity : ComponentActivity() {
             dataUri.startsWith("lindo://auth_redirect")
         ) {
             val handled = UserApiKeyAuthManager.handleAuthRedirectUri(dataUri) {
-                android.widget.Toast.makeText(this, "授权返回缺少有效的一次性登录码，请重新授权", android.widget.Toast.LENGTH_LONG).show()
+                android.widget.Toast.makeText(this, "Không nhận được mã đăng nhập một lần hợp lệ. Hãy cấp quyền lại.", android.widget.Toast.LENGTH_LONG).show()
             }
             LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "BrowserAuth", "Browser callback processed (accepted=$handled)")
             // 清空 intent.data 防止旋转或重建重复消费一次性 OTP
@@ -6320,7 +6320,7 @@ internal fun AndroidWebLoginModal(
                         "lookupChallenge" -> "站点要求进一步确认，请按站点页面提示操作，完成后重新确认。"
                         "denied" -> "站点拒绝了登录状态查询，可重新确认。"
                         "error" -> if (obj.has("rateLimitAttempt")) "站点暂时限制了登录状态查询，请稍后重试。"
-                            else "暂时无法确认登录状态，可重新确认。"
+                            else "Chưa xác định được trạng thái đăng nhập. Bạn có thể kiểm tra lại."
                         else -> null
                     }
                     if (state == "ready") {

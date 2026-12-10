@@ -123,7 +123,7 @@ internal fun SiteAttachmentDownloadControl(client: () -> OkHttpClient, onSaved: 
         DownloadListener { url, _, disposition, mime, _ ->
             if (!busy) {
                 item = SiteAttachment.from(url, disposition, mime)
-                message = if (item == null) "此下载链接暂不支持" else null
+                message = if (item == null) "Chưa hỗ trợ liên kết tải này" else null
             }
         }
     }
@@ -133,7 +133,7 @@ internal fun SiteAttachmentDownloadControl(client: () -> OkHttpClient, onSaved: 
         TextButton(enabled = !busy, onClick = {
             if (busy) return@TextButton
             busy = true
-            message = "正在接收附件…"
+            message = "Đang nhận tệp đính kèm…"
             val transport = client()
             scope.launch {
                 try {
@@ -142,7 +142,7 @@ internal fun SiteAttachmentDownloadControl(client: () -> OkHttpClient, onSaved: 
                     try {
                         runInterruptible(Dispatchers.IO) { attachment.fetchTo(staging, transport) }
                         ensureActive()
-                        message = "请选择保存位置"
+                        message = "Chọn nơi lưu"
                         picker.launch(attachment.name)
                         val dest = results.receive()
                         if (dest == null) { message = null; return@launch }
@@ -159,17 +159,17 @@ internal fun SiteAttachmentDownloadControl(client: () -> OkHttpClient, onSaved: 
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    message = if (e is IOException && e.message?.startsWith("站点") == true) e.message else "下载未完成，请重试或在浏览器中打开"
+                    message = if (e is IOException && e.message?.startsWith("站点") == true) e.message else "Tải chưa xong. Hãy thử lại hoặc mở bằng trình duyệt."
                 } finally {
                     busy = false
                 }
             }
-        }) { Text("保存附件") }
+        }) { Text("Lưu tệp đính kèm") }
         if (!busy && message != null) {
             TextButton(onClick = {
                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(attachment.url.toString()))) }
-                    .onFailure { message = "未找到可打开链接的浏览器" }
-            }) { Text("在浏览器中打开") }
+                    .onFailure { message = "Không tìm thấy trình duyệt để mở liên kết" }
+            }) { Text("Mở trong trình duyệt") }
         }
     }
     return listener

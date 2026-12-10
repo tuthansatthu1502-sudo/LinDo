@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.copy.platformCopy
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -76,7 +78,7 @@ internal fun VerificationInlineStatus(
             horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
-                text = if (busy) "取消" else "去验证",
+                text = if (busy) platformCopy("取消", "Hủy bỏ") else platformCopy("去验证", "để xác minh"),
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.Medium,
                 color = if (busy) p.inkSecondary else p.brandGold

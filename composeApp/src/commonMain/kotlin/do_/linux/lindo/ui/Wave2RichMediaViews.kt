@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.copy.platformCopy
+
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -412,7 +414,7 @@ internal fun FootnotePopoverDialog(
                     modifier = Modifier.weight(1f)
                 )
                 IconButton(modifier = Modifier.size(30.dp), onClick = onDismiss) {
-                    Icon(LinDoIcons.Close, "关闭脚注", Modifier.size(16.dp), tint = palette.inkSecondary)
+                    Icon(LinDoIcons.Close, platformCopy("关闭脚注", "Đóng chú thích"), Modifier.size(16.dp), tint = palette.inkSecondary)
                 }
             }
             HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
@@ -591,16 +593,16 @@ internal fun AcademicPreviewDialog(
                     modifier = Modifier.weight(1f)
                 )
                 TextButton(onClick = { showRaw = !showRaw }) {
-                    Text(if (showRaw) "渲染视图" else "源码", fontSize = 12.sp, color = palette.inkSecondary)
+                    Text(if (showRaw) platformCopy("渲染视图", "Bản hiển thị") else platformCopy("源码", "Mã nguồn"), fontSize = 12.sp, color = palette.inkSecondary)
                 }
                 TextButton(onClick = {
                     clipboard.setText(AnnotatedString(source))
                     copied = true
                 }) {
-                    Text(if (copied) LinDoCommonCopy.COPIED.text else "复制", fontSize = 12.sp, color = palette.activeChipText)
+                    Text(if (copied) LinDoCommonCopy.COPIED.text else platformCopy("复制", "Sao chép"), fontSize = 12.sp, color = palette.activeChipText)
                 }
                 IconButton(modifier = Modifier.size(30.dp), onClick = onDismiss) {
-                    Icon(LinDoIcons.Close, "关闭", Modifier.size(16.dp), tint = palette.inkSecondary)
+                    Icon(LinDoIcons.Close, platformCopy("关闭", "Đóng"), Modifier.size(16.dp), tint = palette.inkSecondary)
                 }
             }
             HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
@@ -796,7 +798,7 @@ internal fun InlineAudioPlayerBar(
                 ) {
                     Icon(
                         imageVector = LinDoIcons.ExternalLink,
-                        contentDescription = "外部打开音频",
+                        contentDescription = platformCopy("外部打开音频", "Mở âm thanh bằng ứng dụng khác"),
                         modifier = Modifier.size(15.dp),
                         tint = palette.inkSecondary
                     )
@@ -1037,7 +1039,7 @@ internal fun InlineVideoPlayerCard(
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                     onClick = { onOpenExternal(targetUrl) }
                 ) {
-                    Text("全屏 / 外部播放", fontSize = 12.sp, color = palette.activeChipText)
+                    Text(platformCopy("全屏 / 外部播放", "Toàn màn hình / Phát bằng ứng dụng khác"), fontSize = 12.sp, color = palette.activeChipText)
                 }
             }
         }
@@ -1068,14 +1070,14 @@ internal fun TopicNotificationLevelDialog(
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "话题通知级别",
+                    text = platformCopy("话题通知级别", "Mức thông báo chủ đề"),
                     fontSize = 15.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = palette.inkPrimary,
                     modifier = Modifier.weight(1f)
                 )
                 IconButton(modifier = Modifier.size(30.dp), onClick = onDismiss) {
-                    Icon(LinDoIcons.Close, "关闭", Modifier.size(16.dp), tint = palette.inkSecondary)
+                    Icon(LinDoIcons.Close, platformCopy("关闭", "Đóng"), Modifier.size(16.dp), tint = palette.inkSecondary)
                 }
             }
             TopicNotificationLevel.entries.forEach { level ->
@@ -1122,7 +1124,7 @@ internal fun TopicNotificationLevelDialog(
                     if (selected) {
                         Icon(
                             imageVector = LinDoIcons.Check,
-                            contentDescription = "已选中",
+                            contentDescription = platformCopy("已选中", "đã chọn"),
                             modifier = Modifier.size(16.dp),
                             tint = palette.activeChipText
                         )

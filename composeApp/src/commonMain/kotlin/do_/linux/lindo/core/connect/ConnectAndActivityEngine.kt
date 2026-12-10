@@ -1,5 +1,7 @@
 package do_.linux.lindo.core.connect
 
+import do_.linux.lindo.core.copy.platformCopy
+
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -1037,7 +1039,7 @@ object ConnectStatsParser {
         if (metrics.isNotEmpty()) {
             for (statusLabel in listOf("被禁言", "被封禁")) {
                 if (!htmlContent.contains(statusLabel) || metrics.any { it.label == statusLabel }) continue
-                val otherLabel = if (statusLabel == "被禁言") "被封禁" else "被禁言"
+                val otherLabel = if (statusLabel == "被禁言") "被封禁" else platformCopy("被禁言", "Đã bị hạn chế đăng bài")
                 val candidates = doc.allElements.filter { el ->
                     val tag = el.tagName().lowercase()
                     if (tag == "html" || tag == "body" || tag == "head" || tag == "script" || tag == "style") {

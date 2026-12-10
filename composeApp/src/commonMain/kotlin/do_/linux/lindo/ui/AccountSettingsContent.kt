@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.copy.platformCopy
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -60,7 +62,7 @@ internal fun AccountDetailRow(
         if (onClick != null && !destructive) {
             Spacer(Modifier.width(12.dp))
             if (web) {
-                Text("网页", fontSize = 11.sp, color = p.inkTertiary)
+                Text(platformCopy("网页", "Trang web"), fontSize = 11.sp, color = p.inkTertiary)
                 Spacer(Modifier.width(5.dp))
             }
             Icon(LinDoIcons.ChevronRight, null, Modifier.size(15.dp), tint = p.inkTertiary)
@@ -184,7 +186,7 @@ internal fun AccountSessionContent(
     var removing by remember { mutableStateOf<String?>(null) }
     removing?.let { username ->
         LinDoConfirmDialog(title = "移除 @$username？", confirmLabel = "移除",
-            detail = "仅移除此设备保存的账号，不会删除社区账号。", destructive = true,
+            detail = platformCopy("仅移除此设备保存的账号，不会删除社区账号。", "Chỉ gỡ tài khoản đã lưu trên thiết bị này. Tài khoản cộng đồng vẫn được giữ lại."), destructive = true,
             onDismiss = { removing = null }, onConfirm = { onRemoveAccount(username); removing = null })
     }
     AccountSettingsColumn {
@@ -201,14 +203,14 @@ internal fun AccountSessionContent(
                             Text(account.profile.displayName.ifBlank { account.profile.username }, fontSize = 16.sp,
                                 fontWeight = if (current) FontWeight.SemiBold else FontWeight.Medium, color = if (current) LocalPalette.current.brandGold else LocalPalette.current.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("@${account.profile.username}", fontSize = 12.sp, color = LocalPalette.current.inkSecondary)
-                            if (account.needsLogin) Text("需登录", fontSize = 12.sp, color = LocalPalette.current.inkSecondary)
+                            if (account.needsLogin) Text(platformCopy("需登录", "Cần đăng nhập"), fontSize = 12.sp, color = LocalPalette.current.inkSecondary)
                         }
                         if (current) {
                             Spacer(Modifier.width(12.dp))
-                            Icon(LinDoIcons.Check, "当前账号", Modifier.size(20.dp), tint = LocalPalette.current.brandGold)
+                            Icon(LinDoIcons.Check, platformCopy("当前账号", "Tài khoản hiện tại"), Modifier.size(20.dp), tint = LocalPalette.current.brandGold)
                         }
                     }
-                    if (!current && managing) TextButton(onClick = { removing = account.profile.username }) { Text("移除", color = LocalPalette.current.inkTertiary, fontSize = 12.sp) }
+                    if (!current && managing) TextButton(onClick = { removing = account.profile.username }) { Text(platformCopy("移除", "Xóa"), color = LocalPalette.current.inkTertiary, fontSize = 12.sp) }
                 }
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp), thickness = 0.5.dp, color = LocalPalette.current.hairline)
             } }
@@ -226,8 +228,8 @@ internal fun AccountSessionContent(
         }
         if (user != null && onGenerateQrLogin != null) {
             AccountDetailRow(
-                title = "登录二维码",
-                detail = "扫码或复制口令登录其他设备",
+                title = platformCopy("登录二维码", "Mã QR đăng nhập"),
+                detail = platformCopy("扫码或复制口令登录其他设备", "Quét mã QR hoặc sao chép mã để đăng nhập trên thiết bị khác"),
                 onClick = onGenerateQrLogin
             )
         }

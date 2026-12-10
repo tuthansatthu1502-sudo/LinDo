@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.copy.platformCopy
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -1437,14 +1439,14 @@ internal fun ComposerSheet(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "编辑原因：",
+                                        text = platformCopy("编辑原因：", "Lý do chỉnh sửa: "),
                                         color = palette.inkTertiary,
                                         fontSize = 12.sp
                                     )
                                     Box(Modifier.weight(1f)) {
                                         if (editReason.isEmpty()) {
                                             Text(
-                                                text = "选填（例如：修正错别字 / 补充配置说明）",
+                                                text = platformCopy("选填（例如：修正错别字 / 补充配置说明）", "Không bắt buộc (ví dụ: sửa lỗi chính tả hoặc bổ sung hướng dẫn cấu hình)"),
                                                 color = palette.inkTertiary.copy(alpha = 0.7f),
                                                 fontSize = 12.sp,
                                                 maxLines = 1,
@@ -1599,11 +1601,11 @@ internal fun ComposerSheet(
         }
     )
     if (clearDraftFailed) LinDoConfirmDialog(
-        title = "云端草稿未清除",
-        detail = "可以重试，也可以保留云端副本并退出。",
+        title = platformCopy("云端草稿未清除", "Chưa xóa bản nháp trên đám mây"),
+        detail = platformCopy("可以重试，也可以保留云端副本并退出。", "Bạn có thể thử lại hoặc giữ bản sao trên đám mây rồi thoát."),
         confirmLabel = "重试",
         alternateAction = {
-            TextButton(onClick = { clearDraftFailed = false; finishExit() }) { Text("直接退出") }
+            TextButton(onClick = { clearDraftFailed = false; finishExit() }) { Text(platformCopy("直接退出", "Thoát ngay")) }
         },
         onDismiss = { clearDraftFailed = false; pendingAfterExit = null },
         onConfirm = { clearDraftFailed = false; exitEditor(pendingAfterExit) }

@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.copy.platformCopy
+
 import do_.linux.lindo.core.update.AppUpdateManager
 import do_.linux.lindo.core.network.QrLoginManager
 import do_.linux.lindo.core.network.ForumConnectionStage
@@ -1000,14 +1002,14 @@ private fun LinearPulseLoadingFooter(
                     .border(0.5.dp, palette.hairline, CircleShape)
                     .clickable(
                         enabled = !isRefreshingAtEnd,
-                        onClickLabel = "刷新后续评论",
+                        onClickLabel = platformCopy("刷新后续评论", "Làm mới các bình luận tiếp theo"),
                         onClick = onRefreshAtEnd
                     ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = LinDoIcons.Refresh,
-                    contentDescription = "刷新后续评论",
+                    contentDescription = platformCopy("刷新后续评论", "Làm mới các bình luận tiếp theo"),
                     tint = palette.inkSecondary,
                     modifier = Modifier
                         .size(13.dp)
@@ -4325,7 +4327,7 @@ internal fun LinDoApp(
                                     .background(palette.brandGold)
                             )
                             Text(
-                                text = forumStage.label.ifEmpty { if (showVerifyAttentionPill) "需安全确认" else "安全校验中…" },
+                                text = forumStage.label.ifEmpty { if (showVerifyAttentionPill) "需安全确认" else platformCopy("安全校验中…", "Đang kiểm tra bảo mật…") },
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = palette.inkPrimary,
@@ -4334,7 +4336,7 @@ internal fun LinDoApp(
                             )
                             Icon(
                                 imageVector = LinDoIcons.ChevronRight,
-                                contentDescription = if (showVerifyAttentionPill) "打开安全确认" else "展开安全校验",
+                                contentDescription = if (showVerifyAttentionPill) platformCopy("打开安全确认", "Mở xác nhận bảo mật") else platformCopy("展开安全校验", "Mở phần kiểm tra bảo mật"),
                                 modifier = Modifier.size(13.dp),
                                 tint = palette.inkTertiary
                             )
@@ -4392,7 +4394,7 @@ internal fun LinDoApp(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "登录已过期",
+                                text = platformCopy("登录已过期", "Phiên đăng nhập đã hết hạn"),
                                 color = palette.inkSecondary,
                                 fontSize = 13.sp,
                                 maxLines = 1
@@ -4423,7 +4425,7 @@ internal fun LinDoApp(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "重新登录",
+                                    text = platformCopy("重新登录", "Đăng nhập lại"),
                                     color = palette.brandGold,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -4463,7 +4465,7 @@ internal fun LinDoApp(
                             ) {
                                 Icon(
                                     imageVector = LinDoIcons.Close,
-                                    contentDescription = "关闭提示",
+                                    contentDescription = platformCopy("关闭提示", "Đóng lời nhắc"),
                                     modifier = Modifier.size(14.dp),
                                     tint = palette.inkTertiary
                                 )
@@ -5897,7 +5899,7 @@ internal fun LinDoApp(
                         .pointerInput(Unit) {
                             awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
                         }, contentAlignment = Alignment.Center) {
-                        LinDoLoadingIndicator(label = if (SavedAccounts.busy) "切换中" else "登录中")
+                        LinDoLoadingIndicator(label = if (SavedAccounts.busy) platformCopy("切换中", "Chuyển đổi") else "登录中")
                     }
                 }
             }
@@ -6404,7 +6406,7 @@ private fun OrganicFeedCollapseEar(
         protrudeRight -> palette.inkSecondary
         else -> palette.inkTertiary
     }
-    val accessibilityLabel = if (isCollapsed) "展开侧边话题列表" else "收起侧边话题列表"
+    val accessibilityLabel = if (isCollapsed) "展开侧边话题列表" else platformCopy("收起侧边话题列表", "Thu gọn danh sách chủ đề bên cạnh")
 
     Box(
         modifier = Modifier
@@ -7125,7 +7127,7 @@ internal fun CommunityHomeFeedPane(
                 ) {
                     Icon(
                         imageVector = LinDoIcons.Search,
-                        contentDescription = if (isSearchExpanded) "收起搜索" else "展开搜索",
+                        contentDescription = if (isSearchExpanded) platformCopy("收起搜索", "Thu gọn tìm kiếm") else platformCopy("展开搜索", "Mở tìm kiếm"),
                         modifier = Modifier.size(18.dp),
                         tint = if (isSearchExpanded) palette.inkPrimary else palette.inkSecondary
                     )
@@ -7781,7 +7783,7 @@ internal fun CommunityHomeFeedPane(
                         } else {
                             LinDoEmptyState(
                                 message = if (loadMoreError) loadMoreErrorMessage else LinDoFeedCopy.EMPTY_TOPICS.text,
-                                actionLabel = if (loadMoreError) LinDoCommonCopy.RETRY.text else "继续加载",
+                                actionLabel = if (loadMoreError) LinDoCommonCopy.RETRY.text else platformCopy("继续加载", "Tải thêm"),
                                 onAction = if (hasMoreTopics && !isLoadingMore) onLoadMore else null
                             )
                         }
@@ -7884,7 +7886,7 @@ internal fun CommunityHomeFeedPane(
                                         modifier = Modifier.weight(1f)
                                     )
                                     Text(
-                                        text = "立即重试",
+                                        text = platformCopy("立即重试", "Thử lại ngay"),
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = palette.activeChipText,
@@ -8047,7 +8049,7 @@ internal fun CommunityHomeFeedPane(
                                                 ) {
                                                     Icon(
                                                         imageVector = LinDoIcons.ChevronDown,
-                                                        contentDescription = "展开全部置顶",
+                                                        contentDescription = platformCopy("展开全部置顶", "Hiện tất cả bài ghim"),
                                                         modifier = Modifier.size(14.dp),
                                                         tint = palette.inkTertiary
                                                     )
@@ -8187,13 +8189,13 @@ internal fun CommunityHomeFeedPane(
                                             ) {
                                                 Icon(
                                                     imageVector = LinDoIcons.ChevronUp,
-                                                    contentDescription = "收起置顶",
+                                                    contentDescription = platformCopy("收起置顶", "Thu gọn bài ghim"),
                                                     modifier = Modifier.size(13.5.dp),
                                                     tint = palette.inkTertiary
                                                 )
                                                 Spacer(modifier = Modifier.width(4.dp))
                                                 Text(
-                                                    text = "收起置顶",
+                                                    text = platformCopy("收起置顶", "Thu gọn bài ghim"),
                                                     fontSize = 11.5.sp,
                                                     color = palette.inkTertiary,
                                                     maxLines = 1
@@ -8445,7 +8447,7 @@ internal fun CommunityHomeFeedPane(
 @Composable
 private fun ChatUnreadDot(modifier: Modifier = Modifier) {
     Box(modifier.size(8.dp).background(Color(0xFFEF4444), CircleShape)
-        .semantics { contentDescription = "有未读聊天" })
+        .semantics { contentDescription = platformCopy("有未读聊天", "Có tin nhắn trò chuyện chưa đọc") })
 }
 
 @Composable
@@ -8674,7 +8676,7 @@ private fun EmojiGroupOfficialIcon(
                     .background(Color(0xFFFF2442)),
                 contentAlignment = Alignment.Center
             ) {
-                Text("红", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                Text(platformCopy("红", "màu đỏ"), color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
             }
         }
 
@@ -8957,7 +8959,7 @@ private fun CommunityTopicItem(
                     ) {
                         Icon(
                             imageVector = LinDoIcons.Check,
-                            contentDescription = "已解答",
+                            contentDescription = platformCopy("已解答", "Đã có lời giải"),
                             tint = rowBgColor,
                             modifier = Modifier.size(8.5.dp)
                         )
@@ -9003,7 +9005,7 @@ private fun CommunityTopicItem(
             ) {
                 Icon(
                     imageVector = LinDoIcons.Lock,
-                    contentDescription = if (topic.archived) "已归档" else "已关闭",
+                    contentDescription = if (topic.archived) platformCopy("已归档", "Đã lưu trữ") else platformCopy("已关闭", "Đã đóng"),
                     tint = palette.inkTertiary,
                     modifier = Modifier.size(12.5.dp)
                 )
@@ -9095,7 +9097,7 @@ private fun CommunityTopicItem(
                         ) {
                             Icon(
                                 imageVector = LinDoIcons.Check,
-                                contentDescription = "已解答",
+                                contentDescription = platformCopy("已解答", "Đã có lời giải"),
                                 tint = rowBgColor,
                                 modifier = Modifier.size(8.5.dp)
                             )
@@ -9673,18 +9675,18 @@ internal fun CommunityTopicReaderPane(
                     LinuxDoRepository.unacceptPostSolution(targetPost.id)
                 }
                 if (ok) {
-                    readerActionNotice = if (accept) "已采纳 #${targetPost.postNumber} 为最佳解答" else "已取消采纳最佳解答"
+                    readerActionNotice = if (accept) "已采纳 #${targetPost.postNumber} 为最佳解答" else platformCopy("已取消采纳最佳解答", "Đã bỏ chọn lời giải tốt nhất")
                 } else {
                     onDetailUpdated(prevDetail)
                     bookmarkError = LinuxDoRepository.lastMutationErrorOr(
-                        if (accept) "采纳最佳解答失败" else "取消采纳失败"
+                        if (accept) "采纳最佳解答失败" else platformCopy("取消采纳失败", "Không thể bỏ chọn lời giải")
                     )
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 onDetailUpdated(prevDetail)
-                bookmarkError = error.message ?: if (accept) "采纳最佳解答失败" else "取消采纳失败"
+                bookmarkError = error.message ?: if (accept) "采纳最佳解答失败" else platformCopy("取消采纳失败", "Không thể bỏ chọn lời giải")
             } finally {
                 solutionBusyPostId = null
             }
@@ -9989,7 +9991,7 @@ internal fun CommunityTopicReaderPane(
                     if (refreshed.loadError == null) {
                         val added = (refreshed.posts.size - currentDetail.posts.size).coerceAtLeast(0)
                         onDetailUpdated(refreshed)
-                        tailRefreshFeedback = if (added > 0) "已加载 $added 条新回复" else "已是最新回复"
+                        tailRefreshFeedback = if (added > 0) "已加载 $added 条新回复" else platformCopy("已是最新回复", "Đã đến phản hồi mới nhất")
                     } else {
                         tailRefreshFeedback = "检查新回复失败，可稍后重试"
                     }
@@ -10660,11 +10662,11 @@ internal fun CommunityTopicReaderPane(
                                 scope.launch {
                                     try {
                                         if (LinuxDoRepository.archivePrivateMessage(summary.id, nextArchived)) {
-                                            readerActionNotice = if (nextArchived) "私信已归档" else "已移回收件箱"
+                                            readerActionNotice = if (nextArchived) "私信已归档" else platformCopy("已移回收件箱", "Đã chuyển về hộp thư đến")
                                         } else {
                                             onDetailUpdated(prevDetail)
                                             bookmarkError = LinuxDoRepository.lastMutationErrorOr(
-                                                if (nextArchived) "归档私信失败" else "移回收件箱失败"
+                                                if (nextArchived) "归档私信失败" else platformCopy("移回收件箱失败", "Không thể chuyển về hộp thư đến")
                                             )
                                         }
                                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -10688,7 +10690,7 @@ internal fun CommunityTopicReaderPane(
                             tint = if (isArchivedPm) palette.brandGold else palette.inkSecondary
                         )
                         Text(
-                            text = if (isArchivedPm) "移回收件箱" else "归档私信",
+                            text = if (isArchivedPm) platformCopy("移回收件箱", "Chuyển về hộp thư đến") else platformCopy("归档私信", "Lưu trữ tin nhắn riêng"),
                             fontSize = 12.2.sp,
                             fontWeight = FontWeight.Medium,
                             color = if (isArchivedPm) palette.brandGold else palette.inkPrimary
@@ -10815,7 +10817,7 @@ internal fun CommunityTopicReaderPane(
                             tint = palette.inkSecondary
                         )
                         Text(
-                            text = "目录",
+                            text = platformCopy("目录", "Mục lục"),
                             fontSize = 12.2.sp,
                             fontWeight = FontWeight.Medium,
                             color = palette.inkPrimary
@@ -10841,7 +10843,7 @@ internal fun CommunityTopicReaderPane(
                         tint = if (showInTopicFind) palette.brandGold else palette.inkSecondary
                     )
                     Text(
-                        text = "帖内搜索",
+                        text = platformCopy("帖内搜索", "Tìm trong bài viết"),
                         fontSize = 12.2.sp,
                         fontWeight = FontWeight.Medium,
                         color = if (showInTopicFind) palette.brandGold else palette.inkPrimary
@@ -10889,7 +10891,7 @@ internal fun CommunityTopicReaderPane(
                     modifier = Modifier.weight(1f).testTag("in_topic_find_input"),
                     decorationBox = { inner ->
                         if (inTopicFindQuery.isEmpty()) {
-                            Text("在当前已加载楼层中搜索关键词…", color = palette.inkTertiary, fontSize = 12.5.sp)
+                            Text(platformCopy("在当前已加载楼层中搜索关键词…", "Tìm từ khóa trong các phản hồi đã tải…"), color = palette.inkTertiary, fontSize = 12.5.sp)
                         }
                         inner()
                     }
@@ -10910,7 +10912,7 @@ internal fun CommunityTopicReaderPane(
                                 matchCursor = prevIdx
                                 jumpToFloor(matchedFloors[prevIdx])
                             }
-                        ) { Text("上一处", fontSize = 12.sp, color = palette.activeChipText) }
+                        ) { Text(platformCopy("上一处", "Kết quả trước"), fontSize = 12.sp, color = palette.activeChipText) }
                         TextButton(
                             modifier = Modifier.testTag("in_topic_find_next"),
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
@@ -10919,14 +10921,14 @@ internal fun CommunityTopicReaderPane(
                                 matchCursor = nextIdx
                                 jumpToFloor(matchedFloors[nextIdx])
                             }
-                        ) { Text("下一处", fontSize = 12.sp, color = palette.activeChipText) }
+                        ) { Text(platformCopy("下一处", "Kết quả tiếp theo"), fontSize = 12.sp, color = palette.activeChipText) }
                     }
                 }
                 IconButton(
                     modifier = Modifier.size(28.dp),
                     onClick = { showInTopicFind = false; inTopicFindQuery = "" }
                 ) {
-                    Icon(LinDoIcons.Close, "关闭帖内搜索", Modifier.size(15.dp), tint = palette.inkSecondary)
+                    Icon(LinDoIcons.Close, platformCopy("关闭帖内搜索", "Đóng tìm kiếm trong bài"), Modifier.size(15.dp), tint = palette.inkSecondary)
                 }
             }
         }
@@ -11508,7 +11510,7 @@ internal fun CommunityTopicReaderPane(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("参与者：", fontSize = 11.5.sp, color = palette.inkTertiary)
+                        Text(platformCopy("参与者：", "Người tham gia: "), fontSize = 11.5.sp, color = palette.inkTertiary)
                         detail.allowedUsers.forEach { member ->
                             val canRemoveThisMember = detail.canRemoveAllowedUsers && isAuthorized && detail.allowedUsers.size > 1
                             Row(
@@ -11577,7 +11579,7 @@ internal fun CommunityTopicReaderPane(
                                     tint = palette.activeChipText
                                 )
                                 Text(
-                                    text = "邀请",
+                                    text = platformCopy("邀请", "Mời"),
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = palette.activeChipText
@@ -11698,7 +11700,7 @@ internal fun CommunityTopicReaderPane(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (failure == null) "正在加载中间楼层…" else "$failure · 点击重试",
+                            text = if (failure == null) platformCopy("正在加载中间楼层…", "Đang tải các phản hồi ở giữa…") else "$failure · 点击重试",
                             fontSize = 12.sp, color = palette.inkSecondary
                         )
                     }
@@ -11735,7 +11737,7 @@ internal fun CommunityTopicReaderPane(
                         when {
                             onlyOpFilter -> {
                                 Text(
-                                    text = "楼主暂无更多发言",
+                                    text = platformCopy("楼主暂无更多发言", "Tác giả chưa có thêm phản hồi"),
                                     fontSize = 12.5.sp,
                                     color = palette.inkTertiary
                                 )
@@ -11745,7 +11747,7 @@ internal fun CommunityTopicReaderPane(
                                     color = palette.inkTertiary.copy(alpha = 0.5f)
                                 )
                                 Text(
-                                    text = "查看全部",
+                                    text = platformCopy("查看全部", "Xem tất cả"),
                                     fontSize = 12.5.sp,
                                     color = palette.activeChipText,
                                     modifier = Modifier.clickable { switchReaderFilterMode(TopicRepliesFilterMode.ALL) }
@@ -11753,7 +11755,7 @@ internal fun CommunityTopicReaderPane(
                             }
                             summaryFilter -> {
                                 Text(
-                                    text = "暂无精选热门回复",
+                                    text = platformCopy("暂无精选热门回复", "Chưa có phản hồi nổi bật"),
                                     fontSize = 12.5.sp,
                                     color = palette.inkTertiary
                                 )
@@ -11763,7 +11765,7 @@ internal fun CommunityTopicReaderPane(
                                     color = palette.inkTertiary.copy(alpha = 0.5f)
                                 )
                                 Text(
-                                    text = "查看全部",
+                                    text = platformCopy("查看全部", "Xem tất cả"),
                                     fontSize = 12.5.sp,
                                     color = palette.activeChipText,
                                     modifier = Modifier.clickable { switchReaderFilterMode(TopicRepliesFilterMode.ALL) }
@@ -11771,14 +11773,14 @@ internal fun CommunityTopicReaderPane(
                             }
                             topicClosed -> {
                                 Text(
-                                    text = "暂无回复 · 话题已关闭",
+                                    text = platformCopy("暂无回复 · 话题已关闭", "Chưa có phản hồi · Chủ đề đã đóng"),
                                     fontSize = 12.5.sp,
                                     color = palette.inkTertiary
                                 )
                             }
                             else -> {
                                 Text(
-                                    text = "暂无回复",
+                                    text = platformCopy("暂无回复", "Chưa có phản hồi"),
                                     fontSize = 12.5.sp,
                                     color = palette.inkTertiary
                                 )
@@ -11788,7 +11790,7 @@ internal fun CommunityTopicReaderPane(
                                     color = palette.inkTertiary.copy(alpha = 0.5f)
                                 )
                                 Text(
-                                    text = "写下第一条",
+                                    text = platformCopy("写下第一条", "Viết bình luận đầu tiên"),
                                     fontSize = 12.5.sp,
                                     color = palette.brandGold.copy(alpha = 0.88f),
                                     modifier = Modifier.clickable {
@@ -11842,7 +11844,7 @@ internal fun CommunityTopicReaderPane(
                     ) {
                         HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
                         Text(
-                            text = "相关推荐话题",
+                            text = platformCopy("相关推荐话题", "Chủ đề liên quan"),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.inkSecondary,
@@ -12401,7 +12403,7 @@ internal fun CommunityTopicReaderPane(
 
     pendingRemovePmUser?.let { member ->
         LinDoConfirmDialog(
-            title = "移出私信参与者",
+            title = platformCopy("移出私信参与者", "Gỡ người tham gia khỏi cuộc trò chuyện"),
             detail = "确定将 @${member.username} 移出当前私信会话吗？",
             confirmLabel = LinDoCommonCopy.REMOVE.text,
             busy = pmRemoveBusy,
@@ -12447,7 +12449,7 @@ internal fun CommunityTopicReaderPane(
             containerColor = palette.cardSurface,
             title = {
                 Text(
-                    text = "邀请成员加入私信",
+                    text = platformCopy("邀请成员加入私信", "Mời thành viên vào cuộc trò chuyện"),
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
                     color = palette.inkPrimary
@@ -12464,7 +12466,7 @@ internal fun CommunityTopicReaderPane(
                         singleLine = true,
                         enabled = !pmInviteBusy,
                         placeholder = {
-                            Text("输入用户名搜索并邀请…", fontSize = 13.sp, color = palette.inkTertiary)
+                            Text(platformCopy("输入用户名搜索并邀请…", "Nhập tên người dùng để tìm và mời…"), fontSize = 13.sp, color = palette.inkTertiary)
                         },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -12480,7 +12482,7 @@ internal fun CommunityTopicReaderPane(
                         Text(err, fontSize = 12.sp, color = Color(0xFFEF4444))
                     }
                     if (pmInviteSearching) {
-                        Text("正在搜索用户…", fontSize = 12.sp, color = palette.inkTertiary)
+                        Text(platformCopy("正在搜索用户…", "Đang tìm người dùng…"), fontSize = 12.sp, color = palette.inkTertiary)
                     } else if (pmInviteCandidates.isNotEmpty()) {
                         Column(
                             modifier = Modifier
@@ -12526,7 +12528,7 @@ internal fun CommunityTopicReaderPane(
                                         )
                                     }
                                     Text(
-                                        text = if (pmInviteBusy) "邀请中…" else "邀请",
+                                        text = if (pmInviteBusy) platformCopy("邀请中…", "Đang mời…") else platformCopy("邀请", "Mời"),
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = palette.activeChipText
@@ -12536,7 +12538,7 @@ internal fun CommunityTopicReaderPane(
                         }
                     } else if (pmInviteQuery.trim().removePrefix("@").isNotEmpty()) {
                         Text(
-                            text = "未找到匹配建议，可直接点击下方按钮按用户名邀请",
+                            text = platformCopy("未找到匹配建议，可直接点击下方按钮按用户名邀请", "Không có gợi ý phù hợp. Dùng nút bên dưới để mời theo tên người dùng."),
                             fontSize = 11.8.sp,
                             color = palette.inkTertiary
                         )
@@ -12549,7 +12551,7 @@ internal fun CommunityTopicReaderPane(
                     enabled = cleanInput.isNotBlank() && !pmInviteBusy,
                     onClick = { inviteUserToCurrentPm(cleanInput) }
                 ) {
-                    Text(if (pmInviteBusy) "邀请中…" else "发送邀请", color = palette.activeChipText)
+                    Text(if (pmInviteBusy) platformCopy("邀请中…", "Đang mời…") else platformCopy("发送邀请", "Gửi lời mời"), color = palette.activeChipText)
                 }
             },
             dismissButton = {
@@ -12742,7 +12744,7 @@ private fun FeedPaneCollapseHeaderButton(
     IconButton(onClick = onClick, modifier = modifier) {
         Icon(
             imageVector = if (isFeedPaneCollapsed) LinDoIcons.PanelLeftOpen else LinDoIcons.PanelLeftClose,
-            contentDescription = if (isFeedPaneCollapsed) "展开话题列表" else "收起话题列表",
+            contentDescription = if (isFeedPaneCollapsed) platformCopy("展开话题列表", "Mở danh sách chủ đề") else platformCopy("收起话题列表", "Thu gọn danh sách chủ đề"),
             modifier = Modifier.size(21.dp),
             tint = palette.inkPrimary
         )
@@ -12767,7 +12769,7 @@ private fun ReaderCloseButton(size: Dp, onClick: () -> Unit) {
             .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Icon(LinDoIcons.Close, "关闭当前帖子", Modifier.size(19.dp), tint = tint)
+        Icon(LinDoIcons.Close, platformCopy("关闭当前帖子", "Đóng bài hiện tại"), Modifier.size(19.dp), tint = tint)
     }
 }
 
@@ -13386,7 +13388,7 @@ internal fun CommunityPostFloor(
                                     )
                                 }
                                 Text(
-                                    text = "最佳解答",
+                                    text = platformCopy("最佳解答", "Lời giải tốt nhất"),
                                     fontSize = 12.sp,
                                     lineHeight = 14.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -13414,7 +13416,7 @@ internal fun CommunityPostFloor(
                                     .clip(RoundedCornerShape(4.dp))
                                     .background(palette.subtleSurface)
                                     .pointerHoverIcon(PointerIcon.Hand)
-                                    .clickable(onClickLabel = "查看编辑历史") {
+                                    .clickable(onClickLabel = platformCopy("查看编辑历史", "Xem lịch sử chỉnh sửa")) {
                                         onInspectRevisions(post.id)
                                     }
                                     .padding(horizontal = 4.5.dp, vertical = 1.dp),
@@ -13921,7 +13923,7 @@ internal fun CommunityPostFloor(
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = if (post.bookmarkedByMe) "编辑书签提醒" else "收藏并设提醒",
+                                        text = if (post.bookmarkedByMe) platformCopy("编辑书签提醒", "Sửa lời nhắc dấu trang") else platformCopy("收藏并设提醒", "Lưu và đặt lời nhắc"),
                                         fontSize = 13.5.sp,
                                         color = palette.inkPrimary
                                     )
@@ -13945,7 +13947,7 @@ internal fun CommunityPostFloor(
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = "查看表态成员",
+                                        text = platformCopy("查看表态成员", "Xem người đã bày tỏ cảm xúc"),
                                         fontSize = 13.5.sp,
                                         color = palette.inkPrimary
                                     )
@@ -14024,7 +14026,7 @@ internal fun CommunityPostFloor(
                                 enabled = !solutionBusy,
                                 text = {
                                     Text(
-                                        text = if (post.acceptedAnswer) "取消采纳解答" else "采纳最佳解答",
+                                        text = if (post.acceptedAnswer) platformCopy("取消采纳解答", "Bỏ chọn lời giải") else platformCopy("采纳最佳解答", "Chọn làm lời giải tốt nhất"),
                                         fontSize = 13.5.sp,
                                         color = if (post.acceptedAnswer) palette.inkPrimary else solvedTint,
                                         fontWeight = if (post.acceptedAnswer) FontWeight.Normal else FontWeight.Medium
@@ -14423,7 +14425,7 @@ internal fun CommunityPostContent(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text("回复", color = palette.inkSecondary, fontSize = 12.sp)
+                            Text(platformCopy("回复", "trả lời"), color = palette.inkSecondary, fontSize = 12.sp)
                             Text(
                                 effectiveParentDisplayName,
                                 modifier = Modifier.weight(1f),
@@ -14457,7 +14459,7 @@ internal fun CommunityPostContent(
                     if (!parentThumbnailUrl.isNullOrBlank()) {
                         AsyncImage(
                             model = parentThumbnailUrl,
-                            contentDescription = "原楼缩略图",
+                            contentDescription = platformCopy("原楼缩略图", "Ảnh thu nhỏ của bài gốc"),
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .size(34.dp)
@@ -14722,7 +14724,7 @@ internal fun CommunityDiscoverScreen(
                             tint = Color(0xFFF97316)
                         )
                         Text(
-                            text = "热门话题",
+                            text = platformCopy("热门话题", "Chủ đề nổi bật"),
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
                             color = palette.inkPrimary,
@@ -14783,7 +14785,7 @@ internal fun CommunityDiscoverScreen(
                         }
                     } else if (displayedHotTopics.isEmpty()) {
                         Text(
-                            text = "暂无热门话题，点击右上角刷新试试",
+                            text = platformCopy("暂无热门话题，点击右上角刷新试试", "Chưa có chủ đề nổi bật. Thử làm mới ở góc trên bên phải."),
                             fontSize = 12.5.sp,
                             color = palette.inkTertiary,
                             modifier = Modifier.padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 12.dp)
@@ -16456,8 +16458,8 @@ internal fun CommunityProfileScreen(
                     )
                     LinDoSettingRow(
                         icon = LinDoIcons.QrCode,
-                        title = "登录二维码",
-                        value = if (isAuthorized) "生成登录码" else "扫码 / 口令登录",
+                        title = platformCopy("登录二维码", "Mã QR đăng nhập"),
+                        value = if (isAuthorized) "生成登录码" else platformCopy("扫码 / 口令登录", "Đăng nhập bằng mã QR hoặc mã đăng nhập"),
                         showDivider = false,
                         onClick = {
                             if (isAuthorized) onGenerateQrLogin()
@@ -16474,7 +16476,7 @@ internal fun CommunityProfileScreen(
                 val fontScalePreset = ReaderFontScalePreset.fromScale(fontScale)
                 Column(Modifier.fillMaxWidth().background(palette.cardSurface)) {
                     LinDoGroupHeader(text = LinDoMessagesCopy.SECTION_APPEARANCE.text)
-                    ExpandableSetting(LinDoIcons.Sun, "外观", appearanceLabel(AppAppearance.appearance),
+                    ExpandableSetting(LinDoIcons.Sun, platformCopy("外观", "Ngoại hình"), appearanceLabel(AppAppearance.appearance),
                         valueVisual = { SettingsAppearanceVisual(AppAppearance.appearance, palette.inkSecondary) }) {
                         AppearanceChoices(AppAppearance.appearance, AppAppearance::selectAppearance)
                     }
@@ -16499,7 +16501,7 @@ internal fun CommunityProfileScreen(
                         )
                     }
                     HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-                    LinDoGroupHeader(text = "阅读")
+                    LinDoGroupHeader(text = platformCopy("阅读", "Đọc"))
                     ExpandableSetting(
                         if (isCompactFeed) LinDoIcons.LayoutCompact else LinDoIcons.LayoutCards,
                         LinDoMessagesCopy.ROW_HOME_FEED_VIEW.text,
@@ -16515,22 +16517,22 @@ internal fun CommunityProfileScreen(
                     }
                     if (showWideLayoutOption) {
                         val wideMode = if (wideSplitEnabled) WideLayoutMode.SPLIT else WideLayoutMode.SINGLE
-                        ExpandableSetting(LinDoIcons.KanbanBoard, "宽屏布局", wideMode.label) {
+                        ExpandableSetting(LinDoIcons.KanbanBoard, platformCopy("宽屏布局", "Bố cục màn hình rộng"), wideMode.label) {
                             SettingsChoices(WideLayoutMode.entries, wideMode,
                                 label = { it.label },
                                 onSelect = { if (it.split != wideSplitEnabled) onToggleWideSplit() })
                         }
                     }
-                    SettingsToggleRow(LinDoIcons.Search, "首页搜索框", defaultSearchExpanded, onDefaultSearchExpandedChange)
+                    SettingsToggleRow(LinDoIcons.Search, platformCopy("首页搜索框", "Ô tìm kiếm trang chủ"), defaultSearchExpanded, onDefaultSearchExpandedChange)
                     ExpandableSetting(LinDoIcons.Sliders, LinDoMessagesCopy.ROW_READING_FONT_SCALE.text, fontScalePreset.labelCopy.text,
                         valueVisual = { SettingsFontPreview(fontScalePreset.scale, palette.inkSecondary) }) {
                         SettingsFontSlider(fontScalePreset) { onChangeFontScale(it.scale) }
                     }
                     HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-                    LinDoGroupHeader(text = "定制")
+                    LinDoGroupHeader(text = platformCopy("定制", "Tùy chỉnh"))
                     CustomizationSetting()
                     HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-                    LinDoGroupHeader(text = "通用")
+                    LinDoGroupHeader(text = platformCopy("通用", "Chung"))
 
                     SettingsToggleRow(LinDoIcons.Sparkles, LinDoMessagesCopy.ROW_ANIMATIONS.text, enableAnimations) {
                         if (it != enableAnimations) onToggleAnimations()
@@ -16573,13 +16575,13 @@ internal fun CommunityProfileScreen(
                     var showFeedbackGuideDialog by remember { mutableStateOf(false) }
                     LinDoSettingRow(
                         icon = LinDoIcons.MessageCircle,
-                        title = "问题与建议反馈",
+                        title = platformCopy("问题与建议反馈", "Báo lỗi và góp ý"),
                         value = "@${AuthorFeedbackSpec.AUTHOR_USERNAME} / GitHub",
                         onClick = { showFeedbackGuideDialog = true }
                     )
                     if (showFeedbackGuideDialog) {
                         LinDoConfirmDialog(
-                            title = "问题与建议反馈",
+                            title = platformCopy("问题与建议反馈", "Báo lỗi và góp ý"),
                             detail = "请站内搜索 @${AuthorFeedbackSpec.AUTHOR_USERNAME} 进行私信交流，或前往 GitHub 提交 Issue。",
                             confirmLabel = "前往 GitHub Issues",
                             destructive = false,
@@ -16610,7 +16612,7 @@ internal fun CommunityProfileScreen(
                     }
                     LinDoSettingRow(
                         icon = LinDoIcons.Download,
-                        title = "检查更新",
+                        title = platformCopy("检查更新", "Kiểm tra cập nhật"),
                         onClick = {
                             settingScope.launch {
                                 val res = AppUpdateManager.checkForUpdates(openDialogWhenAvailable = true)
@@ -16628,7 +16630,7 @@ internal fun CommunityProfileScreen(
                         trailing = {
                             when {
                                 isCheckingUpdate -> {
-                                    Text("检查中...", fontSize = 13.sp, color = palette.inkTertiary)
+                                    Text(platformCopy("检查中...", "Đang kiểm tra…"), fontSize = 13.sp, color = palette.inkTertiary)
                                     Spacer(Modifier.width(6.dp))
                                 }
                                 latestUpdateInfo?.hasUpdate == true -> {
@@ -16662,7 +16664,7 @@ internal fun CommunityProfileScreen(
 
                     LinDoSettingRow(
                         icon = LinDoIcons.InfoCircle,
-                        title = "关于 Lindo",
+                        title = platformCopy("关于 Lindo", "Giới thiệu LinDo"),
                         showDivider = false,
                         onClick = onOpenAboutSheet
                     )
@@ -17495,11 +17497,11 @@ private fun UserApiKeyAuthSheet(
     val back = { if (adding) adding = false else if (managing) managing = false else onDismiss() }
     LinDoFullScreenPage(onBack = back, containerColor = LocalPalette.current.cardSurface) {
         LinDoPageTopBar(
-            title = if (adding) "添加账号" else LinDoAuthCopy.ACCOUNT_SESSION_TITLE.text,
+            title = if (adding) platformCopy("添加账号", "Thêm tài khoản") else LinDoAuthCopy.ACCOUNT_SESSION_TITLE.text,
             onBack = back,
             trailingContent = {
                 if (!adding && accounts.isNotEmpty()) TextButton(onClick = { managing = !managing }) {
-                    Text(if (managing) "完成" else "管理", color = LocalPalette.current.inkSecondary)
+                    Text(if (managing) platformCopy("完成", "Hoàn thành") else "管理", color = LocalPalette.current.inkSecondary)
                 }
             }
         )
@@ -17676,7 +17678,7 @@ private fun GuestLoginGuideSheet(
                         )
                         Spacer(modifier = Modifier.width(7.dp))
                         Text(
-                            text = "扫码 / 口令登录",
+                            text = platformCopy("扫码 / 口令登录", "Đăng nhập bằng mã QR hoặc mã đăng nhập"),
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
                             color = palette.inkPrimary,
@@ -17688,7 +17690,7 @@ private fun GuestLoginGuideSheet(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 if (onOpenSavedAccounts != null) {
-                    TextButton(onClick = onOpenSavedAccounts) { Text("已保存账号") }
+                    TextButton(onClick = onOpenSavedAccounts) { Text(platformCopy("已保存账号", "Tài khoản đã lưu")) }
                 }
 
                 Text(
@@ -20759,7 +20761,7 @@ internal fun GlobalSearchModalSheet(
                             .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
                         Text(
-                            text = if (hasAdvFields) "更多筛选 · 已启用" else "更多筛选",
+                            text = if (hasAdvFields) platformCopy("更多筛选 · 已启用", "Bộ lọc khác · Đang bật") else platformCopy("更多筛选", "Bộ lọc khác"),
                             fontSize = 11.8.sp,
                             fontWeight = if (showAdvancedPanel || hasAdvFields) FontWeight.SemiBold else FontWeight.Normal,
                             color = if (showAdvancedPanel || hasAdvFields) palette.activeChipText else palette.inkSecondary
@@ -20786,8 +20788,8 @@ internal fun GlobalSearchModalSheet(
                                 value = advCategorySlug,
                                 onValueChange = { advCategorySlug = it },
                                 singleLine = true,
-                                label = { Text("版块", fontSize = 11.sp) },
-                                placeholder = { Text("如 develop", fontSize = 11.5.sp) },
+                                label = { Text(platformCopy("版块", "Chuyên mục"), fontSize = 11.sp) },
+                                placeholder = { Text(platformCopy("如 develop", "Ví dụ: develop"), fontSize = 11.5.sp) },
                                 modifier = Modifier.weight(1f).testTag("search_filter_category"),
                                 textStyle = TextStyle(fontSize = 12.5.sp, color = palette.inkPrimary)
                             )
@@ -20795,8 +20797,8 @@ internal fun GlobalSearchModalSheet(
                                 value = advTag,
                                 onValueChange = { advTag = it },
                                 singleLine = true,
-                                label = { Text("标签", fontSize = 11.sp) },
-                                placeholder = { Text("如 人工智能", fontSize = 11.5.sp) },
+                                label = { Text(platformCopy("标签", "Thẻ"), fontSize = 11.sp) },
+                                placeholder = { Text(platformCopy("如 人工智能", "Ví dụ: trí tuệ nhân tạo"), fontSize = 11.5.sp) },
                                 modifier = Modifier.weight(1f).testTag("search_filter_tag"),
                                 textStyle = TextStyle(fontSize = 12.5.sp, color = palette.inkPrimary)
                             )
@@ -20804,8 +20806,8 @@ internal fun GlobalSearchModalSheet(
                                 value = advAuthor,
                                 onValueChange = { advAuthor = it },
                                 singleLine = true,
-                                label = { Text("@作者", fontSize = 11.sp) },
-                                placeholder = { Text("用户名", fontSize = 11.5.sp) },
+                                label = { Text(platformCopy("@作者", "@tác giả"), fontSize = 11.sp) },
+                                placeholder = { Text(platformCopy("用户名", "Tên người dùng"), fontSize = 11.5.sp) },
                                 modifier = Modifier.weight(1f).testTag("search_filter_author"),
                                 textStyle = TextStyle(fontSize = 12.5.sp, color = palette.inkPrimary)
                             )
@@ -20839,7 +20841,7 @@ internal fun GlobalSearchModalSheet(
                                 }
                                 if (advCategorySlug.isNotBlank() || advTag.isNotBlank() || advAuthor.isNotBlank()) {
                                     Text(
-                                        text = "清空",
+                                        text = platformCopy("清空", "Xóa"),
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = Color(0xFFEF4444),
@@ -20885,8 +20887,8 @@ internal fun GlobalSearchModalSheet(
             if (query.isBlank() && recentTerms.isNotEmpty()) {
                 item(key = "search_history_header") {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("搜索记录", Modifier.weight(1f), color = palette.inkSecondary, fontSize = 13.sp)
-                        TextButton(onClick = { RecentSearches.clear(historyOwner) }) { Text("清空记录") }
+                        Text(platformCopy("搜索记录", "Lịch sử tìm kiếm"), Modifier.weight(1f), color = palette.inkSecondary, fontSize = 13.sp)
+                        TextButton(onClick = { RecentSearches.clear(historyOwner) }) { Text(platformCopy("清空记录", "Xóa lịch sử")) }
                     }
                 }
                 items(recentTerms, key = { "recent:$it" }) { term ->
@@ -20900,7 +20902,7 @@ internal fun GlobalSearchModalSheet(
                 }
             }
             if (draftChanged) {
-                item { Text("点击搜索或按回车查看结果", Modifier.padding(16.dp), color = palette.inkSecondary, fontSize = 13.sp) }
+                item { Text(platformCopy("点击搜索或按回车查看结果", "Nhấn Tìm kiếm hoặc Enter để xem kết quả"), Modifier.padding(16.dp), color = palette.inkSecondary, fontSize = 13.sp) }
                 return@LazyColumn
             }
             if (userHits.isNotEmpty() || tagHits.isNotEmpty()) {
@@ -21138,7 +21140,7 @@ internal fun GlobalSearchModalSheet(
                         Spacer(modifier = Modifier.height(7.dp))
                         Text(
                             text = item.title,
-                            modifier = Modifier.fillMaxWidth().semantics { if (opened) stateDescription = "已浏览" },
+                            modifier = Modifier.fillMaxWidth().semantics { if (opened) stateDescription = platformCopy("已浏览", "Đã xem") },
                             fontSize = 15.2.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = if (opened) palette.inkSecondary else palette.inkPrimary,
@@ -23752,14 +23754,14 @@ private fun UserReadHistorySheet(
         ) {
             Icon(
                 imageVector = LinDoIcons.Search,
-                contentDescription = "搜索历史记录",
+                contentDescription = platformCopy("搜索历史记录", "Tìm trong lịch sử"),
                 tint = palette.inkTertiary,
                 modifier = Modifier.size(15.dp)
             )
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 if (searchFieldValue.text.isEmpty()) {
                     Text(
-                        text = "搜索历史记录（标题、作者、分类、#ID）",
+                        text = platformCopy("搜索历史记录（标题、作者、分类、#ID）", "Tìm trong lịch sử (tiêu đề, tác giả, chuyên mục, #ID)"),
                         fontSize = 13.sp,
                         color = palette.inkTertiary,
                         maxLines = 1,
@@ -23797,7 +23799,7 @@ private fun UserReadHistorySheet(
             if (searchFieldValue.text.isNotEmpty()) {
                 Icon(
                     imageVector = LinDoIcons.Close,
-                    contentDescription = "清除搜索",
+                    contentDescription = platformCopy("清除搜索", "Xóa tìm kiếm"),
                     tint = palette.inkTertiary,
                     modifier = Modifier
                         .size(16.dp)
@@ -23863,7 +23865,7 @@ private fun UserReadHistorySheet(
                             trailingAction = if (entry.fromCloudSearch) {
                                 {
                                     Text(
-                                        text = "更早记录",
+                                        text = platformCopy("更早记录", "Lịch sử trước đó"),
                                         fontSize = 10.5.sp,
                                         color = palette.inkTertiary,
                                         modifier = Modifier

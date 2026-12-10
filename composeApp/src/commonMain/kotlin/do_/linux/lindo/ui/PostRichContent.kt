@@ -1,5 +1,7 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.copy.platformCopy
+
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -657,7 +659,7 @@ private fun PostRichContentBody(
                                 ) {
                                     Icon(
                                         imageVector = if (expandedFullNodes != null) LinDoIcons.ChevronUp else LinDoIcons.ChevronDown,
-                                        contentDescription = if (expandedFullNodes != null) "收起引用" else "展开完整引用",
+                                        contentDescription = if (expandedFullNodes != null) platformCopy("收起引用", "Thu gọn trích dẫn") else platformCopy("展开完整引用", "Hiện toàn bộ trích dẫn"),
                                         tint = palette.inkTertiary,
                                         modifier = Modifier.size(13.dp)
                                     )
@@ -736,13 +738,13 @@ private fun PostRichContentBody(
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                 modifier = Modifier.testTag("mermaid_render_preview_btn")
                             ) {
-                                Text("渲染预览", color = palette.brandGold, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                Text(platformCopy("渲染预览", "Xem trước"), color = palette.brandGold, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                             }
                             TextButton(
                                 onClick = { showMermaidSource = true },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                             ) {
-                                Text("源码", color = palette.inkSecondary, fontSize = 12.sp)
+                                Text(platformCopy("源码", "Mã nguồn"), color = palette.inkSecondary, fontSize = 12.sp)
                             }
                             TextButton(
                                 onClick = {
@@ -766,7 +768,7 @@ private fun PostRichContentBody(
                     }
                     if (showMermaidPreviewSheet) {
                         AcademicPreviewDialog(
-                            title = "Mermaid 图表预览",
+                            title = platformCopy("Mermaid 图表预览", "Xem trước sơ đồ Mermaid"),
                             source = node.code,
                             isMermaid = true,
                             onDismiss = { showMermaidPreviewSheet = false }
@@ -787,7 +789,7 @@ private fun PostRichContentBody(
                             Text(node.language.ifBlank { "text" }, Modifier.weight(1f), color = palette.inkSecondary, fontSize = 12.sp)
                             if (isMermaid) {
                                 TextButton(onClick = { showMermaidSource = false }) {
-                                    Text("图表视图", color = palette.inkSecondary, fontSize = 12.sp)
+                                    Text(platformCopy("图表视图", "Xem biểu đồ"), color = palette.inkSecondary, fontSize = 12.sp)
                                 }
                             }
                             TextButton(
@@ -906,7 +908,7 @@ private fun PostRichContentBody(
                     if (loadState < 0) {
                         TextButton(onClick = {
                             if (isExternalArticleLink) onOpenLink(linkTarget) else lightboxIndex = index
-                        }) { Text("查看图片", color = palette.activeChipText) }
+                        }) { Text(platformCopy("查看图片", "Xem ảnh"), color = palette.activeChipText) }
                     } else {
                         val context = coil3.compose.LocalPlatformContext.current
                         val imageDensity = androidx.compose.ui.platform.LocalDensity.current.density
@@ -1147,7 +1149,7 @@ private fun PostRichContentBody(
                         if (node.collapsible) {
                             Icon(
                                 imageVector = if (expanded) LinDoIcons.ChevronDown else LinDoIcons.ChevronRight,
-                                contentDescription = if (expanded) "收起提示框" else "展开提示框",
+                                contentDescription = if (expanded) platformCopy("收起提示框", "Thu gọn hộp gợi ý") else platformCopy("展开提示框", "Mở hộp gợi ý"),
                                 tint = accentColor.copy(alpha = 0.85f),
                                 modifier = Modifier.size(16.dp)
                             )
@@ -1188,14 +1190,14 @@ private fun PostRichContentBody(
                             ) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        text = "数学公式",
+                                        text = platformCopy("数学公式", "công thức toán học"),
                                         fontSize = 11.2.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = palette.inkTertiary,
                                         modifier = Modifier.weight(1f)
                                     )
                                     Text(
-                                        text = "渲染预览",
+                                        text = platformCopy("渲染预览", "Xem trước"),
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = palette.activeChipText,
@@ -1221,7 +1223,7 @@ private fun PostRichContentBody(
                             }
                             if (showMathSheet) {
                                 AcademicPreviewDialog(
-                                    title = "数学公式预览",
+                                    title = platformCopy("数学公式预览", "Xem trước công thức toán"),
                                     source = node.text,
                                     isMermaid = false,
                                     onDismiss = { showMathSheet = false }
@@ -1399,7 +1401,7 @@ private fun NativePostPoll(
             Text(poll.title, fontWeight = FontWeight.SemiBold, color = palette.inkPrimary, modifier = Modifier.weight(1f))
             if (hasAnyVoteCounts && !submitted && !isClosed) {
                 Text(
-                    text = if (showResultsManually) "隐藏结果" else "查看结果",
+                    text = if (showResultsManually) platformCopy("隐藏结果", "Ẩn kết quả") else platformCopy("查看结果", "Xem kết quả"),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     color = palette.activeChipText,
@@ -1548,8 +1550,8 @@ private fun NativePostPoll(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         when {
-                            loading -> Text("加载投票成员…", color = palette.inkTertiary, fontSize = 11.5.sp)
-                            votersList.isNullOrEmpty() -> Text("该投票未公开投票成员", color = palette.inkTertiary, fontSize = 11.5.sp)
+                            loading -> Text(platformCopy("加载投票成员…", "Đang tải danh sách người bình chọn…"), color = palette.inkTertiary, fontSize = 11.5.sp)
+                            votersList.isNullOrEmpty() -> Text(platformCopy("该投票未公开投票成员", "Danh sách người bình chọn không công khai"), color = palette.inkTertiary, fontSize = 11.5.sp)
                             else -> {
                                 val onInspectUser = LocalOnInspectUser.current
                                 votersList.take(12).forEach { voter ->
@@ -2042,7 +2044,7 @@ internal fun PostImageLightboxDialog(
                             .size(36.dp)
                             .clip(CircleShape)
                             .testTag("lightbox_save_image_btn")
-                            .clickable(enabled = !savingImage, onClickLabel = "保存图片") {
+                            .clickable(enabled = !savingImage, onClickLabel = platformCopy("保存图片", "Lưu ảnh")) {
                                 val saver = PlatformRichMediaBridge.saveImageToGallery
                                 if (saver == null) {
                                     clipboard.setText(AnnotatedString(fullUrl))
@@ -2071,7 +2073,7 @@ internal fun PostImageLightboxDialog(
                         } else {
                             Icon(
                                 imageVector = LinDoIcons.Download,
-                                contentDescription = "保存图片",
+                                contentDescription = platformCopy("保存图片", "Lưu ảnh"),
                                 tint = Color.White,
                                 modifier = Modifier.size(17.dp)
                             )
