@@ -10554,6 +10554,7 @@ internal fun CommunityTopicReaderPane(
     val navigationPillHeight = (navigationDockHeight - systemBottom - NavigationTopGap - NavigationBottomGap).coerceAtLeast(0.dp)
     var floatingActionsHeight by remember { mutableStateOf(48.dp) }
     val readerAuthorized = UserApiKeyAuthManager.isAuthorized()
+    val translatedHtmlByPost = remember(summary.id) { mutableStateMapOf<Int, String>() }
     val staffSummary = UserApiKeyAuthManager.fullProfileCache
     val isStaffUser = staffSummary?.admin == true || staffSummary?.moderator == true
     val isTopicArchived = detail?.archived == true
@@ -11431,6 +11432,7 @@ internal fun CommunityTopicReaderPane(
                 ) {
                 CommunityPostFloor(
                     post = post,
+                    translatedHtml = translatedHtmlByPost[post.id],
                     repliedPost = repliedPost,
                     childReplies = childReplies,
                     includeRemoteReplies = filterMode == TopicRepliesFilterMode.ALL && !changingReaderFilter,
@@ -12227,10 +12229,15 @@ internal fun CommunityTopicReaderPane(
         }
     }
 
-    ReaderTranslateButton(Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = controlsBottom)) {
-        val floor = visibleFloorState.value
-        posts.firstOrNull { it.postNumber == floor }?.cookedHtml.orEmpty()
-    }
+    val translationPageHtml = remember(posts) { posts.map { it.id to it.cookedHtml } }
+    ReaderTranslateButton(
+        modifier = Modifier.align(Alignment.TopStart),
+        pageHtml = translationPageHtml,
+        onTranslated = { translations ->
+            translatedHtmlByPost.clear()
+            translatedHtmlByPost.putAll(translations)
+        }
+    )
 
     if (floatingActions && showReaderActions) {
         DisposableEffect(onFloatingActionsWidth) {
@@ -12815,6 +12822,7 @@ private const val OfficialModeratorIcon = "https://cdn.ldstatic.com/svg-sprite/l
 @Composable
 internal fun CommunityPostFloor(
     post: PostItemModel,
+    translatedHtml: String? = null,
     repliedPost: PostItemModel? = null,
     childReplies: List<PostItemModel> = emptyList(),
     initiallyExpandInlineReplies: Boolean = true,
@@ -13553,7 +13561,7 @@ internal fun CommunityPostFloor(
                 postId = post.id,
                 topicId = post.topicId,
                 postNumber = post.postNumber,
-                cookedHtml = post.cookedHtml,
+                cookedHtml = translatedHtml ?: post.cookedHtml,
                 originalUrl = originalUrl,
                 targetReplyFloorNum = targetReplyFloorNum,
                 targetReplyDisplayName = targetReplyDisplayName,

@@ -7,4 +7,8 @@ import androidx.compose.ui.Modifier
 internal expect fun TranslationLanguagePicker()
 
 @Composable
-internal expect fun ReaderTranslateButton(modifier: Modifier, currentHtml: () -> String)
+internal expect fun ReaderTranslateButton(
+    modifier: Modifier,
+    pageHtml: List<Pair<Int, String>>,
+    onTranslated: (Map<Int, String>) -> Unit
+)

@@ -7,4 +7,8 @@ import androidx.compose.ui.Modifier
 internal actual fun TranslationLanguagePicker() {}
 
 @Composable
-internal actual fun ReaderTranslateButton(modifier: Modifier, currentHtml: () -> String) {}
+internal actual fun ReaderTranslateButton(
+    modifier: Modifier,
+    pageHtml: List<Pair<Int, String>>,
+    onTranslated: (Map<Int, String>) -> Unit
+) {}

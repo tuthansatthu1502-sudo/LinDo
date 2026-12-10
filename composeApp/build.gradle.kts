@@ -81,9 +81,6 @@ kotlin {
         }
 
         androidMain.dependencies {
-            implementation("com.google.mlkit:translate:17.0.3")
-            implementation("com.google.mlkit:language-id:17.0.6")
-            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2")
             implementation(libs.androidx.activity.compose)
             implementation(libs.androidx.browser)
             implementation(libs.androidx.webkit)
@@ -126,8 +123,8 @@ android {
         applicationId = "do_.linux.lindo"
         minSdk = 24
         targetSdk = 36
-        versionCode = 157
-        versionName = "1.1.57"
+        versionCode = 158
+        versionName = "1.1.58"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -204,12 +201,12 @@ compose.desktop {
             modules("java.net.http", "jdk.crypto.ec")
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "Lindo"
-            packageVersion = "1.1.57"
+            packageVersion = "1.1.58"
             description = "Lindo — High-Performance Native Linux.do Client for Android, macOS, and Windows"
             vendor = "Lindo Community"
 
             macOS {
-                packageBuildVersion = "1.1.57"
+                packageBuildVersion = "1.1.58"
                 bundleID = "do.linux.lindo"
                 iconFile.set(project.file("src/desktopMain/resources/icon.icns"))
                 infoPlist {
