@@ -123,7 +123,7 @@ android {
         applicationId = "do_.linux.lindo"
         minSdk = 24
         targetSdk = 36
-        versionCode = 158
+        versionCode = 159
         versionName = "1.1.58"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -34,10 +34,12 @@ import {
   fetchPostReplies,
   fetchPostsByIds,
   fetchSiteCustomEmojis,
+  fetchSiteEnabledReactions,
   fetchTopicAiSummary,
   fetchTopicDetail,
   fetchTopicTailNewPosts,
   flagPost,
+  getEnabledReactionsSync,
   handleTitlebarMouseDown,
   markManualRetryIntent,
   removePollVote,
@@ -111,6 +113,7 @@ interface TopicReaderPaneProps {
   retryAt?: number;
   targetFloor: number | null;
   highlightTargetFloor?: boolean;
+  focusTargetFooter?: boolean;
   targetJumpNonce: number;
   onlyOpFilter: boolean;
   summaryFilter?: boolean;
@@ -152,16 +155,16 @@ interface TopicReaderPaneProps {
   onFloorSeen: (topicId: number, floor: number) => void;
 }
 
-const REACTION_CHOICES: Array<{ id: string; emoji: string; label: string }> = [
-  { id: "heart", emoji: "❤️", label: "赞" },
-  { id: "+1", emoji: "👍", label: "支持" },
-  { id: "laughing", emoji: "😆", label: "欢乐" },
-  { id: "open_mouth", emoji: "😮", label: "惊讶" },
-  { id: "clap", emoji: "👏", label: "鼓掌" },
-  { id: "confetti_ball", emoji: "🎉", label: "庆祝" },
-  { id: "hugs", emoji: "🤗", label: "抱抱" },
-  { id: "distorted_face", emoji: "🫠", label: "融化" },
-];
+const REACTION_LABEL_MAP: Record<string, string> = {
+  heart: "赞",
+  "+1": "支持",
+  laughing: "欢乐",
+  open_mouth: "惊讶",
+  clap: "鼓掌",
+  confetti_ball: "庆祝",
+  hugs: "抱抱",
+  distorted_face: "融化",
+};
 
 const REACTION_EMOJI_MAP: Record<string, string> = {
   heart: "❤️",
@@ -518,6 +521,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   retryAt = 0,
   targetFloor,
   highlightTargetFloor = false,
+  focusTargetFooter = false,
   targetJumpNonce,
   onlyOpFilter,
   summaryFilter = false,
@@ -673,6 +677,10 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   const [expandedLinkPostIds, setExpandedLinkPostIds] = useState<Set<number>>(() => new Set());
   const [boostEmojiOpen, setBoostEmojiOpen] = useState(false);
   const [siteCustomEmojis, setSiteCustomEmojis] = useState<CustomEmojiItem[]>([]);
+  const [enabledReactions, setEnabledReactions] = useState<string[]>(() =>
+    getEnabledReactionsSync()
+  );
+  const [failedReactionImgUrls, setFailedReactionImgUrls] = useState<Set<string>>(() => new Set());
   const customEmojiUrlMap = useMemo(() => {
     const map: Record<string, string> = {};
     for (const item of siteCustomEmojis) {
@@ -689,6 +697,13 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         if (alive) setSiteCustomEmojis(list);
       })
       .catch(() => {});
+    if (activeReactionPickerPostId !== null) {
+      fetchSiteEnabledReactions()
+        .then((list) => {
+          if (alive && list.length > 0) setEnabledReactions(list);
+        })
+        .catch(() => {});
+    }
     return () => {
       alive = false;
     };
@@ -699,6 +714,9 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   const [expandedStatusPostId, setExpandedStatusPostId] = useState<number | null>(null);
   const [copiedFloorId, setCopiedFloorId] = useState<number | null>(null);
   const [deletingPost, setDeletingPost] = useState<PostItemModel | null>(null);
+  const [loadingOpEdit, setLoadingOpEdit] = useState(false);
+  const activeTopicIdRef = useRef<number>(summary?.id ?? 0);
+  activeTopicIdRef.current = summary?.id ?? 0;
   const [flaggingPost, setFlaggingPost] = useState<PostItemModel | null>(null);
   const [pendingExternalLink, setPendingExternalLink] =
     useState<ExternalUrlAssessment | null>(null);
@@ -1437,10 +1455,73 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       clearFloorFlash();
       return;
     }
-    if (targetFloor && targetFloor > 1) {
+    if (targetFloor && (targetFloor > 1 || focusTargetFooter)) {
       const el = container.querySelector<HTMLElement>(`[data-floor="${targetFloor}"]`);
       if (el) {
-        el.scrollIntoView({ block: "center", behavior: "instant" as ScrollBehavior });
+        let cleanupFooterWatch: (() => void) | undefined;
+        if (focusTargetFooter) {
+          const alignFooter = () => {
+            const footerEl =
+              el.querySelector<HTMLElement>('[data-floor-actions="1"]') ?? el;
+            const containerRect = container.getBoundingClientRect();
+            const floorRect = el.getBoundingClientRect();
+            const footerRect = footerEl.getBoundingClientRect();
+            const hasMeasuredLayout = container.clientHeight > 0 && floorRect.height > 0;
+            if (!hasMeasuredLayout) {
+              footerEl.scrollIntoView({ block: "end", behavior: "instant" as ScrollBehavior });
+              return;
+            }
+            const topPadding = 68;
+            const bottomPadding = 72;
+            const floorTopInContent = container.scrollTop + (floorRect.top - containerRect.top);
+            const footerBottomInContent =
+              container.scrollTop + (footerRect.bottom - containerRect.top);
+            if (
+              footerBottomInContent - floorTopInContent <=
+              container.clientHeight - topPadding - bottomPadding
+            ) {
+              container.scrollTop = Math.max(0, floorTopInContent - topPadding);
+            } else {
+              container.scrollTop = Math.max(
+                0,
+                footerBottomInContent - (container.clientHeight - bottomPadding)
+              );
+            }
+          };
+          alignFooter();
+          // Follow late image decode growth inside the target floor briefly, stopping immediately on user scroll.
+          let stopped = false;
+          let observer: ResizeObserver | null = null;
+          let stopTimer: ReturnType<typeof setTimeout> | null = null;
+          const stopWatching = () => {
+            if (stopped) return;
+            stopped = true;
+            observer?.disconnect();
+            observer = null;
+            if (stopTimer) {
+              clearTimeout(stopTimer);
+              stopTimer = null;
+            }
+            container.removeEventListener("wheel", stopWatching);
+            container.removeEventListener("pointerdown", stopWatching);
+            container.removeEventListener("touchstart", stopWatching);
+            container.removeEventListener("keydown", stopWatching);
+          };
+          if (typeof ResizeObserver !== "undefined") {
+            observer = new ResizeObserver(() => {
+              if (!stopped) alignFooter();
+            });
+            observer.observe(el);
+            container.addEventListener("wheel", stopWatching, { passive: true });
+            container.addEventListener("pointerdown", stopWatching, { passive: true });
+            container.addEventListener("touchstart", stopWatching, { passive: true });
+            container.addEventListener("keydown", stopWatching, { passive: true });
+            stopTimer = setTimeout(stopWatching, 1500);
+          }
+          cleanupFooterWatch = stopWatching;
+        } else {
+          el.scrollIntoView({ block: "center", behavior: "instant" as ScrollBehavior });
+        }
         visibleFloorRef.current = targetFloor;
         setCurrentVisibleFloor(targetFloor);
         if (highlightTargetFloor) {
@@ -1448,6 +1529,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         } else {
           clearFloorFlash();
         }
+        return cleanupFooterWatch;
       }
     } else if (!targetFloor) {
       clearFloorFlash();
@@ -1456,7 +1538,16 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       visibleFloorRef.current = initialFloor;
       setCurrentVisibleFloor(initialFloor);
     }
-  }, [detail?.id, targetFloor, highlightTargetFloor, targetJumpNonce, resumeScrollTop, triggerFloorFlash, clearFloorFlash]);
+  }, [
+    detail?.id,
+    targetFloor,
+    highlightTargetFloor,
+    focusTargetFooter,
+    targetJumpNonce,
+    resumeScrollTop,
+    triggerFloorFlash,
+    clearFloorFlash,
+  ]);
 
   useLayoutEffect(() => {
     const root = scrollContainerRef.current;
@@ -2031,6 +2122,83 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     detail?.categoryColorHex || summary.categoryColorHex
   );
   const firstPost = detail?.posts.find((p) => p.postNumber === 1) ?? detail?.posts[0];
+  const opAuthorUsername = (
+    opFloorPost?.username ||
+    detail?.opUsername ||
+    resolvedTopicOp.username ||
+    ""
+  )
+    .trim()
+    .toLowerCase();
+  const isCurrentUserTopicOp = Boolean(
+    isAuthorized &&
+      currentUser?.username &&
+      opAuthorUsername &&
+      currentUser.username.toLowerCase() === opAuthorUsername
+  );
+  const canQuickEditMainPost = Boolean(
+    detail &&
+      !archived &&
+      isCurrentUserTopicOp &&
+      (opFloorPost
+        ? opFloorPost.canEdit
+        : detail.canEditTopic !== false &&
+          ((detail.streamIds[0] ?? 0) > 0 || (detail.postsCount ?? 0) >= 1))
+  );
+  const handleQuickEditMainPost = async () => {
+    if (!detail || loadingOpEdit) return;
+    if (opFloorPost) {
+      if (!opFloorPost.canEdit) {
+        setToastMsg("主贴暂不可编辑");
+        return;
+      }
+      onOpenComposer({
+        action: "EDIT",
+        topicId: summary.id,
+        topicTitle: detail.title || summary.title,
+        postId: opFloorPost.id,
+        postNumber: 1,
+        initialCategoryId: detail.categoryId ?? summary.categoryId,
+        initialTitle: detail.title || summary.title,
+        initialTags: detail.tags || summary.tags,
+      });
+      return;
+    }
+    const capturedTopicId = summary.id;
+    setLoadingOpEdit(true);
+    try {
+      const fetched = await fetchTopicDetail(capturedTopicId, {
+        targetPostNumber: 1,
+        trackVisit: false,
+      });
+      if (activeTopicIdRef.current !== capturedTopicId) return;
+      const loadedOp = fetched.posts.find((p) => p.postNumber === 1);
+      if (!loadedOp) {
+        setToastMsg("未能获取主贴内容，请稍后再试");
+        return;
+      }
+      if (!loadedOp.canEdit) {
+        setToastMsg("主贴暂不可编辑");
+        return;
+      }
+      onOpenComposer({
+        action: "EDIT",
+        topicId: summary.id,
+        topicTitle: fetched.title || detail.title || summary.title,
+        postId: loadedOp.id,
+        postNumber: 1,
+        initialCategoryId: fetched.categoryId ?? detail.categoryId ?? summary.categoryId,
+        initialTitle: fetched.title || detail.title || summary.title,
+        initialTags: fetched.tags || detail.tags || summary.tags,
+      });
+    } catch (e: any) {
+      if (!(e instanceof SiteError && e.isVerification)) {
+        setToastMsg(e?.message || "加载主贴失败，请稍后重试");
+      }
+    } finally {
+      setLoadingOpEdit(false);
+    }
+  };
   const currentNotifLabel =
     NOTIFICATION_LEVELS.find((l) => l.level === (detail?.notificationLevel ?? 1))?.label ?? "常规";
   const topicTitle = detail?.title || summary.title;
@@ -2404,6 +2572,21 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           className="lindo-hairline-b no-scrollbar flex shrink-0 items-center gap-3 overflow-x-auto px-4 py-2 text-[12.2px] font-medium"
           style={{ backgroundColor: "var(--subtle-surface)" }}
         >
+          {canQuickEditMainPost && (
+            <button
+              type="button"
+              disabled={loadingOpEdit}
+              onClick={() => {
+                setMoreMenuOpen(false);
+                void handleQuickEditMainPost();
+              }}
+              className="lindo-interactive flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 disabled:opacity-60"
+              style={{ color: "var(--brand-gold)" }}
+            >
+              <LinDoIcons.Edit size={14} />
+              <span>{loadingOpEdit ? "加载主贴…" : "编辑主贴"}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -3652,16 +3835,20 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                               <span className="inline-flex items-center justify-center text-[12.5px] leading-none">
                                 {mappedEmoji}
                               </span>
-                            ) : (
-                              <img
-                                src={resolveReactionFallbackImg(r.id, customEmojiUrlMap)}
-                                alt={r.id}
-                                className="h-3.5 w-3.5 object-contain"
-                                onError={(e) => {
-                                  (e.currentTarget as HTMLImageElement).style.display = "none";
-                                }}
-                              />
-                            )}
+                            ) : (() => {
+                              const chipImgSrc = resolveReactionFallbackImg(r.id, customEmojiUrlMap);
+                              return (
+                                <img
+                                  key={chipImgSrc}
+                                  src={chipImgSrc}
+                                  alt={r.id}
+                                  className="h-3.5 w-3.5 object-contain"
+                                  onError={(e) => {
+                                    (e.currentTarget as HTMLImageElement).style.display = "none";
+                                  }}
+                                />
+                              );
+                            })()}
                             <span>{r.count}</span>
                           </button>
                         );
@@ -3871,25 +4058,33 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
 
                             {showReactionBar && (
                               <div
-                                className="absolute bottom-9 right-0 z-30 w-[268px] rounded-2xl p-2 shadow-xl space-y-1.5"
+                                className="absolute bottom-9 right-0 z-30 w-max max-w-[300px] rounded-2xl p-2 shadow-xl"
                                 style={{
                                   backgroundColor: "var(--subtle-surface)",
                                   border: "0.5px solid var(--hairline)",
                                 }}
                               >
-                                <div className="flex items-center justify-between gap-0.5">
-                                  {REACTION_CHOICES.map((rc) => {
-                                    const isSelected = activeReactionId === rc.id;
+                                <div className="flex flex-wrap items-center gap-1">
+                                  {enabledReactions.map((reactionId) => {
+                                    const isSelected = activeReactionId === reactionId;
+                                    const mappedEmoji = REACTION_EMOJI_MAP[reactionId];
+                                    const customImgUrl = customEmojiUrlMap[reactionId.toLowerCase()];
+                                    const imgSrc = mappedEmoji
+                                      ? null
+                                      : customImgUrl || resolveReactionFallbackImg(reactionId, customEmojiUrlMap);
+                                    const label = mappedEmoji
+                                      ? REACTION_LABEL_MAP[reactionId] ?? `:${reactionId}:`
+                                      : `:${reactionId}:`;
                                     return (
                                       <button
-                                        key={rc.id}
+                                        key={reactionId}
                                         type="button"
                                         disabled={isReactionBusy}
-                                        title={rc.label}
+                                        title={label}
                                         onClick={() => {
-                                          void executeToggleReaction(post.id, rc.id, "回应未成功");
+                                          void executeToggleReaction(post.id, reactionId, "回应未成功");
                                         }}
-                                        className="lindo-interactive rounded-full p-1 text-[15px] leading-none cursor-pointer"
+                                        className="lindo-interactive flex h-7 w-7 items-center justify-center rounded-full text-[15px] leading-none cursor-pointer"
                                         style={
                                           isSelected
                                             ? {
@@ -3898,19 +4093,30 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                             : undefined
                                         }
                                       >
-                                        {rc.emoji}
+                                        {mappedEmoji ? (
+                                          mappedEmoji
+                                        ) : imgSrc && !failedReactionImgUrls.has(imgSrc) ? (
+                                          <img
+                                            key={imgSrc}
+                                            src={imgSrc}
+                                            alt={reactionId}
+                                            className="h-[18px] w-[18px] object-contain"
+                                            onError={() => {
+                                              setFailedReactionImgUrls((prev) => {
+                                                if (prev.has(imgSrc)) return prev;
+                                                const next = new Set(prev);
+                                                next.add(imgSrc);
+                                                return next;
+                                              });
+                                            }}
+                                          />
+                                        ) : (
+                                          <span className="text-[12px] leading-none">✨</span>
+                                        )}
                                       </button>
                                     );
                                   })}
                                 </div>
-                                {siteCustomEmojis.length > 0 && (
-                                  <SiteEmojiPicker
-                                    items={siteCustomEmojis}
-                                    disabled={isReactionBusy}
-                                    selectedName={activeReactionId}
-                                    onSelect={item => { void executeToggleReaction(post.id, item.name, "回应未成功"); }}
-                                  />
-                                )}
                               </div>
                             )}
                           </div>
@@ -5015,6 +5221,19 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           >
             <LinDoIcons.Reply size={12.5} />
             <span>返回 #{returnFloor} 楼</span>
+          </button>
+        )}
+        {canQuickEditMainPost && !hideQuickReplyBar && (
+          <button
+            type="button"
+            disabled={loadingOpEdit}
+            onClick={() => void handleQuickEditMainPost()}
+            title="编辑主贴"
+            aria-label="编辑主贴"
+            className="lindo-reader-glass gap-1 px-3 text-[12px] font-medium disabled:opacity-60"
+          >
+            <LinDoIcons.Edit size={13.5} />
+            <span>{loadingOpEdit ? "加载主贴…" : "编辑主贴"}</span>
           </button>
         )}
         <button

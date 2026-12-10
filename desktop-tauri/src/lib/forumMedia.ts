@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { resolveForumAssetUrl } from "./palette";
-import { diagLog } from "./diagnostics";
+import { diagLog, registerDiagMemoryCollector } from "./diagnostics";
 
 export const TRANSPARENT_1PX_GIF =
   "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
@@ -12,8 +12,10 @@ interface ForumMediaPayload {
   dataBase64: string;
 }
 
-const MAX_BLOB_CACHE_ENTRIES = 240;
-const blobUrlCache = new Map<string, string>();
+const MAX_BLOB_CACHE_ENTRIES = 160;
+export const MAX_BLOB_CACHE_TOTAL_BYTES = 56 * 1024 * 1024;
+const blobUrlCache = new Map<string, { url: string; bytes: number }>();
+let blobCacheTotalBytes = 0;
 const inFlightFetches = new Map<string, Promise<string | null>>();
 const loggedMediaFailures = new Set<string>();
 
@@ -132,16 +134,35 @@ export function needsSameOriginMediaBridge(url?: string | null): boolean {
   }
 }
 
+export function getForumMediaCacheStats(): {
+  entries: number;
+  bytes: number;
+  inFlight: number;
+  shortUrlEntries: number;
+  dimEntries: number;
+} {
+  return {
+    entries: blobUrlCache.size,
+    bytes: blobCacheTotalBytes,
+    inFlight: inFlightFetches.size,
+    shortUrlEntries: uploadShortUrlCache.size,
+    dimEntries: imageNaturalDimCache.size,
+  };
+}
+
+registerDiagMemoryCollector("mediaBlob", () => getForumMediaCacheStats());
+
 export function clearForumMediaBlobCache(): number {
   const count = blobUrlCache.size;
-  for (const blobUrl of blobUrlCache.values()) {
+  for (const entry of blobUrlCache.values()) {
     try {
-      URL.revokeObjectURL(blobUrl);
+      URL.revokeObjectURL(entry.url);
     } catch {
       // ignore
     }
   }
   blobUrlCache.clear();
+  blobCacheTotalBytes = 0;
   inFlightFetches.clear();
   loggedMediaFailures.clear();
   return count;
@@ -153,28 +174,37 @@ export function getCachedForumMediaBlobUrl(url: string): string | null {
   // Refresh LRU order
   blobUrlCache.delete(url);
   blobUrlCache.set(url, hit);
-  return hit;
+  return hit.url;
 }
 
-function putCachedForumMediaBlobUrl(url: string, blobUrl: string): void {
+function putCachedForumMediaBlobUrl(url: string, blobUrl: string, byteSize = 0): void {
+  const bytes = Number.isFinite(byteSize) && byteSize > 0 ? Math.round(byteSize) : 0;
   const prev = blobUrlCache.get(url);
-  if (prev && prev !== blobUrl) {
-    try {
-      URL.revokeObjectURL(prev);
-    } catch {
-      // ignore
+  if (prev) {
+    blobCacheTotalBytes = Math.max(0, blobCacheTotalBytes - prev.bytes);
+    if (prev.url !== blobUrl) {
+      try {
+        URL.revokeObjectURL(prev.url);
+      } catch {
+        // ignore
+      }
     }
+    blobUrlCache.delete(url);
   }
-  blobUrlCache.delete(url);
-  blobUrlCache.set(url, blobUrl);
-  while (blobUrlCache.size > MAX_BLOB_CACHE_ENTRIES) {
+  blobUrlCache.set(url, { url: blobUrl, bytes });
+  blobCacheTotalBytes += bytes;
+  while (
+    blobUrlCache.size > MAX_BLOB_CACHE_ENTRIES ||
+    (blobCacheTotalBytes > MAX_BLOB_CACHE_TOTAL_BYTES && blobUrlCache.size > 1)
+  ) {
     const oldestKey = blobUrlCache.keys().next().value;
     if (!oldestKey) break;
-    const oldestBlob = blobUrlCache.get(oldestKey);
+    const oldestEntry = blobUrlCache.get(oldestKey);
     blobUrlCache.delete(oldestKey);
-    if (oldestBlob) {
+    if (oldestEntry) {
+      blobCacheTotalBytes = Math.max(0, blobCacheTotalBytes - oldestEntry.bytes);
       try {
-        URL.revokeObjectURL(oldestBlob);
+        URL.revokeObjectURL(oldestEntry.url);
       } catch {
         // ignore
       }
@@ -232,23 +262,25 @@ export function fetchForumMediaBlobUrl(rawUrl: string): Promise<string | null> {
         if (loggedMediaFailures.size < 120 && !loggedMediaFailures.has(cleanUrl)) {
           loggedMediaFailures.add(cleanUrl);
           const pathOnly = cleanUrl.replace(/^https?:\/\/[^/]+/i, "");
+          const failNote = status === 413 ? "媒体体积超过桥接上限" : "媒体桥接加载失败";
           diagLog(
             "WARN",
             "NETWORK",
             "MediaBridge",
-            `GET ${cleanUrl} -> HTTP ${status} (媒体加载失败, ${ms}ms)`,
+            `GET ${cleanUrl} -> HTTP ${status} (${failNote}, ${ms}ms)`,
             `url: ${cleanUrl}\nstatus: ${status}\ncontentType: ${payload?.contentType || "unknown"}\nduration: ${ms}ms`,
-            { method: "GET", path: pathOnly, status, durationMs: ms, note: "媒体桥接加载失败" }
+            { method: "GET", path: pathOnly, status, durationMs: ms, note: failNote }
           );
         }
         return null;
       }
       const mime = payload.contentType || "image/png";
+      const approxBytes = Math.floor((payload.dataBase64.length * 3) / 4);
       // Off-main-thread native C++ base64 decode via `fetch(data:...)` instead of synchronous JS `atob` + multi-million charCodeAt loop
       const dataResp = await fetch(`data:${mime};base64,${payload.dataBase64}`);
       const blob = await dataResp.blob();
       const blobUrl = URL.createObjectURL(blob);
-      putCachedForumMediaBlobUrl(cleanUrl, blobUrl);
+      putCachedForumMediaBlobUrl(cleanUrl, blobUrl, blob.size || approxBytes);
       return blobUrl;
     } catch (err: any) {
       const ms = Math.round(performance.now() - t0);

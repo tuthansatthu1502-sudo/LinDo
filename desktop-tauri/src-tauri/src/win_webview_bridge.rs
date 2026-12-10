@@ -1,5 +1,10 @@
 #![cfg(target_os = "windows")]
 
+use crate::platform_bridge::{
+    build_win_async_cancel_js, build_win_async_isolated_js, build_win_async_launch_js,
+    build_win_async_poll_js, format_windows_memory_diag, next_win_async_poll_delay_ms,
+    WinWebViewProcSample,
+};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -9,8 +14,13 @@ use tauri::{AppHandle, Manager, Theme, WebviewUrl, WebviewWindow, WebviewWindowB
 use tokio::sync::oneshot;
 use url::Url;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2Cookie, ICoreWebView2CookieManager, ICoreWebView2_2,
-    COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX,
+    ICoreWebView2Cookie, ICoreWebView2CookieManager, ICoreWebView2Environment8, ICoreWebView2_19,
+    ICoreWebView2_2, COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    COREWEBVIEW2_PROCESS_KIND, COREWEBVIEW2_PROCESS_KIND_BROWSER, COREWEBVIEW2_PROCESS_KIND_GPU,
+    COREWEBVIEW2_PROCESS_KIND_PPAPI_BROKER, COREWEBVIEW2_PROCESS_KIND_PPAPI_PLUGIN,
+    COREWEBVIEW2_PROCESS_KIND_RENDERER, COREWEBVIEW2_PROCESS_KIND_SANDBOX_HELPER,
+    COREWEBVIEW2_PROCESS_KIND_UTILITY,
 };
 use webview2_com::{take_pwstr, GetCookiesCompletedHandler};
 use windows_core::{Interface, HSTRING, PCWSTR, PWSTR};
@@ -23,11 +33,233 @@ static BRIDGE_LOADING: AtomicBool = AtomicBool::new(false);
 static BRIDGE_ORIGIN_404: AtomicBool = AtomicBool::new(false);
 static BRIDGE_INTERACTIVE: AtomicBool = AtomicBool::new(false);
 static BRIDGE_CHALLENGE_SEEN: AtomicBool = AtomicBool::new(false);
+static MAIN_MEMORY_LOW: AtomicBool = AtomicBool::new(false);
 static POST_CHALLENGE_NAVS: AtomicU64 = AtomicU64::new(0);
 static EVAL_SEQ: AtomicU64 = AtomicU64::new(1);
 static RELOAD_EPOCH: AtomicU64 = AtomicU64::new(0);
 static PROTOCOL_REGISTERED: OnceLock<()> = OnceLock::new();
 static CACHED_BRIDGE_UA: OnceLock<std::sync::Mutex<String>> = OnceLock::new();
+
+#[repr(C)]
+#[allow(non_snake_case)]
+struct ProcessMemoryCountersEx {
+    cb: u32,
+    PageFaultCount: u32,
+    PeakWorkingSetSize: usize,
+    WorkingSetSize: usize,
+    QuotaPeakPagedPoolUsage: usize,
+    QuotaPagedPoolUsage: usize,
+    QuotaPeakNonPagedPoolUsage: usize,
+    QuotaNonPagedPoolUsage: usize,
+    PagefileUsage: usize,
+    PeakPagefileUsage: usize,
+    PrivateUsage: usize,
+}
+
+const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn OpenProcess(
+        dwDesiredAccess: u32,
+        bInheritHandle: i32,
+        dwProcessId: u32,
+    ) -> *mut core::ffi::c_void;
+    fn CloseHandle(hObject: *mut core::ffi::c_void) -> i32;
+    fn GetCurrentProcess() -> *mut core::ffi::c_void;
+    fn K32GetProcessMemoryInfo(
+        Process: *mut core::ffi::c_void,
+        ppsmemCounters: *mut ProcessMemoryCountersEx,
+        cb: u32,
+    ) -> i32;
+}
+
+fn query_process_memory_bytes(pid: Option<u32>) -> Option<(u64, u64)> {
+    unsafe {
+        let (handle, owned) = match pid {
+            Some(id) => {
+                let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id);
+                if h.is_null() {
+                    return None;
+                }
+                (h, true)
+            }
+            None => (GetCurrentProcess(), false),
+        };
+        let mut counters: ProcessMemoryCountersEx = std::mem::zeroed();
+        counters.cb = std::mem::size_of::<ProcessMemoryCountersEx>() as u32;
+        let ok = K32GetProcessMemoryInfo(handle, &mut counters, counters.cb) != 0;
+        if owned {
+            let _ = CloseHandle(handle);
+        }
+        if ok {
+            Some((counters.PrivateUsage as u64, counters.WorkingSetSize as u64))
+        } else {
+            None
+        }
+    }
+}
+
+fn webview2_process_kind_label(kind: COREWEBVIEW2_PROCESS_KIND) -> &'static str {
+    if kind == COREWEBVIEW2_PROCESS_KIND_BROWSER {
+        "browser"
+    } else if kind == COREWEBVIEW2_PROCESS_KIND_RENDERER {
+        "renderer"
+    } else if kind == COREWEBVIEW2_PROCESS_KIND_GPU {
+        "gpu"
+    } else if kind == COREWEBVIEW2_PROCESS_KIND_UTILITY {
+        "utility"
+    } else if kind == COREWEBVIEW2_PROCESS_KIND_SANDBOX_HELPER {
+        "sandbox"
+    } else if kind == COREWEBVIEW2_PROCESS_KIND_PPAPI_PLUGIN
+        || kind == COREWEBVIEW2_PROCESS_KIND_PPAPI_BROKER
+    {
+        "plugin"
+    } else {
+        "other"
+    }
+}
+
+/// Hints WebView2's official memory target level (`ICoreWebView2_19`, runtime >= 117) without
+/// clearing cookies, `cf_clearance`, `sessionStorage`, or disrupting same-origin `fetch()`.
+pub fn set_window_memory_low(wv: &WebviewWindow, low: bool) {
+    let level = if low {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+    } else {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+    };
+    let _ = wv.with_webview(move |platform_wv| unsafe {
+        if let Ok(core) = platform_wv.controller().CoreWebView2() {
+            if let Ok(wv19) = core.cast::<ICoreWebView2_19>() {
+                let _ = wv19.SetMemoryUsageTargetLevel(level);
+            }
+        }
+    });
+}
+
+/// Tracks the main window's low-memory state so repeated Focus events are a zero-cost atomic check.
+pub fn set_main_window_memory_low(app: &AppHandle, low: bool) {
+    if MAIN_MEMORY_LOW.swap(low, Ordering::AcqRel) == low {
+        return;
+    }
+    if let Some(main_wv) = app.get_webview_window("main") {
+        set_window_memory_low(&main_wv, low);
+    }
+}
+
+/// Nudges WebView2 environments to discard caches / GC when the user explicitly clears local caches.
+pub fn trim_webview_memory(app: &AppHandle) {
+    if let Some(bridge_wv) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
+        if !bridge_wv.is_visible().unwrap_or(false) {
+            set_window_memory_low(&bridge_wv, true);
+        }
+    }
+    if let Some(main_wv) = app.get_webview_window("main") {
+        let visible = main_wv.is_visible().unwrap_or(true) && !main_wv.is_minimized().unwrap_or(false);
+        set_window_memory_low(&main_wv, true);
+        if visible {
+            MAIN_MEMORY_LOW.store(false, Ordering::Release);
+            let restore = main_wv.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(320)).await;
+                if restore.is_visible().unwrap_or(false) && !restore.is_minimized().unwrap_or(false) {
+                    set_window_memory_low(&restore, false);
+                }
+            });
+        } else {
+            MAIN_MEMORY_LOW.store(true, Ordering::Release);
+        }
+    }
+}
+
+async fn sample_webview_env_processes(
+    wv: &WebviewWindow,
+    env_label: &'static str,
+) -> Vec<WinWebViewProcSample> {
+    let (tx, rx) = oneshot::channel::<Vec<(u32, &'static str)>>();
+    let cell = std::sync::Mutex::new(Some(tx));
+    let dispatch = wv.with_webview(move |platform_wv| {
+        let mut list = Vec::new();
+        unsafe {
+            if let Ok(env8) = platform_wv.environment().cast::<ICoreWebView2Environment8>() {
+                if let Ok(col) = env8.GetProcessInfos() {
+                    let mut count = 0u32;
+                    if col.Count(&mut count).is_ok() {
+                        list.reserve(count as usize);
+                        for idx in 0..count {
+                            if let Ok(info) = col.GetValueAtIndex(idx) {
+                                let mut pid: i32 = 0;
+                                let mut kind = COREWEBVIEW2_PROCESS_KIND::default();
+                                if info.ProcessId(&mut pid).is_ok() && pid > 0 {
+                                    let _ = info.Kind(&mut kind);
+                                    list.push((pid as u32, webview2_process_kind_label(kind)));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(mut g) = cell.lock() {
+            if let Some(sender) = g.take() {
+                let _ = sender.send(list);
+            }
+        }
+    });
+    if dispatch.is_err() {
+        return Vec::new();
+    }
+    let raw = match tokio::time::timeout(Duration::from_secs(2), rx).await {
+        Ok(Ok(v)) => v,
+        _ => return Vec::new(),
+    };
+    raw.into_iter()
+        .map(|(pid, kind)| {
+            let (priv_b, ws_b) = query_process_memory_bytes(Some(pid)).unwrap_or((0, 0));
+            WinWebViewProcSample {
+                env_label,
+                pid,
+                kind,
+                private_bytes: priv_b,
+                working_set_bytes: ws_b,
+            }
+        })
+        .collect()
+}
+
+pub async fn collect_windows_memory_diag(app: &AppHandle) -> Option<String> {
+    let (host_priv, host_ws) = query_process_memory_bytes(None).unwrap_or((0, 0));
+    let mut samples = Vec::new();
+    if let Some(main_wv) = app.get_webview_window("main") {
+        samples.extend(sample_webview_env_processes(&main_wv, "main").await);
+    }
+    let bridge_state = if let Some(bridge_wv) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
+        samples.extend(sample_webview_env_processes(&bridge_wv, "forum").await);
+        if bridge_wv.is_visible().unwrap_or(false) {
+            "visible"
+        } else {
+            "hidden"
+        }
+    } else {
+        "none"
+    };
+    let forum_browser_state = if let Some(browser_wv) = app.get_webview_window(BROWSER_WINDOW_LABEL) {
+        if browser_wv.is_visible().unwrap_or(false) {
+            "open"
+        } else {
+            "hidden"
+        }
+    } else {
+        "closed"
+    };
+    Some(format_windows_memory_diag(
+        host_priv,
+        host_ws,
+        &samples,
+        bridge_state,
+        forum_browser_state,
+    ))
+}
 
 fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
     mut builder: WebviewWindowBuilder<'a, R, M>,
@@ -66,7 +298,12 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
                 VERIFY_CANCELLED.store(true, Ordering::SeqCst);
             }
             if let Some(window) = host.get_webview_window(window_label) {
-                let _ = window.hide();
+                if window_label == BROWSER_WINDOW_LABEL {
+                    let _ = window.destroy();
+                } else {
+                    let _ = window.hide();
+                    set_window_memory_low(&window, true);
+                }
             }
             let app = host.clone();
             let raw = url.to_string();
@@ -168,6 +405,8 @@ fn ensure_bridge_window(app: &AppHandle) -> Result<WebviewWindow, String> {
         .build()
         .map_err(|e| format!("无法初始化 WebView2 桥接实例: {e}"))?;
 
+    set_window_memory_low(&wv, true);
+
     wv.on_window_event({
         let wv_clone = wv.clone();
         let app_clone = app.clone();
@@ -176,6 +415,7 @@ fn ensure_bridge_window(app: &AppHandle) -> Result<WebviewWindow, String> {
                 api.prevent_close();
                 VERIFY_CANCELLED.store(true, Ordering::SeqCst);
                 let _ = wv_clone.hide();
+                set_window_memory_low(&wv_clone, true);
                 if let Some(engine) =
                     app_clone.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>()
                 {
@@ -191,6 +431,7 @@ fn ensure_bridge_window(app: &AppHandle) -> Result<WebviewWindow, String> {
 fn open_or_reuse_browser_window(app: &AppHandle, target_url: Url, dark: bool) -> Result<(), String> {
     let theme = if dark { Theme::Dark } else { Theme::Light };
     if let Some(existing) = app.get_webview_window(BROWSER_WINDOW_LABEL) {
+        set_window_memory_low(&existing, false);
         let _ = existing.set_theme(Some(theme));
         let _ = existing.navigate(target_url);
         let _ = existing.unminimize();
@@ -199,7 +440,9 @@ fn open_or_reuse_browser_window(app: &AppHandle, target_url: Url, dark: bool) ->
         return Ok(());
     }
 
-    let browser = configure_forum_webview(
+    // Allow `lindo-forum-browser` (Chat / in-app forum web panel) to destroy cleanly when closed
+    // so full Discourse SPAs never stay resident in hidden WebView2 renderer RAM.
+    let _browser = configure_forum_webview(
         WebviewWindowBuilder::new(
             app,
             BROWSER_WINDOW_LABEL,
@@ -218,16 +461,6 @@ fn open_or_reuse_browser_window(app: &AppHandle, target_url: Url, dark: bool) ->
     .focused(true)
     .build()
     .map_err(|e| format!("无法打开内置浏览器窗口: {e}"))?;
-
-    browser.on_window_event({
-        let b_clone = browser.clone();
-        move |event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = b_clone.hide();
-            }
-        }
-    });
 
     Ok(())
 }
@@ -256,20 +489,7 @@ async fn eval_async_promise(
     timeout_secs: u64,
 ) -> Result<Value, String> {
     let slot = format!("__lindo_r_{}", EVAL_SEQ.fetch_add(1, Ordering::Relaxed));
-    let launch_js = format!(
-        r#"(() => {{
-  window.__lindoAsyncStore = window.__lindoAsyncStore || Object.create(null);
-  (async () => {{
-    try {{
-      const val = await ({script});
-      window.__lindoAsyncStore["{slot}"] = JSON.stringify({{ done: true, ok: true, value: val === undefined ? null : val }});
-    }} catch (err) {{
-      window.__lindoAsyncStore["{slot}"] = JSON.stringify({{ done: true, ok: false, error: String((err && err.message) || err || "Eval error") }});
-    }}
-  }})();
-  return true;
-}})()"#
-    );
+    let launch_js = build_win_async_launch_js(&slot, script, timeout_secs);
 
     wv.eval(launch_js)
         .map_err(|e| format!("WebView2 启动异步脚本失败: {e}"))?;
@@ -282,18 +502,7 @@ async fn poll_async_slot(
     slot: &str,
     timeout_secs: u64,
 ) -> Result<Value, String> {
-    let poll_js = format!(
-        r#"(() => {{
-  const st = window.__lindoAsyncStore;
-  if (!st) return "";
-  const hit = st["{slot}"];
-  if (hit !== undefined) {{
-    delete st["{slot}"];
-    return hit;
-  }}
-  return "";
-}})()"#
-    );
+    let poll_js = build_win_async_poll_js(slot);
 
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(2));
     let mut delay_ms = 10u64;
@@ -301,7 +510,7 @@ async fn poll_async_slot(
 
     while Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-        delay_ms = (delay_ms + 12).min(55);
+        delay_ms = next_win_async_poll_delay_ms(delay_ms);
 
         let raw = match eval_single_sync(wv, poll_js.clone()).await {
             Ok(r) => {
@@ -328,10 +537,7 @@ async fn poll_async_slot(
         let envelope: Value = match serde_json::from_str(&inner_json_str) {
             Ok(v) => v,
             Err(e) => {
-                let cleanup_js = format!(
-                    r#"if (window.__lindoAsyncStore) {{ delete window.__lindoAsyncStore["{slot}"]; }}"#
-                );
-                let _ = wv.eval(cleanup_js);
+                let _ = wv.eval(build_win_async_cancel_js(slot));
                 return Err(format!("解析 WebView2 返回结果失败: {e}"));
             }
         };
@@ -346,10 +552,7 @@ async fn poll_async_slot(
         }
     }
 
-    let cleanup_js = format!(
-        r#"if (window.__lindoAsyncStore) {{ delete window.__lindoAsyncStore["{slot}"]; }}"#
-    );
-    let _ = wv.eval(cleanup_js);
+    let _ = wv.eval(build_win_async_cancel_js(slot));
     if let Some(err) = last_poll_err {
         Err(format!("WebView2 异步操作超时 ({err})"))
     } else {
@@ -634,6 +837,7 @@ pub async fn native_call(
         }
         "show" => {
             let wv = ensure_bridge_window(&app)?;
+            set_window_memory_low(&wv, false);
             VERIFY_CANCELLED.store(false, Ordering::SeqCst);
             let dark = params.get("dark").and_then(|v| v.as_bool()).unwrap_or(true);
             let login = params.get("login").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -660,6 +864,7 @@ pub async fn native_call(
             POST_CHALLENGE_NAVS.store(0, Ordering::Relaxed);
             if let Some(wv) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
                 wv.hide().map_err(|err| err.to_string())?;
+                set_window_memory_low(&wv, true);
             }
             Ok(json!({}))
         }
@@ -748,28 +953,7 @@ pub async fn native_call(
                 .unwrap_or(false);
             if isolated {
                 let slot = format!("__lindo_r_{}", EVAL_SEQ.fetch_add(1, Ordering::Relaxed));
-                let sync_or_thenable_js = format!(
-                    r#"(() => {{
-  try {{
-    const val = ({script});
-    if (val && (typeof val === 'object' || typeof val === 'function') && typeof val.then === 'function') {{
-      window.__lindoAsyncStore = window.__lindoAsyncStore || Object.create(null);
-      Promise.resolve(val).then(
-        (resolved) => {{
-          window.__lindoAsyncStore["{slot}"] = JSON.stringify({{ done: true, ok: true, value: resolved === undefined ? null : resolved }});
-        }},
-        (err) => {{
-          window.__lindoAsyncStore["{slot}"] = JSON.stringify({{ done: true, ok: false, error: String((err && err.message) || err || "Eval error") }});
-        }}
-      );
-      return JSON.stringify({{ pendingPromise: true }});
-    }}
-    return JSON.stringify({{ ok: true, value: val === undefined ? null : val }});
-  }} catch (err) {{
-    return JSON.stringify({{ ok: false, error: String((err && err.message) || err || "Eval error") }});
-  }}
-}})()"#
-                );
+                let sync_or_thenable_js = build_win_async_isolated_js(&slot, script, timeout_secs);
                 let raw = eval_single_sync(&wv, sync_or_thenable_js).await?;
                 let trimmed = raw.trim();
                 let inner_json_str: String = match serde_json::from_str::<String>(trimmed) {

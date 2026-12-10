@@ -52,8 +52,21 @@ internal object NativeEchBridge {
         loadError = errMsg
     }
 
+    const val ROUTE_MODE_ECH_DIRECT = 0
+    const val ROUTE_MODE_SYSTEM_TLS_BRIDGE = 1
+
     external fun nativeGenerateCaJson(): String
     external fun nativeStartGateway(certPem: String, keyPem: String, netHandle: Long, bypassVpn: Boolean): Int
+    external fun nativeStartGatewayWithMode(
+        certPem: String,
+        keyPem: String,
+        netHandle: Long,
+        bypassVpn: Boolean,
+        routeMode: Int,
+        proxyHost: String,
+        proxyPort: Int
+    ): Int
+    external fun nativeSetRouteMode(routeMode: Int, proxyHost: String, proxyPort: Int): Boolean
     external fun nativeStopGateway()
     external fun nativeUpdateNetwork(netHandle: Long, bypassVpn: Boolean)
     external fun nativeCanBindNetwork(netHandle: Long): Boolean
@@ -83,6 +96,8 @@ object EchGatewayManager {
     )
 
     private val initialized = AtomicBoolean(false)
+    private val lastStickyRotateAtMs = java.util.concurrent.atomic.AtomicLong(0L)
+    private const val STICKY_ROTATE_COOLDOWN_MS = 4_000L
     private val reconcileExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "lindo-ech-ctrl").apply { isDaemon = true }
     }
@@ -114,10 +129,14 @@ object EchGatewayManager {
     private var proxyTunnelUnreachable: Boolean = false
     private var vpnLockdownYielded: Boolean = false
     private var activeGatewayPort: Int = 0
+    private var activeOkHttpBridgePort: Int = 0
+    private var lastAppliedBridgeProxyKey: String = ""
+    private var lastAppliedBridgeNetSig: String = ""
     private var lastAppliedPort: Int = 0
     private var lastAppliedHandle: Long = -1L
     private var lastAppliedBypass: Boolean = false
     private var lastAppliedVpn: Boolean = false
+    @Volatile
     private var proxyOverrideActive: Boolean = false
     private val initialReconcileDone = AtomicBoolean(false)
     private val routeStackFlipped = AtomicBoolean(false)
@@ -192,6 +211,10 @@ object EchGatewayManager {
 
     fun rotateStickyIpAsync() {
         if (!initialized.get() || !NativeEchBridge.loaded) return
+        val now = System.currentTimeMillis()
+        val prev = lastStickyRotateAtMs.get()
+        if (prev > 0L && now - prev < STICKY_ROTATE_COOLDOWN_MS) return
+        if (!lastStickyRotateAtMs.compareAndSet(prev, now)) return
         reconcileExecutor.execute {
             runCatching {
                 NativeEchBridge.nativeRotateStickyIp()
@@ -207,6 +230,33 @@ object EchGatewayManager {
      * if ECH fallback was newly armed.
      */
     fun isUpstreamFakeIpDetected(): Boolean = synchronized(stateLock) { upstreamFakeIpDetected }
+
+    /**
+     * Called when `SmartDohDns` observes a live TCP-reachable RFC 2544 Fake-IP (`198.18.0.0/15`) for
+     * a forum/CDN host before our periodic probe settles. Invalidates the probe cache and schedules
+     * an authoritative `linux.do` OS DNS probe + reconcile rather than blindly latching from a
+     * non-forum host.
+     */
+    fun notifyExternalFakeIpObserved(hostname: String, sampleIp: String) {
+        if (!initialized.get() || !NativeEchBridge.loaded) return
+        if (!EchRoutingPolicy.shouldMitmHost(hostname)) return
+        val shouldTriggerReprobe = synchronized(stateLock) {
+            if (currentMode != EchRoutingMode.SMART_AUTO || vpnActive || upstreamFakeIpDetected) {
+                false
+            } else {
+                lastFakeIpProbeAtMs = 0L
+                true
+            }
+        }
+        if (shouldTriggerReprobe) {
+            LinDoDiagnosticLogger.info(
+                DiagnosticCategory.NETWORK,
+                "EchGateway",
+                "Observed reachable Fake-IP via SmartDohDns ($hostname -> $sampleIp); triggering authoritative linux.do probe"
+            )
+            reconcileAsyncIfChanged()
+        }
+    }
 
     fun noteProxyTunnelUnreachable(): Boolean = false
 
@@ -521,6 +571,84 @@ object EchGatewayManager {
         !System.getProperty("http.proxyHost").isNullOrBlank() ||
             !System.getProperty("https.proxyHost").isNullOrBlank()
 
+    private fun isIpv4Literal(host: String): Boolean {
+        val parts = host.split('.')
+        if (parts.size != 4) return false
+        return parts.all { part -> part.isNotEmpty() && part.all(Char::isDigit) && part.toIntOrNull()?.let { it in 0..255 } == true }
+    }
+
+    private fun isStrictNumericIp(host: String): Boolean {
+        if (host.isEmpty()) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            return android.net.InetAddresses.isNumericAddress(host)
+        }
+        if (isIpv4Literal(host)) return true
+        if (!host.contains(':') || host.contains(":::")) return false
+        val doubleColons = host.split("::")
+        if (doubleColons.size > 2) return false
+        val groups = doubleColons.flatMap { part ->
+            if (part.isEmpty()) emptyList() else part.split(':')
+        }
+        if (groups.size > 8) return false
+        if (doubleColons.size == 1 && groups.size != 8) return false
+        return groups.all { g -> g.length in 1..4 && g.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' } }
+    }
+
+    private fun nonProxyHostsBypassesForumTargets(): Boolean {
+        val raw = System.getProperty("http.nonProxyHosts")?.trim().orEmpty()
+        if (raw.isEmpty()) return false
+        val targets = listOf("linux.do", "cdn.ldstatic.com", "ldstatic.com")
+        val patterns = raw.split('|').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        for (pattern in patterns) {
+            for (target in targets) {
+                val matched = when {
+                    pattern == "*" -> true
+                    pattern.startsWith("*.") -> target == pattern.removePrefix("*.") || target.endsWith(pattern.removePrefix("*"))
+                    pattern.startsWith("*") -> target.endsWith(pattern.removePrefix("*"))
+                    pattern.endsWith("*") -> target.startsWith(pattern.removeSuffix("*"))
+                    else -> target == pattern
+                }
+                if (matched) return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Resolves an explicit Android system HTTP proxy (`https.proxyHost:https.proxyPort`, falling back
+     * as a paired tuple to `http.proxyHost:http.proxyPort`) when it is a strict numeric IP or `localhost`
+     * without proxy credentials or forum-target bypass rules.
+     */
+    private fun resolveSystemHttpProxyEndpoint(): Pair<String, Int>? {
+        if (!System.getProperty("https.proxyUser").isNullOrBlank() ||
+            !System.getProperty("http.proxyUser").isNullOrBlank()
+        ) {
+            return null
+        }
+        if (nonProxyHostsBypassesForumTargets()) {
+            return null
+        }
+        val httpsHost = System.getProperty("https.proxyHost")?.trim()?.takeIf { it.isNotEmpty() }
+        val (rawHost, rawPort) = if (httpsHost != null) {
+            httpsHost to System.getProperty("https.proxyPort")?.trim()?.toIntOrNull()
+        } else {
+            val httpHost = System.getProperty("http.proxyHost")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            httpHost to System.getProperty("http.proxyPort")?.trim()?.toIntOrNull()
+        }
+        if (rawPort == null || rawPort !in 1..65535) return null
+        val cleanHost = rawHost.removePrefix("[").removeSuffix("]")
+        val selfPorts = synchronized(stateLock) { setOf(activeGatewayPort, activeOkHttpBridgePort) }
+        val isLoopback = cleanHost.equals("localhost", ignoreCase = true) ||
+            cleanHost == "127.0.0.1" ||
+            cleanHost == "::1"
+        if (isLoopback && rawPort in selfPorts) {
+            return null
+        }
+        val supportedHost = cleanHost.equals("localhost", ignoreCase = true) || isStrictNumericIp(cleanHost)
+        if (!supportedHost) return null
+        return cleanHost to rawPort
+    }
+
     private fun buildNetworkProbeSignatureLocked(vpnNow: Boolean, hasSysProxy: Boolean): String {
         val physSig = physicalNetworks.entries
             .sortedBy { it.key }
@@ -670,12 +798,91 @@ object EchGatewayManager {
 
         if (shouldRun) {
             val (certPem, keyPem) = ensureCaMaterial()
-            val needStart = synchronized(stateLock) { activeGatewayPort <= 0 }
-            if (needStart) {
-                val port = NativeEchBridge.nativeStartGateway(certPem, keyPem, physHandle, bypassVpn)
+            val (existingEchPort, existingBridgePort) = synchronized(stateLock) {
+                activeGatewayPort to activeOkHttpBridgePort
+            }
+            if (existingEchPort <= 0 && existingBridgePort > 0) {
+                // Bind target physical NIC & bypass flag FIRST while still in SystemTlsBridge (which
+                // skips DoH warm-up), so promoting to EchDirect spawns exactly one DoH warm-up on the
+                // correct interface without leaking through VPN or hitting a stale handle.
+                NativeEchBridge.nativeUpdateNetwork(physHandle, bypassVpn)
+                val switched = NativeEchBridge.nativeSetRouteMode(
+                    NativeEchBridge.ROUTE_MODE_ECH_DIRECT,
+                    "",
+                    0
+                )
+                if (switched) {
+                    synchronized(stateLock) {
+                        activeGatewayPort = existingBridgePort
+                        activeOkHttpBridgePort = 0
+                        lastAppliedBridgeProxyKey = ""
+                        lastAppliedBridgeNetSig = ""
+                        lastAppliedHandle = physHandle
+                        lastAppliedBypass = bypassVpn
+                        lastAppliedVpn = vpnNow
+                    }
+                    publishStatusFromNative()
+                    applyWebViewProxyOverride(existingBridgePort, notifyRouteChanged = initDone)
+                    LinDoDiagnosticLogger.info(
+                        DiagnosticCategory.NETWORK,
+                        "EchGateway",
+                        "Promoted BoringSSL gateway to ECH direct on 127.0.0.1:$existingBridgePort (mode=${mode.prefValue}, vpn=$vpnNow, bypass=$bypassVpn, iface=${bestPhys?.ifaceName.orEmpty().ifBlank { "default" }})"
+                    )
+                    scheduleDelayedStatusRefresh()
+                } else {
+                    NativeEchBridge.nativeStopGateway()
+                    synchronized(stateLock) {
+                        activeOkHttpBridgePort = 0
+                        lastAppliedBridgeProxyKey = ""
+                        lastAppliedBridgeNetSig = ""
+                    }
+                    val port = NativeEchBridge.nativeStartGatewayWithMode(
+                        certPem,
+                        keyPem,
+                        physHandle,
+                        bypassVpn,
+                        NativeEchBridge.ROUTE_MODE_ECH_DIRECT,
+                        "",
+                        0
+                    )
+                    if (port > 0) {
+                        synchronized(stateLock) {
+                            activeGatewayPort = port
+                            lastAppliedHandle = physHandle
+                            lastAppliedBypass = bypassVpn
+                            lastAppliedVpn = vpnNow
+                        }
+                        publishStatusFromNative()
+                        applyWebViewProxyOverride(port, notifyRouteChanged = initDone)
+                        LinDoDiagnosticLogger.info(
+                            DiagnosticCategory.NETWORK,
+                            "EchGateway",
+                            "Started BoringSSL ECH gateway on 127.0.0.1:$port (mode=${mode.prefValue}, vpn=$vpnNow, bypass=$bypassVpn, iface=${bestPhys?.ifaceName.orEmpty().ifBlank { "default" }})"
+                        )
+                        scheduleDelayedStatusRefresh()
+                    } else {
+                        publishStatusFromNative()
+                        if (initDone && modeChanged) {
+                            dispatchRouteChangedWhenProxySettled()
+                        }
+                    }
+                }
+            } else if (existingEchPort <= 0) {
+                val port = NativeEchBridge.nativeStartGatewayWithMode(
+                    certPem,
+                    keyPem,
+                    physHandle,
+                    bypassVpn,
+                    NativeEchBridge.ROUTE_MODE_ECH_DIRECT,
+                    "",
+                    0
+                )
                 if (port > 0) {
                     synchronized(stateLock) {
                         activeGatewayPort = port
+                        activeOkHttpBridgePort = 0
+                        lastAppliedBridgeProxyKey = ""
+                        lastAppliedBridgeNetSig = ""
                         lastAppliedHandle = physHandle
                         lastAppliedBypass = bypassVpn
                         lastAppliedVpn = vpnNow
@@ -737,43 +944,200 @@ object EchGatewayManager {
                 }
             }
         } else {
-            val wasRunning = synchronized(stateLock) {
-                val r = activeGatewayPort > 0
-                activeGatewayPort = 0
-                lastAppliedHandle = -1L
-                lastAppliedBypass = false
-                lastAppliedVpn = vpnNow
-                r
-            }
-            if (wasRunning || modeChanged) {
-                NativeEchBridge.nativeRotateStickyIp()
-            }
-            if (yielded && (wasRunning || !prevYielded)) {
-                LinDoDiagnosticLogger.warn(
-                    DiagnosticCategory.NETWORK,
-                    "EchGateway",
-                    "Yielded ECH gateway to locked VPN tunnel (mode=${mode.prefValue}, iface=${bestPhys?.ifaceName.orEmpty().ifBlank { "none" }})"
-                )
-            } else if (wasRunning) {
-                LinDoDiagnosticLogger.info(
-                    DiagnosticCategory.NETWORK,
-                    "EchGateway",
-                    "Stopped BoringSSL ECH gateway (mode=${mode.prefValue}, vpn=$vpnNow)"
-                )
-            }
-            if (proxyOverrideActive) {
-                publishStatusFromNative()
-                clearWebViewProxyOverride(
-                    stopGatewayAfterClear = wasRunning,
-                    notifyRouteChanged = initDone
-                )
-            } else {
-                if (wasRunning) {
-                    NativeEchBridge.nativeStopGateway()
+            val sysProxyEndpoint = if (hasSysProxy) resolveSystemHttpProxyEndpoint() else null
+            val sysProxySupportedForBridge = !hasSysProxy || sysProxyEndpoint != null
+            val wantTlsBridge = mode != EchRoutingMode.SYSTEM_DEFAULT &&
+                (vpnNow || fakeIpDetected || hasSysProxy) &&
+                sysProxySupportedForBridge
+
+            if (wantTlsBridge) {
+                val bridgeHost = sysProxyEndpoint?.first.orEmpty()
+                val bridgePortArg = sysProxyEndpoint?.second ?: 0
+                val bridgeProxyKey = "$bridgeHost:$bridgePortArg"
+                val (prevEchPort, prevBridgePort, prevBridgeKey, prevBridgeNetSig) = synchronized(stateLock) {
+                    Tuple4(activeGatewayPort, activeOkHttpBridgePort, lastAppliedBridgeProxyKey, lastAppliedBridgeNetSig)
                 }
-                publishStatusFromNative()
-                if (initDone && (wasRunning || modeChanged)) {
-                    dispatchRouteChangedWhenProxySettled()
+                val prevVpn = synchronized(stateLock) { lastAppliedVpn }
+                if (yielded && (prevEchPort > 0 || !prevYielded)) {
+                    LinDoDiagnosticLogger.warn(
+                        DiagnosticCategory.NETWORK,
+                        "EchGateway",
+                        "Yielded ECH gateway to locked VPN tunnel (mode=${mode.prefValue}, iface=${bestPhys?.ifaceName.orEmpty().ifBlank { "none" }})"
+                    )
+                }
+                when {
+                    prevEchPort > 0 -> {
+                        val switched = NativeEchBridge.nativeSetRouteMode(
+                            NativeEchBridge.ROUTE_MODE_SYSTEM_TLS_BRIDGE,
+                            bridgeHost,
+                            bridgePortArg
+                        )
+                        if (switched) {
+                            // Reset stale physical handle/bypass state in Rust so future EchDirect
+                            // promotion never inherits a dead NIC binding or bypass flag.
+                            NativeEchBridge.nativeUpdateNetwork(0L, false)
+                            synchronized(stateLock) {
+                                activeGatewayPort = 0
+                                activeOkHttpBridgePort = prevEchPort
+                                lastAppliedBridgeProxyKey = bridgeProxyKey
+                                lastAppliedBridgeNetSig = netSig
+                                lastAppliedHandle = -1L
+                                lastAppliedBypass = false
+                                lastAppliedVpn = vpnNow
+                            }
+                            publishStatusFromNative()
+                            if (proxyOverrideActive) {
+                                clearWebViewProxyOverride(
+                                    stopGatewayAfterClear = false,
+                                    notifyRouteChanged = initDone
+                                )
+                            } else if (initDone) {
+                                dispatchRouteChangedWhenProxySettled()
+                            }
+                            LinDoDiagnosticLogger.info(
+                                DiagnosticCategory.NETWORK,
+                                "EchGateway",
+                                "Switched BoringSSL gateway to OkHttp-only SystemTlsBridge on 127.0.0.1:$prevEchPort (mode=${mode.prefValue}, vpn=$vpnNow, fakeIp=$fakeIpDetected, sysProxy=${bridgeHost.ifBlank { "none" }})"
+                            )
+                        } else {
+                            synchronized(stateLock) {
+                                activeGatewayPort = 0
+                                activeOkHttpBridgePort = 0
+                                lastAppliedBridgeProxyKey = ""
+                                lastAppliedBridgeNetSig = ""
+                                lastAppliedHandle = -1L
+                                lastAppliedBypass = false
+                                lastAppliedVpn = vpnNow
+                            }
+                            if (proxyOverrideActive) {
+                                publishStatusFromNative()
+                                clearWebViewProxyOverride(
+                                    stopGatewayAfterClear = true,
+                                    notifyRouteChanged = initDone
+                                )
+                            } else {
+                                NativeEchBridge.nativeStopGateway()
+                                publishStatusFromNative()
+                                if (initDone) {
+                                    dispatchRouteChangedWhenProxySettled()
+                                }
+                            }
+                        }
+                    }
+                    prevBridgePort <= 0 -> {
+                        val (certPem, keyPem) = ensureCaMaterial()
+                        val port = NativeEchBridge.nativeStartGatewayWithMode(
+                            certPem,
+                            keyPem,
+                            0L,
+                            false,
+                            NativeEchBridge.ROUTE_MODE_SYSTEM_TLS_BRIDGE,
+                            bridgeHost,
+                            bridgePortArg
+                        )
+                        synchronized(stateLock) {
+                            activeGatewayPort = 0
+                            activeOkHttpBridgePort = if (port > 0) port else 0
+                            lastAppliedBridgeProxyKey = if (port > 0) bridgeProxyKey else ""
+                            lastAppliedBridgeNetSig = if (port > 0) netSig else ""
+                            lastAppliedHandle = -1L
+                            lastAppliedBypass = false
+                            lastAppliedVpn = vpnNow
+                        }
+                        val hadProxyOverride = proxyOverrideActive
+                        if (hadProxyOverride) {
+                            clearWebViewProxyOverride(
+                                stopGatewayAfterClear = false,
+                                notifyRouteChanged = initDone
+                            )
+                        }
+                        publishStatusFromNative()
+                        if (port > 0) {
+                            LinDoDiagnosticLogger.info(
+                                DiagnosticCategory.NETWORK,
+                                "EchGateway",
+                                "Started OkHttp-only BoringSSL TLS bridge on 127.0.0.1:$port (mode=${mode.prefValue}, vpn=$vpnNow, fakeIp=$fakeIpDetected, sysProxy=${bridgeHost.ifBlank { "none" }})"
+                            )
+                        }
+                        if (!hadProxyOverride && initDone && modeChanged) {
+                            dispatchRouteChangedWhenProxySettled()
+                        }
+                    }
+                    else -> {
+                        val bridgeConfigChanged = prevBridgeKey != bridgeProxyKey ||
+                            prevBridgeNetSig != netSig ||
+                            prevVpn != vpnNow ||
+                            modeChanged
+                        if (bridgeConfigChanged) {
+                            if (prevBridgeKey != bridgeProxyKey) {
+                                NativeEchBridge.nativeSetRouteMode(
+                                    NativeEchBridge.ROUTE_MODE_SYSTEM_TLS_BRIDGE,
+                                    bridgeHost,
+                                    bridgePortArg
+                                )
+                            }
+                            NativeEchBridge.nativeUpdateNetwork(0L, false)
+                            synchronized(stateLock) {
+                                lastAppliedBridgeProxyKey = bridgeProxyKey
+                                lastAppliedBridgeNetSig = netSig
+                                lastAppliedVpn = vpnNow
+                            }
+                            publishStatusFromNative()
+                        }
+                        if (proxyOverrideActive) {
+                            clearWebViewProxyOverride(
+                                stopGatewayAfterClear = false,
+                                notifyRouteChanged = initDone
+                            )
+                        } else if (initDone && modeChanged) {
+                            dispatchRouteChangedWhenProxySettled()
+                        }
+                    }
+                }
+            } else {
+                val (wasEchRunning, wasBridgeRunning) = synchronized(stateLock) {
+                    val ech = activeGatewayPort > 0
+                    val bridge = activeOkHttpBridgePort > 0
+                    activeGatewayPort = 0
+                    activeOkHttpBridgePort = 0
+                    lastAppliedBridgeProxyKey = ""
+                    lastAppliedBridgeNetSig = ""
+                    lastAppliedHandle = -1L
+                    lastAppliedBypass = false
+                    lastAppliedVpn = vpnNow
+                    ech to bridge
+                }
+                val wasAnyRunning = wasEchRunning || wasBridgeRunning
+                if (wasEchRunning || modeChanged) {
+                    NativeEchBridge.nativeRotateStickyIp()
+                }
+                if (yielded && (wasEchRunning || !prevYielded)) {
+                    LinDoDiagnosticLogger.warn(
+                        DiagnosticCategory.NETWORK,
+                        "EchGateway",
+                        "Yielded ECH gateway to locked VPN tunnel (mode=${mode.prefValue}, iface=${bestPhys?.ifaceName.orEmpty().ifBlank { "none" }})"
+                    )
+                } else if (wasAnyRunning) {
+                    LinDoDiagnosticLogger.info(
+                        DiagnosticCategory.NETWORK,
+                        "EchGateway",
+                        "Stopped BoringSSL ECH gateway (mode=${mode.prefValue}, vpn=$vpnNow)"
+                    )
+                }
+                if (proxyOverrideActive) {
+                    publishStatusFromNative()
+                    clearWebViewProxyOverride(
+                        stopGatewayAfterClear = wasAnyRunning,
+                        notifyRouteChanged = initDone
+                    )
+                } else {
+                    if (wasAnyRunning) {
+                        NativeEchBridge.nativeStopGateway()
+                    }
+                    publishStatusFromNative()
+                    if (initDone && (wasEchRunning || modeChanged)) {
+                        dispatchRouteChangedWhenProxySettled()
+                    }
                 }
             }
         }
@@ -929,7 +1293,7 @@ object EchGatewayManager {
                     if (stopGatewayAfterClear) {
                         mainHandler.postDelayed({
                             reconcileExecutor.execute {
-                                if (synchronized(stateLock) { activeGatewayPort == 0 }) {
+                                if (synchronized(stateLock) { activeGatewayPort == 0 && activeOkHttpBridgePort == 0 }) {
                                     NativeEchBridge.nativeStopGateway()
                                     publishStatusFromNative()
                                 }
@@ -945,7 +1309,7 @@ object EchGatewayManager {
                 }
                 if (stopGatewayAfterClear) {
                     reconcileExecutor.execute {
-                        if (synchronized(stateLock) { activeGatewayPort == 0 }) {
+                        if (synchronized(stateLock) { activeGatewayPort == 0 && activeOkHttpBridgePort == 0 }) {
                             NativeEchBridge.nativeStopGateway()
                             publishStatusFromNative()
                         }
@@ -962,15 +1326,20 @@ object EchGatewayManager {
             Triple(currentMode, vpnActive, bestPhysicalLocked())
         }
         val fakeIpNow = synchronized(stateLock) { upstreamFakeIpDetected }
-        val (vpnYieldNow, desiredActive) = synchronized(stateLock) {
-            vpnLockdownYielded to (activeGatewayPort > 0)
+        val (vpnYieldNow, desiredActive, desiredBridgePort) = synchronized(stateLock) {
+            Triple(vpnLockdownYielded, activeGatewayPort > 0, activeOkHttpBridgePort)
         }
-        val nativeActive = desiredActive && json.optBoolean("active", false)
+        val nativeRunning = json.optBoolean("active", false)
+        val nativeListenPort = json.optInt("listenPort", 0)
+        val nativeActive = desiredActive && nativeRunning && nativeListenPort > 0
+        val bridgeOnlyActive = !nativeActive && desiredBridgePort > 0 && nativeRunning && nativeListenPort > 0
         val snap = EchRuntimeSnapshot(
             supported = true,
             active = nativeActive,
             mode = mode,
-            listenPort = if (nativeActive) json.optInt("listenPort", 0) else 0,
+            listenPort = if (nativeActive) nativeListenPort else 0,
+            okhttpBridgePort = if (bridgeOnlyActive) nativeListenPort else 0,
+            tlsBridgeOnly = bridgeOnlyActive,
             stickyIp = if (nativeActive) json.optString("stickyIp", "") else "",
             bypassVpnRequested = nativeActive && json.optBoolean("bypassVpnRequested", false),
             bypassVpnBound = nativeActive && json.optBoolean("bypassVpnBound", false),
@@ -985,7 +1354,7 @@ object EchGatewayManager {
         )
         val prevActiveCount = if (EchRoutingPolicy.snapshot.active) EchRoutingPolicy.snapshot.echHandshakeCount else 0L
         EchRoutingPolicy.publishSnapshot(snap)
-        if (snap.active && prevActiveCount == 0L && snap.echHandshakeCount > 0L) {
+        if (snap.active && snap.stickyIp.isNotBlank() && prevActiveCount == 0L && snap.echHandshakeCount > 0L) {
             LinDoDiagnosticLogger.info(
                 DiagnosticCategory.NETWORK,
                 "EchGateway",

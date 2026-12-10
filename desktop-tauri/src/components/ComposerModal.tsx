@@ -52,6 +52,7 @@ import {
   fileToPreparedUpload,
   formatUploadedMarkdown,
   handleComposerTextareaPaste,
+  isImageMimeOrName,
   prepareDroppedPaths,
   type PreparedUploadFile,
 } from "../lib/composerMedia";
@@ -445,6 +446,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   const currentVerification = useRef(lastVerifiedAtMs);
   useEffect(() => { currentVerification.current = lastVerifiedAtMs; }, [lastVerifiedAtMs]);
   const [uploadProgressLabel, setUploadProgressLabel] = useState<string>("");
+  const [activeUploadKind, setActiveUploadKind] = useState<"image" | "attachment" | null>(null);
   const [isDragActive, setIsDragActive] = useState(false);
   const [uploadedPreviewMap, setUploadedPreviewMap] = useState<Record<string, string>>({});
   const uploading = uploadingCount > 0;
@@ -492,7 +494,8 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
 
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const bodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const attachmentInputRef = useRef<HTMLInputElement | null>(null);
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const previewContainerRef = useRef<HTMLDivElement | null>(null);
@@ -1631,17 +1634,28 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     }
   }, []);
 
-  const uploadPreparedFiles = useCallback((files: PreparedUploadFile[]) => {
-    if (!files.length) return;
-    setUploadingCount(count => count + 1);
-    const batch = uploadQueue.current.then(() => uploadBatch(files)).catch(() => {
-      if (mounted.current) setSubmitError("上传失败，请重试");
-    }).finally(() => {
-      if (mounted.current) setUploadingCount(count => count - 1);
-    });
-    uploadQueue.current = batch;
-    return batch;
-  }, [uploadBatch]);
+  const uploadPreparedFiles = useCallback(
+    (files: PreparedUploadFile[], kind?: "image" | "attachment") => {
+      if (!files.length) return;
+      const resolvedKind = kind ?? (files.every((f) => f.isImage) ? "image" : "attachment");
+      setActiveUploadKind(resolvedKind);
+      setUploadingCount(count => count + 1);
+      const batch = uploadQueue.current.then(() => uploadBatch(files)).catch(() => {
+        if (mounted.current) setSubmitError("上传失败，请重试");
+      }).finally(() => {
+        if (mounted.current) {
+          setUploadingCount(count => {
+            const next = Math.max(0, count - 1);
+            if (next === 0) setActiveUploadKind(null);
+            return next;
+          });
+        }
+      });
+      uploadQueue.current = batch;
+      return batch;
+    },
+    [uploadBatch]
+  );
 
   // Listen for native OS file drag-and-drop (Finder / Desktop / Explorer) via Tauri 2 webview dragDropEvent
   useEffect(() => {
@@ -1683,12 +1697,25 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     };
   }, [uploadPreparedFiles]);
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = "";
+    if (fileList.length === 0) return;
+    const imageFiles = fileList.filter((f) => isImageMimeOrName(f.type || "", f.name || ""));
+    if (imageFiles.length < fileList.length) {
+      setSubmitError("图片上传仅支持图片格式，其他文件请点击旁边的「上传附件」按钮");
+    }
+    if (imageFiles.length === 0) return;
+    const prepared = await Promise.all(imageFiles.map((f, idx) => fileToPreparedUpload(f, idx)));
+    void uploadPreparedFiles(prepared, "image");
+  };
+
+  const handleAttachmentFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = "";
     if (fileList.length === 0) return;
     const prepared = await Promise.all(fileList.map((f, idx) => fileToPreparedUpload(f, idx)));
-    void uploadPreparedFiles(prepared);
+    void uploadPreparedFiles(prepared, "attachment");
   };
 
   const handleComposerDragOver = (e: React.DragEvent) => {
@@ -2917,21 +2944,51 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
         >
           <div className="no-scrollbar flex items-center gap-0.5 overflow-x-auto">
             <input
-              ref={fileInputRef}
+              ref={imageInputRef}
               type="file"
-              accept="image/*,*/*"
+              accept="image/*,.heic,.heif"
               multiple
+              aria-label="选择图片文件"
               className="hidden"
-              onChange={handleFileChange}
+              onChange={handleImageFileChange}
+            />
+            <input
+              ref={attachmentInputRef}
+              type="file"
+              multiple
+              aria-label="选择附件文件"
+              className="hidden"
+              onChange={handleAttachmentFileChange}
             />
             <button
               type="button"
-              title="上传图片或附件（支持粘贴 / 拖拽）"
-              onClick={() => fileInputRef.current?.click()}
+              title="上传图片（仅支持图片格式，支持粘贴 / 拖拽）"
+              aria-label="上传图片"
+              onClick={() => imageInputRef.current?.click()}
               className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-              style={{ color: uploading ? "var(--brand-gold)" : "var(--ink-secondary)" }}
+              style={{
+                color:
+                  uploading && activeUploadKind === "image"
+                    ? "var(--brand-gold)"
+                    : "var(--ink-secondary)",
+              }}
             >
               <LinDoIcons.Image size={17.5} />
+            </button>
+            <button
+              type="button"
+              title="上传附件（文档、压缩包、音视频等，支持拖拽）"
+              aria-label="上传附件"
+              onClick={() => attachmentInputRef.current?.click()}
+              className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+              style={{
+                color:
+                  uploading && activeUploadKind === "attachment"
+                    ? "var(--brand-gold)"
+                    : "var(--ink-secondary)",
+              }}
+            >
+              <LinDoIcons.FileUpload size={17.5} />
             </button>
             <button
               type="button"
@@ -4616,12 +4673,12 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
         <div className="flex min-w-0 items-center gap-3">
           <span className="truncate">
             {uploading
-              ? uploadProgressLabel || "正在上传图片..."
+              ? uploadProgressLabel || "正在上传..."
               : cloudSavedContent === draftContent && localSavedContent === draftContent && request.action !== "EDIT"
                 ? "草稿已同步至云端与本地 · 关闭自动保留"
                 : localSavedContent === draftContent && request.action !== "EDIT"
                   ? "草稿已自动保存 · 关闭自动保留"
-                  : "支持 Markdown、Callout、代码高亮、公式与粘贴/拖拽图片"}
+                  : "支持 Markdown、Callout、代码高亮、公式与粘贴/拖拽图片或附件"}
           </span>
           {request.action !== "EDIT" &&
             (hasDraftContent || localCopies.current.has(draftKey) || knownCloudSequence.current !== null || Boolean(cloudDraftConflict)) && (

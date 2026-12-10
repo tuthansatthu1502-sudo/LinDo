@@ -1,10 +1,13 @@
 // Injected by the test harness before React starts. The installed build supplies all UI code.
 (() => {
   if (location.protocol !== "http:") return;
-  const reply = "是 0元的，还是 29u 的那个吗？";
+  const reply = "是 0元的，还是 29u 的那个吗？115 本来就是没会员基本用不了的";
+  const mainBody =
+    "<p>还是不太一样。115 从一开始就基本是无VIP不可用的状态；123 是朝令夕改根本不考虑用户…</p>" +
+    "<p>115 没有 vip 能干啥，所以我一直也没用过 115</p>";
   const topic = { id: 711, title: "Ubuntu 中文回复", posts_count: 2 };
   const posts = [
-    { id: 701, post_number: 1, username: "alice", cooked: "<p>中文与数字混排</p>", reply_count: 1 },
+    { id: 701, post_number: 1, username: "alice", cooked: mainBody, reply_count: 1 },
     { id: 702, post_number: 2, username: "bob", cooked: "<p>" + reply + "</p>", reply_to_post_number: 1 },
   ];
   const searchPages = [];
@@ -52,6 +55,22 @@
   };
 
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+  async function captureShot(name) {
+    const handler = window.webkit?.messageHandlers?.captureShot;
+    if (!handler) return;
+    await new Promise(resolve => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        window.__lindoResolveCapture = null;
+        resolve();
+      };
+      window.__lindoResolveCapture = done;
+      setTimeout(done, 4000);
+      requestAnimationFrame(() => requestAnimationFrame(() => handler.postMessage(name)));
+    });
+  }
   async function until(description, find) {
     for (let attempt = 0; attempt < 100; attempt++) {
       const found = find();
@@ -67,41 +86,89 @@
   function childReply() {
     return [...document.querySelectorAll(".lindo-cooked-reply")].find(el => el.innerText.includes(reply));
   }
+  function mainPost() {
+    return [...document.querySelectorAll(".lindo-cooked")].find(
+      el => !el.classList.contains("lindo-cooked-reply") && el.innerText.includes("123 是朝令夕改")
+    );
+  }
+  function assertNoGlyphOverlap(container, label) {
+    const style = getComputedStyle(container);
+    check(style.fontFamily.includes("Noto Sans CJK SC"), `unexpected ${label} font: ${style.fontFamily}`);
+    check(style.letterSpacing === "normal" || style.letterSpacing === "0px",
+      `${label} must disable fractional letter-spacing on Linux, got: ${style.letterSpacing}`);
+    check(style.fontKerning === "none",
+      `${label} must disable font-kerning on Linux WebKitGTK, got: ${style.fontKerning}`);
+    // Verify WebKitGTK text-autospace is disabled (forcing no-autospace changes width by < 0.05px).
+    const probe = document.createElement("span");
+    probe.textContent = "115 没有 vip 能干啥 123 是朝令夕改 过 115 是0元的 29u";
+    probe.style.cssText = "position:absolute;white-space:nowrap;visibility:hidden";
+    container.append(probe);
+    const currentWidth = probe.getBoundingClientRect().width;
+    probe.style.setProperty("text-autospace", "no-autospace");
+    const noAutospaceWidth = probe.getBoundingClientRect().width;
+    probe.remove();
+    check(Math.abs(currentWidth - noAutospaceWidth) < 0.05,
+      `${label} still had active text-autospace on Linux (delta=${currentWidth - noAutospaceWidth})`);
+
+    // Measure every glyph box in every paragraph and verify adjacent glyphs on the same line never overlap.
+    const range = document.createRange();
+    for (const p of container.querySelectorAll("p")) {
+      const textNode = p.firstChild;
+      if (!textNode || textNode.nodeType !== Node.TEXT_NODE) continue;
+      const content = textNode.textContent || "";
+      let prev = null;
+      let prevCh = "";
+      for (let i = 0; i < content.length; i++) {
+        const ch = content[i];
+        range.setStart(textNode, i);
+        range.setEnd(textNode, i + 1);
+        const rect = range.getBoundingClientRect();
+        if (!ch.trim()) {
+          prev = null;
+          prevCh = "";
+          continue;
+        }
+        check(rect.width > 0 && rect.height > 0, `empty glyph bounds in ${label}: ${ch}`);
+        if (prev && Math.abs(rect.top - prev.top) < Math.max(rect.height, prev.height) * 0.5) {
+          const minNextLeft = prev.left + prev.width * 0.65;
+          check(rect.left >= minNextLeft,
+            `glyph overlap in ${label} between '${prevCh}' [${prev.left.toFixed(1)}, ${prev.right.toFixed(1)}] and '${ch}' [${rect.left.toFixed(1)}, ${rect.right.toFixed(1)}]`);
+        }
+        prev = rect;
+        prevCh = ch;
+      }
+    }
+  }
   async function checkThemeAndFonts() {
     (await until("home topic", () => document.querySelector('[data-topic-id="711"]'))).click();
     (await until("expand reply", () => button("1 条回复"))).click();
     await document.fonts.ready;
-    await until("painted Chinese reply", () => {
+    await until("painted Chinese post and reply", () => {
+      const post = mainPost();
       const child = childReply();
-      if (!child || !child.getBoundingClientRect().width) return false;
-      // React may replace the preview with the fetched reply. Measure the connected node in the same frame.
-      const family = getComputedStyle(child).fontFamily;
-      check(family.includes("Noto Sans CJK SC"), "unexpected nested reply font: " + family);
-      const text = child.querySelector("p").firstChild;
-      const range = document.createRange();
-      for (const glyph of ["是", "0", "元", "9", "u"]) {
-        const index = text.textContent.indexOf(glyph);
-        range.setStart(text, index);
-        range.setEnd(text, index + 1);
-        const rect = range.getBoundingClientRect();
-        check(rect.width > 0 && rect.height > 0, "empty glyph bounds: " + glyph);
-      }
-      const sample = document.createElement("span");
-      sample.textContent = "是0元的 32是自己充的吧 29u";
-      sample.style.cssText = "position:absolute;white-space:nowrap;visibility:hidden";
-      child.append(sample);
-      const spaced = sample.getBoundingClientRect().width;
-      sample.style.setProperty("text-autospace", "no-autospace");
-      check(spaced > sample.getBoundingClientRect().width, "Chinese and Latin autospace did not affect the rendered reply");
-      sample.remove();
+      if (!post || !post.getBoundingClientRect().width || !child || !child.getBoundingClientRect().width) return false;
+      assertNoGlyphOverlap(post, "dark main post");
+      assertNoGlyphOverlap(child, "dark nested reply");
       return true;
     });
+    await captureShot("linux-typography-dark");
 
     for (let i = 1; i <= 12; i++) {
       const dark = i % 2 === 0;
       const label = dark ? "切换为深色外观" : "切换为浅色外观";
       (await until(label, () => document.querySelector('aside button[title="' + label + '"]'))).click();
       await until("theme change " + i, () => themeSaves === i && document.documentElement.classList.contains("dark") === dark);
+      if (i === 1) {
+        await until("light theme typography check", () => {
+          const post = mainPost();
+          const child = childReply();
+          if (!post || !child) return false;
+          assertNoGlyphOverlap(post, "light main post");
+          assertNoGlyphOverlap(child, "light nested reply");
+          return true;
+        });
+        await captureShot("linux-typography-light");
+      }
     }
     await until("reader interactive after switching", () => !document.documentElement.classList.contains("lindo-theme-switching") && childReply());
   }

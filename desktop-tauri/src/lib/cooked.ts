@@ -1,4 +1,5 @@
 import DOMPurify from "dompurify";
+import { registerDiagMemoryCollector } from "./diagnostics";
 import {
   getCachedForumMediaBlobUrl,
   getCachedImageNaturalDimensions,
@@ -1035,7 +1036,21 @@ export function prepareCookedHtml(
 }
 
 const shortCookedCache = new Map<string, string>();
-const MAX_SHORT_COOKED_CACHE = 400;
+const MAX_SHORT_COOKED_CACHE = 300;
+const MAX_SHORT_COOKED_ENTRY_CHARS = 16_000;
+
+/** Compact dual-32-bit FNV-1a fingerprint so cache Maps never pin multi-KB raw HTML strings as keys. */
+function hashHtmlCacheKey(rawHtml: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < rawHtml.length; i += 1) {
+    const ch = rawHtml.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 = Math.imul(h2 ^ ((ch + i) & 0xffff), 0x85ebca6b);
+  }
+  return `${rawHtml.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
+}
 
 /**
  * Memoized `prepareCookedHtml` for high-frequency short snippets (Boosts, Poll options, small actions)
@@ -1046,9 +1061,16 @@ export function prepareCookedHtmlCached(
   opts?: { stripPolls?: boolean; currentTopicId?: number }
 ): string {
   if (!rawHtml) return "";
-  const key = `${opts?.stripPolls ? 1 : 0}:${opts?.currentTopicId || 0}:${rawHtml}`;
+  if (rawHtml.length > MAX_SHORT_COOKED_ENTRY_CHARS) {
+    return prepareCookedHtml(rawHtml, opts);
+  }
+  const key = `${opts?.stripPolls ? 1 : 0}:${opts?.currentTopicId || 0}:${hashHtmlCacheKey(rawHtml)}`;
   const hit = shortCookedCache.get(key);
-  if (hit !== undefined) return hit;
+  if (hit !== undefined) {
+    shortCookedCache.delete(key);
+    shortCookedCache.set(key, hit);
+    return hit;
+  }
   const out = prepareCookedHtml(rawHtml, opts);
   if (shortCookedCache.size >= MAX_SHORT_COOKED_CACHE) {
     const oldest = shortCookedCache.keys().next().value;
@@ -1071,12 +1093,27 @@ export interface PostReplyPreviewMeta {
   leadingQuotedTopicId: number | null;
 }
 
+const MAX_REPLY_PREVIEW_CACHE = 320;
 const replyPreviewCache = new Map<string, PostReplyPreviewMeta>();
+
+export function clearCookedMemoryCaches(): void {
+  shortCookedCache.clear();
+  replyPreviewCache.clear();
+}
+
+export function getCookedCacheStats(): { shortCooked: number; replyPreview: number } {
+  return {
+    shortCooked: shortCookedCache.size,
+    replyPreview: replyPreviewCache.size,
+  };
+}
+
+registerDiagMemoryCollector("cookedCache", () => getCookedCacheStats());
 
 /**
  * Extracts a clean, human-readable core content preview from a Discourse `cooked` HTML post
  * (aligned with Mobile `CommunityPostContent` + enriched for Desktop wide-screen reading).
- * Cached in-memory by post ID and HTML for O(1) zero-reflow 144Hz scrolling!
+ * Cached in-memory by post ID and compact HTML fingerprint for O(1) zero-reflow 144Hz scrolling!
  */
 export function extractPostReplyPreview(postId: number, rawHtml: string): PostReplyPreviewMeta {
   if (!rawHtml) {
@@ -1093,9 +1130,13 @@ export function extractPostReplyPreview(postId: number, rawHtml: string): PostRe
       leadingQuotedTopicId: null,
     };
   }
-  const cacheKey = `${postId}:${rawHtml}`;
+  const cacheKey = `${postId}:${hashHtmlCacheKey(rawHtml)}`;
   const hit = replyPreviewCache.get(cacheKey);
-  if (hit) return hit;
+  if (hit) {
+    replyPreviewCache.delete(cacheKey);
+    replyPreviewCache.set(cacheKey, hit);
+    return hit;
+  }
 
   const parser = new DOMParser();
   const doc = parser.parseFromString(rawHtml, "text/html");
@@ -1207,7 +1248,7 @@ export function extractPostReplyPreview(postId: number, rawHtml: string): PostRe
     leadingQuotedTopicId,
   };
 
-  if (replyPreviewCache.size >= 600) {
+  if (replyPreviewCache.size >= MAX_REPLY_PREVIEW_CACHE) {
     const oldest = replyPreviewCache.keys().next().value;
     if (oldest) replyPreviewCache.delete(oldest);
   }

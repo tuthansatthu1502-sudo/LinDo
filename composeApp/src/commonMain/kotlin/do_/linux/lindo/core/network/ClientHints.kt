@@ -18,7 +18,7 @@ object ClientHints {
         intArrayOf(2, 1, 0)
     )
 
-    fun fromUserAgent(userAgent: String?): Map<String, String> {
+    fun fromUserAgent(userAgent: String?, productBrandOverride: String? = null): Map<String, String> {
         if (userAgent.isNullOrBlank()) return emptyMap()
         // Safari / Firefox 不发送 Chromium Sec-CH-UA 标头
         if (!userAgent.contains("Chrome/") && !userAgent.contains("CriOS/")) {
@@ -33,7 +33,7 @@ object ClientHints {
         val greaseBrand = "Not${c1}A${c2}Brand"
         val greaseVer = greaseVersions[seed % greaseVersions.size]
 
-        val productBrand = when {
+        val productBrand = productBrandOverride?.takeIf { it.isNotBlank() } ?: when {
             userAgent.contains("Edg/") || userAgent.contains("EdgA/") -> "Microsoft Edge"
             userAgent.contains("; wv)") || userAgent.contains(" wv)") -> "Android WebView"
             else -> "Google Chrome"
@@ -65,4 +65,22 @@ object ClientHints {
             "sec-ch-ua-platform" to "\"$platform\""
         )
     }
+}
+
+/**
+ * Strips Android WebView identity markers (`; wv` inside UA parentheses and legacy `Version/4.0`)
+ * matching DuckDuckGo Android / FluxDO / CFluxDo stable production behavior.
+ * Applied uniformly to every in-app Android WebView so Cloudflare `cf_clearance` UA binding and
+ * Google OAuth compatibility stay 100% consistent across all WebViews.
+ */
+fun sanitizeAndroidWebViewUserAgent(rawUa: String?): String {
+    val trimmed = rawUa?.trim().orEmpty()
+    if (trimmed.isEmpty()) return ""
+    if (!trimmed.contains("Android", ignoreCase = true)) return trimmed
+    return trimmed
+        .replace(Regex("""[;\s]*\bwv\b[;\s]*(?=\))"""), "")
+        .replace(Regex("""[;\s]*\bwv\b(?=;)"""), "")
+        .replace(Regex("""Version/[^ ]+ *"""), "")
+        .replace(Regex("""\s{2,}"""), " ")
+        .trim()
 }

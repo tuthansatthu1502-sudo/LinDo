@@ -27,7 +27,10 @@ object SmartDohDns : Dns {
         val expiresAtMs: Long
     )
 
+    private const val FAKE_IP_PROBE_CACHE_TTL_MS = 15_000L
+    private const val FAKE_IP_PROBE_TIMEOUT_MS = 500
     private val cache = ConcurrentHashMap<String, CachedDnsEntry>()
+    private val fakeIpReachabilityCache = ConcurrentHashMap<String, Pair<Boolean, Long>>()
     private val json = Json { ignoreUnknownKeys = true }
 
     private val dohEndpoints = listOf(
@@ -48,6 +51,33 @@ object SmartDohDns : Dns {
     @Volatile
     var vpnOrProxyDetector: (() -> Boolean)? = null
 
+    @Volatile
+    var onFakeIpObserved: ((hostname: String, ip: String) -> Unit)? = null
+
+    @Volatile
+    internal var systemLookupOverride: ((String) -> List<InetAddress>)? = null
+
+    @Volatile
+    internal var fakeIpReachabilityProber: ((InetAddress) -> Boolean)? = null
+
+    private fun isFakeIpReachable(addr: InetAddress): Boolean {
+        val custom = fakeIpReachabilityProber
+        if (custom != null) return runCatching { custom(addr) }.getOrDefault(false)
+        val key = addr.hostAddress.orEmpty()
+        val now = System.currentTimeMillis()
+        fakeIpReachabilityCache[key]?.let { (reachable, expiresAt) ->
+            if (expiresAt > now) return reachable
+        }
+        val reachable = runCatching {
+            java.net.Socket().use { sock ->
+                sock.connect(java.net.InetSocketAddress(addr, 443), FAKE_IP_PROBE_TIMEOUT_MS)
+            }
+            true
+        }.getOrDefault(false)
+        fakeIpReachabilityCache[key] = reachable to (now + FAKE_IP_PROBE_CACHE_TTL_MS)
+        return reachable
+    }
+
     fun isProxyOrVpnActive(): Boolean {
         val customActive = runCatching { vpnOrProxyDetector?.invoke() == true }.getOrDefault(false)
         if (customActive) return true
@@ -57,6 +87,19 @@ object SmartDohDns : Dns {
         return httpsProxy.isNotBlank() || httpProxy.isNotBlank() || socksProxy.isNotBlank()
     }
 
+    /**
+     * Detects RFC 2544 / Clash / Mihomo / Sing-box Fake-IP (`198.18.0.0/15`).
+     * Returned by OS DNS when the device sits behind an upstream transparent Fake-IP soft-router
+     * (e.g., OpenWrt/Mihomo 旁路由) even when Android itself has no active local VPN interface.
+     */
+    internal fun isFakeIpV4(addr: InetAddress): Boolean {
+        if (addr !is Inet4Address) return false
+        val b = addr.address
+        val o0 = b[0].toInt() and 0xFF
+        val o1 = b[1].toInt() and 0xFF
+        return o0 == 198 && (o1 == 18 || o1 == 19)
+    }
+
     internal fun isPoisonedDirectIp(addr: InetAddress): Boolean {
         if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isMulticastAddress) {
             return true
@@ -64,14 +107,16 @@ object SmartDohDns : Dns {
         if (addr is Inet4Address) {
             val b = addr.address
             val o0 = b[0].toInt() and 0xFF
-            val o1 = b[1].toInt() and 0xFF
-            // RFC 2544 benchmark / Clash Fake-IP range (198.18.0.0/15) is invalid when NO VPN/proxy is running
-            if (o0 == 198 && (o1 == 18 || o1 == 19)) return true
+            // RFC 2544 benchmark / Clash Fake-IP range (198.18.0.0/15) is invalid in public DoH answers
+            if (isFakeIpV4(addr)) return true
             // Reserved documentation / 0.x / 240+ bogons
             if (o0 == 0 || o0 >= 240) return true
         }
         return false
     }
+
+    private fun lookupSystem(hostname: String): List<InetAddress> =
+        (systemLookupOverride ?: Dns.SYSTEM::lookup).invoke(hostname)
 
     override fun lookup(hostname: String): List<InetAddress> {
         val cleanHost = hostname.trim().lowercase()
@@ -79,12 +124,12 @@ object SmartDohDns : Dns {
 
         // IP literals & localhost never need DoH
         if (cleanHost == "localhost" || cleanHost.endsWith(".local")) {
-            return Dns.SYSTEM.lookup(hostname)
+            return lookupSystem(hostname)
         }
 
         // Preserve Fake-IP & TUN DNS strictly when VPN or proxy is active
         if (isProxyOrVpnActive()) {
-            return Dns.SYSTEM.lookup(hostname)
+            return lookupSystem(hostname)
         }
 
         val now = System.currentTimeMillis()
@@ -94,7 +139,20 @@ object SmartDohDns : Dns {
             }
         }
 
-        val systemResolved = runCatching { Dns.SYSTEM.lookup(hostname) }.getOrNull()
+        val systemResolved = runCatching { lookupSystem(hostname) }.getOrNull()
+        // If OS DNS returns an RFC 2544 Fake-IP (198.18.0.0/15) before EchGatewayManager's async
+        // Fake-IP probe settles (soft-router/旁路由 cold start), verify TCP :443 reachability first:
+        // - Live soft-router Fake-IP SYN-ACKs in ~1–5ms -> preserve it (no split China DoH egress)
+        //   and notify EchGatewayManager ONLY for first-party/CDN hosts (`shouldMitmHost`);
+        // - Stale leftover Clash/Mihomo DNS cache after VPN off is unreachable -> fall through to
+        //   filter + DoH self-healing so direct users never get locked offline.
+        val observedFakeIp = systemResolved?.firstOrNull(::isFakeIpV4)
+        if (observedFakeIp != null && isFakeIpReachable(observedFakeIp)) {
+            if (EchRoutingPolicy.shouldMitmHost(cleanHost)) {
+                runCatching { onFakeIpObserved?.invoke(cleanHost, observedFakeIp.hostAddress.orEmpty()) }
+            }
+            return systemResolved
+        }
         val cleanSystemIps = systemResolved?.filterNot(::isPoisonedDirectIp).orEmpty()
         if (cleanSystemIps.isNotEmpty()) {
             return cleanSystemIps
@@ -171,5 +229,6 @@ object SmartDohDns : Dns {
 
     fun clearCache() {
         cache.clear()
+        fakeIpReachabilityCache.clear()
     }
 }

@@ -536,6 +536,69 @@ internal fun ingestSetCookieHeader(rawSetCookie: String, domain: String = "linux
 internal object AndroidVerificationEnginePolicy {
     const val DEFAULT_FORUM_URL: String = "https://linux.do/"
     const val CHALLENGE_FALLBACK_URL: String = "https://linux.do/challenge"
+    const val POST_CHALLENGE_SETTLE_WINDOW_MS: Long = 1_250L
+    const val POST_CHALLENGE_SETTLE_MAX_BUDGET_MS: Long = 2_500L
+    const val POST_CHALLENGE_SETTLE_POLL_MS: Long = 250L
+
+    /**
+     * Post-challenge `cf_clearance` settle tracker (modeled on CFluxDo `CfVerificationRound`):
+     * after a Cloudflare challenge transitions back to the forum/origin, Cloudflare may issue or
+     * rotate the final `cf_clearance` during the final navigation tick. Waiting until a non-empty
+     * clearance stays unchanged for [settleWindowMs] (capped at [maxBudgetMs]) avoids closing and
+     * destroying the verification WebView on a transient/unflushed ticket.
+     */
+    class ClearanceSettleTracker(
+        initialClearances: Set<String>,
+        private val startedAtMs: Long,
+        private val settleWindowMs: Long = POST_CHALLENGE_SETTLE_WINDOW_MS,
+        private val maxBudgetMs: Long = POST_CHALLENGE_SETTLE_MAX_BUDGET_MS
+    ) {
+        constructor(
+            initialClearance: String?,
+            startedAtMs: Long,
+            settleWindowMs: Long = POST_CHALLENGE_SETTLE_WINDOW_MS,
+            maxBudgetMs: Long = POST_CHALLENGE_SETTLE_MAX_BUDGET_MS
+        ) : this(
+            initialClearances = initialClearance?.trim()?.takeIf { it.isNotEmpty() }?.let(::setOf) ?: emptySet(),
+            startedAtMs = startedAtMs,
+            settleWindowMs = settleWindowMs,
+            maxBudgetMs = maxBudgetMs
+        )
+
+        private val initialCleanSet: Set<String> = initialClearances
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        private var lastObserved: String? = null
+        private var stableSinceMs: Long = startedAtMs
+
+        fun evaluate(observedClearance: String?, nowMs: Long): Boolean =
+            evaluateAll(listOfNotNull(observedClearance), nowMs)
+
+        fun evaluateAll(observedClearances: List<String>, nowMs: Long): Boolean {
+            if ((nowMs - startedAtMs) >= maxBudgetMs) return true
+            val cleaned = observedClearances.map { it.trim() }.filter { it.isNotEmpty() }
+            if (cleaned.isEmpty()) {
+                lastObserved = null
+                stableSinceMs = nowMs
+                return false
+            }
+            // Prefer any fresh clearance value that was NOT present prior to verification
+            // (handles undeletable stale CHIPS cookie lingering after a fresh clearance in getCookie()).
+            val fresh = cleaned.lastOrNull { it !in initialCleanSet }
+            if (fresh == null) {
+                lastObserved = cleaned.last()
+                stableSinceMs = nowMs
+                return false
+            }
+            if (fresh != lastObserved) {
+                lastObserved = fresh
+                stableSinceMs = nowMs
+                return false
+            }
+            return (nowMs - stableSinceMs) >= settleWindowMs
+        }
+    }
 
     enum class ForumDocumentVerificationDecision {
         COMPLETE,
@@ -1252,6 +1315,14 @@ object UserApiKeyAuthManager {
     @Volatile
     var customUserAgent: String? = null
 
+    /**
+     * Android System WebView 即使在 `userAgentString` 剥离 `; wv` 后，Chromium 内核实际发出的
+     * `sec-ch-ua` 品牌仍为 `"Android WebView"`（对齐 CFluxDo v1.3.4 实测）。
+     * 在 Android 上设为 `"Android WebView"`，确保辅助原生请求与 WebView 通道的 Client Hints 逐字一致。
+     */
+    @Volatile
+    var androidWebViewClientHintsBrand: String? = null
+
     @Volatile
     var uiFontScale: Float = 1f
 
@@ -1603,7 +1674,14 @@ object UserApiKeyAuthManager {
         bumpAuthStateTick()
     }
 
-    internal fun replaceActiveSession(profile: AuthenticatedUserProfile?, apiKey: String?, cookies: String?, reads: String?, drafts: String?) {
+    internal fun replaceActiveSession(
+        profile: AuthenticatedUserProfile?,
+        apiKey: String?,
+        cookies: String?,
+        reads: String?,
+        drafts: String?,
+        lastViewedFloors: String? = null
+    ) {
         sessionGeneration++
         lastAuthenticatedAtEpochMs = 0L
         activeUserApiKey = null
@@ -1623,6 +1701,8 @@ object UserApiKeyAuthManager {
         currentUser = profile
         LinuxDoRepository.restoreReadTopics(reads)
         onPersistReadTopics?.invoke(reads.orEmpty())
+        do_.linux.lindo.core.site.TopicLastViewedFloorStore.restore(lastViewedFloors)
+        do_.linux.lindo.core.site.TopicLastViewedFloorStore.onPersist?.invoke(lastViewedFloors.orEmpty())
         do_.linux.lindo.core.compose.LocalComposerDrafts.restore(drafts)
         do_.linux.lindo.core.compose.LocalComposerDrafts.onPersist?.invoke(drafts)
         onPersistSession?.invoke(profile, activeUserApiKey)
@@ -1658,6 +1738,7 @@ object UserApiKeyAuthManager {
         pendingAuthCreatedAt = 0L
         pendingRequestedScopes = "one_time_password"
         do_.linux.lindo.core.compose.LocalComposerDrafts.clearAll()
+        do_.linux.lindo.core.site.TopicLastViewedFloorStore.clear(persist = true)
         LinuxDoRepository.clearUserSessionCaches()
         LinuxDoRepository.updateCsrfToken(null)
         onPersistPendingKey?.invoke(null, null)
@@ -2490,6 +2571,7 @@ object LinuxDoRepository {
         postAuthorCache.clear()
         postReactionSnapshots.clear()
         postBoostSnapshots.clear()
+        lastForegroundRequestFinishedAtMs.set(0L)
         synchronized(recentNotificationsLock) {
             recentNotificationsOwner = ""
             recentNotificationsItems = emptyList()
@@ -2533,6 +2615,7 @@ object LinuxDoRepository {
         postAuthorCache.clear()
         postReactionSnapshots.clear()
         postBoostSnapshots.clear()
+        lastForegroundRequestFinishedAtMs.set(0L)
         synchronized(recentNotificationsLock) {
             recentNotificationsOwner = ""
             recentNotificationsItems = emptyList()
@@ -3212,6 +3295,9 @@ object LinuxDoRepository {
     private val authFailureGeneration = java.util.concurrent.atomic.AtomicLong(-1L)
     private val authFailureUntilMs = java.util.concurrent.atomic.AtomicLong(0L)
     private val inFlightForegroundApiCount = java.util.concurrent.atomic.AtomicInteger(0)
+    private val lastForegroundRequestFinishedAtMs = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile
+    internal var postForegroundBgGateMs: Long = 3_000L
 
     private fun isAuthFailureCooldownActive(): Boolean =
         authFailureGeneration.get() == UserApiKeyAuthManager.sessionGeneration &&
@@ -3378,11 +3464,14 @@ object LinuxDoRepository {
         override fun select(uri: java.net.URI?): List<java.net.Proxy> {
             val snap = EchRoutingPolicy.snapshot
             val host = uri?.host
-            if (snap.active && snap.listenPort > 0 && EchRoutingPolicy.shouldMitmHost(host)) {
+            val isHttps443 = uri?.scheme.equals("https", ignoreCase = true) &&
+                (uri?.port == -1 || uri?.port == 443)
+            val gatewayPort = EchRoutingPolicy.activeOkHttpGatewayPort(snap)
+            if (isHttps443 && gatewayPort > 0 && EchRoutingPolicy.shouldMitmHost(host)) {
                 return listOf(
                     java.net.Proxy(
                         java.net.Proxy.Type.HTTP,
-                        java.net.InetSocketAddress("127.0.0.1", snap.listenPort)
+                        java.net.InetSocketAddress("127.0.0.1", gatewayPort)
                     )
                 )
             }
@@ -3423,8 +3512,8 @@ object LinuxDoRepository {
                     retryOnConnectionFailure(true)
                     dispatcher(
                         okhttp3.Dispatcher().apply {
-                            maxRequests = 64
-                            maxRequestsPerHost = 32
+                            maxRequests = 18
+                            maxRequestsPerHost = 6
                         }
                     )
                     connectTimeout(8, TimeUnit.SECONDS)
@@ -3519,21 +3608,33 @@ object LinuxDoRepository {
                             }
                         }
 
+                        val isLinuxDoHost = host == "linux.do" || host.endsWith(".linux.do")
+                        val isLdStaticHost = host == "ldstatic.com" || host.endsWith(".ldstatic.com")
                         val builder = orig.newBuilder().url(cleanUrl)
                         UserApiKeyAuthManager.customUserAgent?.takeIf { it.isNotBlank() }?.let { rawUa ->
-                            val safeUa = if (host == "linux.do" || host.endsWith(".linux.do")) {
+                            val safeUa = if (isLinuxDoHost) {
                                 rawUa
                             } else {
                                 rawUa.replace("; wv)", ")").replace(" wv)", ")")
                             }
                             builder.header("User-Agent", safeUa)
-                            ClientHints.fromUserAgent(safeUa).forEach { (chKey, chVal) ->
+                            ClientHints.fromUserAgent(
+                                safeUa,
+                                productBrandOverride = if (isLinuxDoHost || isLdStaticHost) {
+                                    UserApiKeyAuthManager.androidWebViewClientHintsBrand
+                                } else {
+                                    null
+                                }
+                            ).forEach { (chKey, chVal) ->
                                 builder.header(chKey, chVal)
                             }
                         }
-                        if (host == "linux.do" || host.endsWith(".linux.do") || host == "cdn.ldstatic.com") {
+                        if (isLinuxDoHost || isLdStaticHost) {
                             builder.header("Referer", "https://linux.do/")
                             builder.header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                            builder.header("Sec-Fetch-Dest", "image")
+                            builder.header("Sec-Fetch-Mode", "no-cors")
+                            builder.header("Sec-Fetch-Site", if (isLinuxDoHost) "same-origin" else "cross-site")
                         }
                         if (host == "linux.do" || host.endsWith(".linux.do")) {
                             val imgCookie = CookieSentinel.buildCookieHeader(targetHost = host)
@@ -3914,6 +4015,7 @@ object LinuxDoRepository {
     internal fun clearTransientRateLimit() {
         backgroundReadWaitUntilMs.set(0L)
         backgroundChallengeUntilMs.set(0L)
+        lastForegroundRequestFinishedAtMs.set(0L)
         rateLimitEpoch.incrementAndGet()
         rateLimitedUntilMs.set(0L)
         serverWaitDeadline.value = 0L
@@ -3981,7 +4083,7 @@ object LinuxDoRepository {
         if (extraHeaders["Discourse-Background"] == "true" && url.startsWith("https://linux.do/")) {
             val nowMs = System.currentTimeMillis()
             if (nowMs < backgroundReadWaitUntilMs.get()) {
-                return@read if (preserveFailure) 429 to """{"errors":["请求较频繁，请稍后再试"],"localCooldown":true}""" else null
+                return@read if (preserveFailure) 429 to """{"errors":["Gửi yêu cầu quá nhanh, hãy thử lại sau"],"localCooldown":true}""" else null
             }
             if (nowMs < backgroundChallengeUntilMs.get()) {
                 return@read if (preserveFailure) 403 to "${CF_MITIGATED_CHALLENGE_PREFIX}cooldown" else null
@@ -4023,7 +4125,7 @@ object LinuxDoRepository {
             if (!explicitAuthExchange && !isExplicitForegroundWrite && shouldPauseForSiteVerification(url)) {
                 return@withContext if (preserveFailure) 403 to "${CF_MITIGATED_CHALLENGE_PREFIX}<html>cf-browser-verification</html>" else null
             }
-            if (NetworkRecoveryPolicy.enabled && isRateLimitedNow()) return@withContext if (preserveFailure) 429 to "{\"errors\":[\"请求较频繁，请稍后再试\"]}" else null
+            if (NetworkRecoveryPolicy.enabled && isRateLimitedNow()) return@withContext if (preserveFailure) 429 to "{\"errors\":[\"Gửi yêu cầu quá nhanh, hãy thử lại sau\"]}" else null
         }
         val winningCookies = CookieSentinel.resolveWinningCookies()
         val cfAtDispatch = winningCookies["cf_clearance"]?.value
@@ -4058,15 +4160,6 @@ object LinuxDoRepository {
         }
 
         val isForegroundRequest = mergedHeaders["Discourse-Background"] != "true"
-        if (isForegroundRequest) {
-            inFlightForegroundApiCount.incrementAndGet()
-        } else if (method.equals("GET", ignoreCase = true)) {
-            var waited = 0L
-            while (waited < 600L && inFlightForegroundApiCount.get() > 0) {
-                kotlinx.coroutines.delay(150L)
-                waited += 150L
-            }
-        }
         val isSilentTiming = url.contains("/topics/timings")
         val deadline = CallDeadline.forRequest(isRead = isReadMethod, isBackground = !isForegroundRequest)
         val attemptBudget = AttemptBudget(method = method)
@@ -4078,18 +4171,51 @@ object LinuxDoRepository {
         val entrySessionGen = kotlin.coroutines.coroutineContext[DetachedSessionGenerationContext]?.generation
             ?: UserApiKeyAuthManager.sessionGeneration
         val isLogoutExempt = NetworkPolicyEngine.isLogoutExemptFromSessionRecovery(method, url)
-        if (!explicitAuthExchange && !isLogoutExempt && UserApiKeyAuthManager.sessionGeneration != entrySessionGen) {
-            return@withContext null
-        }
-        val gatePermit = if (!explicitAuthExchange) {
-            NetworkPolicyEngine.priorityGate.acquire(if (isSilentTiming) RequestPriority.LOW else reqPriority)
-        } else null
+        var incrementedForeground = false
+        var foregroundEnteredNetwork = false
+        var gatePermit: PriorityGate.Permit? = null
         try {
+            if (isForegroundRequest) {
+                inFlightForegroundApiCount.incrementAndGet()
+                incrementedForeground = true
+            } else if (!explicitAuthExchange && (isReadMethod || isSilentTiming)) {
+                if (NetworkRecoveryPolicy.enabled) {
+                    val quietWindowMs = postForegroundBgGateMs.coerceAtLeast(0L)
+                    val maxYieldMs = minOf(quietWindowMs + 500L, deadline.remainingMs().coerceAtLeast(0L))
+                    val gateStartMs = System.currentTimeMillis()
+                    while (System.currentTimeMillis() - gateStartMs < maxYieldMs) {
+                        val fgActive = inFlightForegroundApiCount.get() > 0
+                        val lastFgFinished = lastForegroundRequestFinishedAtMs.get()
+                        val sinceLastFgMs = if (lastFgFinished > 0L) {
+                            System.currentTimeMillis() - lastFgFinished
+                        } else {
+                            Long.MAX_VALUE
+                        }
+                        val remainQuietMs = if (fgActive) 150L else (quietWindowMs - sinceLastFgMs)
+                        if (!fgActive && remainQuietMs <= 0L) break
+                        val budgetLeft = maxYieldMs - (System.currentTimeMillis() - gateStartMs)
+                        if (budgetLeft <= 0L) break
+                        kotlinx.coroutines.delay(minOf(remainQuietMs.coerceIn(50L, 150L), budgetLeft))
+                    }
+                } else if (method.equals("GET", ignoreCase = true)) {
+                    var waited = 0L
+                    while (waited < 600L && inFlightForegroundApiCount.get() > 0) {
+                        kotlinx.coroutines.delay(150L)
+                        waited += 150L
+                    }
+                }
+            }
+            if (!explicitAuthExchange && !isLogoutExempt && UserApiKeyAuthManager.sessionGeneration != entrySessionGen) {
+                return@withContext null
+            }
+            gatePermit = if (!explicitAuthExchange) {
+                NetworkPolicyEngine.priorityGate.acquire(if (isSilentTiming) RequestPriority.LOW else reqPriority)
+            } else null
             if (!explicitAuthExchange && !isLogoutExempt && UserApiKeyAuthManager.sessionGeneration != entrySessionGen) {
                 return@withContext null
             }
             if (!explicitAuthExchange) {
-                val pacerCost = if (isSilentTiming) 0.5 else 1.0
+                val pacerCost = 1.0
                 val windowDelayMs = NetworkPolicyEngine.slidingWindowPacer.reserveDelayMs()
                 val bucketDelayMs = NetworkPolicyEngine.apiTokenBucket.reserveDelayMs(cost = pacerCost)
                 val pacerDelayMs = maxOf(windowDelayMs, bucketDelayMs)
@@ -4098,6 +4224,25 @@ object LinuxDoRepository {
                 }
                 if (!isLogoutExempt && UserApiKeyAuthManager.sessionGeneration != entrySessionGen) {
                     return@withContext null
+                }
+            }
+            if (isForegroundRequest) {
+                foregroundEnteredNetwork = true
+            }
+            // 排队等待 priorityGate / pacer 期间，若另一条并发后台请求刚撞到 Cloudflare 429/403 挑战并置起冷却，
+            // 此处二次复检，避免后台只读刷新（如 /notifications.json、/chat/api/me/channels）或静默阅读心跳 (/topics/timings) 醒来后继续补刀。
+            if (NetworkRecoveryPolicy.enabled &&
+                !explicitAuthExchange &&
+                !isForegroundRequest &&
+                (isReadMethod || isSilentTiming) &&
+                url.startsWith("https://linux.do/")
+            ) {
+                val nowAfterWait = System.currentTimeMillis()
+                if (isBackgroundChallengeCooldownActive(nowAfterWait)) {
+                    return@withContext if (preserveFailure) 403 to "${CF_MITIGATED_CHALLENGE_PREFIX}cooldown" else null
+                }
+                if (isReadMethod && nowAfterWait < backgroundReadWaitUntilMs.get()) {
+                    return@withContext if (preserveFailure) 429 to """{"errors":["Gửi yêu cầu quá nhanh, hãy thử lại sau"],"localCooldown":true}""" else null
                 }
             }
             if (UserApiKeyAuthManager.requireBrowserTransportOnly && UserApiKeyAuthManager.webViewHttpExecutor == null) {
@@ -4199,6 +4344,16 @@ object LinuxDoRepository {
                             diagnosticMeta = combinedMeta,
                             retryAfter = diagSink.retryAfter,
                             server = diagSink.server
+                        )
+                    } else if (!isSilentTiming && !isLocalSyntheticPause && result != null) {
+                        LinDoDiagnosticLogger.recordHttpObservation(
+                            method = method,
+                            url = url,
+                            statusCode = result.first,
+                            elapsedMs = elapsedMs,
+                            transport = "WebView",
+                            isChallenge = diagSink.challengeHeader,
+                            background = overrideHeaders["Discourse-Background"].equals("true", ignoreCase = true)
                         )
                     }
                     result
@@ -4415,7 +4570,10 @@ object LinuxDoRepository {
                     }
                     UserApiKeyAuthManager.customUserAgent?.takeIf { it.isNotBlank() }?.let { ua ->
                         requestHeaders["User-Agent"] = ua
-                        ClientHints.fromUserAgent(ua).forEach { (chKey, chVal) ->
+                        ClientHints.fromUserAgent(
+                            ua,
+                            productBrandOverride = UserApiKeyAuthManager.androidWebViewClientHintsBrand
+                        ).forEach { (chKey, chVal) ->
                             requestHeaders.putIfAbsent(chKey, chVal)
                         }
                     }
@@ -4510,6 +4668,17 @@ object LinuxDoRepository {
                         lastResponse = status to text
                     }
                     if (isSuccessfulApiResponse(status, text)) {
+                        if (!isSilentTiming) {
+                            LinDoDiagnosticLogger.recordHttpObservation(
+                                method = method,
+                                url = url,
+                                statusCode = status,
+                                elapsedMs = System.currentTimeMillis() - attemptStartMs,
+                                transport = "OkHttp#${attempt + 1}",
+                                isChallenge = false,
+                                background = !isForegroundRequest
+                            )
+                        }
                         challenge429Streak.set(0)
                         NetworkPolicyEngine.cf429Classifier.noteHealthy2xx()
                         if (isForegroundRequest) {
@@ -4598,7 +4767,10 @@ object LinuxDoRepository {
             }
         } finally {
             gatePermit?.release()
-            if (isForegroundRequest) {
+            if (incrementedForeground) {
+                if (foregroundEnteredNetwork) {
+                    lastForegroundRequestFinishedAtMs.set(System.currentTimeMillis())
+                }
                 inFlightForegroundApiCount.decrementAndGet()
             }
         }
@@ -4633,7 +4805,7 @@ object LinuxDoRepository {
      * `/u/{username}/summary.json` 与 `/notifications.json`，从根源消除“刚登录即触发 Cloudflare 突发盾”的问题。
      */
     private suspend fun confirmAuthenticatedSessionQuietly(): UserFullProfileSummary? = withContext(Dispatchers.IO) {
-        val headers = mapOf("Cache-Control" to "no-cache")
+        val headers = emptyMap<String, String>()
         val cachedAccount = UserApiKeyAuthManager.currentUser
         val existingProfile = UserApiKeyAuthManager.fullProfileCache
 
@@ -5566,8 +5738,7 @@ object LinuxDoRepository {
         fun sameSession() = generation == UserApiKeyAuthManager.sessionGeneration &&
             initialToken == CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["_t"]?.value &&
             initialApiKey == UserApiKeyAuthManager.getApiKey()
-        val headers = (if (background) mapOf("Discourse-Background" to "true") else emptyMap()) +
-            mapOf("Cache-Control" to "no-cache")
+        val headers = if (background) mapOf("Discourse-Background" to "true") else emptyMap()
         val cachedAccount = UserApiKeyAuthManager.currentUser
 
         // 1. 探测 /session/current.json 获取最权威的当前登录态：
@@ -9753,6 +9924,7 @@ object LinuxDoRepository {
         pollVoteSnapshots.clear()
         postReactionSnapshots.clear()
         postBoostSnapshots.clear()
+        lastForegroundRequestFinishedAtMs.set(0L)
         cachedCsrfToken = null
     }
 

@@ -70,7 +70,8 @@ internal object SavedAccounts {
         val apiKey: String? = null,
         val readTopics: String = "",
         val drafts: String? = null,
-        val needsLogin: Boolean = false
+        val needsLogin: Boolean = false,
+        val lastViewedFloors: String = ""
     )
     @Serializable private data class Store(val sessions: List<Session>, val pendingSwitch: Boolean = false, val pendingUsername: String? = null, val addReturnTo: String? = null)
     private var pendingSwitch = false
@@ -132,7 +133,14 @@ internal object SavedAccounts {
             .entries.joinToString("; ") { "${it.key}=${it.value.value}" }
         val apiKey = UserApiKeyAuthManager.getApiKey()
         if (!UserApiKeyAuthManager.hasValidWebSessionCookie() && apiKey.isNullOrBlank()) return
-        val value = Session(user, cookies, apiKey, LinuxDoRepository.exportReadTopics(), LocalComposerDrafts.exportForAccount(user.username))
+        val value = Session(
+            user,
+            cookies,
+            apiKey,
+            LinuxDoRepository.exportReadTopics(),
+            LocalComposerDrafts.exportForAccount(user.username),
+            lastViewedFloors = do_.linux.lindo.core.site.TopicLastViewedFloorStore.export()
+        )
         if (adding || sessions[key(user)] != value) {
             sessions[key(user)] = value
             adding = false
@@ -193,14 +201,14 @@ internal object SavedAccounts {
                 target?.cookies?.takeIf { it.isNotBlank() }?.let { CookieSentinel.ingestRawCookieString(it, domain = "linux.do", hostOnly = true) }
                 replaceBrowserCookies?.invoke(target?.cookies.orEmpty())
                 UserApiKeyAuthManager.replaceActiveSession(target?.profile, target?.apiKey, target?.cookies,
-                    target?.readTopics, target?.drafts)
+                    target?.readTopics, target?.drafts, target?.lastViewedFloors)
             } catch (failure: Exception) {
                 try {
                     CookieSentinel.clearAuthCookiesOnly()
                     previous?.cookies?.takeIf { it.isNotBlank() }?.let { CookieSentinel.ingestRawCookieString(it, domain = "linux.do", hostOnly = true) }
                     replaceBrowserCookies?.invoke(previous?.cookies.orEmpty())
                     UserApiKeyAuthManager.replaceActiveSession(previous?.profile, previous?.apiKey, previous?.cookies,
-                        previous?.readTopics, previous?.drafts)
+                        previous?.readTopics, previous?.drafts, previous?.lastViewedFloors)
                     blocked = false
                     pendingSwitch = false; pendingUsername = null; publish()
                 } catch (_: Exception) {

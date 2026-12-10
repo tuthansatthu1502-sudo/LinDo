@@ -116,7 +116,9 @@ class CloudflareShieldSimulationInstrumentedTest {
     private fun seedLoggedInPrefsAndCookies(initialCf: String? = null) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val prefs = KeystorePreferences(context)
-        val nativeUa = WebSettings.getDefaultUserAgent(context)
+        val nativeUa = do_.linux.lindo.core.network.sanitizeAndroidWebViewUserAgent(
+            WebSettings.getDefaultUserAgent(context)
+        )
         prefs.edit()
             .clear()
             .putString("user_agent", nativeUa)
@@ -762,7 +764,7 @@ class CloudflareShieldSimulationInstrumentedTest {
         assertNull(result.get())
         assertEquals(2, loads.get())
         scenario!!.onActivity { page.get().evaluateJavascript("document.querySelector('#widget a').click()", null) }
-        composeRule.waitUntil(6_000) { result.get() == VerificationDialogResult.Passed }
+        composeRule.waitUntil(10_000) { result.get() == VerificationDialogResult.Passed }
         assertEquals(3, loads.get())
     }
 

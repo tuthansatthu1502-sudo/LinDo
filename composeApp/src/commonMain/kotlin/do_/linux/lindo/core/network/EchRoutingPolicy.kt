@@ -42,6 +42,8 @@ data class EchRuntimeSnapshot(
     val active: Boolean = false,
     val mode: EchRoutingMode = EchRoutingMode.SMART_AUTO,
     val listenPort: Int = 0,
+    val okhttpBridgePort: Int = 0,
+    val tlsBridgeOnly: Boolean = false,
     val stickyIp: String = "",
     val bypassVpnRequested: Boolean = false,
     val bypassVpnBound: Boolean = false,
@@ -173,9 +175,23 @@ object EchRoutingPolicy {
             clean.endsWith(".idcflare.com")
     }
 
+    /**
+     * Returns the local BoringSSL gateway port to use for OkHttp requests to `shouldMitmHost` targets:
+     * - Full ECH direct mode (`active == true`, `listenPort > 0`), or
+     * - OkHttp-only `SystemTlsBridge` mode (`tlsBridgeOnly == true`, `okhttpBridgePort > 0`) when VPN /
+     *   soft-router Fake-IP / system HTTP proxy is active, keeping WebView `ProxyController` untouched while
+     *   eliminating raw Java Conscrypt TLS traffic to Cloudflare (`*.ldstatic.com` & `linux.do`).
+     */
+    fun activeOkHttpGatewayPort(snap: EchRuntimeSnapshot = snapshot): Int = when {
+        snap.active && snap.listenPort > 0 -> snap.listenPort
+        snap.tlsBridgeOnly && snap.okhttpBridgePort > 0 -> snap.okhttpBridgePort
+        else -> 0
+    }
+
     fun verifyGatewayLeaf(derBytes: ByteArray, expectedHost: String?): Boolean {
         val clean = expectedHost?.trim()?.trimEnd('.')?.lowercase().orEmpty()
-        if (!snapshot.active || !shouldMitmHost(clean) || derBytes.isEmpty()) {
+        val gatewayAcceptsMitm = snapshot.active || (snapshot.tlsBridgeOnly && snapshot.okhttpBridgePort > 0)
+        if (!gatewayAcceptsMitm || !shouldMitmHost(clean) || derBytes.isEmpty()) {
             return false
         }
         return leafVerifier?.invoke(derBytes, clean) == true
@@ -222,6 +238,7 @@ object EchRoutingPolicy {
             "iface=${s.physicalIface.ifBlank { "none" }} echCount=${s.echHandshakeCount} " +
             "lastEch=${s.lastEchAccepted}" +
             (if (s.upstreamFakeIpDetected) " fakeIp=true" else "") +
+            (if (s.tlsBridgeOnly && s.okhttpBridgePort > 0) " tlsBridge=true bridgePort=${s.okhttpBridgePort}" else "") +
             if (s.lastError.isNotBlank()) " err=${s.lastError}" else ""
     }
 }

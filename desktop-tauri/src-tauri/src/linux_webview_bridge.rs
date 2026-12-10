@@ -294,8 +294,9 @@ fn install_linux_webview_hooks(wv: &WebviewWindow, app: &AppHandle, is_bridge_ho
         use glib::Cast;
         use gtk::prelude::{GtkWindowExt, WidgetExt};
         use webkit2gtk::{
-            CookieAcceptPolicy, CookieManagerExt, LoadEvent, SettingsExt, WebContextExt,
-            WebViewExt, WebsiteDataManagerExt,
+            CookieAcceptPolicy, CookieManagerExt, LoadEvent, SettingsExt,
+            UserContentInjectedFrames, UserContentManagerExt, UserStyleLevel, UserStyleSheet,
+            WebContextExt, WebViewExt, WebsiteDataManagerExt,
         };
 
         let inner = platform_wv.inner();
@@ -322,6 +323,19 @@ fn install_linux_webview_hooks(wv: &WebviewWindow, app: &AppHandle, is_bridge_ho
         }
 
         apply_proxy_and_certs_on_inner(&inner, initial_port);
+
+        if !is_bridge_host {
+            if let Some(ucm) = inner.user_content_manager() {
+                let sheet = UserStyleSheet::new(
+                    crate::platform_bridge::LINUX_CONNECT_WEBKIT_FIX_CSS,
+                    UserContentInjectedFrames::TopFrame,
+                    UserStyleLevel::User,
+                    crate::platform_bridge::LINUX_CONNECT_STYLE_ALLOW_LIST,
+                    &[],
+                );
+                ucm.add_style_sheet(&sheet);
+            }
+        }
 
         if is_bridge_host {
             if let Some(bridge_top) = inner

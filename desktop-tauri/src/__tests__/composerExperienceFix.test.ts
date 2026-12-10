@@ -485,4 +485,77 @@ describe("Draft sync reconciliation & 3/4-screen bottom sheet composer", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("provides separate image-only and attachment upload buttons with distinct icons next to each other", async () => {
+    const uploadedCalls: Array<{ filename: string; mime: string }> = [];
+    invokeMock.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === "site_upload") {
+        uploadedCalls.push({ filename: args.filename, mime: args.mime });
+        return jsonResponse({
+          short_url: `upload://${args.filename}`,
+          url: `https://linux.do/uploads/default/original/1X/${args.filename}`,
+          original_filename: args.filename,
+          width: args.mime.startsWith("image/") ? 320 : 0,
+          height: args.mime.startsWith("image/") ? 200 : 0,
+        });
+      }
+      return jsonResponse({ draft: null, draft_sequence: 0, results: [] });
+    });
+
+    const el = mount(
+      React.createElement(ComposerModal, {
+        request: { action: "NEW_TOPIC" },
+        categories: CATEGORIES,
+        onClose: vi.fn(),
+        onPublished: vi.fn(),
+        onTopicEdited: vi.fn(),
+        onTriggerVerify: vi.fn(),
+      })
+    );
+    await flush(4);
+
+    const imgBtn = el.querySelector<HTMLButtonElement>('button[aria-label="上传图片"]')!;
+    const attBtn = el.querySelector<HTMLButtonElement>('button[aria-label="上传附件"]')!;
+    const linkBtn = Array.from(el.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
+      b.title.includes("引用社区帖子或插入链接")
+    )!;
+    expect(imgBtn).toBeTruthy();
+    expect(attBtn).toBeTruthy();
+    expect(linkBtn).toBeTruthy();
+
+    // Attachment button sits directly adjacent to Image button
+    expect(imgBtn.nextElementSibling).toBe(attBtn);
+
+    // Image, Attachment (FileUpload), and Link icons must have strictly distinct SVG paths
+    const imgSvg = imgBtn.querySelector("path")?.getAttribute("d");
+    const attSvg = attBtn.querySelector("path")?.getAttribute("d");
+    const linkSvg = linkBtn.querySelector("path")?.getAttribute("d");
+    expect(attSvg).toBeTruthy();
+    expect(attSvg).not.toBe(imgSvg);
+    expect(attSvg).not.toBe(linkSvg);
+
+    const imgInput = el.querySelector<HTMLInputElement>('input[aria-label="选择图片文件"]')!;
+    const attInput = el.querySelector<HTMLInputElement>('input[aria-label="选择附件文件"]')!;
+    expect(imgInput.accept).toBe("image/*,.heic,.heif");
+    expect(attInput.getAttribute("accept")).toBeNull();
+
+    // Selecting a non-image file via the image input must reject it and point user to the attachment button
+    const zipFile = new File([new Uint8Array([80, 75, 3, 4])], "logs.zip", { type: "application/zip" });
+    Object.defineProperty(imgInput, "files", { value: [zipFile], configurable: true });
+    act(() => {
+      imgInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush(6);
+    expect(uploadedCalls).toHaveLength(0);
+    expect(el.textContent).toContain("图片上传仅支持图片格式");
+
+    // Selecting the same archive via the attachment input uploads it as Discourse attachment markdown
+    Object.defineProperty(attInput, "files", { value: [zipFile], configurable: true });
+    act(() => {
+      attInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush(8);
+    expect(uploadedCalls).toEqual([{ filename: "logs.zip", mime: "application/zip" }]);
+    expect(el.querySelector("textarea")!.value).toContain("[logs.zip|attachment](upload://logs.zip)");
+  });
 });

@@ -44,9 +44,9 @@ import type {
   UserPreferences,
   UserProfile,
 } from "./types";
-import { parseInternalTopicLink } from "./cooked";
+import { clearCookedMemoryCaches, parseInternalTopicLink } from "./cooked";
 import { extractUsernameFromAvatarUrl, resolveForumAssetUrl } from "./palette";
-import { diagLog } from "./diagnostics";
+import { diagLog, formatLast10sApiTraffic, recordApiTraffic, registerDiagMemoryCollector } from "./diagnostics";
 import { FORUM_CONNECTION_PENDING } from "./verificationStatus";
 import { parseForumTemplates } from "./composerTemplates";
 import {
@@ -249,6 +249,11 @@ export async function siteRequest(
     try {
       const res = await invoke<SiteHttpResponse>("site_request", { url, method, form, headers });
       const ms = Math.round(performance.now() - t0);
+      recordApiTraffic(method, url, res.status, ms, bgKey, Boolean(res.isChallenge));
+      const withTrafficTrail = (baseDetail: string): string => {
+        const trail = formatLast10sApiTraffic();
+        return trail ? `${baseDetail}\nlast10s_requests: ${trail}` : baseDetail;
+      };
       if (res.isChallenge) {
         const isLocalGuardShortCircuit =
           Boolean(res.diag?.localCooldown) ||
@@ -261,7 +266,7 @@ export async function siteRequest(
             "NETWORK",
             "Cloudflare",
             `${method} ${url} -> HTTP ${res.status} (站点验证挑战, ${ms}ms)`,
-            formatHttpDiagDetail(url, method, res, ms, bgKey, true),
+            withTrafficTrail(formatHttpDiagDetail(url, method, res, ms, bgKey, true)),
             { method, path: diagPath, status: res.status, durationMs: ms, note: "需站点验证挑战" }
           );
         }
@@ -294,18 +299,19 @@ export async function siteRequest(
             "NETWORK",
             isLocalCooldown ? "LocalCooldown" : isActionOnly429 ? "ActionRateLimit" : "RateLimit",
             `${method} ${url} -> HTTP 429 (${sourceNote}, ${ms}ms)`,
-            formatHttpDiagDetail(url, method, res, ms, bgKey, true),
+            withTrafficTrail(formatHttpDiagDetail(url, method, res, ms, bgKey, true)),
             { method, path: diagPath, status: 429, durationMs: ms, note: sourceNote }
           );
         }
       } else if ((res.status < 200 || res.status >= 300) && !silent) {
         const errHint = extractDiscourseError(safeJson(res.body));
+        const rawDetail = formatHttpDiagDetail(url, method, res, ms, bgKey, true);
         diagLog(
           res.status >= 500 ? "ERROR" : "WARN",
           "NETWORK",
           "HttpStatus",
           `${method} ${url} -> HTTP ${res.status} (${ms}ms)`,
-          formatHttpDiagDetail(url, method, res, ms, bgKey, true),
+          res.status >= 500 || res.status === 403 ? withTrafficTrail(rawDetail) : rawDetail,
           {
             method,
             path: diagPath,
@@ -360,6 +366,7 @@ export async function siteRequest(
       return res;
     } catch (err: any) {
       const ms = Math.round(performance.now() - t0);
+      recordApiTraffic(method, url, 0, ms, bgKey, false);
       if (err === FORUM_CONNECTION_PENDING) throw new SiteError(FORUM_CONNECTION_PENDING);
       if (!silent) {
         const errMsg = String(err?.message || err || "未知异常");
@@ -560,6 +567,7 @@ export async function clearReadHistoryInRust(): Promise<void> {
 
 export async function clearLocalCachesInRust(): Promise<ClearLocalCachesResult> {
   clearTopicDetailCache();
+  clearCookedMemoryCaches();
   clearCachedConnectReport();
   userAvatarMemoryCache.clear();
   knownBadgesCache.clear();
@@ -941,8 +949,42 @@ const CANONICAL_NAME_BY_ID = new Map<number, string>([
 
 let categoryCatalog: CategoryMeta[] = [...CANONICAL_TOP_CATEGORIES, ...CANONICAL_DEFAULT_SUBS];
 let siteCanCreateTag = false;
+const MAX_USER_AVATAR_MEMORY_CACHE = 600;
+const MAX_FOLLOW_FEED_CURSORS = 24;
+const MAX_KNOWN_BADGES_CACHE = 400;
+const MAX_SHORT_FEED_CACHE = 20;
 const userAvatarMemoryCache = new Map<string, string>();
 const followFeedCursors = new Map<string, string>();
+
+function setBoundedMapEntry<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number): void {
+  if (map.has(key)) {
+    map.delete(key);
+  }
+  map.set(key, value);
+  while (map.size > maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+export function getApiMemoryCacheStats(): {
+  topicDetails: number;
+  shortFeeds: number;
+  avatars: number;
+  badges: number;
+  followCursors: number;
+} {
+  return {
+    topicDetails: topicDetailMemoryCache.size,
+    shortFeeds: shortFeedCache.size,
+    avatars: userAvatarMemoryCache.size,
+    badges: knownBadgesCache.size,
+    followCursors: followFeedCursors.size,
+  };
+}
+
+registerDiagMemoryCollector("apiCache", () => getApiMemoryCacheStats());
 
 export function getCachedCategories(): CategoryMeta[] {
   return categoryCatalog;
@@ -1267,7 +1309,7 @@ export async function refreshCurrentUserSession(): Promise<{ profile: UserProfil
     moderator: Boolean(cu.moderator),
   };
   if (profile.avatarTemplate) {
-    userAvatarMemoryCache.set(profile.username.toLowerCase(), profile.avatarTemplate);
+    setBoundedMapEntry(userAvatarMemoryCache, profile.username.toLowerCase(), profile.avatarTemplate, MAX_USER_AVATAR_MEMORY_CACHE);
   }
   ensureNotificationOwner(profile.username);
   const rawUnread = Number(cu.all_unread_notifications_count ?? cu.unread_notifications ?? 0);
@@ -1336,7 +1378,7 @@ export function parseGrantedBadgeObj(
     isEarned: true,
   };
   if (badge.id > 0 && (target.name || obj.badge_name) && !isFirstGrant) {
-    knownBadgesCache.set(badge.id, badge);
+    setBoundedMapEntry(knownBadgesCache, badge.id, badge, MAX_KNOWN_BADGES_CACHE);
   }
   return badge;
 }
@@ -1466,7 +1508,7 @@ function mapTopicListEntry(t: any, usersMap: Map<number, any>): TopicSummary {
   const opUsername = String(opUser.username || t.last_poster_username || "linuxdo");
   const opTpl = String(opUser.avatar_template || "");
   if (opUsername && opTpl) {
-    userAvatarMemoryCache.set(opUsername.toLowerCase(), opTpl);
+    setBoundedMapEntry(userAvatarMemoryCache, opUsername.toLowerCase(), opTpl, MAX_USER_AVATAR_MEMORY_CACHE);
   }
 
   return {
@@ -1549,7 +1591,7 @@ export async function fetchTopicFeed(params: {
       const hasMore = Boolean(data?.extras?.has_more);
       const lastIso = postsArr.length > 0 ? String(postsArr[postsArr.length - 1]?.created_at || "") : "";
       if (!params.background && hasMore && lastIso) {
-        followFeedCursors.set(`${cursorKeyPrefix}${page + 1}`, lastIso);
+        setBoundedMapEntry(followFeedCursors, `${cursorKeyPrefix}${page + 1}`, lastIso, MAX_FOLLOW_FEED_CURSORS);
       }
       const seenTopics = new Set<number>();
       const mapped: TopicSummary[] = postsArr
@@ -1666,7 +1708,11 @@ export async function fetchTopicFeed(params: {
       : rawTopics.length >= (Number(data?.topic_list?.per_page) || 15),
   };
   if (page === 0 && topics.length > 0) {
-    shortFeedCache.set(url, { ts: Date.now(), data: result });
+    const nowMs = Date.now();
+    for (const [k, v] of shortFeedCache.entries()) {
+      if (nowMs - v.ts > SHORT_LIST_CACHE_TTL_MS) shortFeedCache.delete(k);
+    }
+    setBoundedMapEntry(shortFeedCache, url, { ts: nowMs, data: result }, MAX_SHORT_FEED_CACHE);
   }
   return result;
 }
@@ -1769,7 +1815,7 @@ export function parsePostModel(
   const username = String(p.username || "");
   const avatarTemplate = String(p.avatar_template || "");
   if (username && avatarTemplate) {
-    userAvatarMemoryCache.set(username.toLowerCase(), avatarTemplate);
+    setBoundedMapEntry(userAvatarMemoryCache, username.toLowerCase(), avatarTemplate, MAX_USER_AVATAR_MEMORY_CACHE);
   }
 
   const postNumber = Number(p.post_number || 1);
@@ -1883,7 +1929,7 @@ export function parsePostModel(
 }
 
 const TOPIC_DETAIL_CACHE_TTL_MS = 90_000;
-const TOPIC_DETAIL_CACHE_MAX = 28;
+const TOPIC_DETAIL_CACHE_MAX = 16;
 const topicDetailMemoryCache = new Map<number, { ts: number; detail: TopicDetailModel }>();
 let lastTopicTrackVisitAtMs = 0;
 
@@ -2068,8 +2114,12 @@ export function getCachedTopicDetail(topicId: number): TopicDetailModel | null {
 
 export function putCachedTopicDetail(detail: TopicDetailModel): void {
   if (!detail || detail.id <= 0 || detail.posts.length === 0) return;
+  const nowMs = Date.now();
+  for (const [k, v] of topicDetailMemoryCache.entries()) {
+    if (nowMs - v.ts > TOPIC_DETAIL_CACHE_TTL_MS) topicDetailMemoryCache.delete(k);
+  }
   topicDetailMemoryCache.delete(detail.id);
-  topicDetailMemoryCache.set(detail.id, { ts: Date.now(), detail });
+  topicDetailMemoryCache.set(detail.id, { ts: nowMs, detail });
   while (topicDetailMemoryCache.size > TOPIC_DETAIL_CACHE_MAX) {
     const oldestKey = topicDetailMemoryCache.keys().next().value;
     if (oldestKey === undefined) break;
@@ -2339,6 +2389,8 @@ export async function fetchTopicDetail(
     allowedUsers,
     canInviteTo: Boolean(data?.details?.can_invite_to),
     canRemoveAllowedUsers: Boolean(data?.details?.can_remove_allowed_users),
+    canEditTopic:
+      data?.details?.can_edit != null ? Boolean(data.details.can_edit) : undefined,
     hasSummary: Boolean(data.has_summary),
     summarizable: Boolean(data.summarizable),
   };
@@ -3090,7 +3142,7 @@ export async function fetchNotificationsPage(
     for (const cand of candidates) {
       const s = String(cand || "").trim();
       if (s && s !== "系统" && !CONSOLIDATED_COUNT_RE.test(s)) {
-        userAvatarMemoryCache.set(s.toLowerCase(), tpl);
+        setBoundedMapEntry(userAvatarMemoryCache, s.toLowerCase(), tpl, MAX_USER_AVATAR_MEMORY_CACHE);
         break;
       }
     }
@@ -4038,7 +4090,7 @@ export async function fetchPublicUserProfile(username: string): Promise<PublicUs
   const resolvedUsername = String(u.username || clean);
   const avatarTemplate = String(u.avatar_template || "");
   if (avatarTemplate) {
-    userAvatarMemoryCache.set(resolvedUsername.toLowerCase(), avatarTemplate);
+    setBoundedMapEntry(userAvatarMemoryCache, resolvedUsername.toLowerCase(), avatarTemplate, MAX_USER_AVATAR_MEMORY_CACHE);
   }
 
   const websiteUrl = String(u.website || "").trim();
@@ -4148,6 +4200,157 @@ export async function toggleFollowUser(username: string, follow: boolean): Promi
     `https://linux.do/follow/${encodeURIComponent(username)}.json`,
     follow ? "PUT" : "DELETE"
   );
+}
+
+export const DEFAULT_ENABLED_REACTIONS: readonly string[] = [
+  "heart",
+  "+1",
+  "laughing",
+  "open_mouth",
+  "clap",
+  "confetti_ball",
+  "hugs",
+  "distorted_face",
+  "tieba_087",
+  "bili_057",
+];
+
+let cachedEnabledReactions: string[] | null = null;
+let inflightEnabledReactions: Promise<string[]> | null = null;
+let nextEnabledReactionsRetryAt = 0;
+
+function decodeHtmlEntities(raw: string): string {
+  return raw
+    .replace(/&quot;|&#34;|&#x22;/gi, '"')
+    .replace(/&apos;|&#39;|&#x27;/gi, "'")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&amp;/gi, "&");
+}
+
+function parseJsonMaybeString(raw: unknown): Record<string, any> | null {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    return raw as Record<string, any>;
+  }
+  if (typeof raw === "string" && raw.trim()) {
+    const parsed = safeJson(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, any>;
+    }
+  }
+  return null;
+}
+
+/**
+ * 解析 Discourse 首页 HTML 中 `data-preloaded` 的 `siteSettings.discourse_reactions_enabled_reactions`
+ * 与 `discourse_reactions_reaction_for_like`，对齐 FluxDO / CFluxDo 的动态楼层表态白名单逻辑。
+ */
+export function parseEnabledReactionsFromPreloadedHtml(html: string): string[] | null {
+  if (!html || !html.includes("data-preloaded")) return null;
+  let preloadedRaw: string | null = null;
+  const scriptMatch = html.match(
+    /<script[^>]*\bid=["']data-preloaded["'][^>]*>([\s\S]*?)<\/script>/i
+  );
+  if (scriptMatch && scriptMatch[1]?.trim()) {
+    preloadedRaw = scriptMatch[1].trim();
+  } else {
+    const anchoredAttrMatch = html.match(
+      /<[^>]*\bid=["']data-preloaded["'][^>]*\bdata-preloaded=(?:"([^"]+)"|'([^']+)')/i
+    );
+    const attrMatch =
+      anchoredAttrMatch ?? html.match(/\bdata-preloaded=(?:"([^"]+)"|'([^']+)')/i);
+    const encoded = attrMatch?.[1] ?? attrMatch?.[2];
+    if (encoded) {
+      preloadedRaw = decodeHtmlEntities(encoded);
+    }
+  }
+  if (!preloadedRaw) return null;
+
+  const preloaded = parseJsonMaybeString(preloadedRaw);
+  const siteSettings = parseJsonMaybeString(preloaded?.siteSettings);
+  const rawEnabled = siteSettings?.discourse_reactions_enabled_reactions;
+  if (typeof rawEnabled !== "string" || !rawEnabled.trim()) return null;
+
+  const rawLike =
+    typeof siteSettings?.discourse_reactions_reaction_for_like === "string"
+      ? siteSettings.discourse_reactions_reaction_for_like.trim().replace(/^:|:$/g, "")
+      : "";
+  const likeId = rawLike || "heart";
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  const push = (id: string) => {
+    const clean = id.trim().replace(/^:|:$/g, "");
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    ordered.push(clean);
+  };
+  push(likeId);
+  for (const part of rawEnabled.split("|")) {
+    push(part);
+  }
+  return ordered.length > 0 ? ordered : null;
+}
+
+export function getEnabledReactionsSync(): string[] {
+  return cachedEnabledReactions ? [...cachedEnabledReactions] : [...DEFAULT_ENABLED_REACTIONS];
+}
+
+export function resetEnabledReactionsCacheForTest(): void {
+  cachedEnabledReactions = null;
+  inflightEnabledReactions = null;
+  nextEnabledReactionsRetryAt = 0;
+}
+
+export async function fetchSiteEnabledReactions(forceRefresh = false): Promise<string[]> {
+  if (!forceRefresh && cachedEnabledReactions && cachedEnabledReactions.length > 0) {
+    return [...cachedEnabledReactions];
+  }
+  if (!forceRefresh && Date.now() < nextEnabledReactionsRetryAt) {
+    return getEnabledReactionsSync();
+  }
+  if (inflightEnabledReactions) {
+    return inflightEnabledReactions;
+  }
+
+  const run = (async (): Promise<string[]> => {
+    try {
+      const res = await siteRequest(
+        "https://linux.do/",
+        "GET",
+        undefined,
+        {
+          Accept: "text/html,application/xhtml+xml",
+          "Discourse-Background": "true",
+        },
+        { silentDiag: true }
+      );
+      if (
+        res.status >= 200 &&
+        res.status < 300 &&
+        !res.isChallenge &&
+        !res.isUnauthenticated &&
+        res.body
+      ) {
+        const parsed = parseEnabledReactionsFromPreloadedHtml(res.body);
+        if (parsed && parsed.length > 0) {
+          cachedEnabledReactions = parsed;
+          nextEnabledReactionsRetryAt = 0;
+          return [...parsed];
+        }
+      }
+      nextEnabledReactionsRetryAt = Date.now() + 120_000;
+    } catch {
+      nextEnabledReactionsRetryAt = Date.now() + 120_000;
+    } finally {
+      inflightEnabledReactions = null;
+    }
+    return getEnabledReactionsSync();
+  })();
+
+  inflightEnabledReactions = run;
+  return run;
 }
 
 const DEFAULT_SITE_CUSTOM_EMOJIS: CustomEmojiItem[] = [

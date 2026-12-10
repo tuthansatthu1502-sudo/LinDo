@@ -178,8 +178,9 @@ object ScreenTrackEngine {
     const val STATUS_SITE_VERIFICATION_REQUIRED = -403
     private const val PAUSE_UNLESS_SCROLLED_MS = 3 * 60 * 1000L
     private const val MAX_TRACKING_TIME_PER_POST_MS = 6 * 60 * 1000
-    // 对齐官方 Discourse screen-track.js FLUSH_INTERVAL = 60000ms（新读楼层仍通过 hasUnreadRush 在 1s 即时上报），降低后台写请求触发 CF 风控概率
+    // 对齐官方 Discourse screen-track.js FLUSH_INTERVAL = 60000ms（新读楼层通过 hasUnreadRush 节流上报），降低后台写请求触发 CF 风控概率
     private const val FLUSH_INTERVAL_MS = 60_000L
+    private const val MIN_RUSH_FLUSH_GAP_MS = 6_000L
     private const val MAX_TOPIC_RETRIES = 3
     private const val MAX_TRACKED_READ_POSTS = 2_000
     private val BACKOFF_DELAYS_MS = longArrayOf(5_000L, 10_000L, 20_000L, 40_000L)
@@ -189,11 +190,14 @@ object ScreenTrackEngine {
     private var currentTopicId: Int? = null
     private var lastTickEpochMs: Long = 0L
     private var lastScrolledEpochMs: Long = 0L
+    private var lastTimingsFlushEpochMs: Long = 0L
     private var accumulatedSinceFlushMs: Long = 0L
     private var currentTopicTimeMs: Int = 0
+    private var initialLastReadPostNumber: Int = 0
 
     private val currentTimingsMs = LinkedHashMap<Int, Int>()
     private val totalTimingsMs = LinkedHashMap<Int, Int>()
+    private val alreadyReadPostsInCurrentTopic = HashSet<Int>()
     private val readPostsSet = LinkedHashSet<Pair<Int, Int>>()
     // Visual reading feedback is independent of network acknowledgement/retry bookkeeping.
     private val locallyViewedPosts = LinkedHashSet<Pair<Int, Int>>()
@@ -321,7 +325,13 @@ object ScreenTrackEngine {
         }
     }
 
-    fun onTopicEntered(topicId: Int, initialVisiblePosts: Set<Int> = setOf(1), nowMs: Long = System.currentTimeMillis()) {
+    fun onTopicEntered(
+        topicId: Int,
+        initialVisiblePosts: Set<Int> = setOf(1),
+        nowMs: Long = System.currentTimeMillis(),
+        initialReadPosts: Set<Int> = emptySet(),
+        initialLastReadPostNumber: Int = 0
+    ) {
         synchronized(lock) {
             if (currentTopicId != null && currentTopicId != topicId) {
                 onTopicExitedLocked(currentTopicId!!, nowMs)
@@ -329,11 +339,39 @@ object ScreenTrackEngine {
             resetCurrentTopicStateLocked(nowMs)
             currentTopicId = topicId
             onscreenPosts = initialVisiblePosts
+            this.initialLastReadPostNumber = initialLastReadPostNumber.coerceAtLeast(0)
+            if (initialReadPosts.isNotEmpty()) {
+                alreadyReadPostsInCurrentTopic.addAll(initialReadPosts)
+            }
             runUiSafeStateWrite {
                 sessionTopicsEntered += 1
             }
         }
         UserPresenceService.markUserActivity(nowMs)
+    }
+
+    /**
+     * Registers posts already marked read by Discourse (`post.isRead == true` or `<= lastReadPostNumber`)
+     * once topic detail loads asynchronously, preventing `hasUnreadRush` from firing spurious immediate
+     * `POST /topics/timings` bursts when revisiting previously read floors.
+     */
+    fun markAlreadyReadPosts(
+        topicId: Int,
+        postNumbers: Collection<Int>,
+        lastReadPostNumber: Int = 0
+    ) {
+        if (topicId <= 0) return
+        synchronized(lock) {
+            if (currentTopicId != topicId) return
+            if (lastReadPostNumber > initialLastReadPostNumber) {
+                initialLastReadPostNumber = lastReadPostNumber
+            }
+            for (postNum in postNumbers) {
+                if (postNum > 0) {
+                    alreadyReadPostsInCurrentTopic.add(postNum)
+                }
+            }
+        }
     }
 
     fun updateVisiblePosts(visiblePostNumbers: Set<Int>, nowMs: Long = System.currentTimeMillis()) {
@@ -415,9 +453,15 @@ object ScreenTrackEngine {
         }
         if (newlyViewed) runUiSafeStateWrite { localReadVersion += 1L }
 
-        // 检查是否有首次阅读的新楼层累积满 1 秒（rush 立即上报策略）
-        val hasUnreadRush = currentTimingsMs.entries.any { (postNum, ms) ->
-            ms >= 1_000 && !totalTimingsMs.containsKey(postNum)
+        // 检查是否有真正未读的新楼层累积满 1 秒（rush 节流上报：跳过已读楼层，且两次 rush 至少间隔 6s，避免快速滑帖打爆 /topics/timings）
+        val canRushNow = lastTimingsFlushEpochMs == 0L || (nowMs - lastTimingsFlushEpochMs) >= MIN_RUSH_FLUSH_GAP_MS
+        val hasUnreadRush = canRushNow && currentTimingsMs.entries.any { (postNum, ms) ->
+            ms >= 1_000 &&
+                !totalTimingsMs.containsKey(postNum) &&
+                postNum > initialLastReadPostNumber &&
+                !alreadyReadPostsInCurrentTopic.contains(postNum) &&
+                !readPostsSet.contains(topicId to postNum) &&
+                !serverConfirmedReadPosts.contains(topicId to postNum)
         }
 
         return accumulatedSinceFlushMs >= FLUSH_INTERVAL_MS || hasUnreadRush
@@ -428,7 +472,7 @@ object ScreenTrackEngine {
      */
     fun tickAndEnqueue(nowMs: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {
         if (accumulateTickAndCheckFlushLocked(nowMs)) {
-            return enqueueCurrentTopicTimingsLocked()
+            return enqueueCurrentTopicTimingsLocked(nowMs)
         }
         return false
     }
@@ -448,7 +492,7 @@ object ScreenTrackEngine {
         flushCurrentTopicLocked(nowMs)
     }
 
-    private fun enqueueCurrentTopicTimingsLocked(): Boolean {
+    private fun enqueueCurrentTopicTimingsLocked(nowMs: Long = System.currentTimeMillis()): Boolean {
         val topicId = currentTopicId ?: return false
         val newTimings = LinkedHashMap<Int, Int>()
         var newlyAddedPosts = 0
@@ -473,13 +517,14 @@ object ScreenTrackEngine {
         if (newTimings.isNotEmpty() && currentTopicTimeMs > 0) {
             consolidateBatchLocked(topicId, currentTopicTimeMs, newTimings)
             currentTopicTimeMs = 0
+            lastTimingsFlushEpochMs = nowMs
         }
         accumulatedSinceFlushMs = 0L
         return newTimings.isNotEmpty()
     }
 
     private fun flushCurrentTopicLocked(nowMs: Long): ConsolidatedTimingBatch? {
-        if (!enqueueCurrentTopicTimingsLocked()) return null
+        if (!enqueueCurrentTopicTimingsLocked(nowMs)) return null
         return popNextSendableBatchLocked(nowMs)
     }
 
@@ -515,7 +560,7 @@ object ScreenTrackEngine {
             runUiSafeStateWrite { localReadVersion += 1L }
         }
         // Disposal must enqueue, never launch work into a scope that Compose is cancelling.
-        enqueueCurrentTopicTimingsLocked()
+        enqueueCurrentTopicTimingsLocked(nowMs)
         currentTopicId = null
         onscreenPosts = emptySet()
     }
@@ -660,10 +705,13 @@ object ScreenTrackEngine {
     private fun resetCurrentTopicStateLocked(nowMs: Long) {
         lastTickEpochMs = nowMs
         lastScrolledEpochMs = nowMs
+        lastTimingsFlushEpochMs = 0L
         accumulatedSinceFlushMs = 0L
         currentTopicTimeMs = 0
+        initialLastReadPostNumber = 0
         currentTimingsMs.clear()
         totalTimingsMs.clear()
+        alreadyReadPostsInCurrentTopic.clear()
         onscreenPosts = emptySet()
     }
 
@@ -671,10 +719,13 @@ object ScreenTrackEngine {
         currentTopicId = null
         lastTickEpochMs = 0L
         lastScrolledEpochMs = 0L
+        lastTimingsFlushEpochMs = 0L
         accumulatedSinceFlushMs = 0L
         currentTopicTimeMs = 0
+        initialLastReadPostNumber = 0
         currentTimingsMs.clear()
         totalTimingsMs.clear()
+        alreadyReadPostsInCurrentTopic.clear()
         readPostsSet.clear()
         val hadLocalReads = locallyViewedPosts.isNotEmpty() ||
             locallyVisitedTopics.isNotEmpty() ||
@@ -706,10 +757,13 @@ object ScreenTrackEngine {
         currentTopicId = null
         lastTickEpochMs = 0L
         lastScrolledEpochMs = 0L
+        lastTimingsFlushEpochMs = 0L
         accumulatedSinceFlushMs = 0L
         currentTopicTimeMs = 0
+        initialLastReadPostNumber = 0
         currentTimingsMs.clear()
         totalTimingsMs.clear()
+        alreadyReadPostsInCurrentTopic.clear()
         readPostsSet.clear()
         locallyViewedPosts.clear()
         locallyVisitedTopics.clear()

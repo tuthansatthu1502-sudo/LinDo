@@ -32,6 +32,7 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
 import { fetchTopicFeed } from "../lib/api";
 import { SideRail } from "../components/SideRail";
 import { TopicReaderPane } from "../components/TopicReaderPane";
+import { isReactionOrBoostNotification } from "../components/SecondaryScreens";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -521,5 +522,155 @@ describe("Desktop Native Craft & Zero-Layout-Jitter Stability", () => {
 
     expect(homeFeed).toContain("lindo-tab-label");
     expect(homeFeed).toContain("lindo-feed-card");
+  });
+
+  it("focuses the target post footer (reactions & boosts bar) when jumping from boost/like/reaction notifications", () => {
+    // 1. Classification: boost (40/43/803), like (5/19), heart/reaction (25/39/900) focus footer; replies/badges do not
+    expect(isReactionOrBoostNotification({ notificationType: 43 })).toBe(true);
+    expect(isReactionOrBoostNotification({ notificationType: 40 })).toBe(true);
+    expect(isReactionOrBoostNotification({ notificationType: 803 })).toBe(true);
+    expect(isReactionOrBoostNotification({ notificationType: 5 })).toBe(true);
+    expect(isReactionOrBoostNotification({ notificationType: 19 })).toBe(true);
+    expect(isReactionOrBoostNotification({ notificationType: 25, reactionIcon: "heart" })).toBe(true);
+    expect(isReactionOrBoostNotification({ notificationType: 25, reactionIcon: "+1" })).toBe(true);
+    expect(isReactionOrBoostNotification({ notificationType: 2 })).toBe(false);
+    expect(isReactionOrBoostNotification({ notificationType: 12, badgeId: 9 })).toBe(false);
+    expect(isReactionOrBoostNotification({ notificationType: 5, isConsolidatedReplies: true })).toBe(false);
+
+    // 2. Floor #1 with focusTargetFooter=true aligns [data-floor-actions="1"] (boosts + likes bar) into view
+    const props = readerProps();
+    const longOp = makePost({
+      id: 901,
+      postNumber: 1,
+      cookedHtml: "<p>超长主贴正文</p>".repeat(30),
+      likeCount: 12,
+      boosts: [
+        {
+          id: 88,
+          cooked: "<p>佬太强了</p>",
+          username: "wangdachui2068",
+          avatarTemplate: "",
+        },
+      ],
+    });
+    const detail = {
+      ...makeDetail(longOp),
+      posts: [longOp],
+    };
+    const scrolledCalls: Array<{ isFooter: boolean; block?: string }> = [];
+    const previous = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = function (arg?: boolean | ScrollIntoViewOptions) {
+      const block = typeof arg === "object" && arg ? arg.block : undefined;
+      scrolledCalls.push({
+        isFooter: this.getAttribute("data-floor-actions") === "1",
+        block,
+      });
+    };
+    try {
+      mountElement(
+        React.createElement(TopicReaderPane, {
+          ...props,
+          detail,
+          targetFloor: 1,
+          highlightTargetFloor: true,
+          focusTargetFooter: true,
+          targetJumpNonce: 1,
+        })
+      );
+      expect(scrolledCalls.some((c) => c.isFooter && c.block === "end")).toBe(true);
+    } finally {
+      if (previous) HTMLElement.prototype.scrollIntoView = previous;
+      else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    }
+  });
+
+  it("shows OP quick-edit main post shortcut from any floor (including deep floors without post #1 loaded) and hides it for non-OP readers", async () => {
+    const props = readerProps();
+    const deepReply = makePost({
+      id: 5180,
+      postNumber: 180,
+      username: "bjt",
+      canEdit: false,
+      cookedHtml: "<p>第 180 楼反馈</p>",
+    });
+    const deepDetail = {
+      ...makeDetail(deepReply),
+      id: 4242,
+      title: "开源推广 Lindo",
+      opUsername: "jedilus",
+      canEditTopic: true,
+      postsCount: 188,
+      streamIds: [5001, 5180],
+      posts: [deepReply],
+    };
+
+    // 1. Non-OP reader must NOT see the OP quick-edit button
+    const nonOpPane = mountElement(
+      React.createElement(TopicReaderPane, {
+        ...props,
+        isAuthorized: true,
+        currentUser: { userId: 99, username: "bjt", displayName: "bjt", avatarTemplate: "", trustLevel: 2 },
+        detail: deepDetail,
+      })
+    );
+    expect(nonOpPane.querySelector('button[aria-label="编辑主贴"]')).toBeNull();
+
+    // 2. OP reading deep floor #180 sees "编辑主贴" and clicking fetches post #1 and launches EDIT composer
+    invokeMock.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === "site_request" && String(args?.url ?? "").includes("/t/4242")) {
+        return {
+          status: 200,
+          isChallenge: false,
+          isUnauthenticated: false,
+          body: JSON.stringify({
+            id: 4242,
+            title: "开源推广 Lindo",
+            category_id: 4,
+            tags: ["lindo"],
+            details: { created_by: { id: 88, username: "jedilus" }, can_edit: true },
+            post_stream: {
+              stream: [5001, 5180],
+              posts: [
+                {
+                  id: 5001,
+                  post_number: 1,
+                  user_id: 88,
+                  username: "jedilus",
+                  cooked: "<p>主贴正文</p>",
+                  can_edit: true,
+                  yours: true,
+                },
+              ],
+            },
+          }),
+        };
+      }
+      return { status: 200, isChallenge: false, isUnauthenticated: false, body: "{}" };
+    });
+
+    const onOpenComposer = vi.fn();
+    const opPane = mountElement(
+      React.createElement(TopicReaderPane, {
+        ...props,
+        isAuthorized: true,
+        currentUser: { userId: 88, username: "jedilus", displayName: "Jedilus", avatarTemplate: "", trustLevel: 3 },
+        detail: deepDetail,
+        onOpenComposer,
+      })
+    );
+    const editBtn = opPane.querySelector<HTMLButtonElement>('button[aria-label="编辑主贴"]');
+    expect(editBtn).not.toBeNull();
+    await act(async () => {
+      editBtn!.click();
+    });
+    expect(onOpenComposer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "EDIT",
+        topicId: 4242,
+        postId: 5001,
+        postNumber: 1,
+        initialTitle: "开源推广 Lindo",
+      })
+    );
   });
 });

@@ -23,14 +23,18 @@ const SVC_PARAM_ECH: u16 = 5;
 
 /// Curated Cloudflare Anycast IPv4 addresses verified to serve `linux.do` / Cloudflare ECH
 /// (excludes `104.16.132.229`/`104.16.133.229`, which return Enterprise error 1034 for `linux.do`).
+/// Ordered across distinct `/16` prefixes so fast TCP races and rotations never bounce between
+/// adjacent IPs in the same domestic-ISP-filtered subnet (e.g. `104.18.10.x` -> `104.18.11.x`).
 pub const CURATED_CF_IPS: &[Ipv4Addr] = &[
-    Ipv4Addr::new(104, 18, 10, 118),
-    Ipv4Addr::new(104, 18, 11, 118),
-    Ipv4Addr::new(104, 20, 16, 234),
     Ipv4Addr::new(172, 66, 166, 61),
-    Ipv4Addr::new(104, 18, 32, 47),
+    Ipv4Addr::new(104, 20, 16, 234),
+    Ipv4Addr::new(104, 18, 10, 118),
     Ipv4Addr::new(172, 67, 150, 25),
+    Ipv4Addr::new(104, 18, 32, 47),
+    Ipv4Addr::new(104, 18, 11, 118),
 ];
+
+const DEGRADED_STICKY_IP_TTL: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Copy)]
 struct DohUpstream {
@@ -104,6 +108,7 @@ pub struct DohResolver {
     host_cache: Mutex<HashMap<String, HostCacheEntry>>,
     last_sticky_ip: Mutex<Option<(u64, Ipv4Addr)>>,
     avoid_sticky_ip: Mutex<Option<Ipv4Addr>>,
+    degraded_ips: Mutex<HashMap<Ipv4Addr, Instant>>,
 }
 
 impl DohResolver {
@@ -128,6 +133,7 @@ impl DohResolver {
             host_cache: Mutex::new(HashMap::new()),
             last_sticky_ip: Mutex::new(None),
             avoid_sticky_ip: Mutex::new(None),
+            degraded_ips: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -197,17 +203,20 @@ impl DohResolver {
                 candidates.push(ip);
             }
         }
-        let avoided = *self.avoid_sticky_ip.lock();
-        if let Some(bad_ip) = avoided {
-            if candidates.len() > 1 {
-                if let Some(pos) = candidates.iter().position(|&ip| ip == bad_ip) {
-                    let removed = candidates.remove(pos);
-                    candidates.push(removed);
-                }
-            }
-        }
+        let degraded_snapshot = self.snapshot_active_degraded_ips();
+        let candidates = order_candidates_by_diversity(&candidates, &degraded_snapshot);
+        let healthy_candidates: Vec<Ipv4Addr> = candidates
+            .iter()
+            .copied()
+            .filter(|ip| !degraded_snapshot.contains_key(ip))
+            .collect();
+        let race_pool = if healthy_candidates.is_empty() {
+            &candidates[..]
+        } else {
+            &healthy_candidates[..]
+        };
 
-        let sticky_ip = race_fastest_cf_ip(&candidates).await.unwrap_or(candidates[0]);
+        let sticky_ip = race_fastest_cf_ip(race_pool).await.unwrap_or(race_pool[0]);
         let ttl_secs = https_res
             .as_ref()
             .ok()
@@ -251,12 +260,35 @@ impl DohResolver {
         self.cached_sticky_ip_sync()
     }
 
+    fn snapshot_active_degraded_ips(&self) -> HashMap<Ipv4Addr, Instant> {
+        let now = Instant::now();
+        let mut guard = self.degraded_ips.lock();
+        guard.retain(|_, marked_at| now.saturating_duration_since(*marked_at) < DEGRADED_STICKY_IP_TTL);
+        if let Some(avoid) = *self.avoid_sticky_ip.lock() {
+            guard.entry(avoid).or_insert(now);
+        }
+        guard.clone()
+    }
+
+    pub fn mark_sticky_ip_degraded(&self, ip: Ipv4Addr) {
+        *self.avoid_sticky_ip.lock() = Some(ip);
+        let now = Instant::now();
+        let mut guard = self.degraded_ips.lock();
+        guard.retain(|_, marked_at| now.saturating_duration_since(*marked_at) < DEGRADED_STICKY_IP_TTL);
+        guard.insert(ip, now);
+    }
+
+    pub fn clear_degraded_ips(&self) {
+        *self.avoid_sticky_ip.lock() = None;
+        self.degraded_ips.lock().clear();
+    }
+
     /// Marks the currently active sticky IP (if any) as degraded so subsequent rotations or DoH
     /// races deprioritize it behind fresh candidates.
     pub fn note_degraded_current_sticky_ip(&self) -> Option<Ipv4Addr> {
         let prev = self.last_sticky_ip.lock().map(|(_, ip)| ip);
         if let Some(ip) = prev {
-            *self.avoid_sticky_ip.lock() = Some(ip);
+            self.mark_sticky_ip_degraded(ip);
         }
         prev
     }
@@ -270,39 +302,35 @@ impl DohResolver {
             return None;
         }
         let prev = cached.sticky_ip;
-        *self.avoid_sticky_ip.lock() = Some(prev);
-        let next = rotate_cached_sticky_ip(cached)?;
+        self.mark_sticky_ip_degraded(prev);
+        let degraded = self.snapshot_active_degraded_ips();
+        let next = rotate_cached_sticky_ip(cached, &degraded)?;
         cached.network_gen = new_gen;
         *self.last_sticky_ip.lock() = Some((new_gen, next));
         Some(next)
     }
 
-    /// Re-races candidate Cloudflare Anycast IPs (deprioritizing the degraded IP) or re-bootstraps
-    /// DoH ECH config for the current `network_gen`.
+    /// Re-races candidate Cloudflare Anycast IPs (excluding degraded IPs whenever healthy
+    /// candidates remain) or re-bootstraps DoH ECH config for the current `network_gen`.
     pub async fn refresh_sticky_ip_after_rotation(&self) {
         let target_gen = net_bind::network_gen();
-        let avoided = *self.avoid_sticky_ip.lock();
+        let degraded = self.snapshot_active_degraded_ips();
         let race_candidates = {
             let mut guard = self.ech_cache.lock();
             if let Some(ref mut cached) = *guard {
                 if !cached.ech_config_list.is_empty() && cached.fetched_at.elapsed() < cached.ttl {
                     if cached.network_gen != target_gen {
-                        let _ = rotate_cached_sticky_ip(cached);
+                        let _ = rotate_cached_sticky_ip(cached, &degraded);
                         cached.network_gen = target_gen;
                         *self.last_sticky_ip.lock() = Some((target_gen, cached.sticky_ip));
                     }
-                    let mut ordered: Vec<Ipv4Addr> = cached
-                        .candidates
+                    let ordered = order_candidates_by_diversity(&cached.candidates, &degraded);
+                    let healthy: Vec<Ipv4Addr> = ordered
                         .iter()
                         .copied()
-                        .filter(|ip| Some(*ip) != avoided)
+                        .filter(|ip| !degraded.contains_key(ip))
                         .collect();
-                    if let Some(bad) = avoided {
-                        if cached.candidates.contains(&bad) {
-                            ordered.push(bad);
-                        }
-                    }
-                    Some(ordered)
+                    Some(if healthy.is_empty() { ordered } else { healthy })
                 } else {
                     None
                 }
@@ -340,17 +368,28 @@ impl DohResolver {
         }
     }
 
-    /// Returns a distinct backup Cloudflare Anycast IPv4 candidate (preferring non-degraded IPs)
-    /// for hedged concurrent TLS handshakes when the primary IP stalls after TCP connect.
+    /// Returns a distinct backup Cloudflare Anycast IPv4 candidate (preferring non-degraded IPs
+    /// in a different `/16` prefix) for hedged concurrent TLS handshakes when the primary IP stalls.
     pub async fn peek_alternate_sticky_ip(&self, primary_ip: Ipv4Addr) -> Option<Ipv4Addr> {
-        let avoided = *self.avoid_sticky_ip.lock();
+        let degraded = self.snapshot_active_degraded_ips();
         let guard = self.ech_cache.lock();
         let cached = guard.as_ref()?;
         cached
             .candidates
             .iter()
             .copied()
-            .find(|&ip| ip != primary_ip && Some(ip) != avoided)
+            .find(|&ip| {
+                ip != primary_ip
+                    && !degraded.contains_key(&ip)
+                    && !same_cf_prefix16(ip, primary_ip)
+            })
+            .or_else(|| {
+                cached
+                    .candidates
+                    .iter()
+                    .copied()
+                    .find(|&ip| ip != primary_ip && !degraded.contains_key(&ip))
+            })
             .or_else(|| {
                 cached
                     .candidates
@@ -366,7 +405,7 @@ impl DohResolver {
         if let Some(ref mut cached) = *guard {
             let prev = cached.sticky_ip;
             if prev != winner_ip {
-                *self.avoid_sticky_ip.lock() = Some(prev);
+                self.mark_sticky_ip_degraded(prev);
                 cached.sticky_ip = winner_ip;
                 *self.last_sticky_ip.lock() = Some((cached.network_gen, winner_ip));
             }
@@ -374,13 +413,14 @@ impl DohResolver {
     }
 
     pub async fn rotate_sticky_ip(&self, failed_ip: Ipv4Addr) -> Option<Ipv4Addr> {
-        *self.avoid_sticky_ip.lock() = Some(failed_ip);
+        self.mark_sticky_ip_degraded(failed_ip);
+        let degraded = self.snapshot_active_degraded_ips();
         let mut guard = self.ech_cache.lock();
         let cached = guard.as_mut()?;
-        if cached.sticky_ip != failed_ip {
+        if cached.sticky_ip != failed_ip && !degraded.contains_key(&cached.sticky_ip) {
             return Some(cached.sticky_ip);
         }
-        let next = rotate_cached_sticky_ip(cached)?;
+        let next = rotate_cached_sticky_ip(cached, &degraded)?;
         *self.last_sticky_ip.lock() = Some((cached.network_gen, next));
         Some(next)
     }
@@ -388,8 +428,9 @@ impl DohResolver {
     pub async fn rotate_current_sticky_ip(&self) -> Option<Ipv4Addr> {
         let mut guard = self.ech_cache.lock();
         let cached = guard.as_mut()?;
-        *self.avoid_sticky_ip.lock() = Some(cached.sticky_ip);
-        let next = rotate_cached_sticky_ip(cached)?;
+        self.mark_sticky_ip_degraded(cached.sticky_ip);
+        let degraded = self.snapshot_active_degraded_ips();
+        let next = rotate_cached_sticky_ip(cached, &degraded)?;
         *self.last_sticky_ip.lock() = Some((cached.network_gen, next));
         Some(next)
     }
@@ -397,8 +438,9 @@ impl DohResolver {
     pub fn try_rotate_current_sticky_ip_sync(&self) -> Option<Ipv4Addr> {
         let mut guard = self.ech_cache.lock();
         let cached = guard.as_mut()?;
-        *self.avoid_sticky_ip.lock() = Some(cached.sticky_ip);
-        let next = rotate_cached_sticky_ip(cached)?;
+        self.mark_sticky_ip_degraded(cached.sticky_ip);
+        let degraded = self.snapshot_active_degraded_ips();
+        let next = rotate_cached_sticky_ip(cached, &degraded)?;
         *self.last_sticky_ip.lock() = Some((cached.network_gen, next));
         Some(next)
     }
@@ -532,6 +574,7 @@ impl DohResolver {
         let cur_gen = net_bind::network_gen();
         let sticky_ip = candidates[0];
         *self.avoid_sticky_ip.lock() = None;
+        self.degraded_ips.lock().clear();
         *self.last_sticky_ip.lock() = Some((cur_gen, sticky_ip));
         *guard = Some(EchBootstrap {
             ech_config_list,
@@ -851,16 +894,87 @@ pub fn is_cloudflare_for_linux_do(ip: Ipv4Addr) -> bool {
         || in_cidr(v, 131, 0, 72, 0, 22)
 }
 
-fn rotate_cached_sticky_ip(cached: &mut EchBootstrap) -> Option<Ipv4Addr> {
+fn same_cf_prefix16(a: Ipv4Addr, b: Ipv4Addr) -> bool {
+    let ao = a.octets();
+    let bo = b.octets();
+    ao[0] == bo[0] && ao[1] == bo[1]
+}
+
+/// Orders candidate IPs so healthy IPs from distinct `/16` Cloudflare prefixes lead the slice,
+/// followed by additional healthy IPs, with recently degraded IPs pushed to the tail.
+pub(crate) fn order_candidates_by_diversity(
+    candidates: &[Ipv4Addr],
+    degraded: &HashMap<Ipv4Addr, Instant>,
+) -> Vec<Ipv4Addr> {
+    let mut healthy_first_per_prefix: Vec<Ipv4Addr> = Vec::new();
+    let mut healthy_same_prefix: Vec<Ipv4Addr> = Vec::new();
+    let mut seen_prefixes: Vec<(u8, u8)> = Vec::new();
+    let mut bad_tail: Vec<Ipv4Addr> = Vec::new();
+
+    for &ip in candidates {
+        if degraded.contains_key(&ip) {
+            if !bad_tail.contains(&ip) {
+                bad_tail.push(ip);
+            }
+            continue;
+        }
+        let o = ip.octets();
+        let prefix = (o[0], o[1]);
+        if !seen_prefixes.contains(&prefix) {
+            seen_prefixes.push(prefix);
+            healthy_first_per_prefix.push(ip);
+        } else {
+            healthy_same_prefix.push(ip);
+        }
+    }
+
+    let mut ordered = Vec::with_capacity(candidates.len());
+    ordered.extend(healthy_first_per_prefix);
+    ordered.extend(healthy_same_prefix);
+    ordered.extend(bad_tail);
+    ordered
+}
+
+fn rotate_cached_sticky_ip(
+    cached: &mut EchBootstrap,
+    degraded: &HashMap<Ipv4Addr, Instant>,
+) -> Option<Ipv4Addr> {
     if cached.candidates.len() <= 1 {
         return None;
     }
+    let current = cached.sticky_ip;
+    let len = cached.candidates.len();
     let pos = cached
         .candidates
         .iter()
-        .position(|&ip| ip == cached.sticky_ip)
+        .position(|&ip| ip == current)
         .unwrap_or(0);
-    let next = cached.candidates[(pos + 1) % cached.candidates.len()];
+
+    // 1. Prefer a non-degraded candidate in a distinct `/16` prefix from the failed IP.
+    for step in 1..len {
+        let cand = cached.candidates[(pos + step) % len];
+        if !degraded.contains_key(&cand) && !same_cf_prefix16(cand, current) {
+            cached.sticky_ip = cand;
+            return Some(cand);
+        }
+    }
+    // 2. Fall back to any non-degraded candidate different from current.
+    for step in 1..len {
+        let cand = cached.candidates[(pos + step) % len];
+        if !degraded.contains_key(&cand) {
+            cached.sticky_ip = cand;
+            return Some(cand);
+        }
+    }
+    // 3. All candidates are degraded: still prefer a different `/16` prefix before circular next.
+    for step in 1..len {
+        let cand = cached.candidates[(pos + step) % len];
+        if !same_cf_prefix16(cand, current) {
+            cached.sticky_ip = cand;
+            return Some(cand);
+        }
+    }
+    let next = cached.candidates[(pos + 1) % len];
     cached.sticky_ip = next;
     Some(next)
 }

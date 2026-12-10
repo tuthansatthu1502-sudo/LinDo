@@ -93,6 +93,11 @@ pub fn last_ech_accepted() -> bool {
     LAST_ECH_ACCEPTED.load(Ordering::Relaxed)
 }
 
+pub fn reset_ech_handshake_stats() {
+    ECH_HANDSHAKE_COUNT.store(0, Ordering::Relaxed);
+    LAST_ECH_ACCEPTED.store(false, Ordering::Relaxed);
+}
+
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 struct BrotliCertDecompressor;
 
@@ -964,15 +969,19 @@ impl UpstreamPool {
                     continue;
                 }
                 Err(err) => {
-                    if attempt == 0 && self.test_override.is_none() {
-                        if !os_fallback_addrs.is_empty() {
+                    if self.test_override.is_none() {
+                        if attempt == 0 && !os_fallback_addrs.is_empty() {
                             target_addr = os_fallback_addrs.remove(0);
                             continue;
                         }
                         if let IpAddr::V4(old_v4) = target_addr.ip() {
+                            // Always mark & rotate away from the failed IP even on the final attempt
+                            // so sticky_ip never stays pinned to a bad CF edge returning TLS RST (os error 104).
                             if let Some(next_ip) = self.doh.rotate_sticky_ip(old_v4).await {
-                                target_addr = SocketAddr::new(IpAddr::V4(next_ip), 443);
-                                continue;
+                                if attempt == 0 {
+                                    target_addr = SocketAddr::new(IpAddr::V4(next_ip), 443);
+                                    continue;
+                                }
                             }
                         }
                     }

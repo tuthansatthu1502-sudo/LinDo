@@ -456,9 +456,13 @@ async fn clear_read_history(engine: State<'_, Arc<BridgeEngine>>) -> Result<(), 
 
 #[tauri::command]
 async fn clear_local_caches(
+    #[cfg_attr(not(target_os = "windows"), allow(unused_variables))] app: AppHandle,
     engine: State<'_, Arc<BridgeEngine>>,
 ) -> Result<ClearLocalCachesResult, String> {
-    Ok(engine.clear_local_caches())
+    let result = engine.clear_local_caches();
+    #[cfg(target_os = "windows")]
+    win_webview_bridge::trim_webview_memory(&app);
+    Ok(result)
 }
 
 #[tauri::command]
@@ -530,20 +534,61 @@ struct UpdateProgressEvent {
     message: String,
 }
 
-fn parse_semver_tuple(v: &str) -> (u32, u32, u32) {
-    let clean = v.trim().trim_start_matches(['v', 'V']);
-    let mut parts = clean.split('.').map(|s| {
-        s.chars()
-            .take_while(|c| c.is_ascii_digit())
-            .collect::<String>()
-            .parse::<u32>()
-            .unwrap_or(0)
-    });
-    (
-        parts.next().unwrap_or(0),
-        parts.next().unwrap_or(0),
-        parts.next().unwrap_or(0),
-    )
+/// Parses and compares two SemVer 2.0.0 version strings (ignoring leading `v`/`V` and `+build` metadata).
+/// Per SemVer 2.0.0 §11, a normal release has higher precedence than any pre-release with the same
+/// `(major, minor, patch)` (e.g., `1.1.58 > 1.1.58-beta.1`), and dot-separated pre-release identifiers
+/// compare numeric segments as integers (`1.1.58-beta.10 > 1.1.58-beta.2`, `1.1.58-rc.1 > 1.1.58-beta.9`).
+fn compare_semver(a: &str, b: &str) -> std::cmp::Ordering {
+    fn parse_parts(v: &str) -> ((u32, u32, u32), Option<Vec<&str>>) {
+        let trimmed = v.trim().trim_start_matches(['v', 'V']);
+        let without_build = trimmed.split('+').next().unwrap_or(trimmed);
+        let (core, pre) = match without_build.split_once('-') {
+            Some((c, p)) if !p.is_empty() => (c, Some(p.split('.').collect::<Vec<_>>())),
+            Some((c, _)) => (c, None),
+            None => (without_build, None),
+        };
+        let mut nums = core.split('.').map(|s| {
+            s.chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .parse::<u32>()
+                .unwrap_or(0)
+        });
+        let tuple = (
+            nums.next().unwrap_or(0),
+            nums.next().unwrap_or(0),
+            nums.next().unwrap_or(0),
+        );
+        (tuple, pre)
+    }
+
+    let (core_a, pre_a) = parse_parts(a);
+    let (core_b, pre_b) = parse_parts(b);
+    match core_a.cmp(&core_b) {
+        std::cmp::Ordering::Equal => {}
+        ord => return ord,
+    }
+    match (pre_a, pre_b) {
+        (None, None) => std::cmp::Ordering::Equal,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (Some(ids_a), Some(ids_b)) => {
+            for (ia, ib) in ids_a.iter().zip(ids_b.iter()) {
+                let na = ia.parse::<u64>().ok();
+                let nb = ib.parse::<u64>().ok();
+                let ord = match (na, nb) {
+                    (Some(x), Some(y)) => x.cmp(&y),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => ia.cmp(ib),
+                };
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+            ids_a.len().cmp(&ids_b.len())
+        }
+    }
 }
 
 fn strip_markdown_links_and_urls(input: &str) -> String {
@@ -1105,13 +1150,22 @@ fn parse_github_release_for_desktop_with_sums_and_kind(
         }
     }
 
+    let is_prerelease = release
+        .get("prerelease")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || release
+            .get("draft")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
     let has_pkg = if is_windows {
         !zip_url.is_empty()
     } else {
         !zip_url.is_empty() || !dmg_url.is_empty()
     };
-    let has_update =
-        has_pkg && parse_semver_tuple(&latest_version) > parse_semver_tuple(current_version);
+    let has_update = !is_prerelease
+        && has_pkg
+        && compare_semver(&latest_version, current_version) == std::cmp::Ordering::Greater;
 
     if dmg_url.is_empty() {
         dmg_url = if !zip_url.is_empty() {
@@ -1370,10 +1424,15 @@ async fn check_app_update() -> Result<DesktopUpdateInfo, String> {
 
 #[tauri::command]
 async fn get_diag_runtime_snapshot(
+    #[cfg_attr(not(target_os = "windows"), allow(unused_variables))] app: AppHandle,
     engine: State<'_, Arc<BridgeEngine>>,
 ) -> Result<DiagRuntimeSnapshot, String> {
     let mut snapshot = engine.diag_runtime_snapshot();
     snapshot.startup_log = std::fs::read_to_string(legacy::lindo_home_dir().join("startup.log")).unwrap_or_default();
+    #[cfg(target_os = "windows")]
+    {
+        snapshot.memory_diag = win_webview_bridge::collect_windows_memory_diag(&app).await;
+    }
     Ok(snapshot)
 }
 
@@ -1693,6 +1752,8 @@ fn focus_main_window(app: &AppHandle) {
     {
         let _ = app.show();
     }
+    #[cfg(target_os = "windows")]
+    win_webview_bridge::set_main_window_memory_low(app, false);
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
@@ -1715,6 +1776,7 @@ fn record_startup(stage: &str) {
 
 #[tauri::command]
 fn clear_startup_log() -> Result<(), String> {
+    bridge::clear_native_diag_ring();
     match std::fs::remove_file(legacy::lindo_home_dir().join("startup.log")) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1862,6 +1924,10 @@ pub fn run() {
                     WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
                         record_os_dropped_paths(paths);
                     }
+                    WindowEvent::Focused(true) => {
+                        #[cfg(target_os = "windows")]
+                        win_webview_bridge::set_main_window_memory_low(window.app_handle(), false);
+                    }
                     WindowEvent::CloseRequested { api, .. } => {
                         if platform_bridge::CAPS.close_main_exits_app {
                             let _ = api;
@@ -1880,6 +1946,8 @@ pub fn run() {
                                 return;
                             }
                             let _ = window.hide();
+                            #[cfg(target_os = "windows")]
+                            win_webview_bridge::set_main_window_memory_low(window.app_handle(), true);
                         }
                     }
                     _ => {}
@@ -2432,5 +2500,97 @@ mod tests {
             }
             let _ = std::fs::remove_dir_all(&tmp);
         }
+    }
+
+    #[test]
+    fn semver_prerelease_precedence_upgrades_beta_to_stable_and_blocks_prerelease_push() {
+        assert_eq!(
+            compare_semver("1.1.58", "1.1.58-beta.1"),
+            std::cmp::Ordering::Greater
+        );
+        assert_eq!(
+            compare_semver("1.1.57", "1.1.58-beta.1"),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            compare_semver("1.1.58-beta.10", "1.1.58-beta.2"),
+            std::cmp::Ordering::Greater
+        );
+        assert_eq!(
+            compare_semver("1.1.58-rc.1", "1.1.58-beta.9"),
+            std::cmp::Ordering::Greater
+        );
+        assert_eq!(
+            compare_semver("1.1.58+build159", "1.1.58"),
+            std::cmp::Ordering::Equal
+        );
+
+        let stable_1_1_58 = serde_json::json!({
+            "tag_name": "v1.1.58",
+            "prerelease": false,
+            "draft": false,
+            "published_at": "2026-12-10T12:00:00Z",
+            "body": "- 正式版发布",
+            "assets": [{
+                "name": "Lindo-1.1.58-macos-arm64.zip",
+                "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                "browser_download_url": "https://github.com/lucaslus/LinDo/releases/download/v1.1.58/Lindo-1.1.58-macos-arm64.zip"
+            }]
+        });
+        let upgrade_from_beta = parse_github_release_for_desktop(
+            &stable_1_1_58,
+            None,
+            "1.1.58-beta.1",
+            "macos",
+            "arm64",
+        );
+        assert!(
+            upgrade_from_beta.has_update,
+            "Desktop 1.1.58-beta.1 must receive stable v1.1.58 upgrade"
+        );
+
+        let older_stable_1_1_57 = serde_json::json!({
+            "tag_name": "v1.1.57",
+            "prerelease": false,
+            "published_at": "2026-12-09T12:00:00Z",
+            "assets": [{
+                "name": "Lindo-1.1.57-macos-arm64.zip",
+                "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+                "browser_download_url": "https://github.com/lucaslus/LinDo/releases/download/v1.1.57/Lindo-1.1.57-macos-arm64.zip"
+            }]
+        });
+        let no_downgrade = parse_github_release_for_desktop(
+            &older_stable_1_1_57,
+            None,
+            "1.1.58-beta.1",
+            "macos",
+            "arm64",
+        );
+        assert!(
+            !no_downgrade.has_update,
+            "Desktop 1.1.58-beta.1 must never downgrade to v1.1.57"
+        );
+
+        let beta_prerelease = serde_json::json!({
+            "tag_name": "v1.1.58-beta.1",
+            "prerelease": true,
+            "published_at": "2026-12-10T11:00:00Z",
+            "assets": [{
+                "name": "Lindo-1.1.58-beta.1-macos-arm64.zip",
+                "digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+                "browser_download_url": "https://github.com/lucaslus/LinDo/releases/download/v1.1.58-beta.1/Lindo-1.1.58-beta.1-macos-arm64.zip"
+            }]
+        });
+        let blocked_for_stable = parse_github_release_for_desktop(
+            &beta_prerelease,
+            None,
+            "1.1.57",
+            "macos",
+            "arm64",
+        );
+        assert!(
+            !blocked_for_stable.has_update,
+            "Stable clients must never auto-update to a GitHub pre-release"
+        );
     }
 }

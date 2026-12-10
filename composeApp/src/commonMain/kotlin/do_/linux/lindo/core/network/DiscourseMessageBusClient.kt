@@ -40,7 +40,8 @@ class DiscourseMessageBusClient(
     private val initialDelayMs: Long = 4_500L,
     private val steadyIntervalMs: Long = 12_000L,
     private val backgroundSleepMs: Long = 18_000L,
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val initialEndpointUnsupported: Boolean = false
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     val clientId: String = generateMessageBusClientId()
@@ -76,7 +77,7 @@ class DiscourseMessageBusClient(
      * 一旦确认主站路由返回非挑战 404，本会话立即停用同源轮询，杜绝每次切回前台白耗 POST 速率配额与污染诊断日志。
      */
     @Volatile
-    var endpointUnsupported: Boolean = false
+    var endpointUnsupported: Boolean = initialEndpointUnsupported
         private set
 
     @Volatile
@@ -244,6 +245,9 @@ val discourseMessageBus: DiscourseMessageBusClient by lazy {
     DiscourseMessageBusClient(
         pollTransport = { cid, cursors ->
             LinuxDoRepository.pollMessageBus(cid, cursors)
-        }
+        },
+        // `linux.do` 将 MessageBus 部署在独立域名 `ping.linux.do`，主域名 `/message-bus/` 恒定返回 404；
+        // 启动即标记不支持，彻底省去冷启动白耗 POST 配额的 404 探测请求。
+        initialEndpointUnsupported = true
     )
 }

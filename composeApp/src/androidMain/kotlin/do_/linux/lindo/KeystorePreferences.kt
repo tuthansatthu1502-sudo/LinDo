@@ -210,10 +210,6 @@ internal class KeystorePreferences private constructor(
             "composer_drafts",
             "pre_verify_temp_cf_value",
             "pre_verify_temp_cf_spec",
-            "translation_baidu_app_id",
-            "translation_baidu_secret",
-            "translation_google_key",
-            "translation_microsoft_key",
             "translation_openai_key"
         )
 

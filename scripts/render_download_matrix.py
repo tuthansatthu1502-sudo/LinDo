@@ -201,7 +201,7 @@ def main() -> None:
             print(md)
 
         if args.manifest_out:
-            clean_ver = args.tag.lstrip("vV").split("-")[0]
+            clean_ver = args.tag.lstrip("vV")
             apk_code = extract_apk_build_code(asset_names)
             android_obj: dict[str, object] = {
                 "versionName": clean_ver,

@@ -17,12 +17,14 @@ import do_.linux.lindo.core.network.EchRuntimeSnapshot
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.NetworkPolicyEngine
 import do_.linux.lindo.core.network.NetworkRecoveryPolicy
+import do_.linux.lindo.core.network.RequestPriority
 import do_.linux.lindo.core.network.SilentVerifyPolicy
 import do_.linux.lindo.core.network.UserApiKeyAuthManager
 import do_.linux.lindo.core.network.decideEchGatewayRoute
 import do_.linux.lindo.core.network.isFakeOrTunIpv4Bytes
 import do_.linux.lindo.core.network.isFakeOrTunIpv4String
 import do_.linux.lindo.core.network.looksLikeCloudflareChallenge
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -543,13 +545,23 @@ class EchRoutingAndVerifyFixTest {
             assertEquals(1, networkCalls)
             assertTrue(LinuxDoRepository.isBackgroundChallengeCooldownActive())
 
-            // 2. Subsequent background GET and MessageBus poll are short-circuited locally without hitting network
+            // 2. Subsequent background GET, queued concurrent background read, silent timings POST, and MessageBus poll
+            //    all short-circuit locally without hitting the network during cooldown
             assertFailsWith<ApiReadException> {
                 LinuxDoRepository.fetchTopics(background = true)
             }
+            CookieSentinel.ingestRawCookieString("_t=valid_tok", domain = "linux.do", hostOnly = true)
+            val timingsCode = LinuxDoRepository.sendTopicTimings(
+                do_.linux.lindo.core.connect.ConsolidatedTimingBatch(
+                    topicId = 3328943,
+                    topicTimeMs = 4_000,
+                    timingsMs = mutableMapOf(1 to 4_000)
+                )
+            )
+            assertEquals(do_.linux.lindo.core.connect.ScreenTrackEngine.STATUS_SITE_VERIFICATION_REQUIRED, timingsCode)
             val mb = LinuxDoRepository.pollMessageBus("client1", mapOf("/latest" to 1L))
             assertEquals(403, mb?.first)
-            assertEquals(1, networkCalls, "Background reads must stay paused during background challenge cooldown")
+            assertEquals(1, networkCalls, "Background reads and silent timings must stay paused during background challenge cooldown")
 
             // 3. Foreground request is NEVER blocked, and its healthy 2xx clears the cooldown immediately
             val fgTopics = LinuxDoRepository.fetchTopics(background = false)
@@ -591,5 +603,181 @@ class EchRoutingAndVerifyFixTest {
         assertTrue(topics.first { it.id == 101 }.pinned)
         assertTrue(topics.first { it.id == 102 }.pinned, "pinned_globally=true must be recognized as pinned even after Discourse auto-unpins")
         assertFalse(topics.first { it.id == 103 }.pinned)
+    }
+
+    @Test
+    fun okHttpTlsBridgeModeRoutesForumAndLdStaticWithoutActivatingWebViewEch() {
+        EchRoutingPolicy.resetForTest()
+        try {
+            EchRoutingPolicy.leafVerifier = { der, host ->
+                der.isNotEmpty() && (host == "cdn.ldstatic.com" || host == "cdn3.ldstatic.com" || host == "linux.do")
+            }
+            EchRoutingPolicy.publishSnapshot(
+                EchRuntimeSnapshot(
+                    supported = true,
+                    active = false,
+                    mode = EchRoutingMode.SMART_AUTO,
+                    listenPort = 0,
+                    okhttpBridgePort = 19443,
+                    tlsBridgeOnly = true,
+                    vpnActive = true,
+                    upstreamFakeIpDetected = true
+                )
+            )
+            assertEquals(19443, EchRoutingPolicy.activeOkHttpGatewayPort())
+            assertFalse(EchRoutingPolicy.snapshot.active, "WebView ECH proxy must stay disabled in tlsBridgeOnly mode")
+            assertTrue(EchRoutingPolicy.verifyGatewayLeaf(byteArrayOf(1, 2, 3), "cdn.ldstatic.com"))
+            assertTrue(EchRoutingPolicy.verifyGatewayLeaf(byteArrayOf(1, 2, 3), "cdn3.ldstatic.com"))
+            assertTrue(EchRoutingPolicy.verifyGatewayLeaf(byteArrayOf(1, 2, 3), "linux.do"))
+            assertFalse(EchRoutingPolicy.verifyGatewayLeaf(byteArrayOf(1, 2, 3), "challenges.cloudflare.com"))
+
+            val cdnProxy = LinuxDoRepository.echProxySelector.select(java.net.URI("https://cdn.ldstatic.com/a.png"))
+            assertEquals(1, cdnProxy.size)
+            assertEquals(java.net.Proxy.Type.HTTP, cdnProxy.first().type())
+            val addr = cdnProxy.first().address() as java.net.InetSocketAddress
+            assertEquals("127.0.0.1", addr.hostString)
+            assertEquals(19443, addr.port)
+
+            val cdn3Proxy = LinuxDoRepository.echProxySelector.select(java.net.URI("https://cdn3.ldstatic.com/b.webp"))
+            assertEquals(java.net.Proxy.Type.HTTP, cdn3Proxy.first().type())
+            assertEquals(19443, (cdn3Proxy.first().address() as java.net.InetSocketAddress).port)
+
+            val turnstileProxy = LinuxDoRepository.echProxySelector.select(java.net.URI("https://challenges.cloudflare.com/cdn-cgi/challenge-platform"))
+            assertTrue(
+                turnstileProxy.none { (it.address() as? java.net.InetSocketAddress)?.port == 19443 },
+                "Turnstile must never route through local MITM bridge"
+            )
+
+            val plainHttpProxy = LinuxDoRepository.echProxySelector.select(java.net.URI("http://cdn.ldstatic.com/a.png"))
+            assertTrue(
+                plainHttpProxy.none { (it.address() as? java.net.InetSocketAddress)?.port == 19443 },
+                "Plain HTTP must not route through CONNECT-only TLS bridge"
+            )
+
+            val diag = EchRoutingPolicy.toDiagnosticLine()
+            assertTrue(diag.contains("active=false"), "diag=$diag")
+            assertTrue(diag.contains("tlsBridge=true"), "diag=$diag")
+            assertTrue(diag.contains("bridgePort=19443"), "diag=$diag")
+        } finally {
+            EchRoutingPolicy.resetForTest()
+        }
+    }
+
+    @Test
+    fun screenTrackEngineSkipsAlreadyReadFloorsAndDebouncesConsecutiveUnreadRushes() {
+        ScreenTrackEngine.resetForTest()
+        try {
+            val t0 = 50_000L
+            ScreenTrackEngine.onTopicEntered(
+                topicId = 99001,
+                initialVisiblePosts = setOf(1, 2, 3),
+                nowMs = t0,
+                initialReadPosts = setOf(4),
+                initialLastReadPostNumber = 3
+            )
+            // Floors 1..3 are <= initialLastReadPostNumber: must NOT fire unread rush
+            kotlin.test.assertNull(
+                ScreenTrackEngine.tick(nowMs = t0 + 1_200L),
+                "Already-read floors must not trigger hasUnreadRush"
+            )
+            ScreenTrackEngine.updateVisiblePosts(setOf(4), nowMs = t0 + 2_000L)
+            kotlin.test.assertNull(
+                ScreenTrackEngine.tick(nowMs = t0 + 3_200L),
+                "Floor in initialReadPosts must not trigger hasUnreadRush"
+            )
+
+            // Async-loaded post 5 marked already read via markAlreadyReadPosts must also suppress rush
+            ScreenTrackEngine.markAlreadyReadPosts(topicId = 99001, postNumbers = listOf(5))
+            ScreenTrackEngine.updateVisiblePosts(setOf(5), nowMs = t0 + 4_000L)
+            kotlin.test.assertNull(
+                ScreenTrackEngine.tick(nowMs = t0 + 5_200L),
+                "Async-registered read floor must not trigger hasUnreadRush"
+            )
+
+            // First genuinely unread floor (6) rushes after 1s
+            ScreenTrackEngine.updateVisiblePosts(setOf(6), nowMs = t0 + 6_000L)
+            val firstRush = ScreenTrackEngine.tick(nowMs = t0 + 7_200L)
+            kotlin.test.assertNotNull(firstRush, "Genuinely unread floor 6 should flush via rush")
+
+            // Scrolling quickly to unread floor 7 only 2s later must wait for MIN_RUSH_FLUSH_GAP_MS (6s)
+            ScreenTrackEngine.updateVisiblePosts(setOf(7), nowMs = t0 + 8_000L)
+            kotlin.test.assertNull(
+                ScreenTrackEngine.tick(nowMs = t0 + 9_200L),
+                "Second unread rush within 6s of prior flush must be debounced"
+            )
+            // Once >= 6s after t0 + 7_200L (i.e. >= t0 + 13_200L), unread floor 7 flushes cleanly
+            ScreenTrackEngine.onUserScrolled(t0 + 12_500L)
+            ScreenTrackEngine.tick(nowMs = t0 + 12_500L)
+            val secondRush = ScreenTrackEngine.tick(nowMs = t0 + 13_500L)
+            kotlin.test.assertNotNull(secondRush, "Unread floor 7 should flush once 6s rush debounce elapses")
+        } finally {
+            ScreenTrackEngine.resetForTest()
+        }
+    }
+
+    @Test
+    fun postForegroundBackgroundGateDelaysBackgroundReadsWithoutBlockingForeground() = runTest {
+        NetworkRecoveryPolicy.androidEnabled = true
+        UserApiKeyAuthManager.requireBrowserTransportOnly = true
+        UserApiKeyAuthManager.platformHandlesChallengeAndRateLimit = true
+        val prevGateMs = LinuxDoRepository.postForegroundBgGateMs
+        LinuxDoRepository.postForegroundBgGateMs = 350L
+        LinuxDoRepository.clearTransientRateLimit()
+        val callTimes = java.util.concurrent.CopyOnWriteArrayList<Pair<Boolean, Long>>()
+        UserApiKeyAuthManager.webViewHttpExecutor = { _, _, _, headers ->
+            val isBg = headers["Discourse-Background"] == "true"
+            callTimes.add(isBg to System.currentTimeMillis())
+            200 to """{"topic_list":{"topics":[]},"users":[]}"""
+        }
+        try {
+            // 1. Foreground call completes and arms the post-foreground quiet window
+            LinuxDoRepository.fetchTopics(background = false)
+            val fgFinishedMs = callTimes.last().second
+
+            // 2. Immediate second foreground call is NOT gated by the background quiet window
+            LinuxDoRepository.fetchTopics(background = false)
+            val secondFgMs = callTimes.last().second
+            assertTrue(
+                secondFgMs - fgFinishedMs < 250L,
+                "Foreground requests must not wait on BackgroundGate (delta=${secondFgMs - fgFinishedMs}ms)"
+            )
+
+            // 3. Background call immediately following foreground waits for the quiet window
+            LinuxDoRepository.fetchTopics(background = true)
+            val bgExecutedMs = callTimes.last().second
+            assertTrue(
+                bgExecutedMs - secondFgMs >= 280L,
+                "Background read must yield behind recent foreground request (delta=${bgExecutedMs - secondFgMs}ms)"
+            )
+
+            // 4. Cancelling a foreground request while suspended in priorityGate.acquire() MUST NOT leak inFlightForegroundApiCount
+            assertFalse(LinuxDoRepository.hasInFlightForegroundApi())
+            val heldPermits = buildList {
+                repeat(3) { add(NetworkPolicyEngine.priorityGate.acquire(RequestPriority.NORMAL)) }
+            }
+            try {
+                val cancelledJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                    runCatching { LinuxDoRepository.fetchTopics(background = false) }
+                }
+                val waitStart = System.currentTimeMillis()
+                while (!LinuxDoRepository.hasInFlightForegroundApi() && System.currentTimeMillis() - waitStart < 1_000L) {
+                    Thread.sleep(10L)
+                }
+                assertTrue(LinuxDoRepository.hasInFlightForegroundApi(), "Queued foreground request should register in-flight")
+                cancelledJob.cancel()
+                cancelledJob.join()
+            } finally {
+                heldPermits.forEach { it.release() }
+            }
+            assertFalse(
+                LinuxDoRepository.hasInFlightForegroundApi(),
+                "Cancelling a foreground request while waiting on priorityGate must decrement inFlightForegroundApiCount"
+            )
+        } finally {
+            LinuxDoRepository.postForegroundBgGateMs = prevGateMs
+            NetworkRecoveryPolicy.androidEnabled = false
+            UserApiKeyAuthManager.platformHandlesChallengeAndRateLimit = false
+            LinuxDoRepository.clearTransientRateLimit()
+        }
     }
 }

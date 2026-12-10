@@ -289,6 +289,7 @@ export const App: React.FC = () => {
   const [readerRetryAt, setReaderRetryAt] = useState(0);
   const [targetFloor, setTargetFloor] = useState<number | null>(null);
   const [targetFloorHighlight, setTargetFloorHighlight] = useState(false);
+  const [targetFloorFocusFooter, setTargetFloorFocusFooter] = useState(false);
   const [targetJumpNonce, setTargetJumpNonce] = useState(0);
   const [filterSettledNonce, setFilterSettledNonce] = useState(0);
   const [onlyOpFilter, setOnlyOpFilter] = useState(false);
@@ -309,6 +310,7 @@ export const App: React.FC = () => {
   const [msgReaderRetryAt, setMsgReaderRetryAt] = useState(0);
   const [msgTargetFloor, setMsgTargetFloor] = useState<number | null>(null);
   const [msgTargetFloorHighlight, setMsgTargetFloorHighlight] = useState(false);
+  const [msgTargetFloorFocusFooter, setMsgTargetFloorFocusFooter] = useState(false);
   const [msgJumpNonce, setMsgJumpNonce] = useState(0);
   const [msgFilterSettledNonce, setMsgFilterSettledNonce] = useState(0);
   const [msgOnlyOp, setMsgOnlyOp] = useState(false);
@@ -428,7 +430,14 @@ export const App: React.FC = () => {
       tabViews.delete(visibleTopic.id);
     } else if (visibleDetail?.id === visibleTopic.id && !visibleBusy && visibleDetail.posts.length) {
       const scrollTop = tabViews.get(visibleDetail.id)?.scrollTop;
+      tabViews.delete(visibleDetail.id);
       tabViews.set(visibleDetail.id, { detail: visibleDetail, onlyOp: visibleOnlyOp, summaryFilter: visibleFilteredSummary, scrollTop });
+      // Bound retained full TopicDetailModel snapshots in open-tab cache to cap heap growth.
+      while (tabViews.size > 12) {
+        const oldestTabId = tabViews.keys().next().value;
+        if (oldestTabId === undefined || oldestTabId === visibleDetail.id) break;
+        tabViews.delete(oldestTabId);
+      }
     }
   }, [preferences.keepOpenTopics, tabViews, visibleTopic?.id, visibleDetail, visibleError, visibleBusy, visibleOnlyOp, visibleFilteredSummary]);
   useEffect(() => {
@@ -710,6 +719,7 @@ export const App: React.FC = () => {
         trackVisit?: boolean;
         bypassGuard?: boolean;
         resumeTab?: boolean;
+        focusFooter?: boolean;
       }
     ): Promise<{ addedReplies?: number; error?: string } | void> => {
       if (
@@ -754,7 +764,8 @@ export const App: React.FC = () => {
       const nextSummary = savedView?.summaryFilter ?? (!nextOnlyOp && Boolean(opts?.summary));
       const resumeFloor = preferences.keepOpenTopics && !opts?.inPlace && !opts?.filterSwitch && !opts?.forceRefresh
         ? openFloors.current.get(topic.id) : undefined;
-      const desiredFloor = opts?.floor ?? (resumeFloor && resumeFloor > 1 ? resumeFloor : null);
+      const desiredFloor =
+        opts?.floor ?? (opts?.focusFooter ? 1 : (resumeFloor && resumeFloor > 1 ? resumeFloor : null));
       const curDetail = activeDetailRef.current;
       const isInPlace = Boolean(
         opts?.inPlace &&
@@ -799,7 +810,10 @@ export const App: React.FC = () => {
         setOnlyOpFilter(nextOnlyOp);
         setSummaryFilter(nextSummary);
         setTargetFloor(desiredFloor);
-        setTargetFloorHighlight(Boolean(opts?.highlightFloor && desiredFloor && desiredFloor > 1));
+        setTargetFloorHighlight(
+          Boolean(opts?.highlightFloor && desiredFloor && (desiredFloor > 1 || opts?.focusFooter))
+        );
+        setTargetFloorFocusFooter(Boolean(opts?.focusFooter));
         setNarrowShowingReader(true);
         setReaderError(null);
         setReaderErrorIsChallenge429(false);
@@ -1015,6 +1029,7 @@ export const App: React.FC = () => {
         filterSwitch?: boolean;
         bypassGuard?: boolean;
         resumeTab?: boolean;
+        focusFooter?: boolean;
       }
     ): Promise<{ addedReplies?: number; error?: string } | void> => {
       if (
@@ -1058,7 +1073,8 @@ export const App: React.FC = () => {
       const nextSummary = savedView?.summaryFilter ?? (!nextOnlyOp && Boolean(opts?.summary));
       const resumeFloor = preferences.keepOpenTopics && !opts?.inPlace && !opts?.filterSwitch && !opts?.forceRefresh
         ? openFloors.current.get(topic.id) : undefined;
-      const desiredFloor = opts?.floor ?? (resumeFloor && resumeFloor > 1 ? resumeFloor : null);
+      const desiredFloor =
+        opts?.floor ?? (opts?.focusFooter ? 1 : (resumeFloor && resumeFloor > 1 ? resumeFloor : null));
       const curMsgDetail = msgDetailRef.current;
       const isInPlace = Boolean(
         opts?.inPlace &&
@@ -1097,7 +1113,10 @@ export const App: React.FC = () => {
         setMsgOnlyOp(nextOnlyOp);
         setMsgSummaryFilter(nextSummary);
         setMsgTargetFloor(desiredFloor);
-        setMsgTargetFloorHighlight(Boolean(opts?.highlightFloor && desiredFloor && desiredFloor > 1));
+        setMsgTargetFloorHighlight(
+          Boolean(opts?.highlightFloor && desiredFloor && (desiredFloor > 1 || opts?.focusFooter))
+        );
+        setMsgTargetFloorFocusFooter(Boolean(opts?.focusFooter));
         setNarrowShowingReader(true);
         setMsgReaderError(null);
         setMsgReaderErrorIsChallenge429(false);
@@ -1240,29 +1259,50 @@ export const App: React.FC = () => {
   );
 
   const openTopicById = useCallback(
-    (topicId: number, fallbackTitle: string, postNumber?: number, forceRefresh = false) => {
-      const summary = makeSummaryById(topicId, fallbackTitle, postNumber);
+    (
+      topicId: number,
+      fallbackTitle: string,
+      postNumber?: number,
+      forceRefresh = false,
+      focusFooter = false
+    ) => {
+      const effectiveFloor = postNumber && postNumber > 0 ? postNumber : focusFooter ? 1 : null;
+      const summary = makeSummaryById(topicId, fallbackTitle, effectiveFloor ?? undefined);
       if (isWideLayout) setCurrentTab("HOME");
       openTopic(summary, {
-        floor: postNumber ?? null,
-        highlightFloor: Boolean(postNumber && postNumber > 1),
+        floor: effectiveFloor,
+        highlightFloor: Boolean(effectiveFloor && (effectiveFloor > 1 || focusFooter)),
         forceRefresh,
+        focusFooter,
       });
     },
     [isWideLayout, makeSummaryById, openTopic]
   );
 
   const openMessageTopicById = useCallback(
-    (topicId: number, fallbackTitle: string, postNumber?: number, forceRefresh = true) => {
-      const summary = makeSummaryById(topicId, fallbackTitle, postNumber);
-      const shouldFlash = Boolean(postNumber && postNumber > 1);
+    (
+      topicId: number,
+      fallbackTitle: string,
+      postNumber?: number,
+      forceRefresh = true,
+      focusFooter = false
+    ) => {
+      const effectiveFloor = postNumber && postNumber > 0 ? postNumber : focusFooter ? 1 : null;
+      const summary = makeSummaryById(topicId, fallbackTitle, effectiveFloor ?? undefined);
+      const shouldFlash = Boolean(effectiveFloor && (effectiveFloor > 1 || focusFooter));
       if (!isWideLayout) {
-        openTopic(summary, { floor: postNumber ?? null, highlightFloor: shouldFlash, forceRefresh });
-      } else {
-        openMessageTopic(summary, {
-          floor: postNumber ?? null,
+        openTopic(summary, {
+          floor: effectiveFloor,
           highlightFloor: shouldFlash,
           forceRefresh,
+          focusFooter,
+        });
+      } else {
+        openMessageTopic(summary, {
+          floor: effectiveFloor,
+          highlightFloor: shouldFlash,
+          forceRefresh,
+          focusFooter,
         });
       }
     },
@@ -2376,6 +2416,8 @@ export const App: React.FC = () => {
   const activeRightFloor = currentTab === "MESSAGES" ? msgTargetFloor : targetFloor;
   const activeRightFloorHighlight =
     currentTab === "MESSAGES" ? msgTargetFloorHighlight : targetFloorHighlight;
+  const activeRightFocusFooter =
+    currentTab === "MESSAGES" ? msgTargetFloorFocusFooter : targetFloorFocusFooter;
   const activeRightNonce = currentTab === "MESSAGES" ? msgJumpNonce : targetJumpNonce;
   const activeRightOnlyOp = currentTab === "MESSAGES" ? msgOnlyOp : onlyOpFilter;
 
@@ -2726,9 +2768,9 @@ export const App: React.FC = () => {
                       pmRefreshNonce={pmRefreshNonce}
                       initialComposeRecipient={pendingPmRecipient}
                       onConsumeInitialRecipient={() => setPendingPmRecipient(null)}
-                      onOpenNotificationTopic={(tid, title, postNum) => {
+                      onOpenNotificationTopic={(tid, title, postNum, opts) => {
                         setMsgReaderHistory([]);
-                        openMessageTopicById(tid, title, postNum, true);
+                        openMessageTopicById(tid, title, postNum, true, Boolean(opts?.focusFooter));
                       }}
                       onUnreadCleared={() => {
                         setUnreadCount(0);
@@ -2900,6 +2942,7 @@ export const App: React.FC = () => {
                       retryAt={currentTab === "MESSAGES" ? msgReaderRetryAt : readerRetryAt}
                       targetFloor={activeRightFloor}
                       highlightTargetFloor={activeRightFloorHighlight}
+                      focusTargetFooter={activeRightFocusFooter}
                       targetJumpNonce={activeRightNonce}
                       onlyOpFilter={activeRightOnlyOp}
                       summaryFilter={
@@ -3019,9 +3062,9 @@ export const App: React.FC = () => {
                 pmRefreshNonce={pmRefreshNonce}
                 initialComposeRecipient={pendingPmRecipient}
                 onConsumeInitialRecipient={() => setPendingPmRecipient(null)}
-                onOpenNotificationTopic={(tid, title, postNum) => {
+                onOpenNotificationTopic={(tid, title, postNum, opts) => {
                   setHomeReaderHistory([]);
-                  openTopicById(tid, title, postNum, true);
+                  openTopicById(tid, title, postNum, true, Boolean(opts?.focusFooter));
                 }}
                 onUnreadCleared={() => {
                   setUnreadCount(0);
@@ -3115,6 +3158,7 @@ export const App: React.FC = () => {
                   retryAt={readerRetryAt}
                   targetFloor={targetFloor}
                   highlightTargetFloor={targetFloorHighlight}
+                  focusTargetFooter={targetFloorFocusFooter}
                   targetJumpNonce={targetJumpNonce}
                   onlyOpFilter={onlyOpFilter}
                   summaryFilter={summaryFilter}

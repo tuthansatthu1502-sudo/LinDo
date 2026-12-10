@@ -889,7 +889,7 @@ class Wave2ParityUiRegressionTest {
                             isAuthorized = true,
                             username = "alice",
                             onRequestLogin = {},
-                            onSelectTopicId = { _, _, _ -> },
+                            onSelectTopicId = { _, _, _, _ -> },
                             onSelectMessageTopic = {},
                             onManagePrivateMessages = {},
                             onOpenWebUrl = {},

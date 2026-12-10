@@ -90,8 +90,67 @@ object LinuxDoEmojiCatalog {
     @Volatile
     private var dynamicServerGroups: List<LinuxDoEmojiGroup> = emptyList()
 
+    @Volatile
+    private var dynamicEnabledReactions: List<LinuxDoEmojiItem>? = null
+
     var catalogVersion by mutableIntStateOf(0)
         private set
+
+    /**
+     * 当前生效的楼层表态白名单：优先采用站点 `siteSettings.discourse_reactions_enabled_reactions` 动态列表，
+     * 未同步前兜底使用 `officialReactions`，确保绝不会把非白名单发帖表情（如 `lark_016`）误发给 `discourse-reactions` 触发 422。
+     */
+    val activeReactions: List<LinuxDoEmojiItem>
+        get() = dynamicEnabledReactions ?: officialReactions
+
+    fun updateEnabledReactions(
+        rawEnabledReactions: String?,
+        reactionForLike: String? = "heart"
+    ) {
+        val rawList = rawEnabledReactions
+            ?.split('|')
+            ?.map { it.trim().removeSurrounding(":") }
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
+        if (rawList.isEmpty()) return
+        val likeId = reactionForLike?.trim()?.removeSurrounding(":")?.takeIf { it.isNotEmpty() } ?: "heart"
+        val orderedIds = mutableListOf<String>()
+        val seenLower = HashSet<String>()
+        fun addUnique(id: String) {
+            if (seenLower.add(id.lowercase())) {
+                orderedIds.add(id)
+            }
+        }
+        addUnique(likeId)
+        rawList.forEach(::addUnique)
+        val officialByKey = officialReactions.associateBy { it.shortcode.lowercase() }
+        val built = orderedIds.map { id ->
+            val key = id.lowercase()
+            officialByKey[key] ?: LinuxDoEmojiItem(
+                shortcode = id,
+                unicode = shortcodeToUnicode(id),
+                customUrl = dynamicCustomUrls[key],
+                keywordsZh = id
+            )
+        }
+        synchronized(catalogLock) {
+            if (dynamicEnabledReactions?.map { it.shortcode } != built.map { it.shortcode }) {
+                dynamicEnabledReactions = built
+                runUiSafeStateWrite {
+                    catalogVersion++
+                }
+            }
+        }
+    }
+
+    fun resetEnabledReactionsForTesting() {
+        synchronized(catalogLock) {
+            dynamicEnabledReactions = null
+            runUiSafeStateWrite {
+                catalogVersion++
+            }
+        }
+    }
 
     fun hasSyncedServerEmojis(): Boolean = dynamicServerGroups.isNotEmpty()
 
@@ -529,7 +588,7 @@ object LinuxDoEmojiCatalog {
         val baseFirst = LinuxDoEmojiGroup(
             id = "official_reactions",
             labelZh = "官方表态",
-            items = officialReactions,
+            items = activeReactions,
             iconKey = "official_reactions",
             iconUnicode = "❤️"
         )

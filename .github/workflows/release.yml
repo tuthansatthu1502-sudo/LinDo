@@ -144,7 +144,17 @@ jobs:
 
       - name: Build Windows NSIS (-setup.exe) & MSI installers
         working-directory: desktop-tauri
-        run: pnpm tauri build --bundles nsis,msi -- --locked
+        shell: pwsh
+        run: |
+          $ver = (Get-Content package.json | ConvertFrom-Json).version
+          if ($ver -like '*-*') {
+            # WiX MSI only allows numeric-only pre-release identifiers (<= 65535), and using X.Y.Z.1
+            # would block upgrading to formal stable X.Y.Z.0. Pre-release builds ship NSIS (-setup.exe),
+            # which preserves full SemVer and upgrades cleanly to the formal release.
+            pnpm tauri build --bundles nsis -- --locked
+          } else {
+            pnpm tauri build --bundles nsis,msi -- --locked
+          }
 
       - name: Collect canonical Windows release assets
         working-directory: desktop-tauri
@@ -153,17 +163,23 @@ jobs:
           $ver = (Get-Content package.json | ConvertFrom-Json).version
           New-Item -ItemType Directory -Force -Path dist-release | Out-Null
 
-          $nsisExe = Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          $nsisExe = Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $nsisExe) {
-            $nsisExe = Get-ChildItem "src-tauri/target/release/bundle/nsis/*.exe" | Select-Object -First 1
+            $nsisExe = Get-ChildItem "src-tauri/target/release/bundle/nsis/*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
           }
           if ($nsisExe) {
             Copy-Item $nsisExe.FullName "dist-release/Lindo-$ver-windows-x64-setup.exe" -Force
+          } else {
+            Write-Error "Missing expected Windows NSIS installer output"
+            exit 1
           }
 
-          $msiPkg = Get-ChildItem "src-tauri/target/release/bundle/msi/*.msi" | Select-Object -First 1
+          $msiPkg = Get-ChildItem "src-tauri/target/release/bundle/msi/*.msi" -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($msiPkg) {
             Copy-Item $msiPkg.FullName "dist-release/Lindo-$ver-windows-x64.msi" -Force
+          } elseif ($ver -notlike '*-*') {
+            Write-Error "Missing expected Windows MSI installer output for stable release"
+            exit 1
           }
 
           Get-ChildItem dist-release | Format-Table Name, Length
@@ -233,7 +249,19 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
           NO_STRIP: "true"
-        run: pnpm tauri build --bundles deb,rpm,appimage -- --locked
+        run: |
+          VER=$(node -p "require('./package.json').version")
+          if [[ "$VER" == *-* ]]; then
+            # RPM forbids '-' in Version; follow Fedora pre-release convention: Version=X.Y.Z, Release=0.<pre> (< 1)
+            # so dnf/rpm upgrades cleanly from pre-release to formal X.Y.Z-1 while keeping full SemVer in binary.
+            pnpm tauri build --bundles deb,appimage -- --locked
+            BASE_VER="${VER%%-*}"
+            PRE_TAG="${VER#*-}"
+            RPM_REL="0.${PRE_TAG//[^0-9A-Za-z._]/.}"
+            pnpm exec tauri bundle --bundles rpm --config "{\"version\":\"${BASE_VER}\",\"bundle\":{\"linux\":{\"rpm\":{\"release\":\"${RPM_REL}\"}}}}"
+          else
+            pnpm tauri build --bundles deb,rpm,appimage -- --locked
+          fi
 
       - name: Collect canonical Linux release assets
         working-directory: desktop-tauri
@@ -436,7 +464,16 @@ jobs:
           IS_PRE: ${{ github.event.inputs.prerelease }}
         run: |
           TARGET_TAG="${INPUT_TAG:-$REF_NAME}"
-          PREV_TAG=$(git tag --list 'v*' --sort=-version:refname | grep -Fxv "$TARGET_TAG" | head -n1 || true)
+          IS_PRERELEASE="false"
+          if [ "$IS_PRE" = "true" ] || [[ "$TARGET_TAG" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            PREV_TAG=$(git tag --list 'v*' --sort=-version:refname | grep -Fxv "$TARGET_TAG" | head -n1 || true)
+          else
+            # Formal releases diff against the previous stable release tag so beta commits stay in release notes.
+            PREV_TAG=$(git tag --list 'v*' --sort=-version:refname | grep -Fxv "$TARGET_TAG" | grep -v -- '-' | head -n1 || true)
+          fi
           RAW_NOTES_FILE="${RUNNER_TEMP}/raw-notes.md"
           NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
           # An annotated release tag can carry the exact user-facing notes used by both updaters.
@@ -471,23 +508,27 @@ jobs:
           mv ../SHA256SUMS.txt ./SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-          PRE_FLAG=""
-          if [ "$IS_PRE" = "true" ]; then
-            PRE_FLAG="--prerelease"
+          PRE_CREATE_FLAG=""
+          PRE_EDIT_FLAG=""
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            PRE_CREATE_FLAG="--prerelease"
+            PRE_EDIT_FLAG="--prerelease=true"
           fi
 
           if ! gh release view "$TARGET_TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release create "$TARGET_TAG" * \
               --repo "$REPO" \
+              --target "$GITHUB_SHA" \
               --title "Lindo ${TARGET_TAG}" \
               --notes-file "$NOTES_FILE" \
-              $PRE_FLAG
+              $PRE_CREATE_FLAG
           else
             gh release upload "$TARGET_TAG" * --repo "$REPO" --clobber
             gh release edit "$TARGET_TAG" \
               --repo "$REPO" \
               --title "Lindo ${TARGET_TAG}" \
-              --notes-file "$NOTES_FILE"
+              --notes-file "$NOTES_FILE" \
+              $PRE_EDIT_FLAG
           fi
 
   refresh-website:

@@ -375,7 +375,7 @@ internal object MacBrowserTransport {
                 if (!token) return {status:422,body:'{"errors":["会话尚未就绪，请稍后再试"]}'};
                 c.headers['X-CSRF-Token']=token;
             }
-            const r=await fetch(c.url,{method:c.method,headers:c.headers,credentials:'include',body:c.form?new URLSearchParams(c.form):undefined,signal:AbortSignal.timeout(15000)});
+            const r=await fetch(c.url,{method:c.method,headers:c.headers,credentials:'include',cache:write?'default':'no-store',body:c.form?new URLSearchParams(c.form):undefined,signal:AbortSignal.timeout(15000)});
             return {status:r.status,body:await r.text(),retryAfter:r.headers.get('Retry-After'),challenge:r.headers.get('cf-mitigated')};
         })()""".trimIndent()
         val idempotentRead = active == null && method.uppercase() in setOf("GET", "HEAD")

@@ -7,7 +7,10 @@ import { mergePostPreservingBadges } from "../App";
 import {
   canShowPostBoostAction,
   classifyBoostSubmitFailure,
+  DEFAULT_ENABLED_REACTIONS,
   fetchSiteCustomEmojis,
+  fetchSiteEnabledReactions,
+  parseEnabledReactionsFromPreloadedHtml,
   togglePostReaction,
   parsePostModel,
   SiteError,
@@ -31,6 +34,7 @@ vi.mock("../lib/api", async (importOriginal) => {
     deletePostBoost: vi.fn(),
     togglePostReaction: vi.fn(),
     fetchSiteCustomEmojis: vi.fn(async () => []),
+    fetchSiteEnabledReactions: vi.fn(async () => [...actual.DEFAULT_ENABLED_REACTIONS]),
     useRateLimitAutoRecovery: vi.fn(),
   };
 });
@@ -318,16 +322,18 @@ describe("Boost eligibility & max-limit hiding", () => {
     } finally { act(() => root.unmount()); }
   });
 
-  it("browses site packs beyond the initial page and uses the selected shortcode for the correct action", async () => {
+  it("restricts floor reactions to server-enabled whitelist while keeping full site packs in boost composer", async () => {
     const entry = (name: string, group: string) => ({ name, group, url: `/uploads/${name}.png` });
     const catalog = [
       ...Array.from({ length: 70 }, (_, i) => entry(`face_${i}`, "常规")),
+      entry("lark_016", "飞书"),
       entry("lark_068", "飞书"),
       entry("bili_057", "B站"),
     ];
     vi.mocked(fetchSiteCustomEmojis).mockResolvedValueOnce(catalog).mockResolvedValueOnce(catalog);
+    vi.mocked(fetchSiteEnabledReactions).mockResolvedValueOnce([...DEFAULT_ENABLED_REACTIONS]);
     const post = makePost({ id: 41, canBoost: true });
-    vi.mocked(togglePostReaction).mockResolvedValueOnce({ ...post, currentUserReaction: "lark_068" });
+    vi.mocked(togglePostReaction).mockResolvedValueOnce({ ...post, currentUserReaction: "bili_057" });
     const { root } = mountPane(makeDetail([post]));
     const buttons = () => Array.from(container.querySelectorAll("button"));
     const click = async (btn?: HTMLButtonElement) => {
@@ -339,19 +345,22 @@ describe("Boost eligibility & max-limit hiding", () => {
 
     try {
       await click(titled("选择表情回应"));
+      // Floor reaction bar must NEVER expose post-only custom emojis (e.g. Feishu rose lark_016 / lark_068)
+      expect(labeled("显示更多表情")).toBeUndefined();
+      expect(labeled("飞书")).toBeUndefined();
+      expect(titled(":lark_016:")).toBeUndefined();
       expect(titled(":lark_068:")).toBeUndefined();
-      await click(labeled("显示更多表情"));
-      expect(titled(":lark_068:")).toBeDefined();
-      await click(labeled("飞书"));
-      expect(titled(":bili_057:")).toBeUndefined();
-      expect(titled(":lark_068:")?.querySelector("img")?.getAttribute("src")).toBe("/uploads/lark_068.png");
-      await click(titled(":lark_068:"));
-      expect(togglePostReaction).toHaveBeenCalledWith(41, "lark_068");
-      expect(titled("切换或取消表情回应")?.querySelector("img")?.getAttribute("src")).toBe("/uploads/lark_068.png");
+      // Server-enabled custom reactions (e.g. bili_057) remain selectable with their custom icon
+      expect(titled(":bili_057:")?.querySelector("img")?.getAttribute("src")).toBe("/uploads/bili_057.png");
+      await click(titled(":bili_057:"));
+      expect(togglePostReaction).toHaveBeenCalledWith(41, "bili_057");
+      expect(titled("切换或取消表情回应")?.querySelector("img")?.getAttribute("src")).toBe("/uploads/bili_057.png");
 
+      // Boost composer still retains full site emoji packs (including Feishu & B站)
       await click(titled("发短评"));
       await click(titled("选择表情或快捷短语"));
       await click(labeled("飞书"));
+      expect(titled(":lark_016:")).toBeDefined();
       const search = container.querySelector('input[aria-label="搜索站内表情"]') as HTMLInputElement;
       await act(async () => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "bilibili");
@@ -366,6 +375,22 @@ describe("Boost eligibility & max-limit hiding", () => {
     } finally {
       await act(async () => root.unmount());
     }
+  });
+
+  it("parses discourse_reactions_enabled_reactions from both script and div data-preloaded HTML", () => {
+    const scriptHtml = `<html><body><script id="data-preloaded" type="application/json">{"siteSettings":"{\\"discourse_reactions_reaction_for_like\\":\\"heart\\",\\"discourse_reactions_enabled_reactions\\":\\"+1|laughing|tieba_087|bili_057|+1\\"}"}</script></body></html>`;
+    expect(parseEnabledReactionsFromPreloadedHtml(scriptHtml)).toEqual([
+      "heart",
+      "+1",
+      "laughing",
+      "tieba_087",
+      "bili_057",
+    ]);
+
+    const divHtml = `<html><head><script>const x = 'data-preloaded="dummy"';</script></head><body><div id="data-preloaded" data-preloaded="{&quot;siteSettings&quot;:&quot;{\\&quot;discourse_reactions_enabled_reactions\\&quot;:\\&quot;clap|hugs|CLAP\\&quot;}&quot;}"></div></body></html>`;
+    expect(parseEnabledReactionsFromPreloadedHtml(divHtml)).toEqual(["heart", "clap", "hugs"]);
+
+    expect(parseEnabledReactionsFromPreloadedHtml("<html><title>Just a moment...</title></html>")).toBeNull();
   });
 
   it("hides the boost rocket button in TopicReaderPane when canBoost=false, already boosted, archived, or guest, and self-heals on race-condition limit error", async () => {

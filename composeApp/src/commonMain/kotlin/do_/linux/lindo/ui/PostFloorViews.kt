@@ -514,78 +514,65 @@ internal fun PostReactionPicker(
     onReact: (String, String) -> Unit
 ) {
     val palette = LocalPalette.current
-    var expanded by remember { mutableStateOf(false) }
-    var groupKey by remember { mutableStateOf("feishu") }
-    Column {
+    val catalogVersion = LinuxDoEmojiCatalog.catalogVersion
+    val enabledReactions = remember(catalogVersion) { LinuxDoEmojiCatalog.activeReactions }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 10.dp)
+            .height(42.dp)
+            .clip(RoundedCornerShape(21.dp))
+            .background(palette.subtleSurface)
+            .border(0.6.dp, palette.hairline, RoundedCornerShape(21.dp))
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 10.dp)
-                .height(42.dp)
-                .clip(RoundedCornerShape(21.dp))
-                .background(palette.subtleSurface)
-                .border(0.6.dp, palette.hairline, RoundedCornerShape(21.dp))
-                .padding(horizontal = 10.dp),
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                LinuxDoEmojiCatalog.officialReactions.forEach { reactionItem ->
-                    val rId = reactionItem.shortcode
-                    val emo = reactionItem.unicode ?: reactionItem.markdownCode
-                    val isMine = myReactionId == rId
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(if (isMine) palette.activeChipBg else Color.Transparent)
-                            .then(
-                                if (isMine) Modifier.border(0.6.dp, palette.brandGold.copy(alpha = 0.45f), CircleShape)
-                                else Modifier
-                            )
-                            .clickable { onReact(rId, emo) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        PostReactionGlyph(
-                            reactionId = rId,
-                            emojiFallback = emo,
-                            isSelected = isMine,
-                            size = 19.5.dp
+            enabledReactions.forEach { reactionItem ->
+                val rId = reactionItem.shortcode
+                val emo = reactionItem.unicode ?: reactionItem.markdownCode
+                val isMine = myReactionId == rId
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(if (isMine) palette.activeChipBg else Color.Transparent)
+                        .then(
+                            if (isMine) Modifier.border(0.6.dp, palette.brandGold.copy(alpha = 0.45f), CircleShape)
+                            else Modifier
                         )
-                    }
+                        .clickable { onReact(rId, emo) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    PostReactionGlyph(
+                        reactionId = rId,
+                        emojiFallback = emo,
+                        isSelected = isMine,
+                        size = 19.5.dp
+                    )
                 }
             }
-            Text(
-                text = if (expanded) LinDoReaderCopy.COLLAPSE_EMOJI_GROUPS.text else LinDoReaderCopy.MORE_EMOJIS.text,
-                fontSize = 12.sp,
-                color = palette.brandGold,
-                modifier = Modifier.clickable { expanded = !expanded }.padding(6.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Box(
-                modifier = Modifier
-                    .size(26.dp)
-                    .clip(CircleShape)
-                    .clickable { onClose() },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = LinDoIcons.Close,
-                    contentDescription = LinDoReaderCopy.COLLAPSE_REACTIONS_DESC.text,
-                    modifier = Modifier.size(14.dp),
-                    tint = palette.inkTertiary
-                )
-            }
         }
-        if (expanded) {
-            PostSiteEmojiPicker(groupKey, { groupKey = it }, myReactionId) { item ->
-                onReact(item.shortcode, item.unicode ?: item.markdownCode)
-            }
+        Spacer(modifier = Modifier.width(6.dp))
+        Box(
+            modifier = Modifier
+                .size(26.dp)
+                .clip(CircleShape)
+                .clickable { onClose() },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = LinDoIcons.Close,
+                contentDescription = LinDoReaderCopy.COLLAPSE_REACTIONS_DESC.text,
+                modifier = Modifier.size(14.dp),
+                tint = palette.inkTertiary
+            )
         }
     }
 }

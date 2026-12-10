@@ -235,4 +235,65 @@ class ComposerFormValidationTest {
             onAllNodesWithText("标题还差", substring = true).assertCountEquals(0)
         }
     }
+
+    @Test
+    fun bottomComposerDockKeepsAllToolbarCapabilitiesAndAnchorsActionsInThumbZone() = runDesktopComposeUiTest(
+        width = 430,
+        height = 760
+    ) {
+        val palette = buildLinDoPalette(isDark = true, option = BrandThemeOption.OFFICIAL_GOLD)
+        setContent {
+            CompositionLocalProvider(
+                LocalPalette provides palette,
+                LocalLinDoDarkTheme provides true,
+                LocalLinDoAnimations provides false
+            ) {
+                MaterialTheme(colorScheme = buildMaterialSchemeFromPalette(palette)) {
+                    ComposerSheet(
+                        action = ComposerAction.NEW_TOPIC,
+                        initialCategoryId = 4,
+                        onDismiss = {},
+                        onPublished = {}
+                    )
+                }
+            }
+        }
+
+        waitUntil(timeoutMillis = 5_000L) {
+            onEdt { onAllNodesWithContentDescription("发布").fetchSemanticsNodes().isNotEmpty() }
+        }
+        waitForIdle()
+
+        onEdt {
+            // Every original Markdown tool must still exist (zero capabilities dropped)
+            for (toolDesc in listOf("图片", "表情", "提及", "链接", "粗体", "代码块", "撤销", "重做", "更多工具")) {
+                assertTrue(
+                    onAllNodesWithContentDescription(toolDesc).fetchSemanticsNodes().isNotEmpty(),
+                    "Expected toolbar capability '$toolDesc' to remain present in bottom dock"
+                )
+            }
+
+            val backY = onNodeWithContentDescription("返回").fetchSemanticsNode().positionInRoot.y
+            val bodyTopY = onAllNodes(hasSetTextAction()).onLast().fetchSemanticsNode().positionInRoot.y
+            val moreToolsY = onNodeWithContentDescription("更多工具").fetchSemanticsNode().positionInRoot.y
+            val previewY = onNodeWithContentDescription("预览").fetchSemanticsNode().positionInRoot.y
+            val publishY = onNodeWithContentDescription("发布").fetchSemanticsNode().positionInRoot.y
+
+            assertTrue(backY < 100f, "Back button must remain isolated at top-left to prevent accidental exit (y=$backY)")
+            assertTrue(moreToolsY > bodyTopY, "Toolbar dock must sit below the body editor (moreToolsY=$moreToolsY, bodyTopY=$bodyTopY)")
+            assertTrue(previewY > 640f, "Preview button must sit in bottom thumb zone (y=$previewY)")
+            assertTrue(publishY > 640f, "Publish pill must sit in bottom thumb zone (y=$publishY)")
+
+            // Preview mode keeps both 继续编辑 and 发布 anchored in the bottom thumb zone
+            onNodeWithContentDescription("预览").performClick()
+        }
+        waitForIdle()
+        onEdt {
+            val continueEditY = onNodeWithContentDescription("继续编辑").fetchSemanticsNode().positionInRoot.y
+            val previewPublishY = onNodeWithContentDescription("发布").fetchSemanticsNode().positionInRoot.y
+            assertTrue(continueEditY > 640f, "Continue-edit pill must sit in bottom thumb zone in preview mode (y=$continueEditY)")
+            assertTrue(previewPublishY > 640f, "Publish pill must sit in bottom thumb zone in preview mode (y=$previewPublishY)")
+            onNodeWithContentDescription("继续编辑").performClick()
+        }
+    }
 }

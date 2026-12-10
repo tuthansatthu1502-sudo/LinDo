@@ -393,4 +393,76 @@ class DiagnosticsAndDesktopPolishTest {
         assertEquals(3, UserApiKeyAuthManager.cachedUnreadNotificationCount)
         assertEquals(3, observedCallbacks.last())
     }
+
+    @Test
+    fun diagnosticLoggerCapturesTrafficForensicsBreadcrumbsEnvAndRedactsPii() {
+        LinDoDiagnosticLogger.resetForTest()
+        var fakeClock = 1_700_000_000_000L
+        LinDoDiagnosticLogger.clockMsProvider = { fakeClock }
+        LinDoDiagnosticLogger.runtimeEnvironmentProvider = {
+            listOf(
+                "AndroidEnv   : webView=com.google.android.webview@134.0, screen=412x915dp",
+                "PrevExit     : reason=CRASH_NATIVE status=11 pss=240MB desc=contact admin@example.com"
+            )
+        }
+        LinDoDiagnosticLogger.recordBreadcrumb("Lifecycle", "onResume(bgSec=12)")
+        LinDoDiagnosticLogger.recordBreadcrumb("Nav", "openTopic(cacheHit=false, resumed=true)")
+
+        // Simulate 2xx burst + slow request + 429 trigger with sensitive URLs
+        LinDoDiagnosticLogger.recordHttpObservation(
+            method = "GET",
+            url = "https://linux.do/t/my-private-slug/98765/42.json?q=secret_search_term",
+            statusCode = 200,
+            elapsedMs = 180L,
+            transport = "WebView"
+        )
+        fakeClock += 1_500L
+        LinDoDiagnosticLogger.recordHttpObservation(
+            method = "GET",
+            url = "https://linux.do/u/alice_secret/summary.json",
+            statusCode = 200,
+            elapsedMs = 4_600L,
+            transport = "WebView"
+        )
+        fakeClock += 500L
+        LinDoDiagnosticLogger.recordHttpFailure(
+            method = "GET",
+            url = "https://linux.do/search.json?q=private_keyword&email=alice@example.com",
+            statusCode = 429,
+            transport = "WebView",
+            elapsedMs = 95L,
+            responseSnippet = "jwt=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U contact bob@linux.do"
+        )
+
+        val report = LinDoDiagnosticLogger.buildExportReport()
+        // Forensics present
+        assertTrue(report.contains("AndroidEnv   : webView=com.google.android.webview@134.0"))
+        assertTrue(report.contains("PrevExit     : reason=CRASH_NATIVE"))
+        assertTrue(report.contains("Traffic(60s) : total=3 (2xx=2, 429=1"))
+        assertTrue(report.contains("Recent Breadcrumbs"))
+        assertTrue(report.contains("openTopic(cacheHit=false, resumed=true)"))
+        assertTrue(report.contains("last10s_requests:"))
+        assertTrue(report.contains("/t/:id/:floor.json->200"))
+        assertTrue(report.contains("/u/:user/summary.json->200"))
+        assertTrue(report.contains("[SlowHttp]"))
+
+        // Zero PII / secret leakage
+        assertFalse(report.contains("secret_search_term"))
+        assertFalse(report.contains("private_keyword"))
+        assertFalse(report.contains("my-private-slug"))
+        assertFalse(report.contains("98765"))
+        assertFalse(report.contains("alice_secret"))
+        assertFalse(report.contains("alice@example.com"))
+        assertFalse(report.contains("bob@linux.do"))
+        assertFalse(report.contains("admin@example.com"))
+        assertFalse(report.contains("dozjgNryP4J3jVmNHl0w5N"))
+        assertTrue(report.contains("<REDACTED_EMAIL>"))
+        assertTrue(report.contains("<REDACTED_JWT>"))
+
+        // Clean wipe
+        LinDoDiagnosticLogger.clearAllLogs()
+        val clearedReport = LinDoDiagnosticLogger.buildExportReport()
+        assertFalse(clearedReport.contains("Traffic(60s)"))
+        assertFalse(clearedReport.contains("Recent Breadcrumbs"))
+    }
 }

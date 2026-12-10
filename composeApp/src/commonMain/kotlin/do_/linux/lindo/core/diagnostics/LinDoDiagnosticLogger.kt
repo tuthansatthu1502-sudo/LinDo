@@ -52,7 +52,7 @@ data class DiagnosticLogEntry(
  */
 object LinDoDiagnosticLogger {
     const val DEFAULT_APP_VERSION_NAME: String = "1.1.58"
-    const val DEFAULT_APP_BUILD: Int = 158
+    const val DEFAULT_APP_BUILD: Int = 159
 
     @Volatile
     var APP_VERSION_NAME: String = DEFAULT_APP_VERSION_NAME
@@ -75,9 +75,12 @@ object LinDoDiagnosticLogger {
         }
     }
 
-    const val MAX_MEMORY_ENTRIES = 600
-    const val MAX_SINGLE_LOG_FILE_BYTES = 1024L * 1024L
+    const val MAX_MEMORY_ENTRIES = 1_500
+    const val MAX_SINGLE_LOG_FILE_BYTES = 1536L * 1024L
     const val MESSAGE_BUS_404_FOLD_WINDOW_MS = 60_000L
+    const val SLOW_HTTP_WARN_MS = 4_000L
+    private const val MAX_TRAFFIC_SAMPLES = 120
+    private const val MAX_BREADCRUMBS = 40
     private const val LOG_RECORD_HEADER_PREFIX = "=== LINDO_LOG_V2 |"
     private const val SECRET_TAG_DOMAIN_PREFIX = "lindo-diag:"
 
@@ -86,6 +89,24 @@ object LinDoDiagnosticLogger {
         var anchorEntryId: Long,
         var baseSummary: String,
         var suppressedCount: Int
+    )
+
+    private data class HttpTrafficSample(
+        val timestampMs: Long,
+        val method: String,
+        val normPath: String,
+        val statusCode: Int,
+        val elapsedMs: Long,
+        val transport: String,
+        val isChallenge: Boolean,
+        val background: Boolean
+    )
+
+    private data class BreadcrumbEntry(
+        val timestampMs: Long,
+        val timestampIso: String,
+        val tag: String,
+        val action: String
     )
 
     private val lock = Any()
@@ -97,7 +118,16 @@ object LinDoDiagnosticLogger {
     private val nextId = AtomicLong(1L)
     private val crashHandlerInstalled = AtomicBoolean(false)
     private val entries = ArrayDeque<DiagnosticLogEntry>(MAX_MEMORY_ENTRIES)
+    private val trafficRing = ArrayDeque<HttpTrafficSample>(MAX_TRAFFIC_SAMPLES)
+    private val breadcrumbs = ArrayDeque<BreadcrumbEntry>(MAX_BREADCRUMBS)
     private val messageBus404FoldMap = LinkedHashMap<String, MessageBusFoldBucket>()
+
+    /**
+     * Optional platform hook (e.g. Android `LinDoApplication`) supplying privacy-safe runtime lines
+     * such as WebView package/version, screen metrics, heap/system RAM, and prior process exit reason.
+     */
+    @Volatile
+    var runtimeEnvironmentProvider: (() -> List<String>)? = null
 
     @Volatile
     internal var clockMsProvider: () -> Long = { System.currentTimeMillis() }
@@ -124,7 +154,7 @@ object LinDoDiagnosticLogger {
         DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneId.systemDefault())
 
     private val sensitiveQueryParamRegex = Regex(
-        """(?i)([?&](?:payload|oneTimePassword|one_time_password|public_key|nonce|api_key|user_api_key|token|csrf|password|secret|k|o)=)([^&#\s"']+)"""
+        """(?i)([?&](?:payload|oneTimePassword|one_time_password|public_key|nonce|api_key|user_api_key|token|csrf|password|secret|k|o|q|term|search|query|email|login|username)=)([^&#\s"']+)"""
     )
     private val otpPathRegex = Regex("""(?i)(/session/otp/)([^/?#\s"']+)""")
     private val sensitiveCookiePairRegex = Regex(
@@ -134,7 +164,13 @@ object LinDoDiagnosticLogger {
         """(?i)\b(User-Api-Key|X-CSRF-Token|Authorization|Set-Cookie|Cookie)\s*:\s*([^;\r\n]+)"""
     )
     private val bearerTokenRegex = Regex("""(?i)\b(Bearer)\s+([A-Za-z0-9._\-+/=]+)""")
+    private val jwtTokenRegex = Regex("""\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b""")
+    private val emailAddressRegex = Regex("""(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b""")
     private val messageBusPollPathRegex = Regex("""(?i)/message-bus/(?:([^/?#\s"']+)/)?poll\b""")
+    private val topicSlugPathRegex = Regex("""(?i)^/t/[^/]+/(\d+)(?:/(\d+))?(\.json)?$""")
+    private val topicDirectPathRegex = Regex("""(?i)^/t/(\d+)(?:/(\d+))?(\.json)?$""")
+    private val userProfilePathRegex = Regex("""(?i)^/(u|users)/[^/]+(.*)$""")
+    private val numericSegmentRegex = Regex("""/\d+(?=[/.]|$)""")
 
     private fun buildDefaultPlatformSummary(): String {
         val osName = System.getProperty("os.name").orEmpty()
@@ -190,6 +226,149 @@ object LinDoDiagnosticLogger {
             .replace(sensitiveCookiePairRegex) { "${it.groupValues[1]}=<REDACTED>" }
             .replace(bearerTokenRegex) { "${it.groupValues[1]} <REDACTED>" }
             .replace(sensitiveHeaderInlineRegex) { "${it.groupValues[1]}: <REDACTED>" }
+            .replace(jwtTokenRegex, "<REDACTED_JWT>")
+            .replace(emailAddressRegex, "<REDACTED_EMAIL>")
+    }
+
+    /**
+     * Converts a raw URL into a privacy-safe route template for traffic profiling and breadcrumbs:
+     * removes query strings, fragments, usernames, topic slugs, and numeric entity IDs.
+     */
+    fun normalizePathForTelemetry(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return "/"
+        val parsed = runCatching { java.net.URI(trimmed) }.getOrNull()
+        val host = parsed?.host?.lowercase().orEmpty()
+        var path = (parsed?.rawPath ?: trimmed.substringBefore('?').substringBefore('#'))
+            .ifBlank { "/" }
+        path = when {
+            path.contains("/message-bus/", ignoreCase = true) -> "/message-bus/:cid/poll"
+            path.contains("/session/otp/", ignoreCase = true) -> "/session/otp/:otp"
+            topicSlugPathRegex.matches(path) -> {
+                val m = topicSlugPathRegex.matchEntire(path)!!
+                val floor = if (m.groupValues[2].isNotEmpty()) "/:floor" else ""
+                val ext = m.groupValues[3]
+                "/t/:id$floor$ext"
+            }
+            topicDirectPathRegex.matches(path) -> {
+                val m = topicDirectPathRegex.matchEntire(path)!!
+                val floor = if (m.groupValues[2].isNotEmpty()) "/:floor" else ""
+                val ext = m.groupValues[3]
+                "/t/:id$floor$ext"
+            }
+            userProfilePathRegex.matches(path) -> {
+                val m = userProfilePathRegex.matchEntire(path)!!
+                "/${m.groupValues[1].lowercase()}/:user${m.groupValues[2]}"
+            }
+            else -> path
+        }
+        path = path.replace(numericSegmentRegex, "/:id")
+        val prefix = if (host.isNotEmpty() && host != "linux.do" && host != "www.linux.do") "$host" else ""
+        return (prefix + path).take(96)
+    }
+
+    /**
+     * Records a lightweight, privacy-safe UI/system breadcrumb (kept in memory only; exported as a
+     * compact section in diagnostic reports to reconstruct the user journey before an incident).
+     */
+    fun recordBreadcrumb(tag: String, action: String) {
+        val cleanTag = tag.replace('|', '/').trim().ifBlank { "UI" }.take(28)
+        val cleanAction = redactSecrets(action).replace('\n', ' ').replace('\r', ' ').trim().take(160)
+        if (cleanAction.isEmpty()) return
+        val now = clockMsProvider()
+        val iso = runCatching { isoFormatter.format(Instant.ofEpochMilli(now)) }.getOrDefault(now.toString())
+        synchronized(lock) {
+            val prev = breadcrumbs.lastOrNull()
+            if (prev != null && prev.tag == cleanTag && prev.action == cleanAction && now - prev.timestampMs < 500L) {
+                return
+            }
+            while (breadcrumbs.size >= MAX_BREADCRUMBS) {
+                breadcrumbs.removeFirst()
+            }
+            breadcrumbs.addLast(BreadcrumbEntry(now, iso, cleanTag, cleanAction))
+        }
+    }
+
+    /**
+     * Records a completed HTTP request into the in-memory traffic ring (zero PII, zero disk writes).
+     * Emits a `SlowHttp` warning if a successful request exceeded [SLOW_HTTP_WARN_MS].
+     */
+    fun recordHttpObservation(
+        method: String,
+        url: String,
+        statusCode: Int,
+        elapsedMs: Long,
+        transport: String,
+        isChallenge: Boolean = false,
+        background: Boolean = false
+    ) {
+        val now = clockMsProvider()
+        val normPath = normalizePathForTelemetry(url)
+        val cleanMethod = method.uppercase().take(12)
+        val cleanTransport = transport.replace('|', '/').trim().ifBlank { "HTTP" }.take(28)
+        val clampedMs = elapsedMs.coerceAtLeast(0L)
+        synchronized(lock) {
+            appendTrafficSampleLocked(
+                HttpTrafficSample(
+                    timestampMs = now,
+                    method = cleanMethod,
+                    normPath = normPath,
+                    statusCode = statusCode,
+                    elapsedMs = clampedMs,
+                    transport = cleanTransport,
+                    isChallenge = isChallenge,
+                    background = background
+                )
+            )
+        }
+        if (statusCode in 200..299 && clampedMs >= SLOW_HTTP_WARN_MS) {
+            warn(
+                category = DiagnosticCategory.NETWORK,
+                tag = "SlowHttp",
+                message = "$cleanMethod $normPath -> HTTP $statusCode (${clampedMs}ms, $cleanTransport, bg=$background)"
+            )
+        }
+    }
+
+    private fun appendTrafficSampleLocked(sample: HttpTrafficSample) {
+        while (trafficRing.size >= MAX_TRAFFIC_SAMPLES) {
+            trafficRing.removeFirst()
+        }
+        trafficRing.addLast(sample)
+    }
+
+    private fun summarizeRecentTrafficLocked(nowMs: Long, windowMs: Long = 60_000L): String? {
+        val recent = trafficRing.filter { nowMs - it.timestampMs in 0..windowMs }
+        if (recent.isEmpty()) return null
+        val ok2xx = recent.count { it.statusCode in 200..299 && !it.isChallenge }
+        val r429 = recent.count { it.statusCode == 429 }
+        val chl = recent.count { it.isChallenge }
+        val r5xx = recent.count { it.statusCode in 500..599 }
+        val ioErr = recent.count { it.statusCode <= 0 }
+        val bgCount = recent.count { it.background }
+        val avgMs = recent.map { it.elapsedMs }.average().toLong()
+        val maxMs = recent.maxOf { it.elapsedMs }
+        val topPaths = recent
+            .groupingBy { "${it.method} ${it.normPath}" }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .take(5)
+            .joinToString(", ") { "${it.key}x${it.value}" }
+        return "total=${recent.size} (2xx=$ok2xx, 429=$r429, chl=$chl, 5xx=$r5xx, err=$ioErr, bg=$bgCount, avg=${avgMs}ms, max=${maxMs}ms) top=[$topPaths]"
+    }
+
+    private fun formatLast10sTrafficLocked(nowMs: Long, windowMs: Long = 10_000L, maxItems: Int = 12): String? {
+        val recent = trafficRing.filter { nowMs - it.timestampMs in 0..windowMs }.takeLast(maxItems)
+        if (recent.isEmpty()) return null
+        return recent.joinToString("; ") { s ->
+            val ageSec = ((nowMs - s.timestampMs).coerceAtLeast(0L) / 100.0).toInt() / 10.0
+            val flag = buildString {
+                if (s.isChallenge) append(",chl")
+                if (s.background) append(",bg")
+            }
+            "-${ageSec}s ${s.method} ${s.normPath}->${s.statusCode}(${s.elapsedMs}ms$flag)"
+        }
     }
 
     private fun extractMessageBus404ChannelKey(summary: String): String? {
@@ -418,9 +597,34 @@ object LinDoDiagnosticLogger {
             append(transport)
             append(')')
         }
+        val nowMs = clockMsProvider()
+        val isChallengeEvent = !cfMitigated.isNullOrBlank()
+        val isBackgroundReq = diagnosticMeta?.contains("bg=true", ignoreCase = true) == true
+        val recentWindowTrail = synchronized(lock) {
+            appendTrafficSampleLocked(
+                HttpTrafficSample(
+                    timestampMs = nowMs,
+                    method = method.uppercase().take(12),
+                    normPath = normalizePathForTelemetry(url),
+                    statusCode = statusCode,
+                    elapsedMs = elapsedMs.coerceAtLeast(0L),
+                    transport = transport.replace('|', '/').trim().ifBlank { "HTTP" }.take(28),
+                    isChallenge = isChallengeEvent,
+                    background = isBackgroundReq
+                )
+            )
+            if (statusCode == 429 || statusCode == 403 || statusCode == 502 || statusCode <= 0 || isChallengeEvent) {
+                formatLast10sTrafficLocked(nowMs)
+            } else {
+                null
+            }
+        }
         val detail = buildString {
             if (!diagnosticMeta.isNullOrBlank()) {
                 appendLine("diag: ${diagnosticMeta.trim()}")
+            }
+            if (!recentWindowTrail.isNullOrBlank()) {
+                appendLine("last10s_requests: $recentWindowTrail")
             }
             if (error != null) {
                 appendLine("exception: ${error::class.java.name}: ${error.message.orEmpty()}")
@@ -701,6 +905,8 @@ object LinDoDiagnosticLogger {
     fun clearAllLogs() {
         synchronized(lock) {
             entries.clear()
+            trafficRing.clear()
+            breadcrumbs.clear()
             messageBus404FoldMap.clear()
             val clearGen = clearGeneration.incrementAndGet()
             cachedPersistedSizeBytes = 0L
@@ -728,10 +934,13 @@ object LinDoDiagnosticLogger {
         drainDiskIo()
         synchronized(lock) {
             entries.clear()
+            trafficRing.clear()
+            breadcrumbs.clear()
             messageBus404FoldMap.clear()
             logDir = null
             cachedPersistedSizeBytes = 0L
             exportSaveHandler = null
+            runtimeEnvironmentProvider = null
             clockMsProvider = { System.currentTimeMillis() }
         }
         bumpVersion()
@@ -754,10 +963,15 @@ object LinDoDiagnosticLogger {
     }
 
     fun buildExportReport(categoryFilter: DiagnosticCategory? = null): String {
-        val snap = synchronized(lock) {
-            if (categoryFilter == null) entries.toList() else entries.filter { it.category == categoryFilter }
-        }
         val nowMs = clockMsProvider()
+        val (snap, recentTrafficLine, breadcrumbSnap) = synchronized(lock) {
+            val list = if (categoryFilter == null) entries.toList() else entries.filter { it.category == categoryFilter }
+            Triple(
+                list,
+                summarizeRecentTrafficLocked(nowMs),
+                breadcrumbs.toList()
+            )
+        }
         val winningCookies = runCatching { CookieSentinel.resolveWinningCookies(targetHost = "linux.do") }.getOrDefault(emptyMap())
         val hasT = winningCookies["_t"]?.value?.let { it.isNotBlank() && it != "demo_session_token" } == true
         val hasForumSession = winningCookies["_forum_session"]?.value?.isNotBlank() == true
@@ -817,9 +1031,30 @@ object LinDoDiagnosticLogger {
             if (do_.linux.lindo.core.network.EchRoutingPolicy.snapshot.supported) {
                 appendLine("ECH State    : ${do_.linux.lindo.core.network.EchRoutingPolicy.toDiagnosticLine()}")
             }
-            appendLine("Log Entries  : ${snap.size} (All tokens & cookies redacted)")
+            val envLines = runCatching { runtimeEnvironmentProvider?.invoke().orEmpty() }.getOrDefault(emptyList())
+            for (line in envLines) {
+                if (line.isNotBlank()) {
+                    appendLine(redactSecrets(line.trim()))
+                }
+            }
+            if (!recentTrafficLine.isNullOrBlank()) {
+                appendLine("Traffic(60s) : $recentTrafficLine")
+            }
+            appendLine("Log Entries  : ${snap.size} (All tokens, cookies, emails & search queries redacted)")
             appendLine("============================================================")
             appendLine()
+            if (breadcrumbSnap.isNotEmpty() && (categoryFilter == null || categoryFilter == DiagnosticCategory.SYSTEM)) {
+                appendLine("--- Recent Breadcrumbs (last ${breadcrumbSnap.size}) ---")
+                for (bc in breadcrumbSnap) {
+                    append('[')
+                    append(bc.timestampIso)
+                    append("] [")
+                    append(bc.tag)
+                    append("] ")
+                    appendLine(bc.action)
+                }
+                appendLine()
+            }
             if (snap.isEmpty()) {
                 appendLine("(No diagnostic or crash events recorded.)")
             } else {

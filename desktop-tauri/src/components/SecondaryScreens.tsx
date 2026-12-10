@@ -251,6 +251,17 @@ export function notificationFallbackVerb(type: number): string {
   }
 }
 
+export function isReactionOrBoostNotification(
+  n: Pick<NotificationItem, "notificationType" | "reactionIcon" | "isConsolidatedReplies" | "badgeId">
+): boolean {
+  if (n.isConsolidatedReplies) return false;
+  if (n.badgeId && n.badgeId > 0) return false;
+  const rx = (n.reactionIcon || "").toLowerCase();
+  if (rx === "rocket" || [40, 43, 803].includes(n.notificationType)) return true;
+  if ([5, 19, 25, 39, 900].includes(n.notificationType)) return true;
+  return Boolean(rx);
+}
+
 export function resolveNotificationCornerIcon(n: NotificationItem): React.ReactNode {
   const rx = (n.reactionIcon || "").toLowerCase();
   if (rx === "rocket" || [40, 43, 803].includes(n.notificationType)) {
@@ -1621,7 +1632,12 @@ export const MessagesView: React.FC<{
   pmRefreshNonce?: number;
   initialComposeRecipient?: string | null;
   onConsumeInitialRecipient?: () => void;
-  onOpenNotificationTopic: (topicId: number, title: string, postNumber?: number) => void;
+  onOpenNotificationTopic: (
+    topicId: number,
+    title: string,
+    postNumber?: number,
+    opts?: { focusFooter?: boolean }
+  ) => void;
   onUnreadCleared: () => void;
   onDecrementUnread?: () => void;
   onSyncUnreadCount?: (count: number) => void;
@@ -3088,7 +3104,14 @@ export const MessagesView: React.FC<{
                           onDecrementUnread?.();
                         }
                         if (n.topicId) {
-                          onOpenNotificationTopic(n.topicId, n.title, n.postNumber);
+                          const focusFooter = isReactionOrBoostNotification(n);
+                          if (focusFooter) {
+                            onOpenNotificationTopic(n.topicId, n.title, n.postNumber || 1, {
+                              focusFooter: true,
+                            });
+                          } else {
+                            onOpenNotificationTopic(n.topicId, n.title, n.postNumber);
+                          }
                         } else if (n.badgeId && n.badgeId > 0 && onInspectBadge) {
                           onInspectBadge({
                             id: n.badgeId,

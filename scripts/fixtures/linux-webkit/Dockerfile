@@ -6,7 +6,7 @@ RUN set -eu; \
     install_deps() { \
         apt-get -o Acquire::Retries=3 update --error-on=any && \
         DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-            python3-gi gir1.2-webkit2-4.1 xvfb xauth dbus-daemon fonts-noto-cjk fontconfig; \
+            python3-gi python3-gi-cairo gir1.2-webkit2-4.1 xvfb xauth dbus-daemon fonts-noto-cjk fontconfig; \
     }; \
     if ! install_deps; then \
         test "$(dpkg --print-architecture)" = amd64; \

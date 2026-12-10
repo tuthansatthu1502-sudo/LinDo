@@ -75,6 +75,31 @@ const FORUM_CONNECTION_PENDING: &str = "论坛连接尚未恢复";
 const MAX_MEDIA_CACHE_ITEMS: usize = 192;
 const MAX_MEDIA_CACHE_SINGLE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_MEDIA_CACHE_TOTAL_BYTES: usize = 36 * 1024 * 1024;
+/// Hard ceiling on single binary asset pulled through the JS->Base64->IPC media bridge (12 MB).
+/// Prevents huge uploaded videos/GIFs from multiplying 6-8x across WebView2 + Rust IPC heaps.
+pub(crate) const MAX_MEDIA_BRIDGE_FETCH_BYTES: usize = 12 * 1024 * 1024;
+
+/// Stops Discourse's internal MessageBus on hidden bridge pages immediately and re-checks for 12s
+/// in case deferred Ember bundles boot after initial DOM ready. Never runs on `/challenge`.
+const QUIET_DISCOURSE_MESSAGE_BUS_JS: &str = r#"try {
+    const __stopBus = () => {
+        try {
+            if (window.MessageBus && typeof window.MessageBus.stop === 'function') {
+                window.MessageBus.stop();
+                if (Array.isArray(window.MessageBus.callbacks)) window.MessageBus.callbacks.length = 0;
+            }
+        } catch (_) {}
+    };
+    __stopBus();
+    if (!window.__lindoBusQuietInstalled) {
+        window.__lindoBusQuietInstalled = true;
+        let __ticks = 0;
+        const __t = setInterval(() => {
+            __stopBus();
+            if (++__ticks >= 8) { clearInterval(__t); window.__lindoBusQuietInstalled = false; }
+        }, 1500);
+    }
+} catch (_) {}"#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UnifiedVerifyDisposition {
@@ -807,7 +832,11 @@ pub struct DiagRuntimeSnapshot {
     pub session_generation: u64,
     pub media_cache_entries: usize,
     pub media_cache_bytes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_diag: Option<String>,
     pub ech_state: crate::ech_desktop::EchDesktopSnapshot,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub native_diag_ring: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -963,6 +992,80 @@ impl Drop for VerifyingFlagGuard<'_> {
     }
 }
 
+const MAX_NATIVE_DIAG_RING_ENTRIES: usize = 300;
+static NATIVE_DIAG_RING: OnceLock<StdMutex<VecDeque<String>>> = OnceLock::new();
+
+fn redact_native_diag_fragment(raw: &str) -> String {
+    let mut out = raw.replace('\r', " ").replace('\n', " ");
+    for key in [
+        "_t=",
+        "_rt=",
+        "_forum_session=",
+        "cf_clearance=",
+        "__cf_bm=",
+        "authentication_data=",
+        "User-Api-Key:",
+        "X-CSRF-Token:",
+        "Authorization:",
+        "Cookie:",
+        "Set-Cookie:",
+    ] {
+        if let Some(pos) = out.find(key) {
+            let prefix = &out[..pos + key.len()];
+            let rest = &out[pos + key.len()..];
+            let end = rest
+                .find(|c: char| c == ';' || c == '&' || c == ' ' || c == '"' || c == '\'')
+                .unwrap_or(rest.len());
+            out = format!("{prefix}<REDACTED>{}", &rest[end..]);
+        }
+    }
+    out
+}
+
+pub(crate) fn record_native_diag_ring(
+    level: &str,
+    category: &str,
+    tag: &str,
+    summary: &str,
+    detail: Option<&str>,
+) {
+    let ring = NATIVE_DIAG_RING
+        .get_or_init(|| StdMutex::new(VecDeque::with_capacity(MAX_NATIVE_DIAG_RING_ENTRIES)));
+    let ts = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let safe_summary = redact_native_diag_fragment(summary);
+    let mut line = format!("[{ts}] [{level}] [{category}/{tag}] {safe_summary}");
+    if let Some(d) = detail.map(str::trim).filter(|s| !s.is_empty()) {
+        let safe_detail = redact_native_diag_fragment(d);
+        line.push_str(" | ");
+        line.push_str(&safe_detail);
+    }
+    if line.chars().count() > 600 {
+        line = line.chars().take(600).collect::<String>() + "…";
+    }
+    if let Ok(mut guard) = ring.lock() {
+        while guard.len() >= MAX_NATIVE_DIAG_RING_ENTRIES {
+            guard.pop_front();
+        }
+        guard.push_back(line);
+    }
+}
+
+pub(crate) fn snapshot_native_diag_ring() -> Vec<String> {
+    NATIVE_DIAG_RING
+        .get()
+        .and_then(|ring| ring.lock().ok())
+        .map(|guard| guard.iter().cloned().collect())
+        .unwrap_or_default()
+}
+
+pub(crate) fn clear_native_diag_ring() {
+    if let Some(ring) = NATIVE_DIAG_RING.get() {
+        if let Ok(mut guard) = ring.lock() {
+            guard.clear();
+        }
+    }
+}
+
 fn emit_diag(
     app: &AppHandle,
     level: &str,
@@ -971,6 +1074,7 @@ fn emit_diag(
     summary: &str,
     detail: Option<&str>,
 ) {
+    record_native_diag_ring(level, category, tag, summary, detail);
     let mut payload = json!({
         "level": level,
         "category": category,
@@ -1844,9 +1948,10 @@ impl BridgeEngine {
         let csrf_owner = self.current_csrf_owner();
         if already_clean_origin {
             let sync_js = format!(
-                "(() => {{ const domTok = document.querySelector('meta[name=\"csrf-token\"]')?.content || ''; const fb = {fb_json}; const tok = domTok || fb || window.__lindoCsrf || null; if (tok) {{ window.__lindoCsrfOwner = {owner_json}; window.__lindoCsrf = tok; window.__lindoIgnoreDomCsrf = false; }} window.__lindoCsrfCooldownUntil = 0; window.__lindoCsrfPromise = null; try {{ if (window.MessageBus && typeof window.MessageBus.stop === 'function') window.MessageBus.stop(); }} catch (_) {{}} return true; }})()",
+                "(() => {{ const domTok = document.querySelector('meta[name=\"csrf-token\"]')?.content || ''; const fb = {fb_json}; const tok = domTok || fb || window.__lindoCsrf || null; if (tok) {{ window.__lindoCsrfOwner = {owner_json}; window.__lindoCsrf = tok; window.__lindoIgnoreDomCsrf = false; }} window.__lindoCsrfCooldownUntil = 0; window.__lindoCsrfPromise = null; {quiet_bus} return true; }})()",
                 fb_json = json!(fallback_csrf),
-                owner_json = json!(csrf_owner)
+                owner_json = json!(csrf_owner),
+                quiet_bus = QUIET_DISCOURSE_MESSAGE_BUS_JS,
             );
             let _ = native_call("evaluate", json!({ "script": sync_js }), 3).await;
             let mut rt = self.inner.lock().unwrap();
@@ -1886,9 +1991,10 @@ impl BridgeEngine {
             match state_str.as_deref() {
                 Some("ready") => {
                     let ready_js = format!(
-                        "(() => {{ const domTok = document.querySelector('meta[name=\"csrf-token\"]')?.content || ''; const fb = {fb_json}; const tok = domTok || fb || null; if (tok) {{ window.__lindoCsrfOwner = {owner_json}; }} window.__lindoCsrf = tok; window.__lindoIgnoreDomCsrf = !domTok && !tok; window.__lindoCsrfCooldownUntil = 0; window.__lindoCsrfPromise = null; try {{ if (window.MessageBus && typeof window.MessageBus.stop === 'function') window.MessageBus.stop(); }} catch (_) {{}} return true; }})()",
+                        "(() => {{ const domTok = document.querySelector('meta[name=\"csrf-token\"]')?.content || ''; const fb = {fb_json}; const tok = domTok || fb || null; if (tok) {{ window.__lindoCsrfOwner = {owner_json}; }} window.__lindoCsrf = tok; window.__lindoIgnoreDomCsrf = !domTok && !tok; window.__lindoCsrfCooldownUntil = 0; window.__lindoCsrfPromise = null; {quiet_bus} return true; }})()",
                         fb_json = json!(fallback_csrf),
-                        owner_json = json!(csrf_owner)
+                        owner_json = json!(csrf_owner),
+                        quiet_bus = QUIET_DISCOURSE_MESSAGE_BUS_JS,
                     );
                     let _ = native_call("evaluate", json!({ "script": ready_js }), 4).await;
                     let mut rt = self.inner.lock().unwrap();
@@ -2233,10 +2339,11 @@ impl BridgeEngine {
                             };
                             let csrf_owner = self.current_csrf_owner();
                             let quiet_js = format!(
-                                "(() => {{ if ({tok}.length > 0) {{ window.__lindoCsrfOwner = {owner}; window.__lindoCsrf = {tok}; window.__lindoIgnoreDomCsrf = false; window.__lindoCsrfCooldownUntil = 0; }} else if ({clear}) {{ window.__lindoCsrf = null; window.__lindoIgnoreDomCsrf = true; }} try {{ const sp = document.getElementById('d-splash'); if (sp) sp.remove(); if (window.MessageBus && typeof window.MessageBus.stop === 'function') window.MessageBus.stop(); }} catch (_) {{}} return true; }})()",
+                                "(() => {{ if ({tok}.length > 0) {{ window.__lindoCsrfOwner = {owner}; window.__lindoCsrf = {tok}; window.__lindoIgnoreDomCsrf = false; window.__lindoCsrfCooldownUntil = 0; }} else if ({clear}) {{ window.__lindoCsrf = null; window.__lindoIgnoreDomCsrf = true; }} try {{ const sp = document.getElementById('d-splash'); if (sp) sp.remove(); }} catch (_) {{}} {quiet_bus} return true; }})()",
                                 tok = json!(eff_tok),
                                 owner = json!(csrf_owner),
-                                clear = unauth_bootstrap_mismatch
+                                clear = unauth_bootstrap_mismatch,
+                                quiet_bus = QUIET_DISCOURSE_MESSAGE_BUS_JS,
                             );
                             let _ = native_call("evaluate", json!({ "script": quiet_js }), 4).await;
                             let mut rt = self.inner.lock().unwrap();
@@ -4143,7 +4250,9 @@ impl BridgeEngine {
             session_generation,
             media_cache_entries,
             media_cache_bytes,
+            memory_diag: None,
             ech_state,
+            native_diag_ring: snapshot_native_diag_ring(),
         }
     }
 
@@ -4263,11 +4372,16 @@ impl BridgeEngine {
         #[cfg(target_os = "linux")]
         crate::linux_webview_bridge::ensure_host_cert_pinned_for_url(clean_url).await;
         let cache_mode = if is_emoji || is_avatar { "force-cache" } else { "default" };
-        let cfg = json!({ "url": clean_url, "cacheMode": cache_mode });
+        let cfg = json!({
+            "url": clean_url,
+            "cacheMode": cache_mode,
+            "maxBytes": MAX_MEDIA_BRIDGE_FETCH_BYTES
+        });
         let script = format!(
             r#"(async () => {{
                 const c = {cfg};
                 if (location.origin !== 'https://linux.do') return null;
+                const maxBytes = Number(c.maxBytes) || 12582912;
                 const r = await fetch(c.url, {{
                     method: 'GET',
                     credentials: 'include',
@@ -4280,11 +4394,21 @@ impl BridgeEngine {
                 const cf = r.headers.get('cf-mitigated') || '';
                 const ct = r.headers.get('content-type') || 'image/png';
                 if (!r.ok || cf === 'challenge' || ct.toLowerCase().includes('text/html')) {{
+                    try {{ await r.body?.cancel(); }} catch (_) {{}}
                     return {{ status: r.status || 502, contentType: ct, dataBase64: '', challenge: cf }};
+                }}
+                const clRaw = r.headers.get('content-length');
+                const clNum = clRaw ? Number(clRaw) : 0;
+                if (Number.isFinite(clNum) && clNum > maxBytes) {{
+                    try {{ await r.body?.cancel(); }} catch (_) {{}}
+                    return {{ status: 413, contentType: ct, dataBase64: '', challenge: '' }};
                 }}
                 const buf = await r.arrayBuffer();
                 const bytes = new Uint8Array(buf);
                 if (!bytes.length) return {{ status: 204, contentType: ct, dataBase64: '', challenge: '' }};
+                if (bytes.length > maxBytes) {{
+                    return {{ status: 413, contentType: ct, dataBase64: '', challenge: '' }};
+                }}
                 const chunk = 0x8000;
                 const parts = [];
                 for (let i = 0; i < bytes.length; i += chunk) {{
@@ -4529,12 +4653,13 @@ impl BridgeEngine {
                     window.__lindoCsrfCooldownUntil = 0;
                     window.__lindoCsrfPromise = null;
                 }} catch (_) {{}}
-                try {{ if (window.MessageBus && typeof window.MessageBus.stop === 'function') window.MessageBus.stop(); }} catch (_) {{}}
+                {quiet_bus}
                 {stop_stmt}
                 return true;
             }})()"#,
             win = json!(window_id),
             owner = json!(csrf_owner),
+            quiet_bus = QUIET_DISCOURSE_MESSAGE_BUS_JS,
         )
     }
 
@@ -6516,7 +6641,9 @@ mod tests {
         assert!(script_stop.contains("window.__lindoCsrf = domTok"));
         assert!(script_stop.contains("window.__lindoCsrfOwner = \"alice\""));
         assert!(script_stop.contains("window.MessageBus.stop()"));
+        assert!(script_stop.contains("clearInterval"));
         assert!(script_stop.contains("window.stop()"));
+        assert_eq!(MAX_MEDIA_BRIDGE_FETCH_BYTES, 12 * 1024 * 1024);
 
         let script_no_stop =
             BridgeEngine::build_post_verify_finalize_script("win-456", "__anon__", false);
@@ -6788,5 +6915,27 @@ mod tests {
             .unwrap_err();
         assert!(media_err.contains("verification"));
         eng.inner.lock().unwrap().verifying = false;
+    }
+
+    #[test]
+    fn native_diag_ring_buffers_early_events_redacts_secrets_and_clears() {
+        clear_native_diag_ring();
+        record_native_diag_ring(
+            "INFO",
+            "SYSTEM",
+            "EchBoot",
+            "Gateway started before frontend mounted",
+            Some("Cookie: _t=super_secret_t; cf_clearance=cf_secret_val"),
+        );
+        let snap = snapshot_native_diag_ring();
+        assert_eq!(snap.len(), 1);
+        assert!(snap[0].contains("[SYSTEM/EchBoot]"));
+        assert!(snap[0].contains("Gateway started before frontend mounted"));
+        assert!(!snap[0].contains("super_secret_t"));
+        assert!(!snap[0].contains("cf_secret_val"));
+        assert!(snap[0].contains("<REDACTED>"));
+
+        clear_native_diag_ring();
+        assert!(snapshot_native_diag_ring().is_empty());
     }
 }

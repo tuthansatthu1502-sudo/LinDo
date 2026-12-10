@@ -160,7 +160,9 @@ export interface DiagRuntimeSnapshot {
   sessionGeneration?: number;
   mediaCacheEntries: number;
   mediaCacheBytes: number;
+  memoryDiag?: string | null;
   echState?: EchDesktopSnapshot;
+  nativeDiagRing?: string[];
 }
 
 export interface SiteHttpResponse {
@@ -445,6 +447,7 @@ export interface TopicDetailModel {
   allowedUsers?: TopicPoster[];
   canInviteTo?: boolean;
   canRemoveAllowedUsers?: boolean;
+  canEditTopic?: boolean;
   hasSummary: boolean;
   summarizable?: boolean;
 }

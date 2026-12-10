@@ -893,6 +893,80 @@ internal fun ComposerSheet(
         }
     }
 
+    val actionLabel = when (action) {
+        ComposerAction.NEW_TOPIC -> LinDoCommonCopy.PUBLISH.text
+        ComposerAction.REPLY -> LinDoCommonCopy.SEND.text
+        ComposerAction.EDIT -> LinDoCommonCopy.SAVE.text
+    }
+
+    fun handleSubmitClick() {
+        if (!canClickSubmit || submitting) return
+        if (hasTopicMetaControls && tagsLoading) return
+        val missingTitle = hasTopicMetaControls && titleValidation != null
+        val missingTag = hasTopicMetaControls && !tagValidationOk
+        val missingBody = bodyValidation != null
+        if (missingTitle || missingTag || missingBody) {
+            submitAttempted = true
+            if (viewMode == WorkbenchViewMode.PREVIEW) {
+                viewMode = WorkbenchViewMode.SOURCE
+            }
+            when {
+                missingTitle -> runCatching { titleFocusRequester.requestFocus() }
+                missingTag -> {
+                    keyboard?.hide()
+                    activePicker = ActiveComposerPicker.TAG
+                }
+                missingBody -> runCatching { bodyFocusRequester.requestFocus() }
+            }
+            return
+        }
+        if (action == ComposerAction.NEW_TOPIC && LinuxDoSiteRules.requiresTopicCostConfirmation(draft.tags)) {
+            showCost = true
+        } else {
+            submit()
+        }
+    }
+
+    @Composable
+    fun renderSubmitPillButton(prominent: Boolean = false) {
+        val active = canClickSubmit && !submitting
+        val pillBg = if (active || submitting) palette.publishBtnBg else palette.subtleSurface
+        val pillFg = if (active || submitting) palette.publishBtnContent else palette.inkTertiary.copy(alpha = 0.55f)
+        val semanticsLabel = if (submitting) LinDoCommonCopy.SUBMITTING.text else actionLabel
+        Row(
+            modifier = Modifier
+                .height(if (prominent) 38.dp else 34.dp)
+                .clip(CircleShape)
+                .background(pillBg)
+                .then(if (active) Modifier.pointerHoverIcon(androidx.compose.ui.input.pointer.PointerIcon.Hand) else Modifier)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = semanticsLabel
+                }
+                .clickable(enabled = canClickSubmit, onClick = ::handleSubmitClick)
+                .padding(horizontal = if (prominent) 16.dp else 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            if (submitting) {
+                LinDoMascot(state = LinDoMascotState.Loading, compact = true, size = 16.dp)
+            } else {
+                Icon(
+                    imageVector = if (action == ComposerAction.EDIT) LinDoIcons.Check else LinDoIcons.Send,
+                    contentDescription = null,
+                    tint = pillFg,
+                    modifier = Modifier.size(14.5.dp)
+                )
+            }
+            Text(
+                text = if (submitting) LinDoCommonCopy.SUBMITTING.text else actionLabel,
+                color = pillFg,
+                fontSize = if (prominent) 13.5.sp else 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
+        }
+    }
+
     LinDoFullScreenPage(
         onBack = ::requestClose,
         containerColor = palette.cardSurface
@@ -908,7 +982,7 @@ internal fun ComposerSheet(
                 else -> if (draft.replyToPostNumber == null) LinDoComposerCopy.HEADER_REPLY_TOPIC.text else LinDoComposerCopy.HEADER_REPLY.text
             }
             Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(end = 12.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(end = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(enabled = !busy, onClick = ::requestClose) {
@@ -919,67 +993,40 @@ internal fun ComposerSheet(
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
                 )
                 if (prepared && prepareError == null) {
-                    val isPreview = viewMode == WorkbenchViewMode.PREVIEW
-                    IconButton(
-                        enabled = !busy,
-                        onClick = {
-                            if (isPreview) {
-                                viewMode = WorkbenchViewMode.SOURCE
-                            } else {
-                                keyboardBeforePreview = imeVisible
-                                keyboard?.hide()
-                                viewMode = WorkbenchViewMode.PREVIEW
-                            }
-                        }
-                    ) {
-                        Icon(
-                            imageVector = if (isPreview) LinDoIcons.Edit else LinDoIcons.Eye,
-                            contentDescription = if (isPreview) LinDoCommonCopy.CONTINUE_EDIT.text else LinDoCommonCopy.PREVIEW.text,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-                val actionLabel = when (action) {
-                    ComposerAction.NEW_TOPIC -> LinDoCommonCopy.PUBLISH.text
-                    ComposerAction.REPLY -> LinDoCommonCopy.SEND.text
-                    ComposerAction.EDIT -> LinDoCommonCopy.SAVE.text
-                }
-                IconButton(
-                    enabled = canClickSubmit,
-                    modifier = Modifier.pointerHoverIcon(androidx.compose.ui.input.pointer.PointerIcon.Hand)
-                        .semantics { contentDescription = if (submitting) LinDoCommonCopy.SUBMITTING.text else actionLabel },
-                    onClick = {
-                        if (!canClickSubmit || submitting) return@IconButton
-                        if (hasTopicMetaControls && tagsLoading) return@IconButton
-                        val missingTitle = hasTopicMetaControls && titleValidation != null
-                        val missingTag = hasTopicMetaControls && !tagValidationOk
-                        val missingBody = bodyValidation != null
-                        if (missingTitle || missingTag || missingBody) {
-                            submitAttempted = true
-                            when {
-                                missingTitle -> runCatching { titleFocusRequester.requestFocus() }
-                                missingTag -> {
-                                    keyboard?.hide()
-                                    activePicker = ActiveComposerPicker.TAG
+                    if (draftSyncFailed && !draftSyncBlockedByVerification) {
+                        Text(
+                            text = "Thử đồng bộ lại bản nháp",
+                            color = MaterialTheme.colorScheme.error,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .pointerHoverIcon(androidx.compose.ui.input.pointer.PointerIcon.Hand)
+                                .clickable(enabled = !busy) {
+                                    draftSyncFailed = false
+                                    draftSyncErrorMsg = null
+                                    syncRetry++
                                 }
-                                missingBody -> runCatching { bodyFocusRequester.requestFocus() }
-                            }
-                            return@IconButton
-                        }
-                        if (action == ComposerAction.NEW_TOPIC && LinuxDoSiteRules.requiresTopicCostConfirmation(draft.tags)) {
-                            showCost = true
-                        } else submit()
-                    }
-                ) {
-                    if (submitting) {
-                        LinDoMascot(state = LinDoMascotState.Loading, compact = true, size = 18.dp)
-                    } else {
-                        Icon(
-                            imageVector = if (action == ComposerAction.EDIT) LinDoIcons.Check else LinDoIcons.Send,
-                            contentDescription = null,
-                            tint = if (canClickSubmit) palette.activeChipText else palette.inkTertiary,
-                            modifier = Modifier.size(20.dp)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
                         )
+                    } else if (hasChanges) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.brandGold)
+                            )
+                            Text(
+                                text = if (action == ComposerAction.EDIT) "Có thay đổi chưa lưu" else "Đã lưu tạm bản nháp",
+                                color = palette.inkTertiary,
+                                fontSize = 11.5.sp,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
@@ -1461,7 +1508,7 @@ internal fun ComposerSheet(
                         HorizontalDivider(color = palette.hairline, thickness = 0.5.dp)
                     }
 
-                    // ==================== 4. 顶部 Action Tools Bar + 弹性全高创作画布 ====================
+                    // ==================== 4. 弹性全高创作画布 + 底部一体化键盘吸附操作栏（方案 A） ====================
                     val showBodyError = submitAttempted && bodyValidation != null
                     val floor = draft.replyToPostNumber
                     val target = if (action == ComposerAction.EDIT) post else topicDetail?.posts?.find { it.postNumber == floor }
@@ -1490,6 +1537,74 @@ internal fun ComposerSheet(
                         validationError = showBodyError,
                         externalFocusRequester = bodyFocusRequester,
                         fillAvailableHeight = true,
+                        dockAtBottom = true,
+                        bottomDockTrailingActions = {
+                            Box(
+                                modifier = Modifier
+                                    .width(38.dp)
+                                    .height(40.dp)
+                                    .then(if (!busy) Modifier.pointerHoverIcon(androidx.compose.ui.input.pointer.PointerIcon.Hand) else Modifier)
+                                    .clickable(enabled = !busy) {
+                                        keyboardBeforePreview = imeVisible
+                                        keyboard?.hide()
+                                        viewMode = WorkbenchViewMode.PREVIEW
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = LinDoIcons.Eye,
+                                    contentDescription = LinDoCommonCopy.PREVIEW.text,
+                                    tint = if (!busy) palette.inkSecondary else palette.inkTertiary.copy(alpha = 0.4f),
+                                    modifier = Modifier.size(18.5.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
+                            renderSubmitPillButton(prominent = false)
+                        },
+                        previewBottomDockBar = {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 54.dp)
+                                    .background(palette.cardSurface)
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .height(36.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.subtleSurface)
+                                        .border(0.6.dp, palette.hairline, CircleShape)
+                                        .then(if (!busy) Modifier.pointerHoverIcon(androidx.compose.ui.input.pointer.PointerIcon.Hand) else Modifier)
+                                        .semantics(mergeDescendants = true) {
+                                            contentDescription = LinDoCommonCopy.CONTINUE_EDIT.text
+                                        }
+                                        .clickable(enabled = !busy) {
+                                            viewMode = WorkbenchViewMode.SOURCE
+                                        }
+                                        .padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = LinDoIcons.Edit,
+                                        contentDescription = null,
+                                        tint = palette.inkPrimary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = LinDoCommonCopy.CONTINUE_EDIT.text,
+                                        color = palette.inkPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                }
+                                renderSubmitPillButton(prominent = true)
+                            }
+                        },
                         modifier = Modifier.weight(1f)
                     )
                 }

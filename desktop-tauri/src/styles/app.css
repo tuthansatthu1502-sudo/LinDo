@@ -75,11 +75,23 @@ html[data-platform="windows"] {
   --font-weight-extrabold: 700;
 }
 
-html[data-platform="linux"] {
+html[data-platform="linux"],
+html[data-platform="linux"]:not(.dark) {
   --font-sans: "Inter", "Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC", "WenQuanYi Micro Hei", system-ui, sans-serif;
   --font-weight-semibold: 500;
   --font-weight-bold: 700;
   --font-weight-extrabold: 700;
+  --reading-tracking: 0;
+  --feed-title-tracking: 0;
+  --headline-tracking: 0;
+  font-optical-sizing: none;
+  text-autospace: no-autospace;
+}
+
+html[data-platform="linux"] body,
+html[data-platform="linux"] #root {
+  font-optical-sizing: none;
+  text-autospace: no-autospace;
 }
 
 html,
@@ -244,7 +256,7 @@ select:disabled {
   }
 }
 .lindo-avatar-halo {
-  will-change: transform, opacity;
+  /* Promote only while animating instead of pinning permanent GPU backing textures for offscreen avatars */
 }
 .lindo-avatar-halo-blue {
   box-shadow: 0 0 9px 1.5px rgba(0, 174, 255, 0.52), 0 0 3.5px 0.5px rgba(0, 174, 255, 0.34);
@@ -260,11 +272,16 @@ html.lindo-scrolling .lindo-avatar-anim,
 html.lindo-pane-animating .lindo-avatar-anim {
   visibility: hidden !important;
 }
-html.lindo-reduce-motion .lindo-avatar-anim {
+html.lindo-reduce-motion .lindo-avatar-anim,
+html.lindo-page-hidden .lindo-avatar-anim {
   display: none !important;
 }
 html.lindo-scrolling .lindo-avatar-halo,
-html.lindo-pane-animating .lindo-avatar-halo {
+html.lindo-pane-animating .lindo-avatar-halo,
+html.lindo-page-hidden .lindo-avatar-halo,
+html.lindo-page-hidden .lindo-title-holo,
+html.lindo-page-hidden .lindo-shimmer::after,
+html.lindo-page-hidden .lindo-spin-concentric {
   animation-play-state: paused;
 }
 html.lindo-reduce-motion .lindo-avatar-halo {
@@ -286,9 +303,9 @@ html.lindo-reduce-motion .lindo-title-holo {
   }
 }
 
-/* Skip layout/paint of offscreen post floors ONLY during the 200ms split-pane collapse/expand animation
-   (keeps normal scroll offsetTop 100% exact while making collapse/expand <0.3ms/frame at 144Hz) */
-html.lindo-pane-animating .lindo-offscreen-floor {
+/* Skip layout/paint & GPU tile allocation for far-offscreen floors on Windows WebView2 and during split-pane transitions */
+html.lindo-pane-animating .lindo-offscreen-floor,
+html[data-platform="windows"] .lindo-offscreen-floor {
   content-visibility: auto;
   contain-intrinsic-size: auto 220px;
 }
@@ -622,6 +639,35 @@ html.lindo-scrolling .lindo-feed-card[data-selected="false"]:hover:not(:active) 
   line-height: 1.6;
 }
 
+/* Linux WebKitGTK (HarfBuzz/FreeType + Noto Sans CJK VF) miscalculates glyph advances for
+   ASCII digits/letters adjacent to CJK when `text-autospace: normal`, fractional `em`
+   `letter-spacing`, or `.5px` subpixel sizes are active (GitHub #5). Keep Linux reading
+   surfaces on the clean integer-pixel shaping path without autospace or fractional tracking. */
+html[data-platform="linux"] .lindo-topic-headline,
+html[data-platform="linux"] .lindo-feed-title,
+html[data-platform="linux"] .lindo-cooked,
+html[data-platform="linux"] .lindo-cooked-reply,
+html[data-platform="linux"] .lindo-cooked h1,
+html[data-platform="linux"] .lindo-cooked h2,
+html[data-platform="linux"] .lindo-cooked h3,
+html[data-platform="linux"] .lindo-cooked h4 {
+  letter-spacing: normal;
+  text-autospace: no-autospace;
+  font-kerning: none;
+  font-optical-sizing: none;
+  font-variant-ligatures: none;
+}
+
+html[data-platform="linux"] .lindo-cooked {
+  font-size: calc(15px * var(--font-scale));
+  font-size: round(nearest, calc(15px * var(--font-scale)), 1px);
+}
+
+html[data-platform="linux"] .lindo-cooked-reply {
+  font-size: calc(14px * var(--font-scale));
+  font-size: round(nearest, calc(14px * var(--font-scale)), 1px);
+}
+
 /* Global tiered sp-style typography scaling (aligned with major apps & Android:
  * - Reading & headline sizes (12.8px~24px, .lindo-cooked): 100% --font-scale
  * - Meta / tag / caption sizes (9px~12.5px): 50% clamped --font-scale-meta so pills/timestamps never explode or become illegible
@@ -871,6 +917,29 @@ html:not(.dark) .lindo-cooked ins {
   max-width: 100%;
   height: auto;
   max-height: 440px;
+}
+
+.lindo-media-load-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-primary);
+  background-color: var(--subtle-surface);
+  border: 0.5px solid var(--hairline);
+  cursor: pointer;
+  transition: background-color 120ms ease, opacity 120ms ease;
+}
+.lindo-media-load-btn:hover:not(:disabled) {
+  background-color: var(--hover-overlay);
+}
+.lindo-media-load-btn:disabled {
+  opacity: 0.65;
+  cursor: default;
 }
 
 @keyframes lindo-img-skeleton-shimmer {

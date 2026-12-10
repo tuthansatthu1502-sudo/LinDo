@@ -63,6 +63,29 @@ internal fun attachmentClient(readCookies: (String) -> String?): OkHttpClient =
             val session = attachmentSession(request.url, readCookies)
             val builder = request.newBuilder().removeHeader("Cookie")
             if (session.isNotEmpty()) builder.header("Cookie", session)
+            val isLinuxDoHost = request.url.isHttps &&
+                (request.url.host.equals("linux.do", ignoreCase = true) ||
+                    request.url.host.endsWith(".linux.do", ignoreCase = true))
+            val isLdStaticHost = request.url.isHttps &&
+                (request.url.host.equals("ldstatic.com", ignoreCase = true) ||
+                    request.url.host.endsWith(".ldstatic.com", ignoreCase = true))
+            if (isLinuxDoHost || isLdStaticHost) {
+                builder.header("Referer", "https://linux.do/")
+                builder.header("Sec-Fetch-Dest", "document")
+                builder.header("Sec-Fetch-Mode", "navigate")
+                builder.header("Sec-Fetch-Site", if (isLinuxDoHost) "same-origin" else "cross-site")
+                do_.linux.lindo.core.network.UserApiKeyAuthManager.customUserAgent
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { ua ->
+                        builder.header("User-Agent", ua)
+                        do_.linux.lindo.core.network.ClientHints.fromUserAgent(
+                            ua,
+                            productBrandOverride = do_.linux.lindo.core.network.UserApiKeyAuthManager.androidWebViewClientHintsBrand
+                        ).forEach { (chKey, chVal) ->
+                            builder.header(chKey, chVal)
+                        }
+                    }
+            }
             chain.proceed(builder.build())
         }.build()
 

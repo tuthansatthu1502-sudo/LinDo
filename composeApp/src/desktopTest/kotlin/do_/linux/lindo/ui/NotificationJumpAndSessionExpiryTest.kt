@@ -172,6 +172,177 @@ class NotificationJumpAndSessionExpiryTest {
             assertEquals(listOf(1, 28124), details.value.posts.map { it.postNumber })
         }
 
+    @Test
+    fun boostAndReactionNotificationOnLongOpPostScrollsDirectlyToPostFooter() =
+        runDesktopComposeUiTest(width = 430, height = 720) {
+            assertTrue(do_.linux.lindo.core.copy.DiscourseNotificationKind.BOOST.focusesPostFooterOnJump)
+            assertTrue(do_.linux.lindo.core.copy.DiscourseNotificationKind.BOOST_LEGACY.focusesPostFooterOnJump)
+            assertTrue(do_.linux.lindo.core.copy.DiscourseNotificationKind.PLUGIN_BOOST.focusesPostFooterOnJump)
+            assertTrue(do_.linux.lindo.core.copy.DiscourseNotificationKind.LIKED.focusesPostFooterOnJump)
+            assertTrue(do_.linux.lindo.core.copy.DiscourseNotificationKind.LIKED_CONSOLIDATED.focusesPostFooterOnJump)
+            assertTrue(do_.linux.lindo.core.copy.DiscourseNotificationKind.REACTION.focusesPostFooterOnJump)
+            assertFalse(do_.linux.lindo.core.copy.DiscourseNotificationKind.REPLIED.focusesPostFooterOnJump)
+
+            val longBody = (1..36).joinToString("") { idx ->
+                "<p>第 $idx 段超长主贴内容用于把底部的点赞与 Boost 区域挤出首屏视口外。</p>"
+            }
+            val op = PostItemModel(
+                id = 6001,
+                topicId = 601,
+                postNumber = 1,
+                userId = 88,
+                username = "jedilus",
+                cookedHtml = longBody,
+                likeCount = 15,
+                boosts = listOf(
+                    do_.linux.lindo.core.model.PostBoostItem(
+                        id = 99001L,
+                        cookedHtml = "<p>火箭助力太顶了</p>",
+                        plainText = "火箭助力太顶了",
+                        userId = 2,
+                        username = "wangdachui2068",
+                        avatarTemplate = ""
+                    )
+                )
+            )
+            val summary = TopicSummary(
+                id = 601,
+                title = "开源推广 Lindo 超长主贴",
+                postsCount = 2,
+                highestPostNumber = 2,
+                originalPoster = TopicUser(88, "jedilus")
+            )
+            val detail = TopicDetailModel(
+                id = 601,
+                title = summary.title,
+                categoryName = "开发调优",
+                postsCount = 2,
+                posts = listOf(
+                    op,
+                    PostItemModel(
+                        id = 6002,
+                        topicId = 601,
+                        postNumber = 2,
+                        userId = 10,
+                        username = "reply_user",
+                        cookedHtml = "<p>二楼回复</p>"
+                    )
+                ),
+                streamIds = listOf(6001, 6002),
+                highestPostNumber = 2
+            )
+            setContent {
+                CommunityTopicReaderPane(
+                    summary = summary,
+                    detail = detail,
+                    targetPostNumber = 1,
+                    targetPostFooter = true,
+                    targetFloorJumpNonce = 1,
+                    isAuthorized = true,
+                    isLoading = false,
+                    enableAnimations = false,
+                    showBackButton = true,
+                    onBack = {},
+                    onRefresh = {},
+                    onDetailUpdated = {},
+                    onInspectBadge = {},
+                    onInspectUser = {},
+                    onRequestLogin = {}
+                )
+            }
+            waitUntil(timeoutMillis = 5_000L) {
+                edt { onAllNodesWithText("火箭助力太顶了", substring = true).fetchSemanticsNodes().isNotEmpty() }
+            }
+            edt { onAllNodesWithText("火箭助力太顶了", substring = true).onFirst().assertIsDisplayed() }
+        }
+
+    @Test
+    fun opQuickEditMainPostShortcutShowsOnlyForOpAndFetchesPost1FromDeepFloor() =
+        runDesktopComposeUiTest(width = 430, height = 760) {
+            val summary = TopicSummary(
+                id = 701,
+                title = "开源推广 Lindo",
+                postsCount = 188,
+                highestPostNumber = 188,
+                originalPoster = TopicUser(88, "jedilus")
+            )
+            val deepFloorDetail = TopicDetailModel(
+                id = 701,
+                title = summary.title,
+                categoryName = "开发调优",
+                postsCount = 188,
+                posts = listOf(
+                    PostItemModel(
+                        id = 7180,
+                        topicId = 701,
+                        postNumber = 180,
+                        userId = 99,
+                        username = "bjt",
+                        cookedHtml = "<p>第 180 楼回复</p>",
+                        canEdit = false
+                    )
+                ),
+                streamIds = listOf(7001, 7180),
+                highestPostNumber = 188,
+                originalPosterUsername = "jedilus",
+                canEditTopic = true
+            )
+
+            // 1. Non-OP logged-in user does NOT see the OP quick-edit shortcut
+            UserApiKeyAuthManager.onSessionAuthenticated(
+                AuthenticatedUserProfile(userId = 99, username = "bjt", displayName = "bjt", trustLevel = 2),
+                rawCookies = "_t=valid_non_op"
+            )
+            val isOpState = mutableStateOf(false)
+            UserApiKeyAuthManager.webViewHttpExecutor = { url, _, _, _ ->
+                when (URI(url).path) {
+                    "/t/701.json" -> 200 to """{"id":701,"title":"开源推广 Lindo","posts_count":188,"details":{"created_by":{"id":88,"username":"jedilus"},"can_edit":true},"post_stream":{"stream":[7001,7180],"posts":[{"id":7001,"post_number":1,"user_id":88,"username":"jedilus","cooked":"<p>主贴正文</p>","raw":"主贴原始 Markdown","can_edit":true,"yours":true}]}}"""
+                    "/posts/7001.json" -> 200 to """{"id":7001,"post_number":1,"raw":"主贴原始 Markdown","can_edit":true}"""
+                    else -> 200 to "{}"
+                }
+            }
+            setContent {
+                androidx.compose.runtime.key(isOpState.value) {
+                    CommunityTopicReaderPane(
+                        summary = summary,
+                        detail = deepFloorDetail,
+                        isAuthorized = true,
+                        isLoading = false,
+                        enableAnimations = false,
+                        showBackButton = true,
+                        onBack = {},
+                        onRefresh = {},
+                        onDetailUpdated = {},
+                        onInspectBadge = {},
+                        onInspectUser = {},
+                        onRequestLogin = {}
+                    )
+                }
+            }
+            edt {
+                assertTrue(
+                    onAllNodesWithTag("op_quick_edit_topic_button").fetchSemanticsNodes().isEmpty(),
+                    "Non-OP reader must not see OP quick-edit shortcut"
+                )
+            }
+
+            // 2. Switch to OP user: shortcut appears immediately even when Floor #1 is off-window, and opens Edit composer
+            edt {
+                UserApiKeyAuthManager.onSessionAuthenticated(
+                    AuthenticatedUserProfile(userId = 88, username = "jedilus", displayName = "Jedilus", trustLevel = 3),
+                    rawCookies = "_t=valid_op"
+                )
+                isOpState.value = true
+            }
+            waitUntil(timeoutMillis = 5_000L) {
+                edt { onAllNodesWithTag("op_quick_edit_topic_button").fetchSemanticsNodes().isNotEmpty() }
+            }
+            edt { onNodeWithTag("op_quick_edit_topic_button").performClick() }
+            waitUntil(timeoutMillis = 5_000L) {
+                edt { onAllNodesWithText("主贴原始 Markdown", substring = true).fetchSemanticsNodes().isNotEmpty() }
+            }
+        }
+
     private fun handleHttp(rawUrl: String): Pair<Int, String> {
         val path = URI(rawUrl).path ?: "/"
         val nowIso = "2026-11-16T07:30:00.000Z"

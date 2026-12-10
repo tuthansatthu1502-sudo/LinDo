@@ -217,6 +217,13 @@ enum class DiscourseNotificationKind(
             category == NotificationCategoryFilter.MENTION ||
             this == PRIVATE_MESSAGE
 
+    /**
+     * Boost 助力、点赞/小心心与表情表态类通知：点击跳转后直接定位到目标楼层底部的「表态与助力」展示区，
+     * 避免长主贴（1 楼）或长回复停留在顶部导致用户看不到赞和 Boost。
+     */
+    val focusesPostFooterOnJump: Boolean
+        get() = category == NotificationCategoryFilter.REACTION
+
     fun routesToPrivateMessages(topicId: Int): Boolean =
         this == GROUP_MESSAGE_SUMMARY || (this == PRIVATE_MESSAGE && topicId <= 0)
 

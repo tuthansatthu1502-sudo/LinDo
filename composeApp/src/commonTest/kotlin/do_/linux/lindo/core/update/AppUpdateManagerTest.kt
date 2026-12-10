@@ -203,6 +203,83 @@ class AppUpdateManagerTest {
     }
 
     @Test
+    fun semverPrereleasePrecedenceUpgradesBetaToStableAndRejectsPrereleasePayload() {
+        assertTrue(AppUpdateManager.compareSemver("1.1.58", "1.1.58-beta.1") > 0)
+        assertTrue(AppUpdateManager.compareSemver("1.1.57", "1.1.58-beta.1") < 0)
+        assertTrue(AppUpdateManager.compareSemver("1.1.58-beta.10", "1.1.58-beta.2") > 0)
+        assertTrue(AppUpdateManager.compareSemver("1.1.58-rc.1", "1.1.58-beta.9") > 0)
+        assertEquals(0, AppUpdateManager.compareSemver("1.1.58+build159", "1.1.58"))
+
+        val stable158Release = """
+            {
+              "tag_name": "v1.1.58",
+              "prerelease": false,
+              "draft": false,
+              "published_at": "2026-12-10T12:00:00Z",
+              "body": "- 正式版发布",
+              "assets": [
+                {
+                  "name": "lindo-1.1.58-build159.apk",
+                  "size": 15000000,
+                  "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                  "browser_download_url": "https://github.com/lucaslus/LinDo/releases/download/v1.1.58/lindo-1.1.58-build159.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+        val betaToStable = AppUpdateManager.parseGithubRelease(
+            releaseRawJson = stable158Release,
+            currentVersionName = "1.1.58-beta.1",
+            currentVersionCode = 158
+        )
+        assertTrue(betaToStable.hasUpdate, "Android 1.1.58-beta.1 (158) must detect stable v1.1.58 (159)")
+
+        val olderStable157Release = """
+            {
+              "tag_name": "v1.1.57",
+              "prerelease": false,
+              "published_at": "2026-12-09T12:00:00Z",
+              "assets": [
+                {
+                  "name": "lindo-1.1.57-build157.apk",
+                  "size": 15000000,
+                  "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+                  "browser_download_url": "https://github.com/lucaslus/LinDo/releases/download/v1.1.57/lindo-1.1.57-build157.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+        val noDowngrade = AppUpdateManager.parseGithubRelease(
+            releaseRawJson = olderStable157Release,
+            currentVersionName = "1.1.58-beta.1",
+            currentVersionCode = 158
+        )
+        assertFalse(noDowngrade.hasUpdate, "Android 1.1.58-beta.1 (158) must never downgrade to v1.1.57 (157)")
+
+        val prereleasePayload = """
+            {
+              "tag_name": "v1.1.58-beta.1",
+              "prerelease": true,
+              "published_at": "2026-12-10T11:00:00Z",
+              "assets": [
+                {
+                  "name": "lindo-1.1.58-beta.1-build158.apk",
+                  "size": 15000000,
+                  "digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+                  "browser_download_url": "https://github.com/lucaslus/LinDo/releases/download/v1.1.58-beta.1/lindo-1.1.58-beta.1-build158.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+        val blockedPrerelease = AppUpdateManager.parseGithubRelease(
+            releaseRawJson = prereleasePayload,
+            currentVersionName = "1.1.57",
+            currentVersionCode = 157
+        )
+        assertFalse(blockedPrerelease.hasUpdate, "Stable Android client must never auto-prompt a pre-release payload")
+    }
+
+    @Test
     fun liveGithubReleaseEndToEndWhenEnabled() = kotlinx.coroutines.test.runTest {
         val mode = System.getenv("LINDO_LIVE_GH_RELEASE_MODE").orEmpty()
         if (mode.isEmpty()) return@runTest

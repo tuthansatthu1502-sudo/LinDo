@@ -574,12 +574,14 @@ private object DesktopStateStore {
         UserApiKeyAuthManager.uiThemeAccent = props.getProperty("ui_theme_accent")?.takeIf { it.isNotBlank() } ?: "WARM_ORANGE"
         CommunityCustomization.restore(props.getProperty("ui_show_home_motto")?.toBooleanStrictOrNull() ?: false,
             props.getProperty("ui_keep_open_topics")?.toBooleanStrictOrNull() ?: false, props.getProperty("ui_nav_order"),
-            props.getProperty("ui_auto_open_first_topic")?.toBooleanStrictOrNull() ?: false)
+            props.getProperty("ui_auto_open_first_topic")?.toBooleanStrictOrNull() ?: false,
+            props.getProperty("ui_remember_reading_floor")?.toBooleanStrictOrNull() ?: true)
         UserApiKeyAuthManager.uiCompactFeed = props.getProperty("ui_compact_feed")?.toBooleanStrictOrNull() ?: true
         UserApiKeyAuthManager.uiHomeSearchExpanded = props.getProperty("ui_home_search_expanded")?.toBooleanStrictOrNull() ?: true
         UserApiKeyAuthManager.uiSplitFraction =
             (props.getProperty("ui_split_fraction")?.toFloatOrNull() ?: 0.42f).coerceIn(0.28f, 0.62f)
         LinuxDoRepository.restoreReadTopics(props.getProperty("read_topic_posts"))
+        do_.linux.lindo.core.site.TopicLastViewedFloorStore.restore(props.getProperty("topic_last_viewed_floors"))
 
         val username = props.getProperty("username")?.trim()
         val profile = if (!username.isNullOrBlank() && username != "linuxdo_user") {
@@ -723,6 +725,7 @@ private object DesktopStateStore {
                 setProperty("ui_show_home_motto", custom.showHomeMotto.toString())
                 setProperty("ui_keep_open_topics", custom.keepOpenTopics.toString())
                 setProperty("ui_auto_open_first_topic", custom.autoOpenFirstTopic.toString())
+                setProperty("ui_remember_reading_floor", custom.rememberReadingFloor.toString())
                 setProperty("ui_nav_order", custom.navOrder.joinToString(",") { it.name })
             }
         }
@@ -742,6 +745,9 @@ private object DesktopStateStore {
         }
         UserApiKeyAuthManager.onPersistReadTopics = { encoded ->
             update { putOrRemove("read_topic_posts", encoded) }
+        }
+        do_.linux.lindo.core.site.TopicLastViewedFloorStore.onPersist = { encoded ->
+            update { putOrRemove("topic_last_viewed_floors", encoded) }
         }
         UserApiKeyAuthManager.onSyncCookieToPlatform = { rawSetCookie ->
             if (rawSetCookie.contains("_t=") ||
@@ -793,6 +799,7 @@ private object DesktopStateStore {
                 remove("trust_level")
                 remove("unread_notifications")
                 remove("read_topic_posts")
+                remove("topic_last_viewed_floors")
                 remove("composer_drafts")
                 val remaining = CookieSentinel.buildCookieHeader(targetHost = "linux.do")
                 putOrRemove("raw_cookies", remaining.takeIf { it.isNotBlank() })

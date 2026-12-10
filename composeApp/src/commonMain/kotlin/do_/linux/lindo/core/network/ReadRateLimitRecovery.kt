@@ -15,7 +15,7 @@ internal class ReadRateLimitRecovery(
     private val recovery = Mutex()
     @Volatile private var retryExhausted = false
 
-    private fun limited() = 429 to """{"errors":["请求较频繁，请稍后再试"]}"""
+    private fun limited() = 429 to """{"errors":["Gửi yêu cầu quá nhanh, hãy thử lại sau"]}"""
     private fun isOrdinaryLimit(response: Pair<Int, String>?) =
         response?.first == 429 && !looksLikeCloudflareChallenge(response.second)
 

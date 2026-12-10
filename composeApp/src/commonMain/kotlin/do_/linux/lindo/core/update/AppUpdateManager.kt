@@ -61,7 +61,8 @@ object AppUpdateManager {
 
     private val json = Json { ignoreUnknownKeys = true }
     private val buildNumberRegex = Regex("""build[-_.]?(\d+)""", RegexOption.IGNORE_CASE)
-    private val semverInNameRegex = Regex("""v?(\d+\.\d+\.\d+)""", RegexOption.IGNORE_CASE)
+    private val semverInNameRegex =
+        Regex("""v?(\d+\.\d+\.\d+(?:-(?!build\d)[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?)""", RegexOption.IGNORE_CASE)
 
     var latestInfo by mutableStateOf<MobileUpdateInfo?>(null)
         private set
@@ -496,10 +497,14 @@ object AppUpdateManager {
     internal fun parseGithubRelease(
         releaseRawJson: String,
         manifestRawJson: String? = null,
-        sha256SumsRaw: String? = null
+        sha256SumsRaw: String? = null,
+        currentVersionName: String = LinDoDiagnosticLogger.APP_VERSION_NAME,
+        currentVersionCode: Int = LinDoDiagnosticLogger.APP_BUILD
     ): MobileUpdateInfo {
         val root = json.parseToJsonElement(releaseRawJson).jsonObject
         val tagName = root["tag_name"]?.jsonPrimitive?.content.orEmpty().trim()
+        val isPrerelease = root["prerelease"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() == true ||
+            root["draft"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() == true
         val publishedAt = root["published_at"]?.jsonPrimitive?.content.orEmpty().take(10)
         val bodyMd = root["body"]?.jsonPrimitive?.content.orEmpty()
 
@@ -517,11 +522,11 @@ object AppUpdateManager {
 
         val buildInAssetName = buildNumberRegex.find(apkName)?.groupValues?.getOrNull(1)?.toIntOrNull()
         val versionInAssetName = semverInNameRegex.find(apkName)?.groupValues?.getOrNull(1)
-        val cleanTagVersion = tagName.trimStart('v', 'V').substringBefore('-')
+        val cleanTagVersion = tagName.trimStart('v', 'V')
 
         var latestVersionName = versionInAssetName
-            ?: cleanTagVersion.ifBlank { LinDoDiagnosticLogger.APP_VERSION_NAME }
-        var latestVersionCode = buildInAssetName ?: LinDoDiagnosticLogger.APP_BUILD
+            ?: cleanTagVersion.ifBlank { currentVersionName }
+        var latestVersionCode = buildInAssetName ?: currentVersionCode
         var updatedAt = publishedAt
         var notes = extractNotesFromMarkdown(bodyMd)
 
@@ -563,20 +568,20 @@ object AppUpdateManager {
             sha256 = extractSha256FromSums(sha256SumsRaw, apkName)
         }
 
-        val isNewerByCode = latestVersionCode > LinDoDiagnosticLogger.APP_BUILD
+        val isNewerByCode = latestVersionCode > currentVersionCode
         val isNewerBySemver = buildInAssetName == null && manifestRawJson.isNullOrBlank() &&
-            compareSemver(latestVersionName, LinDoDiagnosticLogger.APP_VERSION_NAME) > 0
+            compareSemver(latestVersionName, currentVersionName) > 0
 
-        if (isNewerBySemver && latestVersionCode <= LinDoDiagnosticLogger.APP_BUILD) {
-            latestVersionCode = LinDoDiagnosticLogger.APP_BUILD + 1
+        if (isNewerBySemver && latestVersionCode <= currentVersionCode) {
+            latestVersionCode = currentVersionCode + 1
         }
 
-        val hasUpdate = apkUrl.isNotBlank() && (isNewerByCode || isNewerBySemver)
+        val hasUpdate = !isPrerelease && apkUrl.isNotBlank() && (isNewerByCode || isNewerBySemver)
 
         return MobileUpdateInfo(
             hasUpdate = hasUpdate,
-            currentVersionName = LinDoDiagnosticLogger.APP_VERSION_NAME,
-            currentVersionCode = LinDoDiagnosticLogger.APP_BUILD,
+            currentVersionName = currentVersionName,
+            currentVersionCode = currentVersionCode,
             latestVersionName = latestVersionName,
             latestVersionCode = latestVersionCode,
             apkUrl = apkUrl,
@@ -660,19 +665,44 @@ object AppUpdateManager {
             .take(6)
             .toList()
 
-    private fun compareSemver(a: String, b: String): Int {
-        fun parts(s: String): List<Int> =
-            s.trim().trimStart('v', 'V').split('.').map { token ->
+    internal fun compareSemver(a: String, b: String): Int {
+        fun parse(s: String): Pair<List<Int>, List<String>?> {
+            val trimmed = s.trim().trimStart('v', 'V')
+            val withoutBuild = trimmed.substringBefore('+')
+            val dashIdx = withoutBuild.indexOf('-')
+            val coreStr = if (dashIdx >= 0) withoutBuild.substring(0, dashIdx) else withoutBuild
+            val preStr = if (dashIdx >= 0) withoutBuild.substring(dashIdx + 1) else ""
+            val core = coreStr.split('.').map { token ->
                 token.takeWhile { it.isDigit() }.toIntOrNull() ?: 0
             }
-        val pa = parts(a)
-        val pb = parts(b)
+            val pre = preStr.takeIf { it.isNotEmpty() }?.split('.')
+            return core to pre
+        }
+        val (pa, preA) = parse(a)
+        val (pb, preB) = parse(b)
         for (i in 0..2) {
             val va = pa.getOrElse(i) { 0 }
             val vb = pb.getOrElse(i) { 0 }
             if (va != vb) return va.compareTo(vb)
         }
-        return 0
+        if (preA == null && preB == null) return 0
+        if (preA == null) return 1
+        if (preB == null) return -1
+        val count = minOf(preA.size, preB.size)
+        for (i in 0 until count) {
+            val ia = preA[i]
+            val ib = preB[i]
+            val na = ia.toLongOrNull()
+            val nb = ib.toLongOrNull()
+            val cmp = when {
+                na != null && nb != null -> na.compareTo(nb)
+                na != null -> -1
+                nb != null -> 1
+                else -> ia.compareTo(ib)
+            }
+            if (cmp != 0) return cmp
+        }
+        return preA.size.compareTo(preB.size)
     }
 
     internal fun cachedFileMatches(file: File, expected: String): Boolean =

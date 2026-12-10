@@ -2204,6 +2204,20 @@ export const LINDO_ICON_DEFS = {
         "strokeLinejoin": "round"
       }
     ]
+  },
+  "FileUpload": {
+    "viewBox": "0 0 24 24",
+    "category": "lindo-line",
+    "paths": [
+      {
+        "d": "M14 2 H6 C4.9 2 4 2.9 4 4 V20 C4 21.1 4.9 22 6 22 H18 C19.1 22 20 21.1 20 20 V8 Z M14 2 V8 H20 M12 18 V11.5 M9 14.5 L12 11.5 L15 14.5",
+        "fill": "none",
+        "stroke": "currentColor",
+        "strokeWidth": 1.8,
+        "strokeLinecap": "round",
+        "strokeLinejoin": "round"
+      }
+    ]
   }
 } as const satisfies Record<string, IconDef>;
 
@@ -2403,6 +2417,7 @@ export const LinDoIcons = {
   Maximize: createLinDoIcon("Maximize"),
   Minimize: createLinDoIcon("Minimize"),
   ColumnsSplit: createLinDoIcon("ColumnsSplit"),
+  FileUpload: createLinDoIcon("FileUpload"),
 } as const;
 
 /* =========================================================================

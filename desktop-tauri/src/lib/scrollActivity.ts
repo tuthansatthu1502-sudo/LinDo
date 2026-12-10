@@ -10,12 +10,19 @@ export function observeScrollActivity(): () => void {
       idleTimer = undefined;
     }, 240);
   };
+  const syncVisibility = () => {
+    document.documentElement.classList.toggle("lindo-page-hidden", Boolean(document.hidden));
+  };
+  syncVisibility();
   window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+  document.addEventListener("visibilitychange", syncVisibility);
 
   return () => {
     window.removeEventListener("scroll", onScroll, true);
+    document.removeEventListener("visibilitychange", syncVisibility);
     clearTimeout(idleTimer);
     document.documentElement.classList.remove("lindo-scrolling");
+    document.documentElement.classList.remove("lindo-page-hidden");
   };
 }
 
