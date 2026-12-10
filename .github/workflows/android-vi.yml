@@ -40,8 +40,14 @@ jobs:
             echo "::error::The keystore does not match the pinned Vietnamese signing certificate."
             exit 1
           fi
+          mkdir -p dist-android
           for apk in composeApp/build/outputs/apk/release/*.apk; do
-            verified=$("$apksigner" verify --verbose --print-certs "$apk")
+            signed="dist-android/${apk##*/}"
+            "$apksigner" sign --ks "$LINDO_KEYSTORE_PATH" --ks-key-alias androiddebugkey \
+              --ks-pass pass:android --key-pass pass:android \
+              --v1-signing-enabled true --v2-signing-enabled true --out "$signed" "$apk"
+            # Include API 23 in verification to exercise v1; API 24+ can use v2.
+            verified=$("$apksigner" verify --min-sdk-version 23 --verbose --print-certs "$signed")
             printf '%s\n' "$verified"
             grep -Fxq 'Verified using v1 scheme (JAR signing): true' <<< "$verified"
             grep -Fxq 'Verified using v2 scheme (APK Signature Scheme v2): true' <<< "$verified"
@@ -54,5 +60,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: LinDo-vi
-          path: composeApp/build/outputs/apk/release/*.apk
+          path: dist-android/*.apk
           if-no-files-found: error
