@@ -81,6 +81,9 @@ kotlin {
         }
 
         androidMain.dependencies {
+            implementation("com.google.mlkit:translate:17.0.3")
+            implementation("com.google.mlkit:language-id:17.0.6")
+            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2")
             implementation(libs.androidx.activity.compose)
             implementation(libs.androidx.browser)
             implementation(libs.androidx.webkit)

@@ -12227,6 +12227,11 @@ internal fun CommunityTopicReaderPane(
         }
     }
 
+    ReaderTranslateButton(Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = controlsBottom)) {
+        val floor = visibleFloorState.value
+        posts.firstOrNull { it.postNumber == floor }?.cookedHtml.orEmpty()
+    }
+
     if (floatingActions && showReaderActions) {
         DisposableEffect(onFloatingActionsWidth) {
             onDispose { onFloatingActionsWidth?.invoke(0.dp) }
@@ -16104,6 +16109,7 @@ internal fun CommunityProfileScreen(
             modifier = modifier,
             transparentBackground = transparentBackground
         ) {
+            TranslationLanguagePicker()
             Box(
                 modifier = Modifier
                     .size(34.dp)
