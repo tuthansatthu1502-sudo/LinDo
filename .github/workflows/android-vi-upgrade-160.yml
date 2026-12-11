@@ -25,70 +25,70 @@ jobs:
           if ! git merge --no-commit --no-ff FETCH_HEAD; then
             git rev-parse --verify MERGE_HEAD
             python3 - <<'PYTHON'
-            from pathlib import Path
-            import re
-            import subprocess
-            
-            translations = dict(line.split('|', 1) for line in '''标签|Thẻ
-            按标签浏览|Duyệt theo thẻ
-            收起标签筛选|Thu gọn bộ lọc thẻ
-            修改或切换标签|Đổi thẻ
-            输入或搜索标签名|Nhập hoặc tìm tên thẻ
-            浏览|Duyệt
-            清空输入|Xóa nội dung nhập
-            清除筛选|Xóa bộ lọc
-            评论了问答帖子|Đã bình luận bài hỏi đáp
-            社区新功能通知|Thông báo tính năng mới của cộng đồng
-            站点管理提醒|Thông báo quản trị trang
-            关注的聊天串有新消息|Cuộc trò chuyện đang theo dõi có tin nhắn mới
-            站点功能更新提醒|Thông báo cập nhật tính năng của trang
-            站点新功能已启用|Đã bật tính năng mới của trang
-            对你的帖子提出了修改建议|Đã đề xuất chỉnh sửa bài viết của bạn
-            采纳了你的帖子修改建议|Đã chấp nhận đề xuất chỉnh sửa của bạn
-            邀请你参与实时互动|Đã mời bạn tham gia tương tác trực tiếp
-            已通过加入群组「{0}」的申请|Đã duyệt yêu cầu tham gia nhóm {0}
-            收到加入群组「{0}」的申请|Có yêu cầu tham gia nhóm {0}
-            收到 {0} 条加入群组「{1}」的申请|Có {0} yêu cầu tham gia nhóm {1}
-            提及了群组 @{0}|Đã nhắc đến nhóm @{0}
-            群组「{0}」新消息|Nhóm {0} có tin nhắn mới
-            采纳了你的回答为解决方案|Đã chọn câu trả lời của bạn làm giải pháp
-            有未保存修改|Có thay đổi chưa lưu
-            草稿已暂存|Đã lưu tạm bản nháp
-            云端草稿未清除|Chưa xóa bản nháp trên máy chủ
-            可以重试，也可以保留云端副本并退出。|Bạn có thể thử lại hoặc giữ bản nháp trên máy chủ rồi thoát.
-            重试|Thử lại
-            直接退出|Thoát ngay
-            有未读聊天|Có tin nhắn chưa đọc
-            在当前已加载楼层中搜索关键词…|Tìm từ khóa trong các bài viết đã tải…
-            问题与建议反馈|Báo lỗi và góp ý
-            主贴 / @${AuthorFeedbackSpec.AUTHOR_USERNAME} / GitHub|Bài viết chính / @${AuthorFeedbackSpec.AUTHOR_USERNAME} / GitHub
-            按用户名或昵称直达主页与帖子|Tìm trang cá nhân và bài viết theo tên người dùng hoặc biệt danh'''.splitlines())
-            
-            conflict = re.compile(r'^<<<<<<<[^\n]*\n(.*?)^=======\n(.*?)^>>>>>>>[^\n]*\n', re.M | re.S)
-            enum = re.compile(r'^(\s*\w+\()"([^"\n]*)"(\),?)$')
-            files = subprocess.check_output(['git', 'diff', '--name-only', '--diff-filter=U'], text=True).splitlines()
-            assert len(files) == 5
-            for filename in files:
-                path = Path(filename)
-                def resolve(match):
-                    old, upstream = match.groups()
-                    if path.name.endswith('Copy.kt'):
-                        old_entries = {line.split('(', 1)[0].strip(): line for line in old.splitlines()}
-                        result = []
-                        for line in upstream.splitlines():
-                            key = line.split('(', 1)[0].strip()
-                            if key in old_entries:
-                                result.append(old_entries[key])
-                            else:
-                                start, original, end = enum.fullmatch(line).groups()
-                                result.append(f'{start}"{original}", "{translations[original]}"{end}')
-                        return '\n'.join(result) + '\n'
-                    return re.sub(r'"([^"\n]*[\u4e00-\u9fff][^"\n]*)"',
-                                  lambda m: f'platformCopy("{m[1]}", "{translations[m[1]]}")', upstream)
-                updated = conflict.sub(resolve, path.read_text())
-                assert not conflict.search(updated)
-                path.write_text(updated)
-            PYTHON
+          from pathlib import Path
+          import re
+          import subprocess
+          
+          translations = dict(line.split('|', 1) for line in '''标签|Thẻ
+          按标签浏览|Duyệt theo thẻ
+          收起标签筛选|Thu gọn bộ lọc thẻ
+          修改或切换标签|Đổi thẻ
+          输入或搜索标签名|Nhập hoặc tìm tên thẻ
+          浏览|Duyệt
+          清空输入|Xóa nội dung nhập
+          清除筛选|Xóa bộ lọc
+          评论了问答帖子|Đã bình luận bài hỏi đáp
+          社区新功能通知|Thông báo tính năng mới của cộng đồng
+          站点管理提醒|Thông báo quản trị trang
+          关注的聊天串有新消息|Cuộc trò chuyện đang theo dõi có tin nhắn mới
+          站点功能更新提醒|Thông báo cập nhật tính năng của trang
+          站点新功能已启用|Đã bật tính năng mới của trang
+          对你的帖子提出了修改建议|Đã đề xuất chỉnh sửa bài viết của bạn
+          采纳了你的帖子修改建议|Đã chấp nhận đề xuất chỉnh sửa của bạn
+          邀请你参与实时互动|Đã mời bạn tham gia tương tác trực tiếp
+          已通过加入群组「{0}」的申请|Đã duyệt yêu cầu tham gia nhóm {0}
+          收到加入群组「{0}」的申请|Có yêu cầu tham gia nhóm {0}
+          收到 {0} 条加入群组「{1}」的申请|Có {0} yêu cầu tham gia nhóm {1}
+          提及了群组 @{0}|Đã nhắc đến nhóm @{0}
+          群组「{0}」新消息|Nhóm {0} có tin nhắn mới
+          采纳了你的回答为解决方案|Đã chọn câu trả lời của bạn làm giải pháp
+          有未保存修改|Có thay đổi chưa lưu
+          草稿已暂存|Đã lưu tạm bản nháp
+          云端草稿未清除|Chưa xóa bản nháp trên máy chủ
+          可以重试，也可以保留云端副本并退出。|Bạn có thể thử lại hoặc giữ bản nháp trên máy chủ rồi thoát.
+          重试|Thử lại
+          直接退出|Thoát ngay
+          有未读聊天|Có tin nhắn chưa đọc
+          在当前已加载楼层中搜索关键词…|Tìm từ khóa trong các bài viết đã tải…
+          问题与建议反馈|Báo lỗi và góp ý
+          主贴 / @${AuthorFeedbackSpec.AUTHOR_USERNAME} / GitHub|Bài viết chính / @${AuthorFeedbackSpec.AUTHOR_USERNAME} / GitHub
+          按用户名或昵称直达主页与帖子|Tìm trang cá nhân và bài viết theo tên người dùng hoặc biệt danh'''.splitlines())
+          
+          conflict = re.compile(r'^<<<<<<<[^\n]*\n(.*?)^=======\n(.*?)^>>>>>>>[^\n]*\n', re.M | re.S)
+          enum = re.compile(r'^(\s*\w+\()"([^"\n]*)"(\),?)$')
+          files = subprocess.check_output(['git', 'diff', '--name-only', '--diff-filter=U'], text=True).splitlines()
+          assert len(files) == 5
+          for filename in files:
+              path = Path(filename)
+              def resolve(match):
+                  old, upstream = match.groups()
+                  if path.name.endswith('Copy.kt'):
+                      old_entries = {line.split('(', 1)[0].strip(): line for line in old.splitlines()}
+                      result = []
+                      for line in upstream.splitlines():
+                          key = line.split('(', 1)[0].strip()
+                          if key in old_entries:
+                              result.append(old_entries[key])
+                          else:
+                              start, original, end = enum.fullmatch(line).groups()
+                              result.append(f'{start}"{original}", "{translations[original]}"{end}')
+                      return '\n'.join(result) + '\n'
+                  return re.sub(r'"([^"\n]*[\u4e00-\u9fff][^"\n]*)"',
+                                lambda m: f'platformCopy("{m[1]}", "{translations[m[1]]}")', upstream)
+              updated = conflict.sub(resolve, path.read_text())
+              assert not conflict.search(updated)
+              path.write_text(updated)
+          PYTHON
             git add -u
           fi
           python3 -c 'from pathlib import Path; p=next(Path("composeApp/src/commonMain").rglob("PostReplyNavigation.kt")); p.write_text(p.read_text().rstrip()+"\n")'
