@@ -18,7 +18,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = 5414b82ef21147ab9a7a2fbf771f49103950221a
           git fetch https://github.com/lucaslus/LinDo.git refs/tags/v1.1.60
-          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = d1b846c15f87370d299e0efe6f9399ea5fc03e26
+          git rev-parse FETCH_HEAD
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = 29b6ec2cc4a9ca0bf3d750b2d4983fe2d1358177
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           if ! git merge --no-commit --no-ff FETCH_HEAD; then
