@@ -1,7 +1,8 @@
 use crate::legacy::{
     apply_logout_state, apply_switch_saved_account_state, clear_pending_rsa, lindo_home_dir,
-    load_pending_rsa, save_pending_rsa, save_state, snapshot_active_account_state,
-    PendingRsaDiskRecord, PersistedState, SavedAccountEntry, UserProfile,
+    load_pending_rsa, normalize_pinned_topics, save_pending_rsa, save_state,
+    snapshot_active_account_state, PendingRsaDiskRecord, PersistedState, SavedAccountEntry,
+    UserProfile,
 };
 use crate::net_policy::{
     compute_bridge_timeouts, is_logout_exempt_from_session_recovery, is_transient_retryable_status, parse_retry_after_secs,
@@ -124,6 +125,116 @@ const QUIET_DISCOURSE_MESSAGE_BUS_JS: &str = r#"try {
             __stopBus();
             if (++__ticks >= 8) { clearInterval(__t); window.__lindoBusQuietInstalled = false; }
         }, 1500);
+    }
+} catch (_) {}"#;
+
+/// Neutralizes a settled, hidden `https://linux.do` bridge document so the Discourse Ember SPA,
+/// `common_theme_138` infinite CSS animations, animated GIF/WebP avatars (`ImageDecoder` threads),
+/// and WebRTC/Audio/MessageBus loops cannot spin CPU or hold hundreds of MB of RAM in the background.
+///
+/// Safety invariants:
+/// - ONLY runs on `https://linux.do` (`location.origin === 'https://linux.do'` && `location.hostname === 'linux.do'`).
+/// - NEVER runs on `/challenge`, `/login`, or `/session/otp/` paths, nor on any active Cloudflare challenge DOM/title.
+/// - Preserves `location.origin`, cookies, `sessionStorage`, `<meta name="csrf-token">`, and `window.__lindoCsrf`
+///   (caching `<meta name="csrf-token">` onto `window.__lindoCsrf` when allowed), and marks the bare document with
+///   `<meta name="lindo-bridge-document" content="1">` so subsequent `origin_ready` probes recognize it cleanly.
+pub(crate) const NEUTRALIZE_HIDDEN_BRIDGE_DOCUMENT_JS: &str = r#"try {
+    const __isProtectedBridgeDoc = () => {
+        if (location.origin !== 'https://linux.do' || location.hostname !== 'linux.do') return true;
+        const __p = (location.pathname || '').toLowerCase();
+        if (/^\/(?:challenge|login|session\/otp)(?:\/|$)/.test(__p)) return true;
+        if (document.querySelector('#challenge-running, #challenge-stage, #challenge-form, .cf-turnstile, iframe[src^="https://challenges.cloudflare.com/"]')) return true;
+        if (/^(Just a moment|请稍候|Attention Required!?|Security Check)(?:\.{3}|…|\s*\|\s*Cloudflare)?$/i.test((document.title || '').trim())) return true;
+        return false;
+    };
+    if (!__isProtectedBridgeDoc()) {
+        try {
+            const __csrfVal = document.querySelector('meta[name="csrf-token"]')?.content || '';
+            if (__csrfVal && !window.__lindoIgnoreDomCsrf && !window.__lindoCsrf) {
+                window.__lindoCsrf = __csrfVal;
+            }
+        } catch (_) {}
+        try { window.stop(); } catch (_) {}
+        const __neutralizeBridgeDoc = () => {
+            if (__isProtectedBridgeDoc()) return false;
+            try {
+                if (window.MessageBus && typeof window.MessageBus.stop === 'function') {
+                    window.MessageBus.stop();
+                    if (Array.isArray(window.MessageBus.callbacks)) window.MessageBus.callbacks.length = 0;
+                }
+            } catch (_) {}
+            try {
+                if (typeof document.getAnimations === 'function') {
+                    document.getAnimations().forEach((a) => { try { a.cancel(); } catch (_) {} });
+                }
+            } catch (_) {}
+            try {
+                document.querySelectorAll('video, audio').forEach((m) => {
+                    try {
+                        if (typeof m.pause === 'function') m.pause();
+                        if (m.srcObject && typeof m.srcObject.getTracks === 'function') {
+                            m.srcObject.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
+                        }
+                        m.srcObject = null;
+                        m.removeAttribute('src');
+                        if (typeof m.load === 'function') m.load();
+                    } catch (_) {}
+                });
+            } catch (_) {}
+            try {
+                document.querySelectorAll('style:not(#__lindo_bridge_quiet), link[rel="stylesheet"], link[rel="preload"], link[rel="modulepreload"], img, picture, video, audio, iframe, svg, script, canvas').forEach((el) => {
+                    try {
+                        if (el.tagName === 'IMG') {
+                            el.removeAttribute('src');
+                            el.removeAttribute('srcset');
+                        } else if (el.tagName === 'IFRAME') {
+                            el.src = 'about:blank';
+                        } else if (el.tagName === 'LINK') {
+                            el.disabled = true;
+                        }
+                        el.remove();
+                    } catch (_) {}
+                });
+            } catch (_) {}
+            try {
+                if (document.body) {
+                    document.body.replaceChildren();
+                    document.body.removeAttribute('style');
+                }
+                if (document.documentElement) {
+                    document.documentElement.removeAttribute('style');
+                }
+            } catch (_) {}
+            try {
+                const __head = document.head || document.documentElement;
+                if (__head) {
+                    if (!document.querySelector('meta[name="lindo-bridge-document"]')) {
+                        const __meta = document.createElement('meta');
+                        __meta.setAttribute('name', 'lindo-bridge-document');
+                        __meta.setAttribute('content', '1');
+                        __head.appendChild(__meta);
+                    }
+                    if (!document.getElementById('__lindo_bridge_quiet')) {
+                        const __style = document.createElement('style');
+                        __style.id = '__lindo_bridge_quiet';
+                        __style.textContent = '*{animation:none!important;transition:none!important;}';
+                        __head.appendChild(__style);
+                    }
+                }
+            } catch (_) {}
+            return true;
+        };
+        __neutralizeBridgeDoc();
+        if (!window.__lindoBusQuietInstalled) {
+            window.__lindoBusQuietInstalled = true;
+            let __ticks = 0;
+            const __t = setInterval(() => {
+                if (!__neutralizeBridgeDoc() || ++__ticks >= 4) {
+                    clearInterval(__t);
+                    window.__lindoBusQuietInstalled = false;
+                }
+            }, 1500);
+        }
     }
 } catch (_) {}"#;
 
@@ -726,14 +837,31 @@ extern "C" fn on_native_bridge_reply(request: i64, raw: *const c_char) {
                     }
                 });
             }
-        } else if parsed
-            .get("value")
-            .and_then(|v| v.get("cfVerifyEvent"))
-            .is_some()
-        {
-            if let Some(app) = GLOBAL_APP_HANDLE.get() {
-                if let Some(engine) = app.try_state::<Arc<BridgeEngine>>() {
-                    engine.notify_verify_event();
+        } else {
+            if let Some(diag) = parsed.get("value").and_then(|v| v.get("bridgeDiag")) {
+                let level = diag.get("level").and_then(|v| v.as_str()).unwrap_or("WARN");
+                let category = diag.get("category").and_then(|v| v.as_str()).unwrap_or("BRIDGE");
+                let tag = diag.get("tag").and_then(|v| v.as_str()).unwrap_or("WebKit");
+                let summary = diag
+                    .get("summary")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("macOS WebKit bridge event");
+                let detail = diag.get("detail").and_then(|v| v.as_str());
+                if let Some(app) = GLOBAL_APP_HANDLE.get() {
+                    emit_diag(app, level, category, tag, summary, detail);
+                } else {
+                    record_native_diag_ring(level, category, tag, summary, detail);
+                }
+            }
+            if parsed
+                .get("value")
+                .and_then(|v| v.get("cfVerifyEvent"))
+                .is_some()
+            {
+                if let Some(app) = GLOBAL_APP_HANDLE.get() {
+                    if let Some(engine) = app.try_state::<Arc<BridgeEngine>>() {
+                        engine.notify_verify_event();
+                    }
                 }
             }
         }
@@ -1028,43 +1156,391 @@ impl Drop for VerifyingFlagGuard<'_> {
 
 const MAX_NATIVE_DIAG_RING_ENTRIES: usize = 300;
 static NATIVE_DIAG_RING: OnceLock<StdMutex<VecDeque<String>>> = OnceLock::new();
+#[cfg(test)]
+pub(crate) static NATIVE_DIAG_RING_TEST_LOCK: StdMutex<()> = StdMutex::new(());
 
-fn redact_native_diag_fragment(raw: &str) -> String {
-    let mut out = raw.replace('\r', " ").replace('\n', " ");
-    for key in [
+fn is_secret_value_delim(c: char) -> bool {
+    matches!(
+        c,
+        ';' | '&' | ' ' | '\t' | '"' | '\'' | ',' | ')' | ']' | '}' | '|'
+    )
+}
+
+fn is_path_segment_delim(c: char) -> bool {
+    matches!(
+        c,
+        '/' | '\\' | ' ' | '\t' | '"' | '\'' | ';' | ',' | ')' | ']' | '}' | '|'
+    )
+}
+
+fn redact_header_secrets_ci(input: &str) -> String {
+    const HEADERS: &[&str] = &[
+        "authorization:",
+        "user-api-key:",
+        "x-csrf-token:",
+        "set-cookie:",
+        "cookie:",
+    ];
+    let lower = input.to_ascii_lowercase();
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+
+    while cursor < input.len() {
+        let mut next_match: Option<(usize, usize, bool)> = None;
+        for &hdr in HEADERS {
+            let mut search_from = cursor;
+            while let Some(rel) = lower[search_from..].find(hdr) {
+                let pos = search_from + rel;
+                let boundary_ok = pos == 0
+                    || (!bytes[pos - 1].is_ascii_alphanumeric()
+                        && bytes[pos - 1] != b'-'
+                        && bytes[pos - 1] != b'_');
+                if boundary_ok {
+                    let is_auth = hdr == "authorization:";
+                    if next_match.is_none_or(|(best_pos, _, _)| pos < best_pos) {
+                        next_match = Some((pos, hdr.len(), is_auth));
+                    }
+                    break;
+                }
+                search_from = pos + 1;
+            }
+        }
+
+        let Some((pos, key_len, is_auth)) = next_match else {
+            out.push_str(&input[cursor..]);
+            break;
+        };
+
+        out.push_str(&input[cursor..pos + key_len]);
+        let mut val_start = pos + key_len;
+        while val_start < bytes.len() && matches!(bytes[val_start], b' ' | b'\t') {
+            out.push(bytes[val_start] as char);
+            val_start += 1;
+        }
+        let mut quote_char: Option<u8> = None;
+        if val_start < bytes.len() && matches!(bytes[val_start], b'"' | b'\'') {
+            quote_char = Some(bytes[val_start]);
+            out.push(bytes[val_start] as char);
+            val_start += 1;
+        }
+        let rest = &input[val_start..];
+        let mut consume_from = val_start;
+        if is_auth {
+            let rest_lower = &lower[val_start..];
+            for scheme in ["bearer ", "basic ", "token "] {
+                if rest_lower.starts_with(scheme) {
+                    let mut after_scheme = val_start + scheme.len();
+                    while after_scheme < bytes.len() && matches!(bytes[after_scheme], b' ' | b'\t')
+                    {
+                        after_scheme += 1;
+                    }
+                    consume_from = after_scheme;
+                    break;
+                }
+            }
+        }
+        let token_rest = &input[consume_from..];
+        let token_end_rel = if let Some(q) = quote_char {
+            token_rest
+                .find(|c: char| (c as u32) == (q as u32) || is_secret_value_delim(c))
+                .unwrap_or(token_rest.len())
+        } else {
+            token_rest
+                .find(is_secret_value_delim)
+                .unwrap_or(token_rest.len())
+        };
+        let val_end = consume_from + token_end_rel;
+        if val_end > val_start {
+            out.push_str("<REDACTED>");
+            cursor = val_end;
+        } else if !rest.is_empty() {
+            cursor = val_start;
+        } else {
+            cursor = input.len();
+        }
+    }
+    out
+}
+
+fn redact_bearer_tokens_ci(input: &str) -> String {
+    let lower = input.to_ascii_lowercase();
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+
+    while let Some(rel) = lower[cursor..].find("bearer") {
+        let pos = cursor + rel;
+        let before_ok = pos == 0
+            || (!bytes[pos - 1].is_ascii_alphanumeric()
+                && bytes[pos - 1] != b'_'
+                && bytes[pos - 1] != b'-');
+        let after = pos + "bearer".len();
+        let has_ws = after < bytes.len() && matches!(bytes[after], b' ' | b'\t');
+        if !before_ok || !has_ws {
+            out.push_str(&input[cursor..after]);
+            cursor = after;
+            continue;
+        }
+        let mut tok_start = after;
+        while tok_start < bytes.len() && matches!(bytes[tok_start], b' ' | b'\t') {
+            tok_start += 1;
+        }
+        let tok_rest = &input[tok_start..];
+        let tok_len = tok_rest
+            .find(is_secret_value_delim)
+            .unwrap_or(tok_rest.len());
+        if tok_len == 0 {
+            out.push_str(&input[cursor..tok_start]);
+            cursor = tok_start;
+            continue;
+        }
+        out.push_str(&input[cursor..tok_start]);
+        out.push_str("<REDACTED>");
+        cursor = tok_start + tok_len;
+    }
+    out.push_str(&input[cursor..]);
+    out
+}
+
+fn redact_cookie_kv_ci(input: &str) -> String {
+    const KEYS: &[&str] = &[
         "_t=",
         "_rt=",
         "_forum_session=",
         "cf_clearance=",
         "__cf_bm=",
         "authentication_data=",
-        "User-Api-Key:",
-        "X-CSRF-Token:",
-        "Authorization:",
-        "Cookie:",
-        "Set-Cookie:",
-    ] {
-        if let Some(pos) = out.find(key) {
-            let prefix = &out[..pos + key.len()];
-            let rest = &out[pos + key.len()..];
-            let end = rest
-                .find(|c: char| c == ';' || c == '&' || c == ' ' || c == '"' || c == '\'')
-                .unwrap_or(rest.len());
-            out = format!("{prefix}<REDACTED>{}", &rest[end..]);
+    ];
+    let lower = input.to_ascii_lowercase();
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+
+    while cursor < input.len() {
+        let mut next_match: Option<(usize, usize)> = None;
+        for &key in KEYS {
+            let mut search_from = cursor;
+            while let Some(rel) = lower[search_from..].find(key) {
+                let pos = search_from + rel;
+                let boundary_ok = pos == 0
+                    || (!bytes[pos - 1].is_ascii_alphanumeric() && bytes[pos - 1] != b'_');
+                if boundary_ok {
+                    if next_match.is_none_or(|(best_pos, _)| pos < best_pos) {
+                        next_match = Some((pos, key.len()));
+                    }
+                    break;
+                }
+                search_from = pos + 1;
+            }
+        }
+
+        let Some((pos, key_len)) = next_match else {
+            out.push_str(&input[cursor..]);
+            break;
+        };
+
+        let val_start = pos + key_len;
+        let rest = &input[val_start..];
+        let end_rel = rest.find(is_secret_value_delim).unwrap_or(rest.len());
+        out.push_str(&input[cursor..val_start]);
+        out.push_str("<REDACTED>");
+        cursor = val_start + end_rel;
+    }
+    out
+}
+
+fn is_b64url_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
+}
+
+fn redact_jwts(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+
+    while let Some(rel) = input[cursor..].find("eyJ") {
+        let pos = cursor + rel;
+        let boundary_ok = pos == 0 || !is_b64url_byte(bytes[pos - 1]);
+        if !boundary_ok {
+            out.push_str(&input[cursor..pos + 3]);
+            cursor = pos + 3;
+            continue;
+        }
+        let mut i = pos;
+        while i < bytes.len() && is_b64url_byte(bytes[i]) {
+            i += 1;
+        }
+        let seg1_len = i - pos;
+        if seg1_len >= 6 && i < bytes.len() && bytes[i] == b'.' {
+            let seg2_start = i + 1;
+            let mut j = seg2_start;
+            while j < bytes.len() && is_b64url_byte(bytes[j]) {
+                j += 1;
+            }
+            let seg2_len = j - seg2_start;
+            if seg2_len >= 6 && j < bytes.len() && bytes[j] == b'.' {
+                let seg3_start = j + 1;
+                let mut k = seg3_start;
+                while k < bytes.len() && is_b64url_byte(bytes[k]) {
+                    k += 1;
+                }
+                let seg3_len = k - seg3_start;
+                if seg3_len >= 4 {
+                    out.push_str(&input[cursor..pos]);
+                    out.push_str("<REDACTED_JWT>");
+                    cursor = k;
+                    continue;
+                }
+            }
+        }
+        out.push_str(&input[cursor..pos + 3]);
+        cursor = pos + 3;
+    }
+    out.push_str(&input[cursor..]);
+    out
+}
+
+fn is_email_local_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'%' | b'+' | b'-')
+}
+
+fn is_email_domain_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')
+}
+
+fn is_valid_email_domain(domain: &str) -> bool {
+    if !domain.contains('.') || domain.starts_with('.') || domain.ends_with('.') {
+        return false;
+    }
+    let mut tld = "";
+    for label in domain.split('.') {
+        if label.is_empty() || label.starts_with('-') || label.ends_with('-') {
+            return false;
+        }
+        tld = label;
+    }
+    tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphabetic())
+}
+
+fn redact_emails(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+    let mut search = 0usize;
+
+    while let Some(rel) = input[search..].find('@') {
+        let at = search + rel;
+        let mut local_start = at;
+        while local_start > cursor && is_email_local_byte(bytes[local_start - 1]) {
+            local_start -= 1;
+        }
+        while local_start < at && bytes[local_start] == b'.' {
+            local_start += 1;
+        }
+        let mut dom_end = at + 1;
+        while dom_end < bytes.len() && is_email_domain_byte(bytes[dom_end]) {
+            dom_end += 1;
+        }
+        while dom_end > at + 1 && bytes[dom_end - 1] == b'.' {
+            dom_end -= 1;
+        }
+        let local_ok = local_start < at && bytes[at - 1] != b'.';
+        let domain = &input[at + 1..dom_end];
+        if local_ok && is_valid_email_domain(domain) {
+            out.push_str(&input[cursor..local_start]);
+            out.push_str("<REDACTED_EMAIL>");
+            cursor = dom_end;
+            search = dom_end;
+        } else {
+            search = at + 1;
+        }
+    }
+    out.push_str(&input[cursor..]);
+    out
+}
+
+fn redact_os_home_paths_ci(input: &str) -> String {
+    let lower = input.to_ascii_lowercase();
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+
+    while cursor < input.len() {
+        let mut next_match: Option<(usize, usize)> = None;
+
+        for prefix in ["/users/", "/home/"] {
+            let mut search_from = cursor;
+            while let Some(rel) = lower[search_from..].find(prefix) {
+                let pos = search_from + rel;
+                let boundary_ok =
+                    pos == 0 || (!bytes[pos - 1].is_ascii_alphanumeric() && bytes[pos - 1] != b'_');
+                if boundary_ok {
+                    if next_match.is_none_or(|(best, _)| pos < best) {
+                        next_match = Some((pos, prefix.len()));
+                    }
+                    break;
+                }
+                search_from = pos + 1;
+            }
+        }
+
+        for win_prefix in [":\\users\\", ":/users/"] {
+            let mut search_from = cursor;
+            while let Some(rel) = lower[search_from..].find(win_prefix) {
+                let colon_pos = search_from + rel;
+                if colon_pos >= 1 && bytes[colon_pos - 1].is_ascii_alphabetic() {
+                    let drive_pos = colon_pos - 1;
+                    let boundary_ok = drive_pos == 0
+                        || (!bytes[drive_pos - 1].is_ascii_alphanumeric()
+                            && bytes[drive_pos - 1] != b'_');
+                    if boundary_ok {
+                        if next_match.is_none_or(|(best, _)| drive_pos < best) {
+                            next_match = Some((drive_pos, 1 + win_prefix.len()));
+                        }
+                        break;
+                    }
+                }
+                search_from = colon_pos + 1;
+            }
+        }
+
+        let Some((pos, prefix_len)) = next_match else {
+            out.push_str(&input[cursor..]);
+            break;
+        };
+
+        let seg_start = pos + prefix_len;
+        let rest = &input[seg_start..];
+        let seg_len = rest.find(is_path_segment_delim).unwrap_or(rest.len());
+        out.push_str(&input[cursor..seg_start]);
+        if seg_len > 0 {
+            out.push_str("<USER>");
+            cursor = seg_start + seg_len;
+        } else {
+            cursor = seg_start;
         }
     }
     out
 }
 
-pub(crate) fn record_native_diag_ring(
+pub(crate) fn redact_native_diag_fragment(raw: &str) -> String {
+    let normalized = raw.replace('\r', " ").replace('\n', " ");
+    let step1 = redact_header_secrets_ci(&normalized);
+    let step2 = redact_bearer_tokens_ci(&step1);
+    let step3 = redact_cookie_kv_ci(&step2);
+    let step4 = redact_jwts(&step3);
+    let step5 = redact_emails(&step4);
+    redact_os_home_paths_ci(&step5)
+}
+
+fn format_native_diag_line(
     level: &str,
     category: &str,
     tag: &str,
     summary: &str,
     detail: Option<&str>,
-) {
-    let ring = NATIVE_DIAG_RING
-        .get_or_init(|| StdMutex::new(VecDeque::with_capacity(MAX_NATIVE_DIAG_RING_ENTRIES)));
+) -> String {
     let ts = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let safe_summary = redact_native_diag_fragment(summary);
     let mut line = format!("[{ts}] [{level}] [{category}/{tag}] {safe_summary}");
@@ -1076,12 +1552,58 @@ pub(crate) fn record_native_diag_ring(
     if line.chars().count() > 600 {
         line = line.chars().take(600).collect::<String>() + "…";
     }
+    line
+}
+
+pub(crate) fn record_native_diag_ring(
+    level: &str,
+    category: &str,
+    tag: &str,
+    summary: &str,
+    detail: Option<&str>,
+) {
+    let ring = NATIVE_DIAG_RING
+        .get_or_init(|| StdMutex::new(VecDeque::with_capacity(MAX_NATIVE_DIAG_RING_ENTRIES)));
+    let line = format_native_diag_line(level, category, tag, summary, detail);
     if let Ok(mut guard) = ring.lock() {
         while guard.len() >= MAX_NATIVE_DIAG_RING_ENTRIES {
             guard.pop_front();
         }
         guard.push_back(line);
     }
+}
+
+/// Non-blocking variant of `record_native_diag_ring` for panic hooks and `log::Log` callbacks:
+/// uses `try_lock()` so a panic or warning occurring while the current thread already holds
+/// `NATIVE_DIAG_RING` can never self-deadlock.
+pub(crate) fn try_record_native_diag_ring(
+    level: &str,
+    category: &str,
+    tag: &str,
+    summary: &str,
+    detail: Option<&str>,
+) -> bool {
+    let ring = NATIVE_DIAG_RING
+        .get_or_init(|| StdMutex::new(VecDeque::with_capacity(MAX_NATIVE_DIAG_RING_ENTRIES)));
+    let line = format_native_diag_line(level, category, tag, summary, detail);
+    match ring.try_lock() {
+        Ok(mut guard) => {
+            while guard.len() >= MAX_NATIVE_DIAG_RING_ENTRIES {
+                guard.pop_front();
+            }
+            guard.push_back(line);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn lock_native_diag_ring_for_test() -> std::sync::MutexGuard<'static, VecDeque<String>> {
+    NATIVE_DIAG_RING
+        .get_or_init(|| StdMutex::new(VecDeque::with_capacity(MAX_NATIVE_DIAG_RING_ENTRIES)))
+        .lock()
+        .unwrap()
 }
 
 pub(crate) fn snapshot_native_diag_ring() -> Vec<String> {
@@ -1100,7 +1622,7 @@ pub(crate) fn clear_native_diag_ring() {
     }
 }
 
-fn emit_diag(
+pub(crate) fn emit_diag(
     app: &AppHandle,
     level: &str,
     category: &str,
@@ -1109,14 +1631,15 @@ fn emit_diag(
     detail: Option<&str>,
 ) {
     record_native_diag_ring(level, category, tag, summary, detail);
+    let safe_summary = redact_native_diag_fragment(summary);
     let mut payload = json!({
         "level": level,
         "category": category,
         "tag": tag,
-        "summary": summary
+        "summary": safe_summary
     });
-    if let Some(d) = detail.filter(|s| !s.trim().is_empty()) {
-        payload["detail"] = json!(d);
+    if let Some(d) = detail.map(str::trim).filter(|s| !s.is_empty()) {
+        payload["detail"] = json!(redact_native_diag_fragment(d));
     }
     let _ = app.emit("lindo://diag-event", payload);
 }
@@ -1962,6 +2485,13 @@ impl BridgeEngine {
     }
 
     // Login and Connect can leave the forum origin. The normal verification flow uses a forum read.
+    async fn park_hidden_bridge_frame() {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = native_call("parkHiddenFrame", json!({}), 3).await;
+        }
+    }
+
     async fn restore_about_origin_context(&self) -> OriginRecovery {
         self.restore_about_origin_context_after_verify(false).await
     }
@@ -1971,14 +2501,15 @@ impl BridgeEngine {
         preserve_verified_origin_on_block: bool,
     ) -> OriginRecovery {
         // Fast path: if the bridge WebView is ALREADY committed on a clean non-challenged `https://linux.do`
-        // document (e.g., `/challenge` 404 HTML right after passing Turnstile), reuse it in-place (<5ms)
-        // without navigating to `/about`!
+        // document (excluding protected auth/challenge paths that cannot be neutralized), reuse it in-place
+        // (<5ms) without navigating to `/about`!
         let already_clean_origin = native_call(
             "evaluate",
             json!({
                 "isolated": true,
                 "script": format!(r#"(() => {{
                     if (location.origin !== 'https://linux.do' || document.readyState === 'loading') return false;
+                    if (/^\/(?:challenge|login|session\/otp)(?:\/|$)/i.test(location.pathname || '')) return false;
                     const page = ({FORUM_DOCUMENT})(document);
                     return !page.challenge && !!(page.forum || page.csrf || document.querySelector('header.d-header, meta[name="lindo-bridge-document"]'));
                 }})()"#)
@@ -1994,12 +2525,13 @@ impl BridgeEngine {
         let csrf_owner = self.current_csrf_owner();
         if already_clean_origin {
             let sync_js = format!(
-                "(() => {{ const domTok = document.querySelector('meta[name=\"csrf-token\"]')?.content || ''; const fb = {fb_json}; const tok = domTok || fb || window.__lindoCsrf || null; if (tok) {{ window.__lindoCsrfOwner = {owner_json}; window.__lindoCsrf = tok; window.__lindoIgnoreDomCsrf = false; }} window.__lindoCsrfCooldownUntil = 0; window.__lindoCsrfPromise = null; {quiet_bus} return true; }})()",
+                "(() => {{ const domTok = document.querySelector('meta[name=\"csrf-token\"]')?.content || ''; const fb = {fb_json}; const tok = domTok || fb || window.__lindoCsrf || null; if (tok) {{ window.__lindoCsrfOwner = {owner_json}; window.__lindoCsrf = tok; window.__lindoIgnoreDomCsrf = false; }} window.__lindoCsrfCooldownUntil = 0; window.__lindoCsrfPromise = null; {neutralize} return true; }})()",
                 fb_json = json!(fallback_csrf),
                 owner_json = json!(csrf_owner),
-                quiet_bus = QUIET_DISCOURSE_MESSAGE_BUS_JS,
+                neutralize = NEUTRALIZE_HIDDEN_BRIDGE_DOCUMENT_JS,
             );
             let _ = native_call("evaluate", json!({ "script": sync_js }), 3).await;
+            Self::park_hidden_bridge_frame().await;
             let mut rt = self.inner.lock().unwrap();
             rt.origin_ready = true;
             rt.bootstrap_challenged = false;
@@ -2037,12 +2569,13 @@ impl BridgeEngine {
             match state_str.as_deref() {
                 Some("ready") => {
                     let ready_js = format!(
-                        "(() => {{ const domTok = document.querySelector('meta[name=\"csrf-token\"]')?.content || ''; const fb = {fb_json}; const tok = domTok || fb || null; if (tok) {{ window.__lindoCsrfOwner = {owner_json}; }} window.__lindoCsrf = tok; window.__lindoIgnoreDomCsrf = !domTok && !tok; window.__lindoCsrfCooldownUntil = 0; window.__lindoCsrfPromise = null; {quiet_bus} return true; }})()",
+                        "(() => {{ const domTok = document.querySelector('meta[name=\"csrf-token\"]')?.content || ''; const fb = {fb_json}; const tok = domTok || fb || null; if (tok) {{ window.__lindoCsrfOwner = {owner_json}; }} window.__lindoCsrf = tok; window.__lindoIgnoreDomCsrf = !domTok && !tok; window.__lindoCsrfCooldownUntil = 0; window.__lindoCsrfPromise = null; {neutralize} return true; }})()",
                         fb_json = json!(fallback_csrf),
                         owner_json = json!(csrf_owner),
-                        quiet_bus = QUIET_DISCOURSE_MESSAGE_BUS_JS,
+                        neutralize = NEUTRALIZE_HIDDEN_BRIDGE_DOCUMENT_JS,
                     );
                     let _ = native_call("evaluate", json!({ "script": ready_js }), 4).await;
+                    Self::park_hidden_bridge_frame().await;
                     let mut rt = self.inner.lock().unwrap();
                     rt.origin_ready = true;
                     rt.bootstrap_challenged = false;
@@ -2075,11 +2608,13 @@ impl BridgeEngine {
             .unwrap_or(false);
             if on_linux_do_origin {
                 let preserve_js = format!(
-                    "(() => {{ try {{ if (document && document.documentElement) {{ document.documentElement.innerHTML = '<head><meta name=\"lindo-bridge-document\" content=\"1\"><title>LinDo Bridge</title></head><body></body>'; }} }} catch (_) {{}} const fb = {fb_json}; if (fb) {{ window.__lindoCsrfOwner = {owner_json}; window.__lindoCsrf = fb; }} window.__lindoIgnoreDomCsrf = true; window.__lindoCsrfCooldownUntil = 0; window.__lindoCsrfPromise = null; return true; }})()",
+                    "(() => {{ try {{ window.stop(); }} catch (_) {{}} {quiet_bus} try {{ if (document && document.documentElement) {{ document.documentElement.innerHTML = '<head><meta name=\"lindo-bridge-document\" content=\"1\"><style id=\"__lindo_bridge_quiet\">*{{animation:none!important;transition:none!important;}}</style><title>LinDo Bridge</title></head><body></body>'; }} }} catch (_) {{}} const fb = {fb_json}; if (fb) {{ window.__lindoCsrfOwner = {owner_json}; window.__lindoCsrf = fb; }} window.__lindoIgnoreDomCsrf = true; window.__lindoCsrfCooldownUntil = 0; window.__lindoCsrfPromise = null; return true; }})()",
                     fb_json = json!(fallback_csrf),
-                    owner_json = json!(csrf_owner)
+                    owner_json = json!(csrf_owner),
+                    quiet_bus = QUIET_DISCOURSE_MESSAGE_BUS_JS,
                 );
                 let _ = native_call("evaluate", json!({ "script": preserve_js }), 3).await;
+                Self::park_hidden_bridge_frame().await;
                 let mut rt = self.inner.lock().unwrap();
                 rt.origin_ready = true;
                 rt.bootstrap_challenged = false;
@@ -2385,13 +2920,14 @@ impl BridgeEngine {
                             };
                             let csrf_owner = self.current_csrf_owner();
                             let quiet_js = format!(
-                                "(() => {{ if ({tok}.length > 0) {{ window.__lindoCsrfOwner = {owner}; window.__lindoCsrf = {tok}; window.__lindoIgnoreDomCsrf = false; window.__lindoCsrfCooldownUntil = 0; }} else if ({clear}) {{ window.__lindoCsrf = null; window.__lindoIgnoreDomCsrf = true; }} try {{ const sp = document.getElementById('d-splash'); if (sp) sp.remove(); }} catch (_) {{}} {quiet_bus} return true; }})()",
+                                "(() => {{ if ({tok}.length > 0) {{ window.__lindoCsrfOwner = {owner}; window.__lindoCsrf = {tok}; window.__lindoIgnoreDomCsrf = false; window.__lindoCsrfCooldownUntil = 0; }} else if ({clear}) {{ window.__lindoCsrf = null; window.__lindoIgnoreDomCsrf = true; }} try {{ const sp = document.getElementById('d-splash'); if (sp) sp.remove(); }} catch (_) {{}} {neutralize} return true; }})()",
                                 tok = json!(eff_tok),
                                 owner = json!(csrf_owner),
                                 clear = unauth_bootstrap_mismatch,
-                                quiet_bus = QUIET_DISCOURSE_MESSAGE_BUS_JS,
+                                neutralize = NEUTRALIZE_HIDDEN_BRIDGE_DOCUMENT_JS,
                             );
                             let _ = native_call("evaluate", json!({ "script": quiet_js }), 4).await;
+                            Self::park_hidden_bridge_frame().await;
                             let mut rt = self.inner.lock().unwrap();
                             rt.origin_ready = true;
                             rt.bootstrap_challenged = false;
@@ -2857,6 +3393,7 @@ impl BridgeEngine {
                 needs_login,
                 read_floors: HashMap::new(),
                 drafts: HashMap::new(),
+                pinned_topics: Vec::new(),
             });
         }
     }
@@ -4681,10 +5218,10 @@ impl BridgeEngine {
         csrf_owner: &str,
         stop_page: bool,
     ) -> String {
-        let stop_stmt = if stop_page {
-            "try { window.stop(); } catch (_) {}"
+        let quiet_or_neutralize = if stop_page {
+            NEUTRALIZE_HIDDEN_BRIDGE_DOCUMENT_JS
         } else {
-            ""
+            QUIET_DISCOURSE_MESSAGE_BUS_JS
         };
         format!(
             r#"(() => {{
@@ -4699,13 +5236,11 @@ impl BridgeEngine {
                     window.__lindoCsrfCooldownUntil = 0;
                     window.__lindoCsrfPromise = null;
                 }} catch (_) {{}}
-                {quiet_bus}
-                {stop_stmt}
+                {quiet_or_neutralize}
                 return true;
             }})()"#,
             win = json!(window_id),
             owner = json!(csrf_owner),
-            quiet_bus = QUIET_DISCOURSE_MESSAGE_BUS_JS,
         )
     }
 
@@ -5034,6 +5569,7 @@ impl BridgeEngine {
             let csrf_owner = self.current_csrf_owner();
             let finalize_js = Self::build_post_verify_finalize_script(&window_id, &csrf_owner, true);
             let _ = native_call("evaluate", json!({ "script": finalize_js }), 4).await;
+            Self::park_hidden_bridge_frame().await;
             let cookies_val = if let Some(store) = login_cookie_store {
                 store
             } else {
@@ -5204,9 +5740,11 @@ impl BridgeEngine {
             {
                 st.read_floors = saved.read_floors;
                 st.drafts = saved.drafts;
+                st.pinned_topics = normalize_pinned_topics(saved.pinned_topics);
             } else {
                 st.read_floors.clear();
                 st.drafts.clear();
+                st.pinned_topics.clear();
             }
         }
         st.account_change_pending = false;
@@ -5901,6 +6439,7 @@ impl BridgeEngine {
             json!(nav_nonce)
         );
         let deadline = Instant::now() + Duration::from_secs(12);
+        let mut settled_origin = false;
         while Instant::now() < deadline {
             let ok = native_call(
                 "evaluate",
@@ -5913,16 +6452,23 @@ impl BridgeEngine {
             .unwrap_or(false);
             if ok {
                 self.inner.lock().unwrap().origin_ready = true;
+                settled_origin = true;
                 break;
             }
             tokio::time::sleep(Duration::from_millis(60)).await;
         }
-        let _ = native_call(
-            "evaluate",
-            json!({ "script": "(() => { window.__lindoCsrf = null; window.__lindoIgnoreDomCsrf = true; return true; })()" }),
-            4,
-        )
-        .await;
+        let finalize_switch_js = if settled_origin {
+            format!(
+                "(() => {{ window.__lindoCsrf = null; window.__lindoIgnoreDomCsrf = true; {neutralize} return true; }})()",
+                neutralize = NEUTRALIZE_HIDDEN_BRIDGE_DOCUMENT_JS,
+            )
+        } else {
+            "(() => { window.__lindoCsrf = null; window.__lindoIgnoreDomCsrf = true; return true; })()".to_string()
+        };
+        let _ = native_call("evaluate", json!({ "script": finalize_switch_js }), 4).await;
+        if settled_origin {
+            Self::park_hidden_bridge_frame().await;
+        }
         Ok(())
     }
 
@@ -6136,6 +6682,452 @@ impl BridgeEngine {
         native_call("openBrowser", json!({ "url": url, "dark": is_dark, "compact": compact }), 10).await?;
         Ok(())
     }
+
+    /// Collects the current authenticated session cookies (`_t`, `_forum_session`, `cf_clearance`, etc.)
+    /// and exact WebView `User-Agent` so Rust can download site attachments cleanly without losing login
+    /// state or mismatching Cloudflare's UA-bound `cf_clearance`.
+    pub async fn attachment_session_snapshot(&self) -> Result<AttachmentSessionSnapshot, String> {
+        self.ensure_ready(false).await?;
+        let cookies_val = native_call("cookies", json!({}), 10).await.ok();
+
+        let allowed = ["_t", "_forum_session", "_rt", "cf_clearance", "__cf_bm", "_cfuvid"];
+        let mut deduped: HashMap<String, (String, bool)> = HashMap::new();
+        let mut cf_candidates: Vec<(String, bool)> = Vec::new();
+
+        if let Some(arr) = cookies_val
+            .as_ref()
+            .and_then(|v| v.get("cookies"))
+            .and_then(|c| c.as_array())
+        {
+            for item in arr {
+                let Some(name) = item.get("name").and_then(|n| n.as_str()) else {
+                    continue;
+                };
+                let Some(value) = item.get("value").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                if value.is_empty() || !allowed.contains(&name) {
+                    continue;
+                }
+                let host_only = item.get("hostOnly").and_then(|h| h.as_bool()).unwrap_or(true);
+                if name == "cf_clearance" {
+                    cf_candidates.push((value.to_string(), host_only));
+                    continue;
+                }
+                let is_cf_domain_cookie = matches!(name, "__cf_bm" | "_cfuvid");
+                let replace = match deduped.get(name) {
+                    None => true,
+                    Some((_, prev_host_only)) => {
+                        if is_cf_domain_cookie {
+                            !host_only || *prev_host_only
+                        } else {
+                            host_only || !*prev_host_only
+                        }
+                    }
+                };
+                if replace {
+                    deduped.insert(name.to_string(), (value.to_string(), host_only));
+                }
+            }
+        }
+
+        if let Some(cf_val) = self
+            .cf_authority
+            .lock()
+            .unwrap()
+            .select_winner(&cf_candidates, false, now_epoch_ms())
+        {
+            deduped.insert("cf_clearance".to_string(), (cf_val, false));
+        }
+
+        let (is_logged_in, persisted_raw_cookies, persisted_ua) = {
+            let st = self.state.lock().unwrap();
+            (
+                st.current_user.is_some(),
+                st.raw_cookies.clone(),
+                st.last_bridge_ua.clone(),
+            )
+        };
+
+        if is_logged_in {
+            let saved_map = Self::parse_cookie_map(&persisted_raw_cookies);
+            for auth_name in ["_t", "_forum_session"] {
+                if !deduped.contains_key(auth_name) {
+                    if let Some(saved_val) = saved_map.get(auth_name) {
+                        if !saved_val.is_empty() && saved_val != "demo_session_token" {
+                            deduped.insert(auth_name.to_string(), (saved_val.clone(), true));
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut pairs = Vec::new();
+        for name in allowed {
+            if let Some((value, _)) = deduped.get(name) {
+                pairs.push(format!("{name}={value}"));
+            }
+        }
+
+        let (mut user_agent, origin_ready, bootstrap_challenged) = {
+            let rt = self.inner.lock().unwrap();
+            (
+                rt.bridge_ua.clone(),
+                rt.origin_ready,
+                rt.bootstrap_challenged,
+            )
+        };
+        if user_agent.is_empty() {
+            if let Ok(status_obj) = native_call("status", json!({}), 5).await {
+                if let Some(ua) = status_obj
+                    .get("bridgeUa")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    user_agent = ua.to_string();
+                    self.inner.lock().unwrap().bridge_ua = user_agent.clone();
+                }
+            }
+        }
+        if user_agent.is_empty() {
+            user_agent = persisted_ua;
+        }
+
+        Ok(AttachmentSessionSnapshot {
+            cookie_header: pairs.join("; "),
+            user_agent,
+            is_logged_in,
+            bootstrap_challenged,
+            origin_ready,
+        })
+    }
+
+    /// Fetches a same-origin `https://linux.do/...` attachment inside the authenticated bridge WebView.
+    /// Uses the browser's exact TLS fingerprint, cookies, `cf_clearance`, and ECH proxy.
+    /// If Discourse 302-redirects to a cross-origin CDN lacking CORS headers (e.g. `cdn3.ldstatic.com`)
+    /// or the file exceeds `max_bytes`, returns `fallback_to_http = true` so the caller seamlessly
+    /// switches to authenticated HTTP streaming + `/uploads/lookup-urls`.
+    pub async fn fetch_site_attachment_via_webview(
+        &self,
+        url: &str,
+        max_bytes: usize,
+    ) -> Result<WebViewAttachmentFetchResult, String> {
+        use base64::{engine::general_purpose::STANDARD as BASE64_STD, Engine as _};
+
+        #[cfg(target_os = "linux")]
+        crate::linux_webview_bridge::ensure_host_cert_pinned_for_url(url).await;
+
+        let cfg = json!({
+            "url": url,
+            "maxBytes": max_bytes
+        });
+        let script = format!(
+            r#"(async () => {{
+                const c = {cfg};
+                if (location.origin !== 'https://linux.do') {{
+                    return {{ fallbackToHttp: true, fallbackReason: 'origin_not_ready' }};
+                }}
+                const maxBytes = Number(c.maxBytes) || 10485760;
+                let r;
+                try {{
+                    r = await fetch(c.url, {{
+                        method: 'GET',
+                        credentials: 'include',
+                        cache: 'no-store',
+                        redirect: 'follow',
+                        referrer: 'https://linux.do/',
+                        referrerPolicy: 'strict-origin-when-cross-origin',
+                        headers: {{ 'Accept': 'application/pdf,application/octet-stream,*/*;q=0.9' }},
+                        signal: AbortSignal.timeout(45000)
+                    }});
+                }} catch (err) {{
+                    return {{
+                        fallbackToHttp: true,
+                        fallbackReason: String((err && err.message) || err || 'fetch_failed')
+                    }};
+                }}
+                const cf = r.headers.get('cf-mitigated') || '';
+                const ct = r.headers.get('content-type') || '';
+                const cd = r.headers.get('content-disposition') || '';
+                const finalUrl = r.url || c.url;
+                const ctLower = ct.toLowerCase();
+                if (!r.ok || cf.toLowerCase() === 'challenge' || ctLower.includes('text/html') || ctLower.includes('application/xhtml')) {{
+                    let snippet = '';
+                    try {{
+                        if (r.body && typeof r.body.getReader === 'function') {{
+                            const errReader = r.body.getReader();
+                            const dec = new TextDecoder('utf-8', {{ fatal: false }});
+                            let readBytes = 0;
+                            while (readBytes < 4096) {{
+                                const step = await errReader.read();
+                                if (step.done) break;
+                                if (step.value && step.value.byteLength) {{
+                                    const slice = step.value.subarray(0, 4096 - readBytes);
+                                    snippet += dec.decode(slice, {{ stream: true }});
+                                    readBytes += slice.byteLength;
+                                }}
+                            }}
+                            try {{ await errReader.cancel(); }} catch (_) {{}}
+                        }} else {{
+                            const text = await r.text();
+                            snippet = text.slice(0, 4096);
+                        }}
+                    }} catch (_) {{}}
+                    return {{
+                        status: r.status || 502,
+                        contentType: ct,
+                        contentDisposition: cd,
+                        finalUrl,
+                        cfMitigated: cf,
+                        errorSnippet: snippet,
+                        dataBase64: '',
+                        fallbackToHttp: false,
+                        fallbackReason: ''
+                    }};
+                }}
+                const clRaw = r.headers.get('content-length');
+                const clNum = clRaw ? Number(clRaw) : 0;
+                if (Number.isFinite(clNum) && clNum > maxBytes) {{
+                    try {{ await r.body?.cancel(); }} catch (_) {{}}
+                    return {{
+                        status: r.status,
+                        contentType: ct,
+                        contentDisposition: cd,
+                        finalUrl,
+                        cfMitigated: cf,
+                        errorSnippet: '',
+                        dataBase64: '',
+                        fallbackToHttp: true,
+                        fallbackReason: 'too_large_for_webview'
+                    }};
+                }}
+                // Stream chunks with an immediate hard cap so chunked / missing Content-Length
+                // responses can NEVER allocate unbounded RAM inside the WebView.
+                const chunks = [];
+                let totalLen = 0;
+                if (r.body && typeof r.body.getReader === 'function') {{
+                    const reader = r.body.getReader();
+                    try {{
+                        while (true) {{
+                            const step = await reader.read();
+                            if (step.done) break;
+                            const val = step.value;
+                            if (!val || !val.byteLength) continue;
+                            totalLen += val.byteLength;
+                            if (totalLen > maxBytes) {{
+                                try {{ await reader.cancel(); }} catch (_) {{}}
+                                return {{
+                                    status: r.status,
+                                    contentType: ct,
+                                    contentDisposition: cd,
+                                    finalUrl,
+                                    cfMitigated: cf,
+                                    errorSnippet: '',
+                                    dataBase64: '',
+                                    fallbackToHttp: true,
+                                    fallbackReason: 'too_large_for_webview'
+                                }};
+                            }}
+                            chunks.push(val);
+                        }}
+                    }} catch (streamErr) {{
+                        try {{ await reader.cancel(); }} catch (_) {{}}
+                        return {{
+                            fallbackToHttp: true,
+                            fallbackReason: String((streamErr && streamErr.message) || streamErr || 'stream_read_failed')
+                        }};
+                    }}
+                }} else {{
+                    const buf = await r.arrayBuffer();
+                    const arr = new Uint8Array(buf);
+                    if (arr.length > maxBytes) {{
+                        return {{
+                            status: r.status,
+                            contentType: ct,
+                            contentDisposition: cd,
+                            finalUrl,
+                            cfMitigated: cf,
+                            errorSnippet: '',
+                            dataBase64: '',
+                            fallbackToHttp: true,
+                            fallbackReason: 'too_large_for_webview'
+                        }};
+                    }}
+                    totalLen = arr.length;
+                    if (totalLen > 0) chunks.push(arr);
+                }}
+                const bytes = new Uint8Array(totalLen);
+                let offset = 0;
+                for (const part of chunks) {{
+                    bytes.set(part, offset);
+                    offset += part.byteLength;
+                }}
+                const chunk = 0x8000;
+                const parts = [];
+                for (let i = 0; i < bytes.length; i += chunk) {{
+                    parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunk)));
+                }}
+                return {{
+                    status: r.status,
+                    contentType: ct,
+                    contentDisposition: cd,
+                    finalUrl,
+                    cfMitigated: cf,
+                    errorSnippet: '',
+                    dataBase64: btoa(parts.join('')),
+                    fallbackToHttp: false,
+                    fallbackReason: ''
+                }};
+            }})()"#
+        );
+
+        let res = {
+            let _nav = self.nav_lock.read().await;
+            native_call("evaluate", json!({ "script": script }), 50).await?
+        };
+        let fallback_to_http = res
+            .get("fallbackToHttp")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let fallback_reason = res
+            .get("fallbackReason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let status = res.get("status").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
+        let content_type = res
+            .get("contentType")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let content_disposition = res
+            .get("contentDisposition")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let final_url = res
+            .get("finalUrl")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(url)
+            .to_string();
+        let cf_mitigated = res
+            .get("cfMitigated")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let data_base64 = res
+            .get("dataBase64")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let error_snippet = res
+            .get("errorSnippet")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+
+        let bytes = if !data_base64.is_empty() {
+            BASE64_STD
+                .decode(data_base64)
+                .map_err(|e| format!("附件数据解码失败: {e}"))?
+        } else if !error_snippet.is_empty() {
+            error_snippet.as_bytes().to_vec()
+        } else {
+            Vec::new()
+        };
+
+        Ok(WebViewAttachmentFetchResult {
+            status,
+            content_type,
+            content_disposition,
+            final_url,
+            cf_mitigated,
+            bytes,
+            fallback_to_http,
+            fallback_reason,
+        })
+    }
+
+    /// Resolves a Discourse `upload://<short_key>` via the authenticated bridge `POST /uploads/lookup-urls`
+    /// so cross-origin CDN attachments (e.g. `cdn3.ldstatic.com`) can be fetched directly when `/uploads/short-url/`
+    /// 302-redirects across origins or triggers a Cloudflare non-browser TLS check.
+    pub async fn resolve_upload_short_url(
+        &self,
+        app: &AppHandle,
+        short_url_key: &str,
+    ) -> Option<String> {
+        let key = short_url_key.trim();
+        if key.is_empty() {
+            return None;
+        }
+        let upload_uri = if key.starts_with("upload://") {
+            key.to_string()
+        } else {
+            format!("upload://{key}")
+        };
+        let mut form = HashMap::new();
+        form.insert("short_urls[0]".to_string(), upload_uri);
+        let mut headers = HashMap::new();
+        headers.insert("Discourse-Background".to_string(), "true".to_string());
+        let resp = self
+            .request(
+                app,
+                "https://linux.do/uploads/lookup-urls",
+                "POST",
+                Some(form),
+                Some(headers),
+            )
+            .await
+            .ok()?;
+        if !(200..300).contains(&resp.status) || resp.is_challenge || resp.is_unauthenticated {
+            return None;
+        }
+        let parsed: Value = serde_json::from_str(&resp.body).ok()?;
+        let items = parsed
+            .as_array()
+            .or_else(|| parsed.get("uploads").and_then(|v| v.as_array()))?;
+        for item in items {
+            let target = item
+                .get("url")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("");
+            if target.is_empty() || target.contains("/uploads/short-url/") {
+                continue;
+            }
+            if target.starts_with("https://") {
+                return Some(target.to_string());
+            }
+            if target.starts_with("//") {
+                return Some(format!("https:{target}"));
+            }
+            if target.starts_with('/') {
+                return Some(format!("https://linux.do{target}"));
+            }
+        }
+        None
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AttachmentSessionSnapshot {
+    pub cookie_header: String,
+    pub user_agent: String,
+    pub is_logged_in: bool,
+    pub bootstrap_challenged: bool,
+    pub origin_ready: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct WebViewAttachmentFetchResult {
+    pub status: u16,
+    pub content_type: String,
+    pub content_disposition: String,
+    pub final_url: String,
+    pub cf_mitigated: String,
+    pub bytes: Vec<u8>,
+    pub fallback_to_http: bool,
+    pub fallback_reason: String,
 }
 
 /// Aligns with Android `SilentVerifyPolicy.shouldAllowProactivePrewarm`:
@@ -7057,6 +8049,7 @@ mod tests {
 
     #[test]
     fn native_diag_ring_buffers_early_events_redacts_secrets_and_clears() {
+        let _guard = NATIVE_DIAG_RING_TEST_LOCK.lock().unwrap();
         clear_native_diag_ring();
         record_native_diag_ring(
             "INFO",
@@ -7132,5 +8125,160 @@ mod tests {
         assert_eq!(net_env_poll_interval(true, true), Duration::from_secs(20));
         assert_eq!(net_env_poll_interval(false, false), Duration::from_secs(45));
         assert_eq!(net_env_poll_interval(false, true), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn hidden_bridge_neutralization_preserves_csrf_and_guards_auth_challenge_paths() {
+        let js = NEUTRALIZE_HIDDEN_BRIDGE_DOCUMENT_JS;
+        // Strict origin + hostname guard
+        assert!(js.contains("location.origin !== 'https://linux.do'"));
+        assert!(js.contains("location.hostname !== 'linux.do'"));
+        // Strict protected path guard: never neutralize /challenge, /login, or /session/otp/
+        assert!(js.contains("challenge|login|session\\/otp"));
+        // Active Cloudflare interstitial / Turnstile DOM + title guards
+        assert!(js.contains("#challenge-running"));
+        assert!(js.contains("#challenge-form"));
+        assert!(js.contains(".cf-turnstile"));
+        assert!(js.contains("challenges.cloudflare.com"));
+        assert!(js.contains("Just a moment"));
+        // Preserves <meta name="csrf-token"> (never in removal selector) and caches onto window.__lindoCsrf
+        assert!(js.contains("meta[name=\"csrf-token\"]"));
+        assert!(js.contains("window.__lindoCsrf = __csrfVal"));
+        assert!(!js.contains("meta[name=\"csrf-token\"]').remove"));
+        // Stops in-flight loads, MessageBus, media elements, heavy DOM nodes, and CSS animations
+        assert!(js.contains("window.stop()"));
+        assert!(js.contains("window.MessageBus.stop()"));
+        assert!(js.contains("document.body.replaceChildren()"));
+        assert!(js.contains("link[rel=\"stylesheet\"]"));
+        assert!(js.contains("video, audio"));
+        assert!(js.contains("lindo-bridge-document"));
+        assert!(js.contains("*{animation:none!important;transition:none!important;}"));
+
+        // Post-verify finalize with stop_page=true embeds neutralization; stop_page=false remains non-destructive.
+        let finalize_stop = BridgeEngine::build_post_verify_finalize_script("win-cpu", "bob", true);
+        assert!(finalize_stop.contains("lindo-bridge-document"));
+        assert!(finalize_stop.contains("document.body.replaceChildren()"));
+        assert!(finalize_stop.contains("challenge|login|session\\/otp"));
+
+        let finalize_no_stop = BridgeEngine::build_post_verify_finalize_script("win-cpu", "bob", false);
+        assert!(!finalize_no_stop.contains("window.stop()"));
+        assert!(!finalize_no_stop.contains("document.body.replaceChildren()"));
+    }
+
+    #[test]
+    fn redact_native_diag_fragment_redacts_all_occurrences_case_insensitively() {
+        let jwt_a = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
+        let jwt_b = "eyJraWQiOiIxIn0.eyJ1c2VyIjoiYWxpY2UifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+        let sample = format!(
+            "Cookie: _t=first_t; _rt=first_rt; _forum_session=sess1; CF_CLEARANCE=cf1; __CF_BM=bm1 | \
+             retry _T=second_t&_RT=second_rt&cf_clearance=cf2&__cf_bm=bm2 | \
+             authorization: bearer secret_tok_1 AUTHORIZATION: Basic dXNlcjpwYXNz bearer standalone_tok | \
+             x-csrf-token: csrf_val_1 USER-API-KEY: uak_val_1 | \
+             X-CSRF-Token: \"quoted_csrf_1\" Authorization: \"Basic cXVvdGVkOmJhc2lj\" User-Api-Key: 'quoted_key_1' | \
+             jwt1={jwt_a} jwt2={jwt_b} | \
+             mail alice.smith+1@example.com and Bob@sub.linux.do | \
+             mac=/Users/alice/Downloads/a.pdf win=C:\\Users\\Bob\\AppData\\Local\\Temp\\u.exe linux=/home/charlie/.lindo/startup.log 中文保留"
+        );
+        let redacted = redact_native_diag_fragment(&sample);
+
+        for leaked in [
+            "first_t",
+            "second_t",
+            "first_rt",
+            "second_rt",
+            "sess1",
+            "cf1",
+            "cf2",
+            "bm1",
+            "bm2",
+            "secret_tok_1",
+            "dXNlcjpwYXNz",
+            "standalone_tok",
+            "csrf_val_1",
+            "uak_val_1",
+            "quoted_csrf_1",
+            "cXVvdGVkOmJhc2lj",
+            "quoted_key_1",
+            jwt_a,
+            jwt_b,
+            "alice.smith+1@example.com",
+            "Bob@sub.linux.do",
+            "/Users/alice/",
+            "C:\\Users\\Bob\\",
+            "/home/charlie/",
+        ] {
+            assert!(
+                !redacted.contains(leaked),
+                "expected secret/PII `{leaked}` to be redacted in: {redacted}"
+            );
+        }
+        assert!(redacted.contains("X-CSRF-Token: \"<REDACTED>\""));
+        assert!(redacted.contains("Authorization: \"<REDACTED>\""));
+        assert!(redacted.contains("User-Api-Key: '<REDACTED>'"));
+        assert!(redacted.contains("<REDACTED>"));
+        assert!(redacted.contains("<REDACTED_JWT>"));
+        assert!(redacted.contains("<REDACTED_EMAIL>"));
+        assert!(redacted.contains("/Users/<USER>/Downloads/a.pdf"));
+        assert!(redacted.contains("C:\\Users\\<USER>\\AppData\\Local\\Temp\\u.exe"));
+        assert!(redacted.contains("/home/<USER>/.lindo/startup.log"));
+        assert!(redacted.contains("中文保留"));
+        // Idempotent on second pass
+        assert_eq!(redact_native_diag_fragment(&redacted), redacted);
+    }
+
+    #[test]
+    fn apply_authenticated_session_restores_and_isolates_pinned_topics() {
+        use crate::legacy::PinnedTopicRecord;
+
+        let mk_user = |user_id: i64, username: &str| UserProfile {
+            user_id,
+            username: username.to_string(),
+            display_name: username.to_string(),
+            avatar_template: String::new(),
+            animated_avatar: None,
+            trust_level: 2,
+            user_title: None,
+            can_use_templates: None,
+            admin: false,
+            moderator: false,
+        };
+        let mk_pin = |topic_id: i64, title: &str| PinnedTopicRecord {
+            topic_id,
+            title: title.to_string(),
+            pinned_at: 1000,
+            ..Default::default()
+        };
+
+        let mut st = PersistedState::default();
+        let alice = mk_user(1, "alice");
+        let bob = mk_user(2, "bob");
+
+        // 1. Alice signs in and pins two topics.
+        BridgeEngine::apply_authenticated_session(&mut st, alice.clone(), "_t=tok_a".into());
+        st.pinned_topics = vec![mk_pin(1001, "Alice Pin 1"), mk_pin(1002, "Alice Pin 2")];
+
+        // 2. Alice logs out (keeping saved account) -> active pins cleared, saved entry retains them.
+        apply_logout_state(&mut st, false);
+        assert!(st.pinned_topics.is_empty());
+
+        // 3. Alice re-logs in via browser/web/QR auth -> exact 2 pinned topics restored!
+        BridgeEngine::apply_authenticated_session(&mut st, alice.clone(), "_t=tok_a2".into());
+        assert_eq!(st.pinned_topics.len(), 2);
+        assert_eq!(st.pinned_topics[0].topic_id, 1001);
+        assert_eq!(st.pinned_topics[1].topic_id, 1002);
+
+        // 4. Alice adds a brand-new account Bob -> Alice's pins MUST NOT leak into Bob!
+        BridgeEngine::apply_authenticated_session(&mut st, bob.clone(), "_t=tok_b".into());
+        assert!(st.pinned_topics.is_empty());
+
+        // 5. Bob pins a topic, then Alice logs in again -> Bob's pin saved, Alice's 2 pins restored.
+        st.pinned_topics.push(mk_pin(2001, "Bob Pin 1"));
+        BridgeEngine::apply_authenticated_session(&mut st, alice, "_t=tok_a3".into());
+        assert_eq!(st.pinned_topics.len(), 2);
+        assert_eq!(st.pinned_topics[0].topic_id, 1001);
+
+        BridgeEngine::apply_authenticated_session(&mut st, bob, "_t=tok_b2".into());
+        assert_eq!(st.pinned_topics.len(), 1);
+        assert_eq!(st.pinned_topics[0].topic_id, 2001);
     }
 }

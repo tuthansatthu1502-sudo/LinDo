@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
@@ -152,15 +153,19 @@ fun SmartAvatar(
     val animatedUrl = remember(effectiveAnimatedRaw) {
         LinuxDoSiteRules.resolveAnimatedAvatarUrl(effectiveAnimatedRaw)
     }
-    val hasAnimated = !animatedUrl.isNullOrBlank()
+    val palette = LocalPalette.current
+    val isLightweight = palette.isLightweight
+    val hasAnimated = !isLightweight && !animatedUrl.isNullOrBlank()
     val isSquare = remember(username, staticUrl) {
         LinuxDoSiteRules.isSquareAvatar(username, staticUrl)
     }
-    val glowColor = remember(username, effectivePrimaryGroup, staticUrl) {
+    val rawGlowColor = remember(username, effectivePrimaryGroup, staticUrl) {
         LinuxDoSiteRules.matchAvatarGlowColor(username, effectivePrimaryGroup, staticUrl)
     }
+    val glowColor = if (isLightweight) null else rawGlowColor
     val glowPreset = remember(glowColor) { AvatarGlowPreset.fromColor(glowColor) }
-    val baseMotionAllowed = enableAnimations &&
+    val baseMotionAllowed = !isLightweight &&
+        enableAnimations &&
         LocalLinDoAnimations.current &&
         LocalWindowInfo.current.isWindowFocused
     // 仅在头像存在动态帧（GIF/WebP）时订阅滚动状态，光晕采用零闲置开销的静态柔和描边光环
@@ -170,7 +175,6 @@ fun SmartAvatar(
         false
     }
 
-    val palette = LocalPalette.current
     val platformContext = LocalPlatformContext.current
     // Scrolling pauses the animated layer, not the static image's lifetime.
     // Keying this whole subtree by animatedUrl recreated the painter, request,
@@ -231,7 +235,11 @@ fun SmartAvatar(
         } else {
             Color.Black.copy(alpha = 0.07f)
         }
-        val avatarShape = if (isSquare) RoundedCornerShape(percent = 10) else CircleShape
+        val avatarShape = when {
+            isLightweight -> RectangleShape
+            isSquare -> RoundedCornerShape(percent = 10)
+            else -> CircleShape
+        }
 
         Box(
             modifier = modifier.size(size).then(
@@ -291,7 +299,17 @@ fun SmartAvatar(
                         }
                         onDrawWithContent {
                             drawContent()
-                            if (isSquare) {
+                            if (isLightweight) {
+                                drawRect(
+                                    color = strokeColor,
+                                    topLeft = Offset(halfStroke, halfStroke),
+                                    size = Size(
+                                        width = (this.size.width - strokePx).coerceAtLeast(0f),
+                                        height = (this.size.height - strokePx).coerceAtLeast(0f)
+                                    ),
+                                    style = Stroke(width = strokePx)
+                                )
+                            } else if (isSquare) {
                                 val insetCorner = (cornerPx - halfStroke).coerceAtLeast(0f)
                                 drawRoundRect(
                                     color = strokeColor,
@@ -367,7 +385,7 @@ fun SmartAvatar(
                 }
             }
 
-            if (flair != null && flair.hasFlair && size >= 28.dp) {
+            if (!isLightweight && flair != null && flair.hasFlair && size >= 28.dp) {
                 // 对齐官方 d-avatar-flair.scss 比例（45px 头像配 20px 角标 ≈ 43%），避免过大角标遮挡头像主体
                 val flairSize = when {
                     size >= 68.dp -> 28.dp
@@ -437,8 +455,8 @@ fun UserTitleTag(
 ) {
     val palette = LocalPalette.current
     val isHolographic = remember(title) { LinuxDoSiteRules.isHolographicTitle(title) }
-    val neutral = palette.inkSecondary
-    if (isHolographic && animatePostTitle != null) {
+    val neutral = if (palette.isLightweight) palette.inkTertiary else palette.inkSecondary
+    if (!palette.isLightweight && isHolographic && animatePostTitle != null) {
         val holographicBrush = remember(palette.isDark) {
             Brush.linearGradient(
                 colors = if (palette.isDark) officialTitleDarkColors else officialTitleLightColors
@@ -461,7 +479,7 @@ fun UserTitleTag(
             text = title,
             fontSize = 12.sp,
             lineHeight = 14.sp,
-            color = if (merchantGroupTitle) AvatarGlowPreset.MERCHANT_GOLD.color else neutral,
+            color = if (!palette.isLightweight && merchantGroupTitle) AvatarGlowPreset.MERCHANT_GOLD.color else neutral,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = modifier

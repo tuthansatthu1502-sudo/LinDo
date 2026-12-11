@@ -190,17 +190,23 @@ enum class DiscourseNotificationKind(
     CHAT_GROUP_MENTION(32, NotificationCategoryFilter.MENTION, isChat = true),
     CHAT_QUOTED(33, NotificationCategoryFilter.MENTION, isChat = true),
     ASSIGNED(34, NotificationCategoryFilter.SYSTEM),
+    QUESTION_ANSWER_COMMENTED(35, NotificationCategoryFilter.REPLY),
     WATCHING_CATEGORY_OR_TAG(36, NotificationCategoryFilter.SYSTEM),
     FOLLOWING_CREATED_TOPIC(37, NotificationCategoryFilter.SYSTEM),
     FOLLOWING_REPLIED(38, NotificationCategoryFilter.REPLY),
     CIRCLE_REACTION(39, NotificationCategoryFilter.REACTION),
     BOOST_LEGACY(40, NotificationCategoryFilter.REACTION),
+    UPCOMING_CHANGE_AVAILABLE(41, NotificationCategoryFilter.SYSTEM),
+    UPCOMING_CHANGE_PROMOTED(42, NotificationCategoryFilter.SYSTEM),
     BOOST(43, NotificationCategoryFilter.REACTION),
+    SUGGESTED_EDIT_CREATED(44, NotificationCategoryFilter.SYSTEM),
+    SUGGESTED_EDIT_ACCEPTED(45, NotificationCategoryFilter.SYSTEM),
     PLUGIN_FOLLOWED(800, NotificationCategoryFilter.SYSTEM),
     PLUGIN_FOLLOW_TOPIC(801, NotificationCategoryFilter.SYSTEM),
     PLUGIN_FOLLOW_POST(802, NotificationCategoryFilter.REPLY),
     PLUGIN_BOOST(803, NotificationCategoryFilter.REACTION),
     PLUGIN_REACTION_EXT(900, NotificationCategoryFilter.REACTION),
+    LIVE_INVITATION(1000, NotificationCategoryFilter.SYSTEM),
     UNKNOWN(-1, NotificationCategoryFilter.SYSTEM);
 
     val supportsConsolidatedCount: Boolean
@@ -231,70 +237,126 @@ enum class DiscourseNotificationKind(
         count: Int,
         hasActorUsername: Boolean,
         postNumber: Int,
-        topicId: Int
-    ): String = when (this) {
-        MENTIONED -> LinDoNetworkCopy.NOTIF_MENTIONED.text
-        REPLIED -> when {
-            count > 1 && hasActorUsername -> LinDoNetworkCopy.NOTIF_REPLIED_GROUPED_ACTOR.format(count)
-            count > 1 -> LinDoNetworkCopy.NOTIF_REPLIED_GROUPED.format(count)
-            else -> LinDoNetworkCopy.NOTIF_REPLIED.text
+        topicId: Int,
+        chatChannelId: Int = 0,
+        reactionIcon: String = "",
+        groupName: String = "",
+        customActionLabel: String = ""
+    ): String {
+        if (customActionLabel.isNotBlank()) return customActionLabel
+        return when (this) {
+            MENTIONED -> LinDoNetworkCopy.NOTIF_MENTIONED.text
+            REPLIED -> when {
+                count > 1 && hasActorUsername -> LinDoNetworkCopy.NOTIF_REPLIED_GROUPED_ACTOR.format(count)
+                count > 1 -> LinDoNetworkCopy.NOTIF_REPLIED_GROUPED.format(count)
+                else -> LinDoNetworkCopy.NOTIF_REPLIED.text
+            }
+            QUOTED -> LinDoNetworkCopy.NOTIF_QUOTED.text
+            EDITED -> LinDoNetworkCopy.NOTIF_EDITED.text
+            LIKED -> if (postNumber > 1) LinDoNetworkCopy.NOTIF_LIKED_REPLY.text else LinDoNetworkCopy.NOTIF_LIKED_TOPIC.text
+            PRIVATE_MESSAGE -> LinDoNetworkCopy.NOTIF_PRIVATE_MESSAGE.text
+            INVITED_TO_PRIVATE_MESSAGE -> LinDoNetworkCopy.NOTIF_INVITED_PM.text
+            INVITEE_ACCEPTED -> LinDoNetworkCopy.NOTIF_INVITEE_ACCEPTED.text
+            POSTED -> when {
+                count > 1 && hasActorUsername -> LinDoNetworkCopy.NOTIF_POSTED_GROUPED_ACTOR.format(count)
+                count > 1 -> LinDoNetworkCopy.NOTIF_POSTED_GROUPED.format(count)
+                else -> LinDoNetworkCopy.NOTIF_POSTED.text
+            }
+            MOVED_POST -> LinDoNetworkCopy.NOTIF_MOVED_POST.text
+            LINKED -> LinDoNetworkCopy.NOTIF_LINKED.text
+            GRANTED_BADGE -> LinDoNetworkCopy.NOTIF_GRANTED_BADGE.text
+            INVITED_TO_TOPIC -> LinDoNetworkCopy.NOTIF_INVITED_TOPIC.text
+            CUSTOM -> LinDoNetworkCopy.NOTIF_CUSTOM_SYSTEM.text
+            GROUP_MENTIONED -> if (groupName.isNotBlank()) {
+                LinDoNetworkCopy.NOTIF_GROUP_MENTIONED_NAMED.format(groupName)
+            } else {
+                LinDoNetworkCopy.NOTIF_GROUP_MENTIONED.text
+            }
+            GROUP_MESSAGE_SUMMARY -> if (groupName.isNotBlank()) {
+                if (count > 0) {
+                    LinDoNetworkCopy.GROUP_MESSAGES_WITH_COUNT.format(groupName, count)
+                } else {
+                    LinDoNetworkCopy.NOTIF_GROUP_NEW_MESSAGES_NAMED.format(groupName)
+                }
+            } else {
+                LinDoNetworkCopy.NOTIF_GROUP_SUMMARY.text
+            }
+            WATCHING_FIRST_POST -> LinDoNetworkCopy.NOTIF_WATCHING_FIRST_POST.text
+            TOPIC_REMINDER -> LinDoNetworkCopy.NOTIF_TOPIC_REMINDER.text
+            LIKED_CONSOLIDATED -> if (count > 1) {
+                LinDoNetworkCopy.NOTIF_LIKED_CONSOLIDATED_COUNT.format(count)
+            } else {
+                LinDoNetworkCopy.NOTIF_LIKED_CONSOLIDATED.text
+            }
+            POST_APPROVED -> LinDoNetworkCopy.NOTIF_POST_APPROVED.text
+            CODE_REVIEW_COMMIT_APPROVED -> LinDoNetworkCopy.NOTIF_CODE_REVIEW_APPROVED.text
+            MEMBERSHIP_REQUEST_ACCEPTED -> if (groupName.isNotBlank()) {
+                LinDoNetworkCopy.NOTIF_GROUP_ACCEPTED_NAMED.format(groupName)
+            } else {
+                LinDoNetworkCopy.NOTIF_MEMBERSHIP_ACCEPTED.text
+            }
+            MEMBERSHIP_REQUEST_CONSOLIDATED -> if (groupName.isNotBlank()) {
+                if (count > 1) {
+                    LinDoNetworkCopy.NOTIF_GROUP_REQUEST_COUNT_NAMED.format(count, groupName)
+                } else {
+                    LinDoNetworkCopy.NOTIF_GROUP_REQUEST_NAMED.format(groupName)
+                }
+            } else {
+                LinDoNetworkCopy.NOTIF_MEMBERSHIP_CONSOLIDATED.text
+            }
+            BOOKMARK_REMINDER -> LinDoNetworkCopy.NOTIF_BOOKMARK_REMINDER.text
+            REACTION -> LinDoNetworkCopy.NOTIF_REACTION.text
+            VOTES_RELEASED -> LinDoNetworkCopy.NOTIF_VOTES_RELEASED.text
+            EVENT_REMINDER -> LinDoNetworkCopy.NOTIF_EVENT_REMINDER.text
+            EVENT_INVITATION -> LinDoNetworkCopy.NOTIF_EVENT_INVITATION.text
+            CHAT_MENTION -> LinDoNetworkCopy.NOTIF_CHAT_MENTION.text
+            CHAT_MESSAGE -> LinDoNetworkCopy.NOTIF_CHAT_MESSAGE.text
+            CHAT_INVITATION -> LinDoNetworkCopy.NOTIF_CHAT_INVITATION.text
+            CHAT_GROUP_MENTION -> LinDoNetworkCopy.NOTIF_CHAT_GROUP_MENTION.text
+            CHAT_QUOTED -> LinDoNetworkCopy.NOTIF_CHAT_QUOTED.text
+            ASSIGNED -> LinDoNetworkCopy.NOTIF_ASSIGNED.text
+            QUESTION_ANSWER_COMMENTED -> LinDoNetworkCopy.NOTIF_QA_COMMENTED.text
+            WATCHING_CATEGORY_OR_TAG -> if (topicId > 0) {
+                LinDoNetworkCopy.NOTIF_WATCHING_CATEGORY_OR_TAG.text
+            } else {
+                LinDoNetworkCopy.NOTIF_FOLLOWED_YOU.text
+            }
+            FOLLOWING_CREATED_TOPIC -> if (topicId > 0) {
+                LinDoNetworkCopy.NOTIF_FOLLOW_NEW_TOPIC.text
+            } else {
+                LinDoNetworkCopy.NOTIF_NEW_FEATURES.text
+            }
+            PLUGIN_FOLLOW_TOPIC -> LinDoNetworkCopy.NOTIF_FOLLOW_NEW_TOPIC.text
+            FOLLOWING_REPLIED -> if (topicId > 0) {
+                LinDoNetworkCopy.NOTIF_FOLLOW_NEW_REPLY.text
+            } else {
+                LinDoNetworkCopy.NOTIF_ADMIN_PROBLEMS.text
+            }
+            BOOST_LEGACY -> if (chatChannelId > 0) {
+                LinDoNetworkCopy.NOTIF_CHAT_WATCHED_THREAD.text
+            } else {
+                LinDoNetworkCopy.NOTIF_BOOSTED_POST.text
+            }
+            UPCOMING_CHANGE_AVAILABLE -> LinDoNetworkCopy.NOTIF_UPCOMING_CHANGE.text
+            UPCOMING_CHANGE_PROMOTED -> LinDoNetworkCopy.NOTIF_UPCOMING_CHANGE_PROMOTED.text
+            BOOST, PLUGIN_BOOST -> LinDoNetworkCopy.NOTIF_BOOSTED_POST.text
+            SUGGESTED_EDIT_CREATED -> LinDoNetworkCopy.NOTIF_SUGGESTED_EDIT_CREATED.text
+            SUGGESTED_EDIT_ACCEPTED -> LinDoNetworkCopy.NOTIF_SUGGESTED_EDIT_ACCEPTED.text
+            PLUGIN_FOLLOWED -> LinDoNetworkCopy.NOTIF_FOLLOWED_YOU.text
+            PLUGIN_FOLLOW_POST -> when {
+                count > 1 && hasActorUsername -> LinDoNetworkCopy.NOTIF_FOLLOW_NEW_REPLY_GROUPED_ACTOR.format(count)
+                count > 1 -> LinDoNetworkCopy.NOTIF_FOLLOW_NEW_REPLY_GROUPED.format(count)
+                else -> LinDoNetworkCopy.NOTIF_FOLLOW_NEW_REPLY.text
+            }
+            CIRCLE_REACTION -> when {
+                reactionIcon.isBlank() && topicId > 0 -> LinDoNetworkCopy.NOTIF_LINKED.text
+                topicId > 0 -> LinDoNetworkCopy.NOTIF_TOPIC_INTERACTION.text
+                else -> LinDoNetworkCopy.ACTION_COMMUNITY_ACTIVITY.text
+            }
+            LIVE_INVITATION -> LinDoNetworkCopy.NOTIF_LIVE_INVITATION.text
+            PLUGIN_REACTION_EXT, UNKNOWN ->
+                if (topicId > 0) LinDoNetworkCopy.NOTIF_TOPIC_INTERACTION.text else LinDoNetworkCopy.ACTION_COMMUNITY_ACTIVITY.text
         }
-        QUOTED -> LinDoNetworkCopy.NOTIF_QUOTED.text
-        EDITED -> LinDoNetworkCopy.NOTIF_EDITED.text
-        LIKED -> if (postNumber > 1) LinDoNetworkCopy.NOTIF_LIKED_REPLY.text else LinDoNetworkCopy.NOTIF_LIKED_TOPIC.text
-        PRIVATE_MESSAGE -> LinDoNetworkCopy.NOTIF_PRIVATE_MESSAGE.text
-        INVITED_TO_PRIVATE_MESSAGE -> LinDoNetworkCopy.NOTIF_INVITED_PM.text
-        INVITEE_ACCEPTED -> LinDoNetworkCopy.NOTIF_INVITEE_ACCEPTED.text
-        POSTED -> when {
-            count > 1 && hasActorUsername -> LinDoNetworkCopy.NOTIF_POSTED_GROUPED_ACTOR.format(count)
-            count > 1 -> LinDoNetworkCopy.NOTIF_POSTED_GROUPED.format(count)
-            else -> LinDoNetworkCopy.NOTIF_POSTED.text
-        }
-        MOVED_POST -> LinDoNetworkCopy.NOTIF_MOVED_POST.text
-        LINKED -> LinDoNetworkCopy.NOTIF_LINKED.text
-        GRANTED_BADGE -> LinDoNetworkCopy.NOTIF_GRANTED_BADGE.text
-        INVITED_TO_TOPIC -> LinDoNetworkCopy.NOTIF_INVITED_TOPIC.text
-        CUSTOM -> LinDoNetworkCopy.NOTIF_CUSTOM_SYSTEM.text
-        GROUP_MENTIONED -> LinDoNetworkCopy.NOTIF_GROUP_MENTIONED.text
-        GROUP_MESSAGE_SUMMARY -> LinDoNetworkCopy.NOTIF_GROUP_SUMMARY.text
-        WATCHING_FIRST_POST -> LinDoNetworkCopy.NOTIF_WATCHING_FIRST_POST.text
-        TOPIC_REMINDER -> LinDoNetworkCopy.NOTIF_TOPIC_REMINDER.text
-        LIKED_CONSOLIDATED -> if (count > 1) {
-            LinDoNetworkCopy.NOTIF_LIKED_CONSOLIDATED_COUNT.format(count)
-        } else {
-            LinDoNetworkCopy.NOTIF_LIKED_CONSOLIDATED.text
-        }
-        POST_APPROVED -> LinDoNetworkCopy.NOTIF_POST_APPROVED.text
-        CODE_REVIEW_COMMIT_APPROVED -> LinDoNetworkCopy.NOTIF_CODE_REVIEW_APPROVED.text
-        MEMBERSHIP_REQUEST_ACCEPTED -> LinDoNetworkCopy.NOTIF_MEMBERSHIP_ACCEPTED.text
-        MEMBERSHIP_REQUEST_CONSOLIDATED -> LinDoNetworkCopy.NOTIF_MEMBERSHIP_CONSOLIDATED.text
-        BOOKMARK_REMINDER -> LinDoNetworkCopy.NOTIF_BOOKMARK_REMINDER.text
-        REACTION -> LinDoNetworkCopy.NOTIF_REACTION.text
-        VOTES_RELEASED -> LinDoNetworkCopy.NOTIF_VOTES_RELEASED.text
-        EVENT_REMINDER -> LinDoNetworkCopy.NOTIF_EVENT_REMINDER.text
-        EVENT_INVITATION -> LinDoNetworkCopy.NOTIF_EVENT_INVITATION.text
-        CHAT_MENTION -> LinDoNetworkCopy.NOTIF_CHAT_MENTION.text
-        CHAT_MESSAGE -> LinDoNetworkCopy.NOTIF_CHAT_MESSAGE.text
-        CHAT_INVITATION -> LinDoNetworkCopy.NOTIF_CHAT_INVITATION.text
-        CHAT_GROUP_MENTION -> LinDoNetworkCopy.NOTIF_CHAT_GROUP_MENTION.text
-        CHAT_QUOTED -> LinDoNetworkCopy.NOTIF_CHAT_QUOTED.text
-        ASSIGNED -> LinDoNetworkCopy.NOTIF_ASSIGNED.text
-        WATCHING_CATEGORY_OR_TAG -> if (topicId > 0) {
-            LinDoNetworkCopy.NOTIF_WATCHING_CATEGORY_OR_TAG.text
-        } else {
-            LinDoNetworkCopy.NOTIF_FOLLOWED_YOU.text
-        }
-        FOLLOWING_CREATED_TOPIC, PLUGIN_FOLLOW_TOPIC -> LinDoNetworkCopy.NOTIF_FOLLOW_NEW_TOPIC.text
-        FOLLOWING_REPLIED -> LinDoNetworkCopy.NOTIF_FOLLOW_NEW_REPLY.text
-        BOOST_LEGACY, BOOST, PLUGIN_BOOST -> LinDoNetworkCopy.NOTIF_BOOSTED_POST.text
-        PLUGIN_FOLLOWED -> LinDoNetworkCopy.NOTIF_FOLLOWED_YOU.text
-        PLUGIN_FOLLOW_POST -> when {
-            count > 1 && hasActorUsername -> LinDoNetworkCopy.NOTIF_FOLLOW_NEW_REPLY_GROUPED_ACTOR.format(count)
-            count > 1 -> LinDoNetworkCopy.NOTIF_FOLLOW_NEW_REPLY_GROUPED.format(count)
-            else -> LinDoNetworkCopy.NOTIF_FOLLOW_NEW_REPLY.text
-        }
-        CIRCLE_REACTION, PLUGIN_REACTION_EXT, UNKNOWN ->
-            if (topicId > 0) LinDoNetworkCopy.NOTIF_TOPIC_INTERACTION.text else LinDoNetworkCopy.ACTION_COMMUNITY_ACTIVITY.text
     }
 
     companion object {

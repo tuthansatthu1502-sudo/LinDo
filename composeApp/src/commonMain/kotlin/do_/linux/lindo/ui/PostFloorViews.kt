@@ -42,6 +42,8 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsPropertyKey
+import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
@@ -62,6 +64,7 @@ import do_.linux.lindo.core.copy.shouldOfferChallenge429ManualVerifyAction
 import do_.linux.lindo.core.model.BoostInputStats
 import do_.linux.lindo.core.model.PostItemModel
 import do_.linux.lindo.core.model.TopicDetailModel
+import do_.linux.lindo.core.model.mergeInlineReplyPosts
 import do_.linux.lindo.core.network.ApiReadException
 import do_.linux.lindo.ui.components.LocalOpenInAppWebUrl
 import do_.linux.lindo.core.network.LinuxDoRepository
@@ -589,9 +592,11 @@ internal fun PostSiteEmojiPicker(
     val groups = remember(version) { LinuxDoEmojiCatalog.getPickerGroups() }
     val index = groups.indexOfFirst { it.iconKey == selectedGroupKey }.coerceAtLeast(0)
     val group = groups[index]
-    var query by remember { mutableStateOf("") }
-    val visible = remember(version, group, query) {
-        if (query.isBlank()) group.items else LinuxDoEmojiCatalog.searchEmojis(query)
+    var queryField by remember { mutableStateOf(TextFieldValue("")) }
+    var committedQuery by remember { mutableStateOf("") }
+    val debouncedQuery by rememberDebouncedValue(committedQuery, delayMs = 140L)
+    val visible = remember(version, group, debouncedQuery) {
+        if (debouncedQuery.isBlank()) group.items else LinuxDoEmojiCatalog.searchEmojis(debouncedQuery)
     }
     Column(
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
@@ -599,26 +604,36 @@ internal fun PostSiteEmojiPicker(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         BasicTextField(
-            value = query, onValueChange = { query = it }, singleLine = true,
+            value = queryField,
+            onValueChange = { next ->
+                do_.linux.lindo.core.network.NetworkPolicyEngine.noteUserTyping(
+                    imeComposing = next.composition != null
+                )
+                val normalized = ImeInputGuard.normalizeSingleLine(next)
+                queryField = normalized
+                committedQuery = ImeInputGuard.resolveCommittedQuery(committedQuery, normalized)
+            },
+            singleLine = true,
             textStyle = TextStyle(color = palette.inkPrimary, fontSize = 13.sp),
             cursorBrush = SolidColor(palette.brandGold),
             modifier = Modifier.fillMaxWidth().background(palette.canvas, RoundedCornerShape(8.dp))
                 .semantics { contentDescription = LinDoReaderCopy.SEARCH_SITE_EMOJIS.text }.padding(8.dp),
             decorationBox = { field ->
                 Box {
-                    if (query.isEmpty()) Text(LinDoReaderCopy.SEARCH_EMOJI_GROUP_PLACEHOLDER.text, fontSize = 13.sp, color = palette.inkTertiary)
+                    if (queryField.text.isEmpty()) Text(LinDoReaderCopy.SEARCH_EMOJI_GROUP_PLACEHOLDER.text, fontSize = 13.sp, color = palette.inkTertiary)
                     field()
                 }
             }
         )
-        LinDoEmojiGroupTabs(groups, if (query.isBlank()) index else -1, fontSize = 12.sp) { idx ->
-            query = ""
+        LinDoEmojiGroupTabs(groups, if (queryField.text.isBlank()) index else -1, fontSize = 12.sp) { idx ->
+            queryField = TextFieldValue("")
+            committedQuery = ""
             onSelectGroup(groups[idx].iconKey)
         }
         if (visible.isEmpty()) {
             Text(LinDoComposerCopy.NO_MATCHING_EMOJIS.text, fontSize = 12.sp, color = palette.inkSecondary)
         } else {
-            key(group.iconKey, query) {
+            key(group.iconKey, debouncedQuery.isNotBlank()) {
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(40.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(max = 200.dp)
@@ -641,6 +656,9 @@ internal fun PostSiteEmojiPicker(
     }
 }
 
+internal val InlineReplyHighlightedKey = SemanticsPropertyKey<Boolean>("InlineReplyHighlighted")
+internal var SemanticsPropertyReceiver.inlineReplyHighlighted by InlineReplyHighlightedKey
+
 internal data class InlineReplyResult(
     val count: Int,
     val posts: List<PostItemModel>,
@@ -656,21 +674,29 @@ internal fun PostInlineChildRepliesSection(
     cache: MutableMap<Int, InlineReplyResult>,
     includeRemoteReplies: Boolean,
     opUsername: String,
+    isTopicArchived: Boolean = false,
     enableAnimations: Boolean,
     onJumpToFloorNumber: (Int) -> Unit,
     onInspectUser: (String) -> Unit,
     onReplyFloor: (PostItemModel) -> Unit,
-    onRequestLogin: () -> Unit
+    onRequestLogin: () -> Unit,
+    highlightedInlineReplyId: Int? = null,
+    forceExpandInlineReplies: Boolean = false
 ) {
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
     val requestGuestLogin = LocalRequestGuestLogin.current
     val openWeb = LocalOpenInAppWebUrl.current
     val hasActiveCountdown = rememberHasActiveRateLimitCountdown()
+    val account = UserApiKeyAuthManager.currentUser
+    val accountUsername = LocalCurrentAccountUsername.current ?: account?.username
+    val accountId = account?.takeIf { it.username.equals(accountUsername, ignoreCase = true) }
+        ?.userId?.takeIf { it > 0 }
 
+    val effectiveShowInlineReplies = showInlineReplies || forceExpandInlineReplies
     val cached = if (includeRemoteReplies) cache[post.id] else null
     val needsMore = includeRemoteReplies && post.id > 0 && childReplies.size < post.replyCount
-    val loadingRemoteReplies = showInlineReplies && needsMore && cached?.count != post.replyCount
+    val loadingRemoteReplies = effectiveShowInlineReplies && needsMore && cached?.count != post.replyCount
     val failure = cached?.takeIf { needsMore && it.count == post.replyCount }?.error
     val failureIsChallenge429 = cached?.takeIf { needsMore && it.count == post.replyCount }?.isChallenge429 == true
     var manualRetryRequested by remember(post.id) { mutableStateOf(false) }
@@ -681,20 +707,21 @@ internal fun PostInlineChildRepliesSection(
             val useBackgroundLane = !manualRetryRequested
             manualRetryRequested = false
             cache[post.id] = try {
+                val fetched = LinuxDoRepository.fetchPostReplies(
+                    postId = post.id,
+                    topicId = post.topicId,
+                    background = useBackgroundLane
+                )
                 InlineReplyResult(
                     count = post.replyCount,
-                    posts = LinuxDoRepository.fetchPostReplies(
-                        postId = post.id,
-                        topicId = post.topicId,
-                        background = useBackgroundLane
-                    )
+                    posts = mergeInlineReplyPosts(fetched, cache[post.id]?.posts.orEmpty())
                 )
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 InlineReplyResult(
                     count = post.replyCount,
-                    posts = cached?.posts.orEmpty(),
+                    posts = cache[post.id]?.posts.orEmpty(),
                     error = error.message ?: "回复加载失败",
                     isChallenge429 = (error as? ApiReadException)?.isChallenge429 == true
                 )
@@ -707,7 +734,7 @@ internal fun PostInlineChildRepliesSection(
     }
 
     val emptyResult = needsMore && cached?.count == post.replyCount && failure == null && mergedChildReplies.isEmpty()
-    AnimatedVisibility(visible = showInlineReplies && (mergedChildReplies.isNotEmpty() || loadingRemoteReplies || failure != null || emptyResult)) {
+    AnimatedVisibility(visible = effectiveShowInlineReplies && (mergedChildReplies.isNotEmpty() || loadingRemoteReplies || failure != null || emptyResult)) {
         val threadLineColor = if (palette.isDark) {
             palette.hairline.copy(alpha = 0.95f)
         } else {
@@ -793,190 +820,288 @@ internal fun PostInlineChildRepliesSection(
                         color = palette.hairline.copy(alpha = 0.6f)
                     )
                 }
-                val childCleanText = remember(child.cookedHtml) { postPreviewText(child.cookedHtml) }
-                val childIsOp = child.isTopicOwner || child.username.equals(opUsername, ignoreCase = true)
-                val childFloorMeta = remember(child.postNumber, child.createdAtText) {
-                    listOfNotNull(
-                        child.postNumber.takeIf { it > 0 }?.let { LinDoReaderCopy.FLOOR_LABEL.format(it) },
-                        child.createdAtText.takeIf { it.isNotBlank() }
-                    ).joinToString(" · ")
-                }
-                val childLiked = inlineLikedChildOverrides[child.id] ?: child.likedByMe
-                val likesDelta = when {
-                    childLiked && !child.likedByMe -> 1
-                    !childLiked && child.likedByMe -> -1
-                    else -> 0
-                }
-                val displayLikes = (child.likeCount + likesDelta).coerceAtLeast(0)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .pointerHoverIcon(PointerIcon.Hand)
-                        .clickable(
-                            onClickLabel = LinDoReaderCopy.JUMP_TO_FLOOR_LABEL.format(child.postNumber),
-                            onClick = { onJumpToFloorNumber(child.postNumber) }
-                        )
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .padding(top = 1.5.dp)
-                            .pointerHoverIcon(PointerIcon.Hand)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) { onInspectUser(child.username) }
-                    ) {
-                        SmartAvatar(
-                            username = child.username,
-                            avatarTemplate = child.avatarTemplate,
-                            animatedAvatar = child.animatedAvatar,
-                            primaryGroupName = child.primaryGroupName,
-                            flair = child.flair,
-                            size = 28.dp,
-                            enableAnimations = enableAnimations
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(9.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.5.dp)
-                            ) {
-                                Text(
-                                    text = child.displayName?.takeIf { it.isNotBlank() } ?: child.username,
-                                    fontSize = 13.sp,
-                                    lineHeight = 16.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.inkPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                if (childIsOp) {
-                                    Text(
-                                        text = LinDoReaderCopy.OP_BADGE.text,
-                                        fontSize = 10.5.sp,
-                                        lineHeight = 13.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = palette.brandGold,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                if (childFloorMeta.isNotEmpty()) {
-                                    Text(
-                                        text = childFloorMeta,
-                                        fontSize = 12.sp,
-                                        lineHeight = 14.sp,
-                                        color = palette.inkTertiary,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                                Icon(
-                                    imageVector = LinDoIcons.ChevronRight,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(12.5.dp),
-                                    tint = palette.inkTertiary
-                                )
-                            }
-                        }
-                        if (childCleanText.isNotBlank()) {
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = childCleanText,
-                                fontSize = 13.8.sp,
-                                lineHeight = 20.5.sp,
-                                color = palette.inkPrimary.copy(alpha = 0.88f),
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.padding(top = 5.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .testTag("child_reply_like_btn_${child.id}")
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .pointerHoverIcon(PointerIcon.Hand)
-                                    .clickable {
-                                        if (!UserApiKeyAuthManager.isAuthorized()) {
-                                            requestGuestLogin?.invoke(
-                                                GuestGateScenario.REACTION.titleCopy.text,
-                                                GuestGateScenario.REACTION.subtitleCopy.text
-                                            ) ?: onRequestLogin()
-                                            return@clickable
-                                        }
-                                        val prevOverride = inlineLikedChildOverrides[child.id]
-                                        val willLike = !childLiked
-                                        inlineLikedChildOverrides = inlineLikedChildOverrides + (child.id to willLike)
-                                        scope.launch {
-                                            val ok = runCatching {
-                                                LinuxDoRepository.togglePostReaction(child.id, "heart")
-                                            }.getOrDefault(false)
-                                            if (!ok) {
-                                                inlineLikedChildOverrides = if (prevOverride == null) {
-                                                    inlineLikedChildOverrides - child.id
-                                                } else {
-                                                    inlineLikedChildOverrides + (child.id to prevOverride)
-                                                }
-                                            }
-                                        }
+                PostInlineChildReplyRow(
+                    child = child,
+                    opUsername = opUsername,
+                    accountId = accountId,
+                    accountUsername = accountUsername,
+                    isTopicArchived = isTopicArchived,
+                    enableAnimations = enableAnimations,
+                    isHighlighted = highlightedInlineReplyId != null && child.id == highlightedInlineReplyId,
+                    likedOverride = inlineLikedChildOverrides[child.id],
+                    onToggleLike = { willLike, prevOverride ->
+                        if (!UserApiKeyAuthManager.isAuthorized()) {
+                            requestGuestLogin?.invoke(
+                                GuestGateScenario.REACTION.titleCopy.text,
+                                GuestGateScenario.REACTION.subtitleCopy.text
+                            ) ?: onRequestLogin()
+                        } else {
+                            inlineLikedChildOverrides = inlineLikedChildOverrides + (child.id to willLike)
+                            scope.launch {
+                                val ok = runCatching {
+                                    LinuxDoRepository.togglePostReaction(child.id, "heart")
+                                }.getOrDefault(false)
+                                if (!ok) {
+                                    inlineLikedChildOverrides = if (prevOverride == null) {
+                                        inlineLikedChildOverrides - child.id
+                                    } else {
+                                        inlineLikedChildOverrides + (child.id to prevOverride)
                                     }
-                                    .padding(horizontal = 3.dp, vertical = 1.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (childLiked) LinDoIcons.HeartFilled else LinDoIcons.Heart,
-                                    contentDescription = platformCopy("点赞回复", "Thích phản hồi"),
-                                    modifier = Modifier.size(13.dp),
-                                    tint = if (childLiked) Color(0xFFE11D48) else palette.inkTertiary
-                                )
-                                Text(
-                                    text = if (displayLikes > 0) "$displayLikes" else platformCopy("赞", "Lượt thích"),
-                                    fontSize = 11.5.sp,
-                                    color = if (childLiked) Color(0xFFE11D48) else palette.inkTertiary
-                                )
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .pointerHoverIcon(PointerIcon.Hand)
-                                    .clickable { onReplyFloor(child) }
-                                    .padding(horizontal = 3.dp, vertical = 1.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Icon(
-                                    imageVector = LinDoIcons.Reply,
-                                    contentDescription = platformCopy("回复", "trả lời"),
-                                    modifier = Modifier.size(12.5.dp),
-                                    tint = palette.inkTertiary
-                                )
-                                Text(platformCopy("回复", "trả lời"), fontSize = 11.5.sp, color = palette.inkTertiary)
+                                }
                             }
                         }
-                    }
-                }
+                    },
+                    onJumpToFloorNumber = onJumpToFloorNumber,
+                    onInspectUser = onInspectUser,
+                    onReplyFloor = onReplyFloor
+                )
             }
+        }
+    }
+}
+
+@Composable
+private fun PostInlineChildReplyRow(
+    child: PostItemModel,
+    opUsername: String,
+    accountId: Int?,
+    accountUsername: String?,
+    isTopicArchived: Boolean,
+    enableAnimations: Boolean,
+    isHighlighted: Boolean,
+    likedOverride: Boolean?,
+    onToggleLike: (willLike: Boolean, prevOverride: Boolean?) -> Unit,
+    onJumpToFloorNumber: (Int) -> Unit,
+    onInspectUser: (String) -> Unit,
+    onReplyFloor: (PostItemModel) -> Unit
+) {
+    val palette = LocalPalette.current
+    val childCleanText = remember(child.cookedHtml) { postPreviewText(child.cookedHtml) }
+    val childIsOp = child.isTopicOwner || child.username.equals(opUsername, ignoreCase = true)
+    val childFloorMeta = remember(child.postNumber, child.createdAtText) {
+        listOfNotNull(
+            child.postNumber.takeIf { it > 0 }?.let { LinDoReaderCopy.FLOOR_LABEL.format(it) },
+            child.createdAtText.takeIf { it.isNotBlank() }
+        ).joinToString(" · ")
+    }
+    val childLiked = likedOverride ?: child.likedByMe
+    val childDeleted = remember(child.cookedHtml) {
+        child.cookedHtml.contains("帖子已被作者删除") ||
+            child.cookedHtml.contains("(post deleted by author)", ignoreCase = true)
+    }
+    val childReactionBlocked = isPostReactionBlocked(
+        post = child,
+        accountId = accountId,
+        accountUsername = accountUsername,
+        isDeletedPost = childDeleted,
+        isTopicArchived = isTopicArchived,
+        hasMyReaction = childLiked
+    )
+    val likesDelta = when {
+        childLiked && !child.likedByMe -> 1
+        !childLiked && child.likedByMe -> -1
+        else -> 0
+    }
+    val displayLikes = (child.likeCount + likesDelta).coerceAtLeast(0)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("inline_reply_item_${child.id}")
+            .semantics { inlineReplyHighlighted = isHighlighted }
+            .clip(RoundedCornerShape(8.dp))
+            .then(
+                if (isHighlighted) {
+                    Modifier
+                        .background(palette.accent.copy(alpha = 0.13f))
+                        .border(
+                            width = 1.dp,
+                            color = palette.accent.copy(alpha = 0.38f),
+                            shape = RoundedCornerShape(8.dp)
+                        )
+                } else {
+                    Modifier
+                }
+            )
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(
+                onClickLabel = LinDoReaderCopy.JUMP_TO_FLOOR_LABEL.format(child.postNumber),
+                onClick = { onJumpToFloorNumber(child.postNumber) }
+            )
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(top = 1.5.dp)
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { onInspectUser(child.username) }
+        ) {
+            SmartAvatar(
+                username = child.username,
+                avatarTemplate = child.avatarTemplate,
+                animatedAvatar = child.animatedAvatar,
+                primaryGroupName = child.primaryGroupName,
+                flair = child.flair,
+                size = 28.dp,
+                enableAnimations = enableAnimations
+            )
+        }
+        Spacer(modifier = Modifier.width(9.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            PostInlineChildReplyHeader(
+                displayName = child.displayName?.takeIf { it.isNotBlank() } ?: child.username,
+                isOp = childIsOp,
+                floorMeta = childFloorMeta
+            )
+            if (childCleanText.isNotBlank()) {
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = childCleanText,
+                    fontSize = 13.8.sp,
+                    lineHeight = 20.5.sp,
+                    color = palette.inkPrimary.copy(alpha = 0.88f),
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            PostInlineChildReplyActions(
+                child = child,
+                childLiked = childLiked,
+                childReactionBlocked = childReactionBlocked,
+                displayLikes = displayLikes,
+                onLikeClick = { onToggleLike(!childLiked, likedOverride) },
+                onReplyFloor = onReplyFloor
+            )
+        }
+    }
+}
+
+@Composable
+private fun PostInlineChildReplyHeader(
+    displayName: String,
+    isOp: Boolean,
+    floorMeta: String
+) {
+    val palette = LocalPalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.5.dp)
+        ) {
+            Text(
+                text = displayName,
+                fontSize = 13.sp,
+                lineHeight = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            if (isOp) {
+                Text(
+                    text = LinDoReaderCopy.OP_BADGE.text,
+                    fontSize = 10.5.sp,
+                    lineHeight = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.brandGold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(6.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            if (floorMeta.isNotEmpty()) {
+                Text(
+                    text = floorMeta,
+                    fontSize = 12.sp,
+                    lineHeight = 14.sp,
+                    color = palette.inkTertiary,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            Icon(
+                imageVector = LinDoIcons.ChevronRight,
+                contentDescription = null,
+                modifier = Modifier.size(12.5.dp),
+                tint = palette.inkTertiary
+            )
+        }
+    }
+}
+
+@Composable
+private fun PostInlineChildReplyActions(
+    child: PostItemModel,
+    childLiked: Boolean,
+    childReactionBlocked: Boolean,
+    displayLikes: Int,
+    onLikeClick: () -> Unit,
+    onReplyFloor: (PostItemModel) -> Unit
+) {
+    val palette = LocalPalette.current
+    Row(
+        modifier = Modifier.padding(top = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            modifier = Modifier
+                .testTag("child_reply_like_btn_${child.id}")
+                .clip(RoundedCornerShape(6.dp))
+                .then(if (!childReactionBlocked) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
+                .clickable(enabled = !childReactionBlocked) {
+                    if (!childReactionBlocked) onLikeClick()
+                }
+                .padding(horizontal = 3.dp, vertical = 1.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            val childLikeTint = when {
+                childReactionBlocked -> palette.inkTertiary.copy(alpha = 0.36f)
+                childLiked -> Color(0xFFE11D48)
+                else -> palette.inkTertiary
+            }
+            Icon(
+                imageVector = if (childLiked) LinDoIcons.HeartFilled else LinDoIcons.Heart,
+                contentDescription = if (childReactionBlocked) LinDoReaderCopy.CANNOT_REACT_OWN_POST.text else "点赞回复",
+                modifier = Modifier.size(13.dp),
+                tint = childLikeTint
+            )
+            Text(
+                text = if (displayLikes > 0) "$displayLikes" else "赞",
+                fontSize = 11.5.sp,
+                color = childLikeTint
+            )
+        }
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable { onReplyFloor(child) }
+                .padding(horizontal = 3.dp, vertical = 1.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Icon(
+                imageVector = LinDoIcons.Reply,
+                contentDescription = "回复",
+                modifier = Modifier.size(12.5.dp),
+                tint = palette.inkTertiary
+            )
+            Text("回复", fontSize = 11.5.sp, color = palette.inkTertiary)
         }
     }
 }

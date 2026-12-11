@@ -437,6 +437,8 @@ data class PostItemModel(
     val actionCode: String? = null,
     val canEdit: Boolean = true,
     val canDelete: Boolean = false,
+    val yours: Boolean = false,
+    val canLike: Boolean = true,
     val raw: String? = null,
     val topicId: Int = 0,
     val version: Int = 1,
@@ -466,6 +468,7 @@ data class TopicDetailModel(
     val likeCount: Int = 0,
     val postsCount: Int = 1,
     val bookmarked: Boolean = false,
+    val bookmarkId: Int? = null,
     val replyCostHint: String? = null,
     val minWordCountRule: Int? = null,
     val posts: List<PostItemModel> = emptyList(),
@@ -492,7 +495,9 @@ data class TopicDetailModel(
     val canRemoveAllowedUsers: Boolean = false,
     val acceptedAnswerPostNumber: Int? = null,
     val hasAcceptedAnswer: Boolean = false,
-    val lastPosterUsername: String? = null
+    val lastPosterUsername: String? = null,
+    val replyCost: Int = 0,
+    val viewerParticipated: Boolean = false
 )
 
 /**
@@ -564,7 +569,9 @@ data class UserNotificationItem(
     val reactionIcon: String = "",
     val badgeId: Int = 0,
     val badgeName: String = "",
-    val chatChannelId: Int = 0
+    val chatChannelId: Int = 0,
+    val groupName: String = "",
+    val customActionLabel: String = ""
 ) {
     val kind: DiscourseNotificationKind
         get() = DiscourseNotificationKind.fromCode(notificationType)
@@ -584,7 +591,11 @@ data class UserNotificationItem(
             count = count,
             hasActorUsername = actorUsername != null,
             postNumber = postNumber,
-            topicId = topicId
+            topicId = topicId,
+            chatChannelId = chatChannelId,
+            reactionIcon = reactionIcon,
+            groupName = groupName,
+            customActionLabel = customActionLabel
         )
 
     companion object {

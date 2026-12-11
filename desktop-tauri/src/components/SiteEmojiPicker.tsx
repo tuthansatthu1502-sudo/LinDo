@@ -1,4 +1,5 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useDeferredValue, useMemo, useState, type ReactNode } from "react";
+import { useImeSearchInput } from "../lib/imeSearch";
 import { emojiMatchesQuery, sortedEmojiGroups } from "../lib/siteEmojiPacks";
 import type { CustomEmojiItem } from "../lib/types";
 
@@ -15,10 +16,11 @@ const pageSize = 64;
 export function SiteEmojiPicker({ items, onSelect, disabled, selectedName, quick }: Props) {
   const [group, setGroup] = useState<string | null>(null);
   const [showQuick, setShowQuick] = useState(!!quick);
-  const [query, setQuery] = useState("");
+  const queryInput = useImeSearchInput("");
+  const deferredQuery = useDeferredValue(queryInput.committedValue);
   const [limit, setLimit] = useState(pageSize);
   const groups = useMemo(() => sortedEmojiGroups(items), [items]);
-  const needle = query.trim().toLowerCase().replace(/^:|:$/g, "");
+  const needle = deferredQuery.trim().toLowerCase().replace(/^:|:$/g, "");
   const matches = useMemo(() => items.filter(item =>
     (!group || item.group === group) && (!needle || emojiMatchesQuery(item, needle))
   ), [items, group, needle]);
@@ -31,7 +33,7 @@ export function SiteEmojiPicker({ items, onSelect, disabled, selectedName, quick
         onClick={() => {
           setGroup(nextGroup);
           setShowQuick(quickTab);
-          setQuery("");
+          queryInput.setDirect("");
           setLimit(pageSize);
         }}
         className="shrink-0 rounded-full px-2 py-1 text-[11px]"
@@ -44,8 +46,15 @@ export function SiteEmojiPicker({ items, onSelect, disabled, selectedName, quick
   return (
     <div className="min-w-0 space-y-1.5">
       <input type="search" aria-label="搜索站内表情" placeholder="搜索表情名称或分组"
-        value={query} onChange={event => {
-          setQuery(event.target.value);
+        {...queryInput.inputProps}
+        onChange={event => {
+          queryInput.inputProps.onChange(event);
+          setGroup(null);
+          setShowQuick(false);
+          setLimit(pageSize);
+        }}
+        onCompositionEnd={event => {
+          queryInput.inputProps.onCompositionEnd(event);
           setGroup(null);
           setShowQuick(false);
           setLimit(pageSize);

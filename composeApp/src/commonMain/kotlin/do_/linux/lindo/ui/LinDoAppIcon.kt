@@ -30,6 +30,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
@@ -111,29 +114,50 @@ internal data class LinDoAppIcon(val artwork: LinDoIconArtwork, val background: 
 
 internal val LocalLinDoAppIcon = staticCompositionLocalOf<LinDoAppIcon?> { null }
 
+private val MonochromeColorFilter: ColorFilter by lazy {
+    ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+}
+
 @Composable
 internal fun LinDoIconArtworkImage(
     artwork: LinDoIconArtwork,
     modifier: Modifier,
     contentDescription: String? = artwork.description
 ) {
+    val palette = LocalPalette.current
+    val hideMascot = LocalLinDoHideMascot.current
+    val effectiveArtwork = if (hideMascot) LinDoIconArtwork.Official else artwork
+    val filter = if (palette.isLightweight) MonochromeColorFilter else null
     Box(modifier) {
-        val base = if (artwork == LinDoIconArtwork.Official) Res.drawable.lindo_linuxdo_mark else Res.drawable.lindo_brand_mark
-        Image(painterResource(base), contentDescription, Modifier.matchParentSize(), contentScale = ContentScale.Fit)
-        artwork.expression?.let { overlay ->
-            Image(painterResource(overlay), null, Modifier.matchParentSize(), contentScale = ContentScale.Fit)
+        val base = if (effectiveArtwork == LinDoIconArtwork.Official) Res.drawable.lindo_linuxdo_mark else Res.drawable.lindo_brand_mark
+        Image(
+            painterResource(base),
+            contentDescription,
+            Modifier.matchParentSize(),
+            contentScale = ContentScale.Fit,
+            colorFilter = filter
+        )
+        effectiveArtwork.expression?.let { overlay ->
+            Image(
+                painterResource(overlay),
+                null,
+                Modifier.matchParentSize(),
+                contentScale = ContentScale.Fit,
+                colorFilter = filter
+            )
         }
     }
 }
 
 @Composable
 internal fun LinDoLauncherIconTile(icon: LinDoAppIcon, modifier: Modifier) {
-    val shape = RoundedCornerShape(25)
+    val palette = LocalPalette.current
+    val shape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(25)
     LinDoIconArtworkImage(
         artwork = icon.artwork,
         modifier = modifier.clip(shape)
-            .background(icon.background.resolvedColor)
-            .border(0.5.dp, Color.Black.copy(alpha = 0.12f), shape)
+            .background(if (palette.isLightweight) palette.subtleSurface else icon.background.resolvedColor)
+            .border(0.5.dp, if (palette.isLightweight) palette.hairline else Color.Black.copy(alpha = 0.12f), shape)
             .padding(4.dp),
         contentDescription = null
     )

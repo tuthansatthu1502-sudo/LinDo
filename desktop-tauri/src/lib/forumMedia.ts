@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { resolveForumAssetUrl } from "./palette";
-import { diagLog, registerDiagMemoryCollector } from "./diagnostics";
+import {
+  diagLog,
+  normalizeApiPathForDiag,
+  registerDiagMemoryCollector,
+} from "./diagnostics";
 
 export const TRANSPARENT_1PX_GIF =
   "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
@@ -288,17 +292,18 @@ export function fetchForumMediaBlobUrl(rawUrl: string): Promise<string | null> {
         !payload.dataBase64
       ) {
         const status = payload?.status ?? 0;
-        if (loggedMediaFailures.size < 120 && !loggedMediaFailures.has(cleanUrl)) {
+        if (loggedMediaFailures.size < 24 && !loggedMediaFailures.has(cleanUrl)) {
           loggedMediaFailures.add(cleanUrl);
-          const pathOnly = cleanUrl.replace(/^https?:\/\/[^/]+/i, "");
+          const normPath = normalizeApiPathForDiag(cleanUrl);
           const failNote = status === 413 ? "媒体体积超过桥接上限" : "媒体桥接加载失败";
+          const isRoutineMissing = status === 404 || status === 410;
           diagLog(
-            "WARN",
+            isRoutineMissing ? "INFO" : "WARN",
             "NETWORK",
             "MediaBridge",
-            `GET ${cleanUrl} -> HTTP ${status} (${failNote}, ${ms}ms)`,
-            `url: ${cleanUrl}\nstatus: ${status}\ncontentType: ${payload?.contentType || "unknown"}\nduration: ${ms}ms`,
-            { method: "GET", path: pathOnly, status, durationMs: ms, note: failNote }
+            `GET ${normPath} -> HTTP ${status} (${failNote}, ${ms}ms)`,
+            `path: ${normPath}\nstatus: ${status}\ncontentType: ${payload?.contentType || "unknown"}\nduration: ${ms}ms`,
+            { method: "GET", path: normPath, status, durationMs: ms, note: failNote }
           );
         }
         return null;
@@ -316,18 +321,18 @@ export function fetchForumMediaBlobUrl(rawUrl: string): Promise<string | null> {
       const reason = String(err?.message || err || "媒体桥接异常");
       if (
         !reason.includes("verification in progress") &&
-        loggedMediaFailures.size < 120 &&
+        loggedMediaFailures.size < 24 &&
         !loggedMediaFailures.has(cleanUrl)
       ) {
         loggedMediaFailures.add(cleanUrl);
-        const pathOnly = cleanUrl.replace(/^https?:\/\/[^/]+/i, "");
+        const normPath = normalizeApiPathForDiag(cleanUrl);
         diagLog(
           "WARN",
           "NETWORK",
           "MediaBridge",
-          `GET ${cleanUrl} 调用异常 (${ms}ms)`,
-          `url: ${cleanUrl}\nerror: ${reason}\nduration: ${ms}ms`,
-          { method: "GET", path: pathOnly, durationMs: ms, note: reason }
+          `GET ${normPath} 调用异常 (${ms}ms)`,
+          `path: ${normPath}\nerror: ${reason}\nduration: ${ms}ms`,
+          { method: "GET", path: normPath, durationMs: ms, note: reason }
         );
       }
       return null;
@@ -467,7 +472,8 @@ function isSmallDecorativeCookedImage(img: HTMLImageElement): boolean {
     cls.contains("badge-icon") ||
     cls.contains("flair-icon") ||
     cls.contains("user-flair") ||
-    cls.contains("d-icon")
+    cls.contains("d-icon") ||
+    cls.contains("lindo-excerpt-img")
   ) {
     return true;
   }

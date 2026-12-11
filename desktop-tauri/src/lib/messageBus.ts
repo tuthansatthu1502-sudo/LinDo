@@ -35,7 +35,7 @@ export function generateMessageBusClientId(): string {
   return out;
 }
 
-class DiscourseMessageBusClient {
+export class DiscourseMessageBusClient {
   private readonly clientId: string;
   private readonly handlers = new Map<string, Set<ChannelHandler>>();
   private readonly cursors = new Map<string, number>();
@@ -43,13 +43,14 @@ class DiscourseMessageBusClient {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private inFlight = false;
   private consecutiveFailures = 0;
-  private endpointUnsupported = false;
+  private endpointUnsupported: boolean;
   get topicFallbackNeeded(): boolean { return this.endpointUnsupported || this.transientFailures >= 2; }
   private transientFailures = 0;
   private visibilityListenerBound = false;
 
-  constructor() {
+  constructor(options?: { initialEndpointUnsupported?: boolean }) {
     this.clientId = generateMessageBusClientId();
+    this.endpointUnsupported = Boolean(options?.initialEndpointUnsupported);
   }
 
   private bindVisibility(): void {
@@ -212,4 +213,8 @@ class DiscourseMessageBusClient {
   }
 }
 
-export const discourseMessageBus = new DiscourseMessageBusClient();
+// `linux.do` 将 MessageBus 部署在独立域名 `ping.linux.do`，主域名 `/message-bus/` 恒定返回 404；
+// 与 Android 端（09df02c）对齐，启动即标记不支持，彻底省去冷启动白耗 POST 配额的 404 探测请求。
+export const discourseMessageBus = new DiscourseMessageBusClient({
+  initialEndpointUnsupported: true,
+});

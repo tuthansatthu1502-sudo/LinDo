@@ -20,17 +20,29 @@ export function OpenTopicBar({ topics, activeId, onSelect, onRemove }: {
   useLayoutEffect(() => {
     const view = viewport.current, row = track.current, nav = shell.current;
     if (!view || !row || !nav) return;
+    let scrollRafId = 0;
     const measure = () => {
       setOverflow(row.offsetWidth > nav.clientWidth + 1);
       const left = view.scrollLeft > 1;
       const right = view.scrollLeft + view.clientWidth < view.scrollWidth - 1;
       setEdges(old => old.left === left && old.right === right ? old : { left, right });
     };
+    const onScroll = () => {
+      if (scrollRafId !== 0) return;
+      scrollRafId = requestAnimationFrame(() => {
+        scrollRafId = 0;
+        measure();
+      });
+    };
     measure();
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     [view, row, nav].forEach(node => observer?.observe(node));
-    view.addEventListener("scroll", measure, { passive: true });
-    return () => { observer?.disconnect(); view.removeEventListener("scroll", measure); };
+    view.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      if (scrollRafId !== 0) cancelAnimationFrame(scrollRafId);
+      observer?.disconnect();
+      view.removeEventListener("scroll", onScroll);
+    };
   }, [hasTopics, overflow, topics]);
 
   useLayoutEffect(() => {

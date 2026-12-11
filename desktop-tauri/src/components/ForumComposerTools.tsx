@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { fetchForumTemplates } from "../lib/api";
 import type { ForumTemplate } from "../lib/composerTemplates";
 import { chartMarkup, dateMarkup, forumMarkup, forumTools, wrapMarkup, type ForumTool, type MarkupTool, type ChartRow } from "../lib/forumComposerTools";
+import { useImeSearchInput } from "../lib/imeSearch";
 
 type Panel = "menu" | "templates" | "ai" | "date" | "wrap" | "chart" | "quote";
 interface Props {
@@ -25,7 +26,8 @@ export function ForumComposerTools({ initialPanel, owner, canQuote, canInsertToc
   const [templates, setTemplates] = useState<ForumTemplate[] | null>(null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
-  const [search, setSearch] = useState("");
+  const searchInput = useImeSearchInput("");
+  const deferredSearch = useDeferredValue(searchInput.committedValue);
   const [name, setName] = useState("");
   const [attributes, setAttributes] = useState("");
   const [chartTitle, setChartTitle] = useState("");
@@ -67,8 +69,14 @@ export function ForumComposerTools({ initialPanel, owner, canQuote, canInsertToc
     } else insert(tool);
   }
 
-  const term = search.trim().toLocaleLowerCase();
-  const visible = templates?.filter(t => [t.title, ...t.tags, t.content].some(s => s.toLocaleLowerCase().includes(term)));
+  const term = deferredSearch.trim().toLocaleLowerCase();
+  const visible = useMemo(
+    () =>
+      templates?.filter(t =>
+        !term || [t.title, ...t.tags, t.content].some(s => s.toLocaleLowerCase().includes(term))
+      ),
+    [templates, term]
+  );
   const markup = panel === "chart" ? chartMarkup(chartTitle, axis, rows)
     : panel === "wrap" ? wrapMarkup(name.trim(), attributes, selection())
     : panel === "date" ? dateMarkup(date, time, zone.trim()) : null;
@@ -85,7 +93,7 @@ export function ForumComposerTools({ initialPanel, owner, canQuote, canInsertToc
     {panel === "ai" && <div className="flex flex-wrap">{([["aiQuote", "引用"], ["aiDetails", "折叠内容"], ["aiCode", "代码"]] as const).map(([tool, label]) =>
       <button type="button" key={tool} className={button} onClick={() => insert(tool)}>{label}</button>)}</div>}
     {panel === "templates" && <>
-      <input autoFocus aria-label="搜索模板" placeholder="搜索模板" className={field + " w-full"} value={search} onChange={e => setSearch(e.target.value)} />
+      <input autoFocus aria-label="搜索模板" placeholder="搜索模板" className={field + " w-full"} {...searchInput.inputProps} />
       {visible?.map(t => <button type="button" key={t.id} className={button + " block w-full"} onClick={() => onTemplate(t)}>
         <strong className="block">{t.title}</strong><span className="block truncate text-[var(--ink-secondary)]">{t.content}</span>
       </button>)}

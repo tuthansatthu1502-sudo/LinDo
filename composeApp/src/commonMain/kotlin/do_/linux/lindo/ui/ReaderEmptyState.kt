@@ -2,11 +2,16 @@ package do_.linux.lindo.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -14,14 +19,17 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import do_.linux.lindo.core.copy.LinDoReaderCopy
+import do_.linux.lindo.ui.components.LinDoIcons
 import lindo.composeapp.generated.resources.Res
 import lindo.composeapp.generated.resources.lindo_mascot_reading
 import org.jetbrains.compose.resources.painterResource
@@ -29,6 +37,41 @@ import org.jetbrains.compose.resources.painterResource
 @Composable
 internal fun ReaderEmptyState() {
     val palette = LocalPalette.current
+    val useStandardMinimal = LocalLinDoHideMascot.current || palette.isLightweight
+    if (useStandardMinimal) {
+        Box(
+            Modifier.fillMaxSize().clipToBounds().testTag("standard_reader_empty"),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                val shape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(16.dp)
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(shape)
+                        .background(palette.subtleSurface, shape)
+                        .border(0.5.dp, palette.hairline, shape)
+                        .clearAndSetSemantics {},
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = LinDoIcons.BookOpen,
+                        contentDescription = null,
+                        modifier = Modifier.size(26.dp),
+                        tint = palette.inkSecondary
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    LinDoReaderCopy.EMPTY_READER_PLACEHOLDER.text,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.inkSecondary
+                )
+            }
+        }
+        return
+    }
     Box(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
         Canvas(Modifier.sizeIn(maxWidth = 560.dp, maxHeight = 400.dp).fillMaxSize()) {
             val radius = size.minDimension * .5f

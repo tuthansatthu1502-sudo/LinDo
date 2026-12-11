@@ -926,6 +926,13 @@ export const InTopicFindBar: React.FC<{
   };
 
   useEffect(() => {
+    if (!committedQuery.trim()) {
+      clearFindHighlights(containerRef.current);
+      hitsRef.current = [];
+      setCount(0);
+      setActiveIdx(0);
+      return;
+    }
     const timer = setTimeout(() => {
       const hits = highlightFindMatches(containerRef.current, committedQuery);
       hitsRef.current = hits;
@@ -935,7 +942,7 @@ export const InTopicFindBar: React.FC<{
       } else {
         setActiveIdx(0);
       }
-    }, 140);
+    }, 160);
     return () => clearTimeout(timer);
   }, [committedQuery, containerRef]);
 

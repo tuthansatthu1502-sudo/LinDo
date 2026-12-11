@@ -1336,6 +1336,9 @@ object UserApiKeyAuthManager {
     var uiThemeAccent: String = "WARM_ORANGE"
 
     @Volatile
+    var uiThemeStyle: String = "STANDARD"
+
+    @Volatile
     var uiCompactFeed: Boolean = true
 
     @Volatile
@@ -1364,6 +1367,7 @@ object UserApiKeyAuthManager {
     var onPersistUiPrefs: ((Float, Boolean, Boolean) -> Unit)? = null
     var onPersistHomeSearchExpanded: ((Boolean) -> Unit)? = null
     var onPersistThemeAndDensity: ((String, Boolean) -> Unit)? = null
+    var onPersistThemeStyle: ((String) -> Unit)? = null
     var onPersistSplitFraction: ((Float) -> Unit)? = null
     var onPersistWideSplit: ((Boolean) -> Unit)? = null
     var onPersistReadTopics: ((String) -> Unit)? = null
@@ -1385,6 +1389,12 @@ object UserApiKeyAuthManager {
         uiThemeAccent = themeAccent
         uiCompactFeed = compactFeed
         onPersistThemeAndDensity?.invoke(themeAccent, compactFeed)
+    }
+
+    fun updateThemeStylePref(themeStyle: String) {
+        val normalized = if (themeStyle.trim().equals("LIGHTWEIGHT", ignoreCase = true)) "LIGHTWEIGHT" else "STANDARD"
+        uiThemeStyle = normalized
+        onPersistThemeStyle?.invoke(normalized)
     }
 
     fun updateWideSplitPref(enabled: Boolean) {
@@ -1680,7 +1690,8 @@ object UserApiKeyAuthManager {
         cookies: String?,
         reads: String?,
         drafts: String?,
-        lastViewedFloors: String? = null
+        lastViewedFloors: String? = null,
+        pinnedTopics: String? = null
     ) {
         sessionGeneration++
         lastAuthenticatedAtEpochMs = 0L
@@ -1703,6 +1714,8 @@ object UserApiKeyAuthManager {
         onPersistReadTopics?.invoke(reads.orEmpty())
         do_.linux.lindo.core.site.TopicLastViewedFloorStore.restore(lastViewedFloors)
         do_.linux.lindo.core.site.TopicLastViewedFloorStore.onPersist?.invoke(lastViewedFloors.orEmpty())
+        do_.linux.lindo.core.site.PinnedTopicsStore.restore(pinnedTopics)
+        runCatching { do_.linux.lindo.core.site.PinnedTopicsStore.onPersist?.invoke(pinnedTopics.orEmpty()) }
         do_.linux.lindo.core.compose.LocalComposerDrafts.restore(drafts)
         do_.linux.lindo.core.compose.LocalComposerDrafts.onPersist?.invoke(drafts)
         onPersistSession?.invoke(profile, activeUserApiKey)
@@ -1739,6 +1752,7 @@ object UserApiKeyAuthManager {
         pendingRequestedScopes = "one_time_password"
         do_.linux.lindo.core.compose.LocalComposerDrafts.clearAll()
         do_.linux.lindo.core.site.TopicLastViewedFloorStore.clear(persist = true)
+        do_.linux.lindo.core.site.PinnedTopicsStore.clear(persist = true)
         LinuxDoRepository.clearUserSessionCaches()
         LinuxDoRepository.updateCsrfToken(null)
         onPersistPendingKey?.invoke(null, null)
@@ -1920,6 +1934,11 @@ internal data class ComposerTagChoices(
     val options: List<ComposerTagOption>,
     val forbiddenMessage: String? = null,
     val requiredGroup: String? = null
+)
+
+data class BrowseTagOption(
+    val name: String,
+    val count: Int = 0
 )
 
 /**
@@ -2567,6 +2586,7 @@ object LinuxDoRepository {
         ScreenTrackEngine.resetSessionState()
         clearPollVoteState()
         topicExcerptCache.clear()
+        topicBookmarkIdCache.clear()
         topicOpCache.clear()
         postAuthorCache.clear()
         postReactionSnapshots.clear()
@@ -2585,6 +2605,9 @@ object LinuxDoRepository {
         userFollowFeedActivityCursors.clear()
         synchronized(badgeCacheLock) {
             cachedUserBadgesByUsername = emptyMap()
+        }
+        synchronized(browseTagCacheLock) {
+            browseTagCache.clear()
         }
         cachedCategoryTemplates = null
         canCreateTag = false
@@ -2611,6 +2634,7 @@ object LinuxDoRepository {
         }
         do_.linux.lindo.core.render.DiscourseAstParser.clearCache()
         topicExcerptCache.clear()
+        topicBookmarkIdCache.clear()
         topicOpCache.clear()
         postAuthorCache.clear()
         postReactionSnapshots.clear()
@@ -2625,6 +2649,9 @@ object LinuxDoRepository {
         bumpNotificationsStateVersion()
         synchronized(badgeCacheLock) {
             cachedUserBadgesByUsername = emptyMap()
+        }
+        synchronized(browseTagCacheLock) {
+            browseTagCache.clear()
         }
         cachedCategoryTemplates = null
         detachedDraftJob.cancelChildren()
@@ -6366,13 +6393,74 @@ object LinuxDoRepository {
     suspend fun togglePostLike(postId: Int): Boolean = togglePostReactionDetailed(postId, "heart").ok
 
     /**
-     * 收藏指定帖子/话题到个人书签 (`POST /bookmarks.json`)
+     * 收藏 / 取消收藏指定话题到个人书签（现代 Discourse API：`POST /bookmarks.json` & `DELETE /bookmarks/{id}.json`；
+     * 取消收藏时若未知书签 ID，回退 `PUT /t/{topicId}/remove_bookmarks.json`）
      */
-    suspend fun setTopicBookmark(topicId: Int, bookmarked: Boolean): Boolean = withContext(Dispatchers.IO) {
-        val route = if (bookmarked) "bookmark" else "remove_bookmarks"
-        requireMutationSuccess(executeHttp("https://linux.do/t/$topicId/$route.json", "PUT", emptyMap(), preserveFailure = true))
-        true
+    suspend fun setTopicBookmark(
+        topicId: Int,
+        bookmarked: Boolean,
+        firstPostId: Int? = null,
+        existingBookmarkId: Int? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (topicId <= 0) return@withContext false
+        if (bookmarked) {
+            val targetPostId = firstPostId?.takeIf { it > 0 }
+            val params = if (targetPostId != null) {
+                mapOf(
+                    "bookmarkable_id" to targetPostId.toString(),
+                    "bookmarkable_type" to "Post",
+                    "auto_delete_preference" to "0"
+                )
+            } else {
+                mapOf(
+                    "bookmarkable_id" to topicId.toString(),
+                    "bookmarkable_type" to "Topic",
+                    "auto_delete_preference" to "0"
+                )
+            }
+            val res = executeHttp(
+                url = "https://linux.do/bookmarks.json",
+                method = "POST",
+                formParams = params,
+                preserveFailure = true
+            )
+            requireMutationSuccess(res)
+            val createdId = runCatching {
+                val body = res?.second?.removePrefix(CF_MITIGATED_CHALLENGE_PREFIX).orEmpty()
+                if (body.isBlank()) null
+                else json.parseToJsonElement(body).jsonObject["id"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+            }.getOrNull()
+            if (createdId != null) {
+                putBounded(topicBookmarkIdCache, topicId, createdId, maxEntries = 300)
+            }
+            true
+        } else {
+            val targetBookmarkId = existingBookmarkId?.takeIf { it > 0 }
+                ?: topicBookmarkIdCache[topicId]?.takeIf { it > 0 }
+            if (targetBookmarkId != null) {
+                val res = executeHttp(
+                    url = "https://linux.do/bookmarks/$targetBookmarkId.json",
+                    method = "DELETE",
+                    formParams = emptyMap(),
+                    preserveFailure = true
+                )
+                requireMutationSuccess(res)
+            } else {
+                val res = executeHttp(
+                    url = "https://linux.do/t/$topicId/remove_bookmarks.json",
+                    method = "PUT",
+                    formParams = emptyMap(),
+                    preserveFailure = true
+                )
+                requireMutationSuccess(res)
+            }
+            topicBookmarkIdCache.remove(topicId)
+            true
+        }
     }
+
+    fun cachedTopicBookmarkId(topicId: Int): Int? =
+        topicBookmarkIdCache[topicId]?.takeIf { it > 0 }
 
     /**
      * 按书签 ID 删除单条个人书签 (`DELETE /bookmarks/{bookmarkId}.json`)
@@ -6384,7 +6472,11 @@ object LinuxDoRepository {
             method = "DELETE",
             preserveFailure = true
         )
-        checkBooleanMutationResponse(res)
+        val ok = checkBooleanMutationResponse(res)
+        if (ok) {
+            topicBookmarkIdCache.entries.removeIf { it.value == bookmarkId }
+        }
+        ok
     }
 
     suspend fun archivePrivateMessage(topicId: Int, archived: Boolean = true): Boolean = withContext(Dispatchers.IO) {
@@ -6398,7 +6490,54 @@ object LinuxDoRepository {
         RegexOption.IGNORE_CASE
     )
 
-    private fun parseNotificationItemsFromRoot(root: JsonObject): List<UserNotificationItem>? {
+    private val dottedI18nKeyRegex = Regex(
+        """^[a-z0-9_]+(?:\.[a-z0-9_]+)+$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    internal fun translateNotificationCustomMessage(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return ""
+        if (!dottedI18nKeyRegex.matches(trimmed)) return trimmed
+        val lower = trimmed.lowercase()
+        return when {
+            "solved" in lower || "accepted_notification" in lower ->
+                LinDoNetworkCopy.NOTIF_SOLVED_ACCEPTED.text
+            "assign" in lower ->
+                LinDoNetworkCopy.NOTIF_ASSIGNED.text
+            "follow" in lower ->
+                LinDoNetworkCopy.NOTIF_FOLLOWED_YOU.text
+            "bookmark" in lower ->
+                LinDoNetworkCopy.NOTIF_BOOKMARK_REMINDER.text
+            else -> ""
+        }
+    }
+
+    internal fun formatNotificationGroupSummary(nType: Int, groupName: String, count: Int): String {
+        val g = groupName.trim()
+        if (g.isEmpty()) return ""
+        return when (nType) {
+            15 -> LinDoNetworkCopy.NOTIF_GROUP_MENTIONED_NAMED.format(g)
+            16 -> if (count > 0) {
+                LinDoNetworkCopy.GROUP_MESSAGES_WITH_COUNT.format(g, count)
+            } else {
+                LinDoNetworkCopy.NOTIF_GROUP_NEW_MESSAGES_NAMED.format(g)
+            }
+            22 -> LinDoNetworkCopy.NOTIF_GROUP_ACCEPTED_NAMED.format(g)
+            23 -> if (count > 1) {
+                LinDoNetworkCopy.NOTIF_GROUP_REQUEST_COUNT_NAMED.format(count, g)
+            } else {
+                LinDoNetworkCopy.NOTIF_GROUP_REQUEST_NAMED.format(g)
+            }
+            else -> if (count > 0) {
+                LinDoNetworkCopy.GROUP_MESSAGES_WITH_COUNT.format(g, count)
+            } else {
+                LinDoNetworkCopy.GROUP_NAME_PREFIX.format(g)
+            }
+        }
+    }
+
+    internal fun parseNotificationItemsFromRoot(root: JsonObject): List<UserNotificationItem>? {
         val arr = root["notifications"] as? JsonArray ?: return null
         val systemActor = LinDoCommonCopy.SYSTEM_ACTOR.text
         // 第一遍扫描：将当前响应中已携带真实头像模板的用户写入缓存，以便同列表中的合并通知立即命中头像
@@ -6491,24 +6630,23 @@ object LinuxDoRepository {
                 ?: dataObj?.get("title")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                 ?: dataObj?.get("bookmark_name")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
             val chatChannelTitle = dataObj?.get("chat_channel_title")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            val groupName = dataObj?.get("group_name")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            val customMessage = dataObj?.get("message")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            val groupName = dataObj?.get("group_name")?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+            val customMessage = dataObj?.get("message")?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+            val isCustomI18nKey = customMessage != null && dottedI18nKeyRegex.matches(customMessage)
+            val translatedCustomMessage = translateNotificationCustomMessage(customMessage).takeIf { it.isNotBlank() }
+            val groupSummary = groupName?.let { formatNotificationGroupSummary(nType, it, count) }?.takeIf { it.isNotBlank() }
             val rawExcerpt = dataObj?.get("excerpt")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                 ?: obj["excerpt"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                 ?: dataObj?.get("chat_message")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                 ?: dataObj?.get("original_post_excerpt")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: customMessage
+                ?: translatedCustomMessage?.takeIf { !isCustomI18nKey }
             val slugTitle = slug.takeIf { it.isNotBlank() && it != "topic" }?.replace('-', ' ')
             val title = when {
                 rawTopicTitle != null -> rawTopicTitle
                 badgeName.isNotBlank() -> badgeName
                 chatChannelTitle != null -> chatChannelTitle
-                groupName != null -> if (count > 0) {
-                    LinDoNetworkCopy.GROUP_MESSAGES_WITH_COUNT.format(groupName, count)
-                } else {
-                    LinDoNetworkCopy.GROUP_NAME_PREFIX.format(groupName)
-                }
-                customMessage != null -> customMessage
+                groupSummary != null -> groupSummary
+                translatedCustomMessage != null -> translatedCustomMessage
                 slugTitle != null -> slugTitle
                 topicId > 0 -> LinDoCommonCopy.TOPIC_NUMBER_FALLBACK.format(topicId)
                 else -> ""
@@ -6542,7 +6680,9 @@ object LinuxDoRepository {
                 reactionIcon = reactionIcon,
                 badgeId = badgeId,
                 badgeName = badgeName,
-                chatChannelId = chatChannelId
+                chatChannelId = chatChannelId,
+                groupName = groupName.orEmpty(),
+                customActionLabel = if (isCustomI18nKey) translatedCustomMessage.orEmpty() else ""
             )
         }
     }
@@ -6947,6 +7087,85 @@ object LinuxDoRepository {
         )
     }
 
+    private const val BROWSE_TAG_CACHE_TTL_MS = 5L * 60L * 1000L
+    private const val BROWSE_TAG_CACHE_MAX_ENTRIES = 40
+    private val browseTagCacheLock = Any()
+    private val browseTagCache = object : LinkedHashMap<String, Pair<Long, List<BrowseTagOption>>>(
+        BROWSE_TAG_CACHE_MAX_ENTRIES + 1,
+        0.75f,
+        true
+    ) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, Pair<Long, List<BrowseTagOption>>>?
+        ): Boolean = size > BROWSE_TAG_CACHE_MAX_ENTRIES
+    }
+
+    /**
+     * 首页标签浏览/切换联想检索（严格防 429 / 静默容错）：
+     * - 请求 `GET /tags/filter/search.json?q=...`（不附带 `filterForInput=true` 以允许只读/公告标签，不附带 `limit` 避免触发 Discourse 上限错误）
+     * - 携带 `Discourse-Background: true` 且 `preserveFailure = true`，绝不触发前台 Cloudflare 验证弹窗或重试循环
+     * - 5 分钟 TTL + 40 条 LRU 内存缓存；429 / 挑战页 / 网络异常一律静默返回 `emptyList()`
+     */
+    internal suspend fun searchBrowseTags(
+        query: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<BrowseTagOption> {
+        val clean = query.trim().trimStart('#').trim()
+        if (clean.isEmpty()) return emptyList()
+        val cacheKey = clean.lowercase()
+        synchronized(browseTagCacheLock) {
+            val cached = browseTagCache[cacheKey]
+            if (cached != null && nowMs - cached.first <= BROWSE_TAG_CACHE_TTL_MS) {
+                return cached.second
+            }
+        }
+        return withContext(Dispatchers.IO) {
+            val encoded = java.net.URLEncoder.encode(clean, "UTF-8")
+            val url = "https://linux.do/tags/filter/search.json?q=$encoded"
+            val response = try {
+                executeHttp(
+                    url = url,
+                    extraHeaders = mapOf("Discourse-Background" to "true"),
+                    preserveFailure = true
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            } ?: return@withContext emptyList()
+            val (status, body) = response
+            if (status !in 200..299 || looksLikeCloudflareChallenge(body)) {
+                return@withContext emptyList()
+            }
+            val parsed = runCatching {
+                val root = json.parseToJsonElement(body) as? JsonObject ?: return@runCatching null
+                val results = root["results"] as? JsonArray ?: return@runCatching emptyList()
+                val seen = HashSet<String>()
+                results.mapNotNull { element ->
+                    val obj = element as? JsonObject ?: return@mapNotNull null
+                    val rawId = obj["id"] as? JsonPrimitive
+                    val name = ((obj["name"] as? JsonPrimitive)?.contentOrNull
+                        ?: (obj["text"] as? JsonPrimitive)?.contentOrNull
+                        ?: rawId?.takeIf { it.isString }?.contentOrNull)
+                        ?.trim()
+                        ?.trimStart('#')
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: return@mapNotNull null
+                    if (!seen.add(name.lowercase())) return@mapNotNull null
+                    val count = ((obj["count"] as? JsonPrimitive)?.intOrNull
+                        ?: (obj["pm_count"] as? JsonPrimitive)?.intOrNull
+                        ?: 0).coerceAtLeast(0)
+                    BrowseTagOption(name = name, count = count)
+                }
+            }.getOrNull() ?: return@withContext emptyList()
+            synchronized(browseTagCacheLock) {
+                browseTagCache[cacheKey] = nowMs to parsed
+            }
+            parsed
+        }
+    }
+
     /**
      * 发布全新社区话题 (`POST /posts.json`)，返回新话题的 `topic_id`
      */
@@ -7071,9 +7290,131 @@ object LinuxDoRepository {
         return results
     }
 
+    private val searchCjkRegex = Regex("[\\u4e00-\\u9fff\\u3400-\\u4dbf\\u3040-\\u30ff\\uac00-\\ud7af]")
+
+    /**
+     * 提取适合与 `/search.json` 并行补查 `/u/search/users.json` 的用户检索词：
+     * - 显式 `@用户名`（且不含其他过滤操作符）始终提取；
+     * - 纯净单个关键词（不含空格/`:`/`#`，中文 >=1 字或英文 >=2 字）提取；
+     * - 含高级过滤操作符或多词句子返回 `null`，避免触发额外请求。
+     */
+    internal fun extractInlineUserSearchTerm(rawQuery: String): String? {
+        val trimmed = rawQuery.trim()
+        if (trimmed.isEmpty()) return null
+        val tokens = trimmed.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return null
+        val hasOperators = tokens.any { tok ->
+            tok.startsWith("#") ||
+                tok.startsWith("tags:", ignoreCase = true) ||
+                tok.startsWith("in:", ignoreCase = true) ||
+                tok.startsWith("status:", ignoreCase = true) ||
+                tok.startsWith("after:", ignoreCase = true) ||
+                tok.startsWith("before:", ignoreCase = true) ||
+                tok.startsWith("order:", ignoreCase = true) ||
+                tok.startsWith("category:", ignoreCase = true)
+        }
+        if (hasOperators) return null
+        if (tokens.size == 1) {
+            val single = tokens[0]
+            if (single.startsWith("@") || single.startsWith("＠")) {
+                val handle = single.drop(1).trim()
+                return handle.takeIf { it.isNotEmpty() }
+            }
+            if (single.contains(':') || single.contains('#')) return null
+            if (searchCjkRegex.containsMatchIn(single)) return single
+            return single.takeIf { it.length >= 2 }
+        }
+        val first = tokens[0]
+        if (first.startsWith("@") || first.startsWith("＠")) {
+            val handle = first.drop(1).trim()
+            return handle.takeIf { it.isNotEmpty() }
+        }
+        return null
+    }
+
+    internal fun mergeSearchUserHits(
+        primary: List<CommunitySearchUserHit>,
+        secondary: List<CommunitySearchUserHit>,
+        term: String? = null,
+        limit: Int = 6
+    ): List<CommunitySearchUserHit> {
+        val byKey = LinkedHashMap<String, CommunitySearchUserHit>()
+        for (list in listOf(primary, secondary)) {
+            for (u in list) {
+                val uname = u.username.trim()
+                if (uname.isEmpty()) continue
+                val key = uname.lowercase()
+                val prev = byKey[key]
+                if (prev == null) {
+                    byKey[key] = u.copy(
+                        username = uname,
+                        name = u.name?.trim()?.takeIf { it.isNotBlank() }
+                    )
+                } else {
+                    byKey[key] = prev.copy(
+                        name = prev.name ?: u.name?.trim()?.takeIf { it.isNotBlank() },
+                        avatarTemplate = prev.avatarTemplate.ifBlank { u.avatarTemplate },
+                        trustLevel = if (prev.trustLevel > 0) prev.trustLevel else u.trustLevel
+                    )
+                }
+            }
+        }
+        val normalizedTerm = term?.trim()?.removePrefix("@")?.removePrefix("＠")?.lowercase().orEmpty()
+        val sorted = if (normalizedTerm.isNotEmpty()) {
+            byKey.values.sortedWith(
+                compareBy<CommunitySearchUserHit>(
+                    { if (it.username.lowercase() == normalizedTerm) 0 else 1 },
+                    { if (it.username.lowercase().startsWith(normalizedTerm)) 0 else 1 }
+                )
+            )
+        } else {
+            byKey.values.toList()
+        }
+        return sorted.take(limit.coerceAtLeast(1))
+    }
+
+    /**
+     * 按用户名/昵称直接检索社区用户目录 (`GET /u/search/users.json?term=...&include_groups=false&limit=...`)
+     */
+    suspend fun searchDirectoryUsers(
+        term: String,
+        limit: Int = 15
+    ): List<CommunitySearchUserHit> = withContext(Dispatchers.IO) {
+        val cleanTerm = term.trim().removePrefix("@").removePrefix("＠").trim()
+        if (cleanTerm.isEmpty()) return@withContext emptyList()
+        val safeLimit = limit.coerceIn(1, 30)
+        val encoded = java.net.URLEncoder.encode(cleanTerm, "UTF-8")
+        val url = "https://linux.do/u/search/users.json?term=$encoded&include_groups=false&limit=$safeLimit"
+        try {
+            val root = readApiObject(executeHttp(url, method = "GET", preserveFailure = true))
+            val parsed = (root["users"] as? JsonArray)?.mapNotNull { elem ->
+                val u = elem as? JsonObject ?: return@mapNotNull null
+                val uname = u["username"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: return@mapNotNull null
+                val tpl = u["avatar_template"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (tpl.isNotBlank()) {
+                    cacheUserAvatar(uname, tpl)
+                }
+                CommunitySearchUserHit(
+                    username = uname,
+                    name = u["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
+                    avatarTemplate = tpl,
+                    trustLevel = u["trust_level"]?.jsonPrimitive?.intOrNull ?: 1
+                )
+            }.orEmpty()
+            mergeSearchUserHits(parsed, emptyList(), cleanTerm, safeLimit)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (apiErr: ApiReadException) {
+            throw apiErr
+        } catch (err: Exception) {
+            throw ApiReadException(ApiFailureKind.InvalidPayload, err)
+        }
+    }
+
     /**
      * 全局社区搜索（统一走官方全量分页接口 `/search.json?q=...&page=...` 每页最多 50 条，
-     * 严禁在被限流或拦截时级联并发请求 4 个公开话题流接口加剧 429 风控）
+     * 首页纯净词 / `@用户` 并行轻量补查 `/u/search/users.json` 且静默降级，绝不拖累主搜索结果）
      */
     suspend fun searchCommunityPage(
         query: String,
@@ -7086,10 +7427,29 @@ object LinuxDoRepository {
         val fullQuery = if (!order.isNullOrBlank()) "$cleanQ order:$order" else cleanQ
         val encoded = java.net.URLEncoder.encode(fullQuery, "UTF-8")
         val endpoint = "https://linux.do/search.json?q=$encoded&page=$safePage"
+        val inlineUserTerm = if (safePage == 1) extractInlineUserSearchTerm(cleanQ) else null
         try {
-            val root = readApiObject(executeHttp(endpoint, method = "GET", preserveFailure = true))
+            val (root, directoryUsers) = coroutineScope {
+                val searchDeferred = async {
+                    readApiObject(executeHttp(endpoint, method = "GET", preserveFailure = true))
+                }
+                val usersDeferred = async {
+                    if (inlineUserTerm != null) {
+                        try {
+                            searchDirectoryUsers(inlineUserTerm, limit = 6)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
+                    } else {
+                        emptyList()
+                    }
+                }
+                searchDeferred.await() to usersDeferred.await()
+            }
             val items = parseSearchResponseRoot(root)
-            val users = (root["users"] as? JsonArray)?.mapNotNull { elem ->
+            val searchUsers = (root["users"] as? JsonArray)?.mapNotNull { elem ->
                 val u = elem as? JsonObject ?: return@mapNotNull null
                 val uname = u["username"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                 CommunitySearchUserHit(
@@ -7099,6 +7459,11 @@ object LinuxDoRepository {
                     trustLevel = u["trust_level"]?.jsonPrimitive?.intOrNull ?: 1
                 )
             }.orEmpty()
+            val users = if (directoryUsers.isNotEmpty()) {
+                mergeSearchUserHits(directoryUsers, searchUsers, inlineUserTerm, limit = 6)
+            } else {
+                searchUsers
+            }
             val tags = (root["tags"] as? JsonArray)?.mapNotNull { elem ->
                 when (elem) {
                     is JsonObject -> {
@@ -8462,8 +8827,15 @@ object LinuxDoRepository {
         val rawRead = pObj["read"]?.jsonPrimitive?.booleanOrNull
         val alreadyReadInSession = resolvedTopicId > 0 && ScreenTrackEngine.isPostRead(resolvedTopicId, postNumber)
         val account = UserApiKeyAuthManager.currentUser
-        val isOwnPost = if (userId > 0 && account != null && account.userId > 0) userId == account.userId
+        val yours = pObj["yours"]?.jsonPrimitive?.booleanOrNull == true
+        val isOwnPost = yours || (
+            if (userId > 0 && account != null && account.userId > 0) userId == account.userId
             else account?.username?.let { username.equals(it, ignoreCase = true) } == true
+            )
+        val likeActionObj = (pObj["actions_summary"] as? JsonArray)
+            ?.firstOrNull { (it as? JsonObject)?.get("id")?.jsonPrimitive?.intOrNull == 2 } as? JsonObject
+        val serverCanLike = likeActionObj?.get("can_act")?.jsonPrimitive?.booleanOrNull
+        val canLike = if (yours || isOwnPost) false else (serverCanLike ?: true)
         val rawBoosts = parsePostBoostsArray(pObj["boosts"])
         val boostSnap = postBoostSnapshots[pid]
         val finalBoosts = if (boostSnap == null) {
@@ -8626,6 +8998,8 @@ object LinuxDoRepository {
             actionCode = actionCode.takeIf { it.isNotEmpty() },
             canEdit = canEdit,
             canDelete = canDelete,
+            yours = yours,
+            canLike = canLike,
             raw = rawMarkdown,
             version = pObj["version"]?.jsonPrimitive?.intOrNull ?: 1,
             updatedAtIso = pObj["updated_at"]?.jsonPrimitive?.contentOrNull,
@@ -8849,6 +9223,38 @@ object LinuxDoRepository {
         val hasAcceptedAnswer = root["has_accepted_answer"]?.jsonPrimitive?.booleanOrNull == true ||
             acceptedAnswerPostNumber != null
 
+        val rootBookmarkId = (root["bookmarks"] as? JsonArray)?.firstNotNullOfOrNull { elem ->
+            val obj = elem as? JsonObject ?: return@firstNotNullOfOrNull null
+            obj["id"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+        }
+        val resolvedBookmarkId = rootBookmarkId
+            ?: opFloorPost?.bookmarkId?.takeIf { it > 0 }
+            ?: posts.firstOrNull { it.bookmarkId != null && it.bookmarkId > 0 }?.bookmarkId
+        if (id > 0) {
+            if (bookmarked && resolvedBookmarkId != null) {
+                putBounded(topicBookmarkIdCache, id, resolvedBookmarkId, maxEntries = 300)
+            } else if (!bookmarked) {
+                topicBookmarkIdCache.remove(id)
+            }
+        }
+
+        val apiReplyCost = root["reply_cost"]?.jsonPrimitive?.intOrNull
+        val resolvedReplyCost = do_.linux.lindo.core.model.resolveTopicReplyCost(
+            apiReplyCost = apiReplyCost,
+            tags = tags,
+            opPostCookedHtml = opFloorPost?.cookedHtml
+        )
+        val participantUsernames = (detailsObj?.get("participants") as? JsonArray)?.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val postCount = obj["post_count"]?.jsonPrimitive?.intOrNull ?: 0
+            if (postCount > 0) obj["username"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } else null
+        }.orEmpty()
+        val resolvedViewerParticipated = do_.linux.lindo.core.model.resolveViewerParticipated(
+            viewerUsername = UserApiKeyAuthManager.currentUser?.username,
+            participantUsernamesWithPosts = participantUsernames,
+            loadedPosts = posts
+        )
+
         return TopicDetailModel(
             id = id,
             title = title,
@@ -8874,6 +9280,7 @@ object LinuxDoRepository {
             posts = posts,
             streamIds = streamIds,
             bookmarked = bookmarked,
+            bookmarkId = resolvedBookmarkId,
             hasSummary = root["has_summary"]?.jsonPrimitive?.booleanOrNull == true,
             archetype = root["archetype"]?.jsonPrimitive?.contentOrNull ?: "regular",
             suggestedTopics = suggestedTopics,
@@ -8881,7 +9288,9 @@ object LinuxDoRepository {
             canInviteTo = detailsObj?.get("can_invite_to")?.jsonPrimitive?.booleanOrNull == true,
             canRemoveAllowedUsers = detailsObj?.get("can_remove_allowed_users")?.jsonPrimitive?.booleanOrNull == true,
             acceptedAnswerPostNumber = acceptedAnswerPostNumber,
-            hasAcceptedAnswer = hasAcceptedAnswer
+            hasAcceptedAnswer = hasAcceptedAnswer,
+            replyCost = resolvedReplyCost,
+            viewerParticipated = resolvedViewerParticipated
         )
     }
 
@@ -9302,6 +9711,7 @@ object LinuxDoRepository {
     }
 
     private val topicExcerptCache = java.util.concurrent.ConcurrentHashMap<Int, String>()
+    private val topicBookmarkIdCache = java.util.concurrent.ConcurrentHashMap<Int, Int>()
     private val inFlightExcerptJobs = java.util.concurrent.ConcurrentHashMap<Int, Deferred<String?>>()
     private val excerptPrefetchJob = SupervisorJob()
     private val excerptPrefetchScope = CoroutineScope(excerptPrefetchJob + Dispatchers.IO)

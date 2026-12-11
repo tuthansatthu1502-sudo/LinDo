@@ -155,6 +155,9 @@ describe("Desktop UX Wave Polish (Items 3, 4, 5, 7)", () => {
       })
     );
 
+    // Home feed header must NOT render a duplicate inline search box (SideRail already has 搜索 + ⌘K)
+    expect(el.textContent).not.toContain("搜索话题、标签或用户");
+
     const collapsedBadge = el.querySelector<HTMLButtonElement>('[data-pinned-badge="1"]')!;
     expect(collapsedBadge).not.toBeNull();
     expect(collapsedBadge.textContent).toContain("3 置顶");
@@ -269,6 +272,7 @@ describe("Desktop UX Wave Polish (Items 3, 4, 5, 7)", () => {
       { id: 502, title: "分屏收起测试话题二" },
     ];
     mockWindows("main");
+    let latestFetchCount = 0;
     mockIPC(
       (cmd, args: any) => {
         if (cmd === "bootstrap_state") {
@@ -292,6 +296,7 @@ describe("Desktop UX Wave Polish (Items 3, 4, 5, 7)", () => {
         if (cmd === "site_request") {
           const pathname = new URL(args.url).pathname;
           if (pathname === "/latest.json") {
+            latestFetchCount += 1;
             return { status: 200, body: JSON.stringify({ topic_list: { topics } }) };
           }
           const matched = topics.find((t) => pathname.startsWith(`/t/${t.id}`));
@@ -319,6 +324,20 @@ describe("Desktop UX Wave Polish (Items 3, 4, 5, 7)", () => {
       await new Promise((r) => setTimeout(r, 80));
     });
 
+    // 0. No topic open on first launch -> right reader pane defaults to COLLAPSED (feed centered);
+    //    the user can manually expand it from the same top-right header button.
+    const leftPane = () => appEl.querySelector<HTMLElement>('[data-pane="left"]')!;
+    const rightPane = () => appEl.querySelector<HTMLElement>('[data-pane="right"]')!;
+    expect(rightPane().dataset.collapsed).toBe("true");
+    expect(leftPane().dataset.centered).toBe("true");
+    const expandRightBtn = appEl.querySelector<HTMLButtonElement>('button[aria-label="展开右侧阅读栏"]')!;
+    expect(expandRightBtn).not.toBeNull();
+    await act(async () => {
+      expandRightBtn.click();
+    });
+    expect(rightPane().dataset.collapsed).toBe("false");
+    expect(leftPane().dataset.centered).toBe("false");
+
     // 1. Collapse right reader from top-right feed header button (Shot 1 red box)
     const collapseRightBtn = appEl.querySelector<HTMLButtonElement>('button[aria-label="收起右侧阅读栏"]')!;
     expect(collapseRightBtn).not.toBeNull();
@@ -326,8 +345,6 @@ describe("Desktop UX Wave Polish (Items 3, 4, 5, 7)", () => {
       collapseRightBtn.click();
     });
 
-    const leftPane = () => appEl.querySelector<HTMLElement>('[data-pane="left"]')!;
-    const rightPane = () => appEl.querySelector<HTMLElement>('[data-pane="right"]')!;
     expect(rightPane().dataset.collapsed).toBe("true");
     expect(leftPane().dataset.centered).toBe("true");
     expect(leftPane().style.width).toBe("100%");
@@ -384,6 +401,67 @@ describe("Desktop UX Wave Polish (Items 3, 4, 5, 7)", () => {
     // Mutually exclusive: collapsing left automatically un-collapses right
     expect(leftPane().dataset.collapsed).toBe("true");
     expect(rightPane().dataset.collapsed).toBe("false");
+
+    // 6. Directional Cmd+ArrowRight / Cmd+ArrowLeft 3-state folding:
+    // Left-folded -> Cmd+ArrowRight restores 2-pane Split
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", metaKey: true, bubbles: true }));
+    });
+    expect(leftPane().dataset.collapsed).toBe("false");
+    expect(rightPane().dataset.collapsed).toBe("false");
+
+    // Split -> Cmd+ArrowRight folds right reader (Feed centered)
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", metaKey: true, bubbles: true }));
+    });
+    expect(leftPane().dataset.collapsed).toBe("false");
+    expect(rightPane().dataset.collapsed).toBe("true");
+
+    // Right-folded -> Cmd+ArrowLeft restores 2-pane Split
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", metaKey: true, bubbles: true }));
+    });
+    expect(leftPane().dataset.collapsed).toBe("false");
+    expect(rightPane().dataset.collapsed).toBe("false");
+
+    // Split -> Cmd+ArrowLeft folds left feed (Reader centered)
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", metaKey: true, bubbles: true }));
+    });
+    expect(leftPane().dataset.collapsed).toBe("true");
+    expect(rightPane().dataset.collapsed).toBe("false");
+
+    // Editable input focus MUST preserve native Cmd+Arrow cursor movement without toggling panes
+    const tempInput = document.createElement("input");
+    document.body.appendChild(tempInput);
+    tempInput.focus();
+    await act(async () => {
+      tempInput.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", metaKey: true, bubbles: true }));
+    });
+    expect(leftPane().dataset.collapsed).toBe("true");
+    tempInput.remove();
+
+    // Restore split via Cmd+ArrowRight
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", metaKey: true, bubbles: true }));
+    });
+    expect(leftPane().dataset.collapsed).toBe("false");
+    expect(rightPane().dataset.collapsed).toBe("false");
+
+    // 7. Issue #6: Double-clicking 首页 in SideRail refreshes the Home feed (single click only scrolls to top)
+    const homeBtn = appEl.querySelector<HTMLButtonElement>('button[title*="首页（双击"]')!;
+    expect(homeBtn).not.toBeNull();
+    const beforeClicks = latestFetchCount;
+    await act(async () => {
+      homeBtn.click();
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(latestFetchCount).toBe(beforeClicks);
+    await act(async () => {
+      homeBtn.click();
+      await new Promise((r) => setTimeout(r, 60));
+    });
+    expect(latestFetchCount).toBeGreaterThan(beforeClicks);
   });
 
   it("Item 7: formats sort-specific banners and tracks newly arrived topics on an empty 新帖/未读 list", () => {

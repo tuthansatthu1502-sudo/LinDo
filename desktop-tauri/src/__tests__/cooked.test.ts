@@ -26,6 +26,44 @@ describe("prepareCookedHtml — Discourse rich content & regressions", () => {
     expect(root.querySelector("[id], form, input")).toBeNull();
   });
 
+  it("sanitizeForumExcerpt resolves relative /images/emoji & /uploads URLs to bridged data-lindo-src while keeping external badges direct", () => {
+    const html = sanitizeForumExcerpt(
+      '<p class="evil-p"><img src="/images/emoji/twemoji/sparkles.png?v=12" class="emoji evil" width="20" height="20" alt=":sparkles:">' +
+        '<img src="/uploads/default/original/3X/1/2/badge.svg" alt="Telegram">' +
+        '<a href="//t.me/pleasure_list"><img src="https://img.shields.io/badge/Telegram-Channel-blue" alt="Telegram Channel" onerror="alert(1)"></a></p>'
+    );
+    const root = document.createElement("div");
+    root.innerHTML = html;
+
+    // Arbitrary class on <p> stripped
+    expect(root.querySelector("p")?.hasAttribute("class")).toBe(false);
+
+    const imgs = root.querySelectorAll("img");
+    expect(imgs).toHaveLength(3);
+
+    // 1. Relative emoji -> bridged data-lindo-src + safe class="emoji" + width/height preserved
+    expect(imgs[0].getAttribute("class")).toBe("emoji");
+    expect(imgs[0].getAttribute("width")).toBe("20");
+    expect(imgs[0].getAttribute("height")).toBe("20");
+    expect(imgs[0].getAttribute("data-lindo-src")).toBe(
+      "https://linux.do/images/emoji/twemoji/sparkles.png?v=12"
+    );
+    expect(imgs[0].getAttribute("src")).toMatch(/^data:image\/gif;base64,/);
+
+    // 2. Relative /uploads/... -> bridged data-lindo-src + class="lindo-excerpt-img"
+    expect(imgs[1].getAttribute("class")).toBe("lindo-excerpt-img");
+    expect(imgs[1].getAttribute("data-lindo-src")).toBe(
+      "https://linux.do/uploads/default/original/3X/1/2/badge.svg"
+    );
+
+    // 3. External shields.io badge -> direct https src, class="lindo-excerpt-img", no onerror, protocol-relative <a> normalized
+    expect(imgs[2].getAttribute("class")).toBe("lindo-excerpt-img");
+    expect(imgs[2].getAttribute("src")).toBe("https://img.shields.io/badge/Telegram-Channel-blue");
+    expect(imgs[2].hasAttribute("data-lindo-src")).toBe(false);
+    expect(imgs[2].hasAttribute("onerror")).toBe(false);
+    expect(root.querySelector("a")?.getAttribute("href")).toBe("https://t.me/pleasure_list");
+  });
+
   it("transforms Obsidian collapsible [+]/[-] and static callouts matching Linux.do Web", () => {
     const shot1Html = `
       <blockquote>

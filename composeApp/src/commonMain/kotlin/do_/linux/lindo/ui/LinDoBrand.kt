@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.SpanStyle
@@ -43,11 +44,18 @@ private fun brandBorder(dark: Boolean) = if (dark) Color(0xFF262A33) else Color(
 /** The exact same vector paths are used by SVG, Compose and Android adaptive icons. */
 @Composable
 internal fun LinDoGlassAppIcon(tileSize: Dp = 84.dp, isCircle: Boolean = false, modifier: Modifier = Modifier) {
+    val palette = LocalPalette.current
+    val hideMascot = LocalLinDoHideMascot.current
     val icon = LocalLinDoAppIcon.current ?: LinDoAppIcon.Classic
+    val tileShape = when {
+        palette.isLightweight -> RectangleShape
+        isCircle -> CircleShape
+        else -> RoundedCornerShape(tileSize * 0.25f)
+    }
     LinDoIconArtworkImage(
-        artwork = icon.artwork,
-        modifier = modifier.size(tileSize).clip(if (isCircle) CircleShape else RoundedCornerShape(tileSize * 0.25f))
-            .background(icon.background.color).padding(tileSize * 0.07f)
+        artwork = if (hideMascot) LinDoIconArtwork.Official else icon.artwork,
+        modifier = modifier.size(tileSize).clip(tileShape)
+            .background(if (palette.isLightweight) palette.subtleSurface else icon.background.color).padding(tileSize * 0.07f)
     )
 }
 
@@ -108,12 +116,17 @@ fun LinDoBrandWordmark(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp)
     ) {
+        val hideMascot = LocalLinDoHideMascot.current
         Box(
             modifier = Modifier.size(iconSize),
             contentAlignment = Alignment.Center
         ) {
             LinDoIconArtworkImage(
-                artwork = LocalLinDoAppIcon.current?.artwork ?: LinDoIconArtwork.Classic,
+                artwork = if (hideMascot) {
+                    LinDoIconArtwork.Official
+                } else {
+                    LocalLinDoAppIcon.current?.artwork ?: LinDoIconArtwork.Classic
+                },
                 modifier = Modifier.size(iconSize)
             )
         }
@@ -160,16 +173,23 @@ internal fun LinDoWelcomeScreen(
     showHeader: Boolean = true,
     statusMessage: String? = null
 ) {
-    val palette = LocalPalette.current.let { if (it.isDark == isDark) it else buildLinDoPalette(isDark, it.themeOption) }
+    val palette = LocalPalette.current.let { if (it.isDark == isDark) it else buildLinDoPalette(isDark, it.themeOption, it.visualStyle) }
     BoxWithConstraints(Modifier.fillMaxSize().background(palette.canvas)
         .then(if (showHeader) Modifier.windowInsetsPadding(WindowInsets.statusBars).windowInsetsPadding(WindowInsets.navigationBars) else Modifier)) {
-        val artwork = LocalLinDoAppIcon.current?.takeUnless { it == LinDoAppIcon.Default }?.artwork
-        val heroSize = if (artwork == null) {
+        val hideMascot = LocalLinDoHideMascot.current
+        val artwork = if (hideMascot) {
+            LinDoIconArtwork.Official
+        } else {
+            LocalLinDoAppIcon.current?.takeUnless { it == LinDoAppIcon.Default }?.artwork
+        }
+        val heroSize = if (hideMascot) {
+            if (maxHeight < 680.dp) 80.dp else 96.dp
+        } else if (artwork == null) {
             if (maxHeight < 680.dp) 128.dp else 160.dp
         } else {
             if (maxHeight < 680.dp) 112.dp else 140.dp
         }
-        val actionShape = RoundedCornerShape(16.dp)
+        val actionShape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(16.dp)
         Column(Modifier.align(Alignment.Center).widthIn(max = 440.dp).fillMaxSize()
             .padding(horizontal = 24.dp).padding(top = 8.dp, bottom = 16.dp)) {
             if (showHeader) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -328,7 +348,7 @@ fun LinDoMascotLoginTransitionView(
     modifier: Modifier = Modifier,
     onRetry: (() -> Unit)? = null
 ) {
-    val palette = LocalPalette.current.let { if (it.isDark == isDark) it else buildLinDoPalette(isDark, it.themeOption) }
+    val palette = LocalPalette.current.let { if (it.isDark == isDark) it else buildLinDoPalette(isDark, it.themeOption, it.visualStyle) }
     CompositionLocalProvider(LocalLinDoDarkTheme provides isDark) {
         Column(modifier.fillMaxSize().background(palette.canvas)
             .windowInsetsPadding(WindowInsets.statusBars).windowInsetsPadding(WindowInsets.navigationBars)

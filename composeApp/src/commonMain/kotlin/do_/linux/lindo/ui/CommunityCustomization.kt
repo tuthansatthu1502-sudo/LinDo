@@ -25,6 +25,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
@@ -101,7 +102,11 @@ internal data class CustomizationPreferences(
     val navOrder: List<NavigationItem> = NavigationItem.entries.toList(),
     val autoOpenFirstTopic: Boolean = false,
     val rememberReadingFloor: Boolean = true,
-    val discoverSectionOrder: List<DiscoverSection> = DiscoverSection.entries.toList()
+    val discoverSectionOrder: List<DiscoverSection> = DiscoverSection.entries.toList(),
+    val hideMascot: Boolean = false,
+    val floatingRefreshButton: Boolean = false,
+    val floatingRefreshOnRight: Boolean = true,
+    val floatingRefreshYRatio: Float = FLOATING_REFRESH_DEFAULT_Y_RATIO
 )
 
 internal object CommunityCustomization {
@@ -115,7 +120,11 @@ internal object CommunityCustomization {
         order: String?,
         autoOpenFirstTopic: Boolean = false,
         rememberReadingFloor: Boolean = true,
-        discoverSectionOrder: String? = null
+        discoverSectionOrder: String? = null,
+        hideMascot: Boolean = false,
+        floatingRefreshButton: Boolean = false,
+        floatingRefreshOnRight: Boolean = true,
+        floatingRefreshYRatio: Float = FLOATING_REFRESH_DEFAULT_Y_RATIO
     ) {
         preferences = CustomizationPreferences(
             showHomeMotto = showMotto,
@@ -123,7 +132,11 @@ internal object CommunityCustomization {
             navOrder = NavigationItem.restore(order),
             autoOpenFirstTopic = autoOpenFirstTopic,
             rememberReadingFloor = rememberReadingFloor,
-            discoverSectionOrder = DiscoverSection.restore(discoverSectionOrder)
+            discoverSectionOrder = DiscoverSection.restore(discoverSectionOrder),
+            hideMascot = hideMascot,
+            floatingRefreshButton = floatingRefreshButton,
+            floatingRefreshOnRight = floatingRefreshOnRight,
+            floatingRefreshYRatio = clampFloatingRefreshYRatio(floatingRefreshYRatio)
         )
     }
 
@@ -150,6 +163,18 @@ internal fun CustomizationSetting() {
             }
             SettingsToggleRow(null, "Nhớ tầng đang đọc gần nhất", prefs.rememberReadingFloor) {
                 CommunityCustomization.update(prefs.copy(rememberReadingFloor = it))
+            }
+            SettingsToggleRow(null, "悬浮刷新按钮", prefs.floatingRefreshButton) {
+                CommunityCustomization.update(prefs.copy(floatingRefreshButton = it))
+            }
+            SettingsToggleRow(
+                icon = null,
+                title = "隐藏零度娘元素",
+                checked = prefs.hideMascot || palette.isLightweight,
+                hint = if (palette.isLightweight) "轻量主题已自动联动" else null,
+                enabled = !palette.isLightweight
+            ) {
+                CommunityCustomization.update(prefs.copy(hideMascot = it))
             }
             var editingOrder by remember { mutableStateOf(false) }
             Row(
@@ -242,13 +267,14 @@ private fun <T : Any> ReorderableListEditor(
     val slots = if (from < 0) order else order.toMutableList().apply { add(dest, removeAt(from)) }
 
     Column(Modifier.fillMaxWidth()) {
-        Box(Modifier.fillMaxWidth().background(palette.subtleSurface, RoundedCornerShape(10.dp)).height(rowHeight * order.size)) {
+        val listShape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(10.dp)
+        Box(Modifier.fillMaxWidth().background(palette.subtleSurface, listShape).height(rowHeight * order.size)) {
             order.forEachIndexed { index, item -> key(item) {
                 val dragging = held == item
                 val target = if (dragging) index * heightPx + dy else slots.indexOf(item) * heightPx
                 val position by animateFloatAsState(target,
                     animationSpec = if (dragging || !animations) snap() else tween(155))
-                val shape = RoundedCornerShape(10.dp)
+                val shape = listShape
                 val itemLabel = labelOf(item)
                 Row(
                     Modifier.fillMaxWidth().height(rowHeight)

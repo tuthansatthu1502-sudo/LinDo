@@ -70,11 +70,17 @@ object LocalComposerDrafts {
     private val drafts = java.util.concurrent.ConcurrentHashMap<String, ComposerDraft>()
     private val queues = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicReference<CompletableDeferred<Unit>>>()
     private val sequences = java.util.concurrent.ConcurrentHashMap<String, Int>()
-    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val persistLock = Any()
+    private val persistErrorHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + persistErrorHandler)
+    // Separate lightweight scheduling lock from IO/crypto write lock so typing on the UI thread
+    // NEVER blocks waiting for background JSON serialization or Android KeyStore encryption.
+    private val scheduleLock = Any()
+    private val ioWriteLock = Any()
     private var persistJob: Job? = null
     @Volatile
-    private var dirtyPersist = false
+    private var persistGeneration: Long = 0L
+    @Volatile
+    private var persistedGeneration: Long = 0L
     var onPersist: ((String?) -> Unit)? = null
     private fun id(owner: String, key: String) = "${owner.lowercase()}\u0000$key"
     fun restore(encoded: String?) {
@@ -99,41 +105,52 @@ object LocalComposerDrafts {
         if (drafts.remove(id(owner, key)) != null) schedulePersist(immediate = true)
     }
     fun clearAll() {
-        synchronized(persistLock) {
+        val clearedGen = synchronized(scheduleLock) {
             persistJob?.cancel()
             persistJob = null
-            dirtyPersist = false
+            ++persistGeneration
+        }
+        synchronized(ioWriteLock) {
             drafts.clear()
             sequences.clear()
             queues.clear()
-            onPersist?.invoke(null)
+            val cleared = runCatching { onPersist?.invoke(null) }.isSuccess
+            if (cleared) {
+                persistedGeneration = maxOf(persistedGeneration, clearedGen)
+            }
         }
     }
-    // Read and write the snapshot under the same lock, including lifecycle flushes.
-    private fun persistDirtyLocked() {
-        if (!dirtyPersist) return
-        onPersist?.invoke(json.encodeToString(drafts.values.toList()))
-        dirtyPersist = false
+    // Serialize IO writes under ioWriteLock without ever blocking UI-thread save() scheduling.
+    private fun persistDirtyOnIo() {
+        synchronized(ioWriteLock) {
+            val targetGen = persistGeneration
+            if (persistedGeneration >= targetGen) return
+            val callback = onPersist ?: return
+            val persisted = runCatching {
+                val encoded = json.encodeToString(drafts.values.toList())
+                callback(encoded)
+            }.isSuccess
+            if (persisted) {
+                persistedGeneration = maxOf(persistedGeneration, targetGen)
+            }
+        }
     }
     fun flushPendingPersist() {
-        synchronized(persistLock) {
+        synchronized(scheduleLock) {
             persistJob?.cancel()
             persistJob = null
-            persistDirtyLocked()
         }
+        persistDirtyOnIo()
     }
     private fun schedulePersist(immediate: Boolean) {
         if (onPersist == null) return
-        synchronized(persistLock) {
-            dirtyPersist = true
+        synchronized(scheduleLock) {
+            persistGeneration++
             persistJob?.cancel()
             persistJob = persistScope.launch {
-                if (!immediate) delay(400L)
-                synchronized(persistLock) {
-                    if (isActive) {
-                        persistDirtyLocked()
-                        persistJob = null
-                    }
+                if (!immediate) delay(500L)
+                if (isActive) {
+                    persistDirtyOnIo()
                 }
             }
         }

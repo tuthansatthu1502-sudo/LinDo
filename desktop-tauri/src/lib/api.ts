@@ -24,6 +24,7 @@ import type {
   MentionUserCandidate,
   NotificationItem,
   PendingPostItem,
+  PinnedTopicRecord,
   PollVoterItem,
   PostBoostItem,
   PostItemModel,
@@ -46,7 +47,14 @@ import type {
 } from "./types";
 import { clearCookedMemoryCaches, parseInternalTopicLink } from "./cooked";
 import { extractUsernameFromAvatarUrl, resolveForumAssetUrl } from "./palette";
-import { diagLog, formatLast10sApiTraffic, recordApiTraffic, registerDiagMemoryCollector } from "./diagnostics";
+import {
+  diagLog,
+  formatLast10sApiTraffic,
+  normalizeApiPathForDiag,
+  recordApiTraffic,
+  recordDiagBreadcrumb,
+  registerDiagMemoryCollector,
+} from "./diagnostics";
 import { FORUM_CONNECTION_PENDING } from "./verificationStatus";
 import { parseForumTemplates } from "./composerTemplates";
 import {
@@ -327,20 +335,26 @@ export async function siteRequest(
           if (res.diag?.csrfRefreshed) flags.push("已刷新 CSRF");
           if (res.diag?.silentCfRevalidated) flags.push("静默验证恢复");
           if (res.diag?.cooldownWaitMs) flags.push(`等待冷却 ${res.diag.cooldownWaitMs}ms`);
-          diagLog(
-            "INFO",
-            "NETWORK",
-            "Mutation",
-            `${method} ${url} -> HTTP ${res.status} (${ms}ms)`,
-            formatHttpDiagDetail(url, method, res, ms, bgKey, false),
-            {
-              method,
-              path: diagPath,
-              status: res.status,
-              durationMs: ms,
-              note: flags.length > 0 ? flags.join(" · ") : undefined,
-            }
-          );
+          if (res.diag?.retried) flags.push("已自动重试");
+          const isNotableWrite = flags.length > 0 || ms >= 3000;
+          if (isNotableWrite) {
+            diagLog(
+              ms >= 3000 ? "WARN" : "INFO",
+              "NETWORK",
+              "Mutation",
+              `${method} ${normalizeApiPathForDiag(url)} -> HTTP ${res.status} (${ms}ms)`,
+              formatHttpDiagDetail(url, method, res, ms, bgKey, false),
+              {
+                method,
+                path: diagPath,
+                status: res.status,
+                durationMs: ms,
+                note: flags.length > 0 ? flags.join(" · ") : "响应较慢",
+              }
+            );
+          } else {
+            recordDiagBreadcrumb("Write", `${method} ${normalizeApiPathForDiag(url)} -> ${res.status} (${ms}ms)`);
+          }
         } else if (ms >= 3000 && !isTimings) {
           const waitNotes: string[] = [];
           if (res.diag?.cooldownWaitMs) waitNotes.push(`冷却等待 ${res.diag.cooldownWaitMs}ms`);
@@ -496,10 +510,10 @@ export async function clearExpiredNoticeInRust(): Promise<void> {
 export async function switchSavedAccount(username: string): Promise<boolean> {
   clearTopicDetailCache();
   resetNotificationReadState();
-  diagLog("INFO", "AUTH", "AccountSwitch", `切换至已保存账号 @${username}`);
+  diagLog("INFO", "AUTH", "AccountSwitch", "切换至已保存账号");
   const ok = await invoke<boolean>("switch_account", { username });
   if (!ok) {
-    diagLog("WARN", "AUTH", "AccountSwitch", `切换账号 @${username} 未成功`);
+    diagLog("WARN", "AUTH", "AccountSwitch", "切换已保存账号未成功");
   }
   return ok;
 }
@@ -539,6 +553,236 @@ export async function importManualCredentialInRust(rawInput: string, isDark: boo
   clearTopicDetailCache();
   resetNotificationReadState();
   return invoke<boolean>("import_manual_credential", { rawInput, isDark });
+}
+
+export function extractTauriErrorMessage(err: unknown, fallback: string): string {
+  if (typeof err === "string") {
+    const trimmed = err.trim();
+    if (trimmed) return trimmed;
+  }
+  if (err && typeof err === "object") {
+    const maybeMessage = (err as { message?: unknown }).message;
+    if (typeof maybeMessage === "string" && maybeMessage.trim()) {
+      return maybeMessage.trim();
+    }
+    const maybeError = (err as { error?: unknown }).error;
+    if (typeof maybeError === "string" && maybeError.trim()) {
+      return maybeError.trim();
+    }
+  }
+  return fallback;
+}
+
+const IMAGE_ATTACHMENT_EXTENSIONS = new Set([
+  "png",
+  "jpg",
+  "jpeg",
+  "gif",
+  "webp",
+  "avif",
+  "bmp",
+  "svg",
+  "ico",
+  "heic",
+  "heif",
+  "tif",
+  "tiff",
+]);
+
+const WEB_PAGE_EXTENSIONS = new Set([
+  "html",
+  "htm",
+  "xhtml",
+  "php",
+  "asp",
+  "aspx",
+  "jsp",
+]);
+
+export function normalizeSiteAttachmentUrl(rawUrl: string): string | null {
+  const trimmed = (rawUrl || "").trim();
+  if (!trimmed) return null;
+  if (
+    !trimmed.startsWith("https://") &&
+    !trimmed.startsWith("http://") &&
+    !trimmed.startsWith("//") &&
+    !trimmed.startsWith("/")
+  ) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    const normalized = trimmed.startsWith("//") ? `https:${trimmed}` : trimmed;
+    parsed = new URL(normalized, "https://linux.do");
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+  if (parsed.username || parsed.password) return null;
+
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  const isLinuxDo = host === "linux.do" || host === "www.linux.do";
+  const isLdstatic = host === "ldstatic.com" || host.endsWith(".ldstatic.com");
+  if (!isLinuxDo && !isLdstatic) return null;
+
+  const pathname = parsed.pathname;
+  const lowerPath = pathname.toLowerCase();
+  if (pathname.split("/").some((seg) => seg === "..")) return null;
+
+  if (isLinuxDo) {
+    if (lowerPath === "/uploads/lookup-urls" || lowerPath.startsWith("/uploads/lookup-urls/")) {
+      return null;
+    }
+    const rest = lowerPath.startsWith("/uploads/short-url/")
+      ? lowerPath.slice("/uploads/short-url/".length)
+      : lowerPath.startsWith("/uploads/default/")
+        ? lowerPath.slice("/uploads/default/".length)
+        : lowerPath.startsWith("/secure-uploads/")
+          ? lowerPath.slice("/secure-uploads/".length)
+          : lowerPath.startsWith("/uploads/")
+            ? lowerPath.slice("/uploads/".length)
+            : null;
+    if (!rest || !rest.replace(/^\/+|\/+$/g, "")) return null;
+  } else {
+    const rest = lowerPath.startsWith("/original/")
+      ? lowerPath.slice("/original/".length)
+      : lowerPath.startsWith("/uploads/")
+        ? lowerPath.slice("/uploads/".length)
+        : lowerPath.startsWith("/optimized/")
+          ? lowerPath.slice("/optimized/".length)
+          : null;
+    if (!rest || !rest.replace(/^\/+|\/+$/g, "")) return null;
+  }
+
+  let hasDownloadFlag = false;
+  parsed.searchParams.forEach((v, k) => {
+    const kl = k.toLowerCase();
+    const vl = v.trim().toLowerCase();
+    if ((kl === "dl" || kl === "download") && (vl === "1" || vl === "true")) {
+      hasDownloadFlag = true;
+    }
+  });
+
+  const lastSeg = lowerPath.split("/").pop() || "";
+  const dotIdx = lastSeg.lastIndexOf(".");
+  const rawExt = dotIdx > 0 ? lastSeg.slice(dotIdx + 1) : "";
+  const ext = /^[a-z0-9]{1,16}$/.test(rawExt) ? rawExt : "";
+
+  if (!hasDownloadFlag) {
+    if (ext) {
+      if (IMAGE_ATTACHMENT_EXTENSIONS.has(ext) || WEB_PAGE_EXTENSIONS.has(ext)) {
+        return null;
+      }
+    } else if (!lowerPath.startsWith("/uploads/short-url/")) {
+      return null;
+    }
+  } else if (ext && WEB_PAGE_EXTENSIONS.has(ext)) {
+    return null;
+  }
+
+  if (parsed.protocol === "http:") {
+    parsed.protocol = "https:";
+  }
+  return parsed.href;
+}
+
+export function isSiteAttachmentUrl(rawUrl: string): boolean {
+  return normalizeSiteAttachmentUrl(rawUrl) !== null;
+}
+
+export interface SiteAttachmentDownloadOutcome {
+  ok: boolean;
+  status: number;
+  errorKind?: "challenge" | "auth_required" | "not_found" | "too_large" | "invalid_url" | "error" | string | null;
+  errorMessage?: string | null;
+  fileName?: string | null;
+  savedPath?: string | null;
+  contentType?: string | null;
+  bytes: number;
+  opened: boolean;
+}
+
+export interface DownloadedSiteAttachment {
+  fileName: string;
+  savedPath: string;
+  contentType: string;
+  bytes: number;
+  opened: boolean;
+}
+
+const inflightSiteAttachmentDownloads = new Map<string, Promise<DownloadedSiteAttachment>>();
+
+export async function downloadAndOpenSiteAttachment(
+  rawUrl: string
+): Promise<DownloadedSiteAttachment> {
+  const normalizedUrl = normalizeSiteAttachmentUrl(rawUrl);
+  if (!normalizedUrl) {
+    throw new SiteError("不支持的社区附件链接", { status: 400 });
+  }
+  const existing = inflightSiteAttachmentDownloads.get(normalizedUrl);
+  if (existing) return existing;
+
+  const run = (async (): Promise<DownloadedSiteAttachment> => {
+    const t0 = performance.now();
+    const diagPath = extractDiagPath(normalizedUrl);
+    try {
+      const res = await invoke<SiteAttachmentDownloadOutcome>(
+        "download_and_open_site_attachment",
+        { url: normalizedUrl }
+      );
+      const ms = Math.round(performance.now() - t0);
+      if (!res?.ok) {
+        const kind = res?.errorKind || "error";
+        const msg = res?.errorMessage || "附件下载失败，请稍后重试";
+        diagLog(
+          "WARN",
+          kind === "auth_required" ? "AUTH" : "NETWORK",
+          "AttachmentDownload",
+          `GET ${diagPath} -> ${kind} (HTTP ${res?.status ?? 0}, ${ms}ms)`,
+          `url: ${normalizedUrl}\nerrorKind: ${kind}\nmessage: ${msg}`,
+          { method: "GET", path: diagPath, status: res?.status ?? 0, durationMs: ms, note: msg }
+        );
+        if (kind === "challenge") {
+          throw new SiteError(msg, { isVerification: true, status: res?.status || 403 });
+        }
+        if (kind === "auth_required") {
+          throw new SiteError(msg, { isAuthRequired: true, status: res?.status || 401 });
+        }
+        throw new SiteError(msg, { status: res?.status || 0 });
+      }
+      const fileName = String(res.fileName || "attachment");
+      const savedPath = String(res.savedPath || "");
+      const safeBasename = savedPath.split(/[\\/]/).filter(Boolean).pop() || fileName;
+      diagLog(
+        "INFO",
+        "NETWORK",
+        "AttachmentDownload",
+        `附件已下载：${fileName} (${Math.max(1, Math.round((res.bytes || 0) / 1024))}KB, ${ms}ms)`,
+        `path: ${normalizeApiPathForDiag(normalizedUrl)}\nsavedFile: ${safeBasename}\nopened: ${Boolean(res.opened)}`,
+        { method: "GET", path: diagPath, status: res.status || 200, durationMs: ms, note: fileName }
+      );
+      return {
+        fileName,
+        savedPath,
+        contentType: String(res.contentType || ""),
+        bytes: Number(res.bytes || 0),
+        opened: Boolean(res.opened),
+      };
+    } catch (err) {
+      if (err instanceof SiteError) throw err;
+      const msg = extractTauriErrorMessage(err, "附件下载失败，请稍后重试");
+      throw new SiteError(msg);
+    }
+  })();
+
+  inflightSiteAttachmentDownloads.set(normalizedUrl, run);
+  try {
+    return await run;
+  } finally {
+    if (inflightSiteAttachmentDownloads.get(normalizedUrl) === run) {
+      inflightSiteAttachmentDownloads.delete(normalizedUrl);
+    }
+  }
 }
 
 export async function openInAppForumPanel(
@@ -604,6 +848,93 @@ export async function saveLocalDraftInRust(draft: LocalDraftRecord): Promise<voi
 
 export async function deleteLocalDraftInRust(key: string): Promise<void> {
   return invoke("delete_local_draft", { key });
+}
+
+export const MAX_PINNED_TOPICS = 20;
+
+function sanitizePinnedText(raw: string | null | undefined, maxLen: number): string {
+  if (!raw) return "";
+  return raw
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/[\x00-\x1F\x7F]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLen);
+}
+
+export function normalizePinnedTopicList(raw: PinnedTopicRecord[]): PinnedTopicRecord[] {
+  const seen = new Set<number>();
+  const out: PinnedTopicRecord[] = [];
+  for (const item of raw) {
+    const topicId = Math.floor(Number(item?.topicId || 0));
+    if (!Number.isFinite(topicId) || topicId <= 0 || seen.has(topicId)) continue;
+    seen.add(topicId);
+    const title = sanitizePinnedText(item.title, 180) || `话题 #${topicId}`;
+    const slug = sanitizePinnedText(item.slug, 160);
+    const categoryName = sanitizePinnedText(item.categoryName, 64);
+    const categoryColorHex = sanitizePinnedText(item.categoryColorHex, 16);
+    const categoryRestricted = Boolean(item.categoryRestricted);
+    const authorUsername = sanitizePinnedText(item.authorUsername, 64);
+    const authorAvatarTemplate = sanitizePinnedText(item.authorAvatarTemplate, 300);
+    const tags: string[] = [];
+    if (Array.isArray(item.tags)) {
+      const seenTags = new Set<string>();
+      for (const rawTag of item.tags) {
+        const cleanTag = sanitizePinnedText(rawTag, 36);
+        if (!cleanTag) continue;
+        const lower = cleanTag.toLowerCase();
+        if (seenTags.has(lower)) continue;
+        seenTags.add(lower);
+        tags.push(cleanTag);
+        if (tags.length >= 5) break;
+      }
+    }
+    const pinnedAt = Math.max(0, Math.floor(Number(item.pinnedAt || 0)));
+    out.push({
+      topicId,
+      title,
+      ...(slug ? { slug } : {}),
+      ...(categoryName ? { categoryName } : {}),
+      ...(categoryColorHex ? { categoryColorHex } : {}),
+      ...(categoryRestricted ? { categoryRestricted: true } : {}),
+      ...(tags.length > 0 ? { tags } : {}),
+      ...(authorUsername ? { authorUsername } : {}),
+      ...(authorAvatarTemplate ? { authorAvatarTemplate } : {}),
+      pinnedAt,
+    });
+    if (out.length >= MAX_PINNED_TOPICS) break;
+  }
+  return out;
+}
+
+export function parsePinnedTopicInput(raw: string): { topicId: number; slug?: string } | null {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return null;
+  const idMatch = trimmed.match(/^#?(\d{1,12})$/);
+  if (idMatch) {
+    const topicId = Number(idMatch[1]);
+    return Number.isSafeInteger(topicId) && topicId > 0 ? { topicId } : null;
+  }
+  const internal = parseInternalTopicLink(trimmed);
+  if (internal && internal.topicId > 0) {
+    let slug: string | undefined;
+    try {
+      const normalized = trimmed.startsWith("//") ? `https:${trimmed}` : trimmed;
+      const u = new URL(normalized, "https://linux.do");
+      const m = u.pathname.match(/^\/t\/([^/]+)\/\d+/i);
+      if (m && m[1] && m[1].toLowerCase() !== "topic") {
+        slug = decodeURIComponent(m[1]);
+      }
+    } catch {
+      // ignore slug decode errors
+    }
+    return { topicId: internal.topicId, slug };
+  }
+  return null;
+}
+
+export async function savePinnedTopicsInRust(topics: PinnedTopicRecord[]): Promise<void> {
+  await invoke("save_pinned_topics", { topics: normalizePinnedTopicList(topics) });
 }
 
 export async function setUnreadBadgeInRust(count: number): Promise<void> {
@@ -1289,12 +1620,39 @@ export async function fetchSiteCategories(force = false): Promise<CategoryMeta[]
 
 /* ==================== 2. 当前登录用户会话与未读角标同步 ==================== */
 
+/**
+ * 统一解析 Discourse `/session/current.json`（及 MessageBus 通知推送）中的权威未读总数：
+ * Discourse 将回复/提及/引用/私信归入 `unread_high_priority_notifications`，将普通点赞/徽章归入 `unread_notifications`，
+ * 必须综合两者与 `all_unread_notifications_count` / `unread_private_messages`，避免高优回复未读被漏计。
+ */
+export function parseSessionUnreadCount(cu: any): number {
+  if (!cu || typeof cu !== "object") return 0;
+  const safe = (v: unknown): number => {
+    const n = Number(v ?? 0);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  };
+  const allUnread = safe(cu.all_unread_notifications_count);
+  const regularUnread = safe(cu.unread_notifications);
+  const highPriorityUnread = safe(cu.unread_high_priority_notifications);
+  const unreadPm = safe(cu.unread_private_messages);
+  return Math.max(
+    allUnread,
+    regularUnread + highPriorityUnread,
+    highPriorityUnread,
+    unreadPm
+  );
+}
+
 export async function refreshCurrentUserSession(): Promise<{ profile: UserProfile | null; unread: number }> {
   const res = await siteRequest("https://linux.do/session/current.json", "GET", undefined, {
     "Discourse-Background": "true",
   });
   if (res.isChallenge || res.status >= 500 || res.status === 429) {
-    throw new SiteError("Session check deferred", { isVerification: res.isChallenge, status: res.status });
+    throw new SiteError("Session check deferred", {
+      isVerification: res.isChallenge,
+      status: res.status,
+      retryAfterMs: res.rateLimitedMs ?? 0,
+    });
   }
   if (res.status === 404 || res.isUnauthenticated) {
     return { profile: null, unread: 0 };
@@ -1320,11 +1678,19 @@ export async function refreshCurrentUserSession(): Promise<{ profile: UserProfil
     setBoundedMapEntry(userAvatarMemoryCache, profile.username.toLowerCase(), profile.avatarTemplate, MAX_USER_AVATAR_MEMORY_CACHE);
   }
   ensureNotificationOwner(profile.username);
-  const rawUnread = Number(cu.all_unread_notifications_count ?? cu.unread_notifications ?? 0);
-  const unread =
-    shortNotifCache && Date.now() - shortNotifCache.ts <= SHORT_LIST_CACHE_TTL_MS
-      ? resolveAuthoritativeUnreadCount(shortNotifCache.items, rawUnread, 60)
-      : rawUnread;
+  const rawUnread = parseSessionUnreadCount(cu);
+  let unread = rawUnread;
+  if (shortNotifCache) {
+    const overlayedCache = overlayNotificationsWithLocalState(shortNotifCache.items);
+    const cachedUnread = overlayedCache.filter((item) => !item.read).length;
+    if (rawUnread > cachedUnread) {
+      // 服务端回报了新增未读通知：立即使短缓存失效，既不压低新角标，也保证点进「消息」直接看到新通知
+      shortNotifCache = null;
+      unread = rawUnread;
+    } else if (Date.now() - shortNotifCache.ts <= SHORT_LIST_CACHE_TTL_MS) {
+      unread = resolveAuthoritativeUnreadCount(overlayedCache, rawUnread, 60);
+    }
+  }
   await updateCurrentUserInRust(profile);
   await setUnreadBadgeInRust(unread);
   return { profile, unread };
@@ -1865,6 +2231,16 @@ export function parsePostModel(
           ? false
           : true;
 
+  const likeAction = Array.isArray(p.actions_summary)
+    ? p.actions_summary.find((a: any) => Number(a?.id) === 2)
+    : undefined;
+  const yours = Boolean(p.yours);
+  const canLike = yours
+    ? false
+    : typeof likeAction?.can_act === "boolean"
+      ? likeAction.can_act
+      : undefined;
+
   const replyUser = p.reply_to_user || {};
   return {
     id: Number(p.id),
@@ -1933,6 +2309,8 @@ export function parsePostModel(
     editReason: p.edit_reason ? String(p.edit_reason) : null,
     canEdit: Boolean(p.can_edit ?? p.yours),
     canDelete: Boolean(p.can_delete),
+    yours,
+    canLike,
     isSmallAction,
     actionCode: actionCode || null,
     isDeletedTombstone,
@@ -2275,6 +2653,64 @@ export function parseSuggestedTopicsFromTopicDetail(
     });
 }
 
+export function isLotteryTopicTags(tags?: readonly string[] | null): boolean {
+  if (!Array.isArray(tags)) return false;
+  return tags.some((t) => {
+    const clean = String(t || "").trim().toLowerCase();
+    return clean === "抽奖" || clean === "lottery";
+  });
+}
+
+export function extractLotteryReplyCostFromOpHtml(cookedOrText?: string | null): number {
+  if (!cookedOrText) return 0;
+  const plain = String(cookedOrText)
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|li|tr|h[1-6]|blockquote)>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/[ \t]+/g, " ");
+  const m = plain.match(
+    /(?:回复[^。\n]{0,20})?(?:自动)?(?:扣|扣除|消耗)\s*(\d{1,4})\s*社区(?:点数|积分)/i
+  );
+  if (!m) return 0;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+export function resolveTopicReplyCost(
+  rawReplyCost: unknown,
+  tags?: readonly string[] | null,
+  opCookedHtml?: string | null
+): number {
+  const direct = Number(rawReplyCost);
+  if (Number.isFinite(direct) && direct > 0) return Math.floor(direct);
+  if (isLotteryTopicTags(tags)) {
+    return extractLotteryReplyCostFromOpHtml(opCookedHtml);
+  }
+  return 0;
+}
+
+export function hasViewerParticipatedInTopic(
+  detail: TopicDetailModel | null | undefined,
+  currentUser?: Pick<UserProfile, "userId" | "username"> | null
+): boolean {
+  if (!detail) return false;
+  if (detail.viewerParticipated) return true;
+  const viewerLower = currentUser?.username?.trim().toLowerCase() || "";
+  if (viewerLower && Array.isArray(detail.participantUsernames)) {
+    if (detail.participantUsernames.some((u) => u.toLowerCase() === viewerLower)) {
+      return true;
+    }
+  }
+  if (Array.isArray(detail.posts)) {
+    for (const p of detail.posts) {
+      if (p.yours) return true;
+      if (currentUser && isPostOwnedByCurrentUser(p, currentUser)) return true;
+    }
+  }
+  return false;
+}
+
 export async function fetchTopicDetail(
   topicId: number,
   opts: {
@@ -2373,6 +2809,16 @@ export async function fetchTopicDetail(
       primaryGroupName: u.primary_group_name ? String(u.primary_group_name) : null,
     }));
 
+  const rawParticipants: any[] = Array.isArray(data?.details?.participants)
+    ? data.details.participants
+    : [];
+  const participantUsernames: string[] = rawParticipants
+    .filter((p: any) => Boolean(p?.username) && Number(p?.post_count ?? 1) > 0)
+    .map((p: any) => String(p.username).trim().toLowerCase());
+  const replyCost = resolveTopicReplyCost(data.reply_cost, tags, opFloorPost?.cookedHtml);
+  const viewerParticipated =
+    Boolean(data?.posted) || posts.some((p) => Boolean(p.yours));
+
   const detail: TopicDetailModel = {
     id: Number(data.id || topicId),
     title: String(data.title || ""),
@@ -2406,6 +2852,9 @@ export async function fetchTopicDetail(
       data?.details?.can_edit != null ? Boolean(data.details.can_edit) : undefined,
     hasSummary: Boolean(data.has_summary),
     summarizable: Boolean(data.summarizable),
+    replyCost,
+    viewerParticipated,
+    participantUsernames,
   };
   if (lastReadPostNum != null && lastReadPostNum > 0) {
     recordConfirmedTopicFloorForNotifications(detail.id, lastReadPostNum);
@@ -2654,6 +3103,54 @@ export async function togglePostReaction(postId: number, reactionId = "heart"): 
     return parsePostModel(data, Number(data.topic_id || 0));
   }
   return null;
+}
+
+/**
+ * 权威判定某楼层/回复是否属于当前登录用户：
+ * 优先尊重 Discourse 服务端下发的 `yours === true`，再回退 `userId` / `username` 匹配，
+ * 避免用户信息尚未同步或大小写差异导致误判。
+ */
+export function isPostOwnedByCurrentUser(
+  post: Pick<PostItemModel, "yours" | "userId" | "username">,
+  currentUser?: Pick<UserProfile, "userId" | "username"> | null
+): boolean {
+  if (post.yours === true) return true;
+  if (currentUser?.userId && currentUser.userId > 0 && post.userId && post.userId > 0) {
+    return post.userId === currentUser.userId;
+  }
+  return Boolean(
+    currentUser?.username &&
+      post.username &&
+      post.username.toLowerCase() === currentUser.username.toLowerCase()
+  );
+}
+
+/**
+ * 权威判定某楼层/回复的点赞与表情回应按钮是否应置灰拦截：
+ * 本人帖子、已删除墓碑帖、系统小动作帖、已归档话题或服务端显式拒绝点赞且当前未表态时，
+ * 直接在 UI 层面禁用拦截，避免点击后触发 Discourse 403 `You are not allowed...` 报错。
+ */
+export function isPostReactionBlocked(params: {
+  post: Pick<
+    PostItemModel,
+    | "yours"
+    | "userId"
+    | "username"
+    | "isDeletedTombstone"
+    | "isSmallAction"
+    | "canLike"
+    | "liked"
+    | "currentUserReaction"
+  >;
+  currentUser?: Pick<UserProfile, "userId" | "username"> | null;
+  topicArchived?: boolean;
+}): boolean {
+  const { post, currentUser, topicArchived } = params;
+  if (isPostOwnedByCurrentUser(post, currentUser)) return true;
+  if (post.isDeletedTombstone || post.isSmallAction || topicArchived) return true;
+  const hasMyReaction = Boolean(post.currentUserReaction || post.liked);
+  if (post.canLike === false && !hasMyReaction) return true;
+  return false;
 }
 
 /**
@@ -3068,6 +3565,61 @@ export async function reportTopicTimings(topicId: number, postNumbers: number[])
 const CONSOLIDATED_COUNT_RE =
   /^(\d+)\s*(?:个|条|位|次)?\s*(?:新)?(?:回复|消息|用户|人|发言|赞|replies|users|messages|notifications).*$/i;
 
+const DOTTED_I18N_KEY_RE = /^[a-z0-9_]+(?:\.[a-z0-9_]+)+$/i;
+
+export function translateNotificationCustomMessage(rawMessage?: string | null): string {
+  const msg = String(rawMessage || "").trim();
+  if (!msg) return "";
+  if (!DOTTED_I18N_KEY_RE.test(msg)) return msg;
+  const lower = msg.toLowerCase();
+  if (lower.includes("solved") || lower.includes("accepted_notification")) {
+    return "采纳了你的回答为解决方案";
+  }
+  if (lower.includes("assign")) {
+    return "指派了话题给你";
+  }
+  if (lower.includes("follow")) {
+    return "关注了你";
+  }
+  if (lower.includes("vote")) {
+    return "投票额度已归还";
+  }
+  if (lower.includes("approval") || lower.includes("approved")) {
+    return "你的帖子已通过审核";
+  }
+  if (lower.includes("policy")) {
+    return "提醒你确认政策条款";
+  }
+  if (lower.includes("lottery") || lower.includes("raffle")) {
+    return "抽奖结果通知";
+  }
+  // Unknown raw dotted i18n key: omit rather than leaking bare English identifier into title/UI.
+  return "";
+}
+
+export function formatNotificationGroupSummary(
+  notificationType: number,
+  rawGroupName?: string | null,
+  count = 0
+): string {
+  const g = String(rawGroupName || "").trim();
+  if (!g) return "";
+  switch (notificationType) {
+    case 22:
+      return `已通过加入群组「${g}」的申请`;
+    case 23:
+      return count > 1
+        ? `收到 ${count} 条加入群组「${g}」的申请`
+        : `收到加入群组「${g}」的申请`;
+    case 15:
+      return `提及了群组 @${g}`;
+    case 16:
+      return count > 0 ? `群组「${g}」有 ${count} 条新消息` : `群组「${g}」新消息`;
+    default:
+      return count > 0 ? `群组「${g}」(${count} 条消息)` : `群组「${g}」`;
+  }
+}
+
 export interface NotificationPageResult {
   items: NotificationItem[];
   nextPageUrl: string | null;
@@ -3215,23 +3767,26 @@ export async function fetchNotificationsPage(
     const chatChannelTitle = String(d?.chat_channel_title || "").trim();
     const groupName = String(d?.group_name || "").trim();
     const customMsg = String(d?.message || "").trim();
+    const isCustomI18nKey = DOTTED_I18N_KEY_RE.test(customMsg);
+    const translatedCustomMsg = translateNotificationCustomMessage(customMsg);
+    const groupSummary = groupName ? formatNotificationGroupSummary(nType, groupName, count) : "";
     const slugTitle = slug && slug !== "topic" ? slug.replace(/-/g, " ") : "";
 
     const title =
       rawTopicTitle ||
       badgeName ||
       chatChannelTitle ||
-      (groupName ? (count > 0 ? `${groupName} (${count} 条消息)` : groupName) : "") ||
-      customMsg ||
+      groupSummary ||
+      translatedCustomMsg ||
       slugTitle ||
-      (topicId ? `话题 #${topicId}` : "社区通知");
+      (topicId ? `话题 #${topicId}` : "");
 
     const rawExcerpt =
       d?.excerpt ||
       n?.excerpt ||
       d?.chat_message ||
       d?.original_post_excerpt ||
-      (rawTopicTitle && customMsg ? customMsg : "");
+      (rawTopicTitle && translatedCustomMsg && !isCustomI18nKey ? translatedCustomMsg : "");
 
     const actorAvatarTemplate =
       rawActingTpl ||
@@ -3263,6 +3818,9 @@ export async function fetchNotificationsPage(
       badgeId: d?.badge_id ? Number(d.badge_id) : undefined,
       badgeName: badgeName || undefined,
       chatChannelId: d?.chat_channel_id ? Number(d.chat_channel_id) : undefined,
+      chatChannelTitle: chatChannelTitle || undefined,
+      groupName: groupName || undefined,
+      customActionLabel: (isCustomI18nKey && translatedCustomMsg ? translatedCustomMsg : "") || undefined,
     };
   });
 
@@ -3525,6 +4083,108 @@ export function buildDiscourseSearchQuery(
   return parts.join(" ").trim();
 }
 
+const SEARCH_CJK_RE = /[\u4e00-\u9fff\u3400-\u4dbf\u3040-\u30ff\uac00-\ud7af]/;
+
+/**
+ * 提取适合并行补查 `/u/search/users.json` 的用户关键词：
+ * - 显式 `@用户名` 始终提取（去掉前缀 `@`/`＠`）；
+ * - 无高级筛选的单个纯净关键词（不含空格/操作符 `:`/`#`，中文 >=1 字或英文 >=2 字）提取；
+ * - 带筛选条件或多词长句返回 `null`，避免触发额外请求。
+ */
+export function extractInlineUserSearchTerm(
+  rawQuery: string,
+  filters?: CommunitySearchFilters
+): string | null {
+  if (
+    filters &&
+    (filters.categorySlug ||
+      filters.tag ||
+      filters.author ||
+      filters.inTitle ||
+      filters.solved ||
+      (filters.afterDays && filters.afterDays > 0))
+  ) {
+    return null;
+  }
+  const trimmed = rawQuery.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("@") || trimmed.startsWith("＠")) {
+    const handle = trimmed.slice(1).trim().split(/\s+/)[0] || "";
+    return handle.length >= 1 ? handle : null;
+  }
+  if (/[\s:#]/.test(trimmed)) return null;
+  if (SEARCH_CJK_RE.test(trimmed)) return trimmed.length >= 1 ? trimmed : null;
+  return trimmed.length >= 2 ? trimmed : null;
+}
+
+export function mergeSearchUserHits(
+  primary: CommunitySearchUserHit[],
+  secondary: CommunitySearchUserHit[],
+  term?: string | null,
+  limit = 6
+): CommunitySearchUserHit[] {
+  const byKey = new Map<string, CommunitySearchUserHit>();
+  for (const list of [primary, secondary]) {
+    for (const u of list) {
+      const uname = u.username?.trim();
+      if (!uname) continue;
+      const key = uname.toLowerCase();
+      const prev = byKey.get(key);
+      if (!prev) {
+        byKey.set(key, {
+          username: uname,
+          name: u.name?.trim() || undefined,
+          avatarTemplate: u.avatarTemplate || "",
+          trustLevel: u.trustLevel,
+        });
+      } else {
+        byKey.set(key, {
+          username: prev.username,
+          name: prev.name || u.name?.trim() || undefined,
+          avatarTemplate: prev.avatarTemplate || u.avatarTemplate || "",
+          trustLevel: prev.trustLevel ?? u.trustLevel,
+        });
+      }
+    }
+  }
+  const merged = Array.from(byKey.values());
+  const normalizedTerm = term?.trim().replace(/^[@＠]/, "").toLowerCase();
+  if (normalizedTerm) {
+    merged.sort((a, b) => {
+      const aExact = a.username.toLowerCase() === normalizedTerm ? 0 : 1;
+      const bExact = b.username.toLowerCase() === normalizedTerm ? 0 : 1;
+      if (aExact !== bExact) return aExact - bExact;
+      const aPrefix = a.username.toLowerCase().startsWith(normalizedTerm) ? 0 : 1;
+      const bPrefix = b.username.toLowerCase().startsWith(normalizedTerm) ? 0 : 1;
+      return aPrefix - bPrefix;
+    });
+  }
+  return merged.slice(0, Math.max(1, limit));
+}
+
+export async function searchDirectoryUsers(
+  term: string,
+  limit = 15
+): Promise<CommunitySearchUserHit[]> {
+  const clean = term.trim().replace(/^[@＠]/, "").trim();
+  if (!clean) return [];
+  const safeLimit = Math.max(1, Math.min(30, limit));
+  const data = await getJsonOrThrow(
+    `https://linux.do/u/search/users.json?term=${encodeURIComponent(clean)}&include_groups=false&limit=${safeLimit}`
+  );
+  const rawUsers: CommunitySearchUserHit[] = Array.isArray(data?.users)
+    ? data.users
+        .filter((u: any) => Boolean(u?.username))
+        .map((u: any) => ({
+          username: String(u.username),
+          name: u.name ? String(u.name) : undefined,
+          avatarTemplate: String(u.avatar_template || ""),
+          trustLevel: u.trust_level != null ? Number(u.trust_level) : undefined,
+        }))
+    : [];
+  return mergeSearchUserHits(rawUsers, [], clean, safeLimit);
+}
+
 export async function searchCommunity(
   query: string,
   page = 1,
@@ -3538,10 +4198,21 @@ export async function searchCommunity(
 }> {
   const fullQ = buildDiscourseSearchQuery(query, order, filters);
   if (!fullQ) return { posts: [], users: [], tags: [], hasMore: false };
-  const data = await getJsonOrThrow(
-    `https://linux.do/search.json?q=${encodeURIComponent(fullQ)}&page=${Math.max(1, page)}`
+  const safePage = Math.max(1, page);
+  const inlineUserTerm = safePage === 1 ? extractInlineUserSearchTerm(query, filters) : null;
+  const searchPromise = getJsonOrThrow(
+    `https://linux.do/search.json?q=${encodeURIComponent(fullQ)}&page=${safePage}`
   );
-  return parseSearchRoot(data);
+  const userPromise = inlineUserTerm
+    ? searchDirectoryUsers(inlineUserTerm, 6).catch(() => [] as CommunitySearchUserHit[])
+    : Promise.resolve([] as CommunitySearchUserHit[]);
+  const [data, directoryUsers] = await Promise.all([searchPromise, userPromise]);
+  const parsed = parseSearchRoot(data);
+  if (directoryUsers.length === 0) return parsed;
+  return {
+    ...parsed,
+    users: mergeSearchUserHits(directoryUsers, parsed.users, inlineUserTerm, 6),
+  };
 }
 
 let recentLinkTopicsCache: { at: number; items: CommunitySearchHit[] } | null = null;
@@ -3710,6 +4381,99 @@ export async function fetchCategoryAllowedTags(
         : null,
     canCreateTag: siteCanCreateTag,
   };
+}
+
+export interface BrowseTagSuggestion {
+  name: string;
+  count: number;
+}
+
+const BROWSE_TAG_SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
+const BROWSE_TAG_SEARCH_CACHE_MAX = 40;
+const browseTagSearchCache = new Map<
+  string,
+  { expiresAt: number; items: BrowseTagSuggestion[] }
+>();
+const browseTagSearchInFlight = new Map<string, Promise<BrowseTagSuggestion[]>>();
+
+export function normalizeBrowseTagInput(raw: string): string {
+  return raw.trim().replace(/^#+/, "").trim();
+}
+
+export function clearBrowseTagSearchCache(): void {
+  browseTagSearchCache.clear();
+  browseTagSearchInFlight.clear();
+}
+
+/**
+ * 429-safe cached tag search for Home Feed browsing/switching (GitHub Issue #8).
+ * Uses `background = true` (`Discourse-Background: true`) so autocomplete NEVER triggers
+ * interactive Cloudflare verification dialogs or disrupts reading, omits `filterForInput`
+ * so read-only/announcement tags remain browseable, and omits `limit` to avoid Discourse
+ * `max_tag_search_results` 400 rejections.
+ */
+export async function searchBrowseTags(query: string): Promise<BrowseTagSuggestion[]> {
+  const cleanQ = normalizeBrowseTagInput(query);
+  if (!cleanQ) return [];
+
+  const cacheKey = cleanQ.toLowerCase();
+  const now = Date.now();
+  const cached = browseTagSearchCache.get(cacheKey);
+  if (cached) {
+    if (cached.expiresAt > now) {
+      // Refresh LRU position
+      browseTagSearchCache.delete(cacheKey);
+      browseTagSearchCache.set(cacheKey, cached);
+      return cached.items;
+    }
+    browseTagSearchCache.delete(cacheKey);
+  }
+
+  const inflight = browseTagSearchInFlight.get(cacheKey);
+  if (inflight) {
+    return inflight;
+  }
+
+  const url = `https://linux.do/tags/filter/search.json?q=${encodeURIComponent(cleanQ)}`;
+  const task = (async (): Promise<BrowseTagSuggestion[]> => {
+    try {
+      const data = await getJsonOrThrow(url, true);
+      const seen = new Set<string>();
+      const items: BrowseTagSuggestion[] = [];
+      for (const r of data?.results ?? []) {
+        if (!r || typeof r !== "object") continue;
+        const name = String(
+          r.name || r.text || (typeof r.id === "string" ? r.id : "") || ""
+        ).trim();
+        if (!name || seen.has(name.toLowerCase())) continue;
+        seen.add(name.toLowerCase());
+        const rawCount = Number(r.count ?? r.topic_count ?? 0);
+        items.push({
+          name,
+          count: Number.isFinite(rawCount) && rawCount > 0 ? Math.trunc(rawCount) : 0,
+        });
+        if (items.length >= 24) break;
+      }
+
+      while (browseTagSearchCache.size >= BROWSE_TAG_SEARCH_CACHE_MAX) {
+        const oldestKey = browseTagSearchCache.keys().next().value;
+        if (!oldestKey) break;
+        browseTagSearchCache.delete(oldestKey);
+      }
+      browseTagSearchCache.set(cacheKey, {
+        expiresAt: Date.now() + BROWSE_TAG_SEARCH_CACHE_TTL_MS,
+        items,
+      });
+      return items;
+    } catch {
+      return [];
+    } finally {
+      browseTagSearchInFlight.delete(cacheKey);
+    }
+  })();
+
+  browseTagSearchInFlight.set(cacheKey, task);
+  return task;
 }
 
 export async function fetchPostRawMarkdown(postId: number): Promise<string> {

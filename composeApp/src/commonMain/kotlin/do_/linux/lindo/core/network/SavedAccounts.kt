@@ -71,7 +71,8 @@ internal object SavedAccounts {
         val readTopics: String = "",
         val drafts: String? = null,
         val needsLogin: Boolean = false,
-        val lastViewedFloors: String = ""
+        val lastViewedFloors: String = "",
+        val pinnedTopics: String = ""
     )
     @Serializable private data class Store(val sessions: List<Session>, val pendingSwitch: Boolean = false, val pendingUsername: String? = null, val addReturnTo: String? = null)
     private var pendingSwitch = false
@@ -139,7 +140,8 @@ internal object SavedAccounts {
             apiKey,
             LinuxDoRepository.exportReadTopics(),
             LocalComposerDrafts.exportForAccount(user.username),
-            lastViewedFloors = do_.linux.lindo.core.site.TopicLastViewedFloorStore.export()
+            lastViewedFloors = do_.linux.lindo.core.site.TopicLastViewedFloorStore.export(),
+            pinnedTopics = do_.linux.lindo.core.site.PinnedTopicsStore.export()
         )
         if (adding || sessions[key(user)] != value) {
             sessions[key(user)] = value
@@ -201,14 +203,14 @@ internal object SavedAccounts {
                 target?.cookies?.takeIf { it.isNotBlank() }?.let { CookieSentinel.ingestRawCookieString(it, domain = "linux.do", hostOnly = true) }
                 replaceBrowserCookies?.invoke(target?.cookies.orEmpty())
                 UserApiKeyAuthManager.replaceActiveSession(target?.profile, target?.apiKey, target?.cookies,
-                    target?.readTopics, target?.drafts, target?.lastViewedFloors)
+                    target?.readTopics, target?.drafts, target?.lastViewedFloors, target?.pinnedTopics)
             } catch (failure: Exception) {
                 try {
                     CookieSentinel.clearAuthCookiesOnly()
                     previous?.cookies?.takeIf { it.isNotBlank() }?.let { CookieSentinel.ingestRawCookieString(it, domain = "linux.do", hostOnly = true) }
                     replaceBrowserCookies?.invoke(previous?.cookies.orEmpty())
                     UserApiKeyAuthManager.replaceActiveSession(previous?.profile, previous?.apiKey, previous?.cookies,
-                        previous?.readTopics, previous?.drafts, previous?.lastViewedFloors)
+                        previous?.readTopics, previous?.drafts, previous?.lastViewedFloors, previous?.pinnedTopics)
                     blocked = false
                     pendingSwitch = false; pendingUsername = null; publish()
                 } catch (_: Exception) {

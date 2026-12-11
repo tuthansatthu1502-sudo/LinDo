@@ -1,11 +1,13 @@
-import { MascotIllustration } from "./MascotIllustration";
+import { BrandMarkIcon, MascotIllustration } from "./MascotIllustration";
+import { normalizeThemeStyle, resolveUiVisualMode, useUiVisualMode } from "../lib/uiVisualMode";
+import { isWindowActive, subscribeWindowActive } from "../lib/scrollActivity";
 import {
   DiscoverSectionOrderSettings,
   NavigationOrderSettings,
 } from "./NavigationOrderSettings";
 import { discoverSectionOrder } from "../lib/customization";
 import type { DiscoverSectionId } from "../lib/types";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { isImeComposingEvent } from "../lib/imeGuard";
@@ -29,8 +31,11 @@ import { renderDiscourseMarkdownPreview } from "../lib/markdownPreview";
 import {
   fetchForumMediaBlobUrl,
   needsSameOriginMediaBridge,
+  observeCookedForumImages,
+  TRANSPARENT_1PX_GIF,
   useForumImageSrc,
 } from "../lib/forumMedia";
+import { observeCookedRichContent } from "../lib/richDecorators";
 import {
   buildDiagReport,
   clearDiagEntries,
@@ -40,6 +45,7 @@ import {
   exportDiagLogToFile,
   fetchDiagRuntimeSnapshot,
   getDiagEntries,
+  normalizeApiPathForDiag,
   subscribeDiagEntries,
 } from "../lib/diagnostics";
 import type {
@@ -112,6 +118,7 @@ import {
   requestUserArchive,
   resolveAuthoritativeUnreadCount,
   searchCommunity,
+  searchDirectoryUsers,
   searchTopicsForLinkPicker,
   sendPrivateMessage,
   SiteError,
@@ -202,65 +209,273 @@ export function classifyNotificationCategory(
   return "SYSTEM";
 }
 
-export function notificationFallbackVerb(type: number): string {
+export function notificationFallbackVerb(
+  typeOrItem: number | Partial<NotificationItem>
+): string {
+  const hasCtx = typeof typeOrItem === "object" && typeOrItem !== null;
+  const ctx = hasCtx ? typeOrItem : null;
+  const type = hasCtx ? Number(typeOrItem.notificationType ?? 0) : Number(typeOrItem);
+
+  if (ctx?.customActionLabel) {
+    return ctx.customActionLabel;
+  }
+
   switch (type) {
     case 1:
-    case 15:
-    case 29:
-    case 32:
       return "提及了你";
     case 2:
-    case 9:
       return "回复了你";
+    case 9:
+      return "回复了话题";
     case 3:
-    case 33:
       return "引用了你";
-    case 11:
-      return "关联了你的帖子";
+    case 4:
+      return "编辑了帖子";
     case 5:
     case 19:
-    case 25:
-    case 39:
-    case 900:
+      if (ctx) {
+        return (ctx.postNumber ?? 0) > 1
+          ? "赞了你的回复"
+          : ctx.topicId
+            ? "赞了你的主帖"
+            : "赞同了你的帖子";
+      }
       return "赞同了你的帖子";
     case 6:
-    case 7:
-    case 16:
       return "发来站内私信";
+    case 7:
+      return ctx ? "邀请你参与私信" : "发来站内私信";
+    case 8:
+      return "接受了你的邀请";
+    case 10:
+      return "移动了帖子";
+    case 11:
+      return "关联了你的帖子";
     case 12:
-      return "获得社区徽章";
+      return ctx?.badgeName ? `授予「${ctx.badgeName}」徽章` : "获得社区徽章";
+    case 13:
+      return "邀请你参与话题";
+    case 14:
+      return "社区互动提醒";
+    case 15:
+      return ctx?.groupName ? `提及了群组 @${ctx.groupName}` : "提及了你";
+    case 16:
+      if (ctx?.groupName) {
+        return (ctx.count ?? 0) > 0
+          ? `群组「${ctx.groupName}」有 ${ctx.count} 条新消息`
+          : `群组「${ctx.groupName}」新消息`;
+      }
+      return "发来站内私信";
     case 17:
-    case 37:
-    case 801:
-      return "发布了新话题";
+      return ctx ? "发布了关注分类的新话题" : "发布了新话题";
+    case 18:
+      return "话题定时提醒";
     case 20:
       return "你的帖子已通过审核";
+    case 21:
+      return "代码审查已通过";
+    case 22:
+      return ctx?.groupName
+        ? `已通过加入群组「${ctx.groupName}」的申请`
+        : "群组加入申请已通过";
+    case 23:
+      return ctx?.groupName
+        ? (ctx.count ?? 0) > 1
+          ? `收到 ${ctx.count} 条加入群组「${ctx.groupName}」的申请`
+          : `收到加入群组「${ctx.groupName}」的申请`
+        : "收到新的群组加入申请";
     case 24:
-      return "书签提醒";
+      return ctx ? "书签定时提醒" : "书签提醒";
+    case 25:
+      if (ctx) {
+        return ctx.reactionIcon
+          ? "给你的帖子加了表情回应"
+          : (ctx.postNumber ?? 0) > 1
+            ? "赞了你的回复"
+            : "赞同了你的帖子";
+      }
+      return "赞同了你的帖子";
+    case 26:
+      return "投票额度已归还";
     case 27:
-      return "活动提醒";
+      return ctx ? "活动即将开始提醒" : "活动提醒";
+    case 28:
+      return "邀请你参加活动";
+    case 29:
+      return ctx ? "在聊天中提及了你" : "提及了你";
+    case 30:
+      return "发来新聊天消息";
+    case 31:
+      return "邀请你加入聊天频道";
+    case 32:
+      return ctx
+        ? ctx.groupName
+          ? `在聊天中提及了 @${ctx.groupName}`
+          : "在聊天中提及了群组"
+        : "提及了你";
+    case 33:
+      return ctx ? "在聊天中引用了你" : "引用了你";
     case 34:
-      return "分配了任务给你";
+      return ctx ? "指派了话题给你" : "分配了任务给你";
+    case 35:
+      return "评论了问答帖子";
     case 36:
-    case 800:
-      return "关注了你";
+      return ctx?.topicId ? "发布了关注分类/标签的新帖" : "关注了你";
+    case 37:
+      return ctx && !ctx.topicId ? "社区新功能通知" : "发布了新话题";
     case 38:
-    case 802:
-      return "发表了新回复";
+      return ctx && !ctx.topicId ? "站点管理提醒" : "发表了新回复";
+    case 39:
+      if (ctx) {
+        return ctx.reactionIcon
+          ? "给你的帖子加了表情回应"
+          : ctx.topicId
+            ? "关联了你的帖子"
+            : "赞同了你的帖子";
+      }
+      return "赞同了你的帖子";
     case 40:
+      return ctx?.chatChannelId ? "关注的聊天串有新消息" : "给你的帖子发了短评";
+    case 41:
+    case 42:
+      return "站点功能更新提醒";
     case 43:
     case 803:
       return "给你的帖子发了短评";
+    case 44:
+      return "对你的帖子提出了修改建议";
+    case 45:
+      return "采纳了你的帖子修改建议";
+    case 800:
+      return "关注了你";
+    case 801:
+      return "发布了新话题";
+    case 802:
+      return "发表了新回复";
+    case 900:
+      return ctx ? "圈子有了新动态" : "赞同了你的帖子";
+    case 1000:
+      return "邀请你参与实时互动";
     default:
-      return "社区通知";
+      return "系统消息提醒";
+  }
+}
+
+export function notificationInlineActionLabel(n: Partial<NotificationItem>): string {
+  if (n.customActionLabel) {
+    if (n.customActionLabel.includes("采纳")) return "采纳了回答";
+    if (n.customActionLabel.includes("指派")) return "指派了话题";
+    return n.customActionLabel;
+  }
+  switch (n.notificationType) {
+    case 1:
+      return "提及了你";
+    case 2:
+      return "回复了你";
+    case 9:
+      return "回复了话题";
+    case 3:
+      return "引用了你";
+    case 4:
+      return "编辑了帖子";
+    case 5:
+    case 19:
+      return (n.postNumber ?? 0) > 1 ? "赞了回复" : "赞了主帖";
+    case 6:
+      return "发来私信";
+    case 7:
+      return "私信邀请";
+    case 8:
+      return "接受了邀请";
+    case 10:
+      return "移动了帖子";
+    case 11:
+      return "关联了帖子";
+    case 13:
+      return "邀请参与话题";
+    case 14:
+      return "互动提醒";
+    case 15:
+      return n.groupName ? `提及 @${n.groupName}` : "群组提及";
+    case 16:
+      return "群组消息";
+    case 17:
+      return "关注分类新帖";
+    case 18:
+      return "话题提醒";
+    case 21:
+      return "代码审查通过";
+    case 22:
+    case 23:
+      return "群组申请";
+    case 24:
+      return "书签提醒";
+    case 25:
+      return "加了表情";
+    case 26:
+      return "投票已归还";
+    case 27:
+      return "活动提醒";
+    case 28:
+      return "活动邀请";
+    case 29:
+    case 32:
+      return "聊天提及";
+    case 30:
+      return "聊天消息";
+    case 31:
+      return "聊天邀请";
+    case 33:
+      return "聊天引用";
+    case 34:
+      return "指派了话题";
+    case 35:
+      return "评论了问答";
+    case 36:
+      return n.topicId ? "关注分类新帖" : "关注了你";
+    case 37:
+      return n.topicId ? "发布了新话题" : "新功能通知";
+    case 38:
+      return n.topicId ? "发表了新回复" : "站点提醒";
+    case 39:
+      return n.reactionIcon ? "加了表情" : "关联了帖子";
+    case 40:
+      return n.chatChannelId ? "关注聊天串" : "发了短评";
+    case 41:
+    case 42:
+      return "功能更新";
+    case 43:
+    case 803:
+      return "发了短评";
+    case 44:
+      return "提出修改建议";
+    case 45:
+      return "采纳修改建议";
+    case 800:
+      return "关注了你";
+    case 801:
+      return "发布了新话题";
+    case 802:
+      return "发表了新回复";
+    case 900:
+      return "圈子动态";
+    case 1000:
+      return "实时互动邀请";
+    default:
+      return "";
   }
 }
 
 export function isReactionOrBoostNotification(
-  n: Pick<NotificationItem, "notificationType" | "reactionIcon" | "isConsolidatedReplies" | "badgeId">
+  n: Pick<
+    NotificationItem,
+    "notificationType" | "reactionIcon" | "isConsolidatedReplies" | "badgeId" | "chatChannelId" | "topicId"
+  >
 ): boolean {
   if (n.isConsolidatedReplies) return false;
   if (n.badgeId && n.badgeId > 0) return false;
+  if (n.notificationType === 40 && n.chatChannelId) return false;
+  if (n.notificationType === 39 && !n.reactionIcon && n.topicId) return false;
   const rx = (n.reactionIcon || "").toLowerCase();
   if (rx === "rocket" || [40, 43, 803].includes(n.notificationType)) return true;
   if ([5, 19, 25, 39, 900].includes(n.notificationType)) return true;
@@ -269,6 +484,9 @@ export function isReactionOrBoostNotification(
 
 export function resolveNotificationCornerIcon(n: NotificationItem): React.ReactNode {
   const rx = (n.reactionIcon || "").toLowerCase();
+  if (n.notificationType === 40 && n.chatChannelId) {
+    return <LinDoIcons.MessageCircle size={10.5} />;
+  }
   if (rx === "rocket" || [40, 43, 803].includes(n.notificationType)) {
     return <LinDoIcons.BoostRocket size={10.5} />;
   }
@@ -284,13 +502,19 @@ export function resolveNotificationCornerIcon(n: NotificationItem): React.ReactN
   if (["laughing", "joy", "open_mouth", "hugs", "distorted_face"].includes(rx)) {
     return <LinDoIcons.Smile size={10.5} />;
   }
+  if (n.notificationType === 39 && !rx && n.topicId) {
+    return <LinDoIcons.Link size={10.5} />;
+  }
   if ([5, 19, 25, 39, 900].includes(n.notificationType)) {
     if (n.isConsolidatedReplies) return <LinDoIcons.Reply size={10.5} />;
     if (n.badgeId && n.badgeId > 0) return <LinDoIcons.Trophy size={10.5} />;
     return <LinDoIcons.HeartFilled size={10.5} />;
   }
-  if (n.isConsolidatedReplies || [2, 9, 11, 17, 37, 38, 801, 802].includes(n.notificationType)) {
+  if (n.isConsolidatedReplies || [2, 9, 17, 37, 38, 801, 802, 35].includes(n.notificationType)) {
     return <LinDoIcons.Reply size={10.5} />;
+  }
+  if ([11].includes(n.notificationType)) {
+    return <LinDoIcons.Link size={10.5} />;
   }
   if ([3, 33].includes(n.notificationType)) {
     return <LinDoIcons.Quote size={10.5} />;
@@ -301,13 +525,34 @@ export function resolveNotificationCornerIcon(n: NotificationItem): React.ReactN
   if ([6, 7, 16].includes(n.notificationType)) {
     return <LinDoIcons.Mail size={10.5} />;
   }
+  if ([30, 31].includes(n.notificationType)) {
+    return <LinDoIcons.MessageCircle size={10.5} />;
+  }
   if (n.notificationType === 12 || Boolean(n.badgeId && n.badgeId > 0)) {
     return <LinDoIcons.Trophy size={10.5} />;
+  }
+  if (
+    n.notificationType === 21 ||
+    (n.notificationType === 14 && n.customActionLabel?.includes("采纳"))
+  ) {
+    return <LinDoIcons.CheckCircleFilled size={10.5} style={{ color: "#16A34A" }} />;
   }
   if (n.notificationType === 20) {
     return <LinDoIcons.ShieldCheck size={10.5} style={{ color: "#16A34A" }} />;
   }
-  if ([36, 800].includes(n.notificationType)) {
+  if ([4, 44, 45].includes(n.notificationType)) {
+    return <LinDoIcons.Edit size={10.5} />;
+  }
+  if ([18, 24].includes(n.notificationType)) {
+    return <LinDoIcons.Bookmark size={10.5} />;
+  }
+  if ([22, 23].includes(n.notificationType)) {
+    return <LinDoIcons.Users size={10.5} />;
+  }
+  if ([27, 28].includes(n.notificationType)) {
+    return <LinDoIcons.Calendar size={10.5} />;
+  }
+  if (n.notificationType === 800 || n.notificationType === 8 || (n.notificationType === 36 && !n.topicId)) {
     return <LinDoIcons.UserPlus size={10.5} />;
   }
   return <LinDoIcons.BellSelected size={10.5} />;
@@ -316,10 +561,64 @@ export function resolveNotificationCornerIcon(n: NotificationItem): React.ReactN
 /* ==================== 100% 几何同心双弧刷新图标（1:1 共享移动端 LinDoIcons.Refresh） ==================== */
 export const SmoothRefreshIcon: React.FC<{
   spinning?: boolean;
+  failed?: boolean;
+  showSuccessCheck?: boolean;
+  doneDurationMs?: number;
+  resetKey?: string | number;
   size?: number;
   className?: string;
-}> = ({ spinning = false, size = 16, className = "" }) => {
+}> = ({
+  spinning = false,
+  failed = false,
+  showSuccessCheck = true,
+  doneDurationMs = 1150,
+  resetKey,
+  size = 16,
+  className = "",
+}) => {
   const px = Math.round(size);
+  const [showDone, setShowDone] = useState(false);
+  const wasSpinningRef = useRef(false);
+  const doneTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearDoneTimer = useCallback(() => {
+    if (doneTimerRef.current !== null) {
+      clearTimeout(doneTimerRef.current);
+      doneTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    clearDoneTimer();
+    wasSpinningRef.current = false;
+    setShowDone(false);
+  }, [resetKey, clearDoneTimer]);
+
+  useEffect(() => {
+    if (spinning) {
+      clearDoneTimer();
+      setShowDone(false);
+      wasSpinningRef.current = true;
+      return;
+    }
+    if (wasSpinningRef.current) {
+      wasSpinningRef.current = false;
+      if (showSuccessCheck && !failed) {
+        clearDoneTimer();
+        setShowDone(true);
+        doneTimerRef.current = setTimeout(() => {
+          doneTimerRef.current = null;
+          setShowDone(false);
+        }, doneDurationMs);
+      } else {
+        clearDoneTimer();
+        setShowDone(false);
+      }
+    }
+  }, [spinning, failed, showSuccessCheck, doneDurationMs, clearDoneTimer]);
+
+  useEffect(() => clearDoneTimer, [clearDoneTimer]);
+
   if (spinning) {
     return (
       <svg
@@ -330,6 +629,7 @@ export const SmoothRefreshIcon: React.FC<{
         stroke="currentColor"
         strokeWidth={2.1}
         strokeLinecap="round"
+        data-refresh-state="spinning"
         className={`block shrink-0 lindo-spin-concentric ${className}`}
       >
         <circle cx="12" cy="12" r="8" strokeOpacity={0.22} />
@@ -337,7 +637,25 @@ export const SmoothRefreshIcon: React.FC<{
       </svg>
     );
   }
-  return <LinDoIcons.Refresh size={px} className={`block shrink-0 ${className}`} />;
+  if (showDone) {
+    return (
+      <span
+        data-refresh-state="done"
+        data-refresh-done="1"
+        className="lindo-refresh-done-pop inline-flex items-center justify-center"
+        style={{ color: "var(--solved-fg)" }}
+      >
+        <LinDoIcons.Check size={px} className={`block shrink-0 ${className}`} />
+      </span>
+    );
+  }
+  return (
+    <LinDoIcons.Refresh
+      size={px}
+      data-refresh-state="idle"
+      className={`block shrink-0 ${className}`}
+    />
+  );
 };
 
 export const StatusEmojiIcon: React.FC<{
@@ -457,6 +775,38 @@ export const OfficialBadgeIcon: React.FC<{
 const avatarOriginFallbackCache = new Map<string, string | null>();
 const loggedAvatarFallbackUrls = new Set<string>();
 
+// Single shared IntersectionObserver so offscreen animated GIF/WebP avatars & breathing halos
+// cleanly unmount and release WebKit `org.webkit.ImageDecoder` threads when outside the viewport.
+const avatarVisibilityCallbacks = new WeakMap<Element, (visible: boolean) => void>();
+let sharedAvatarVisibilityObserver: IntersectionObserver | null = null;
+let sharedAvatarVisibilityObserverCtor: typeof IntersectionObserver | null = null;
+
+function observeAvatarInViewport(el: Element, cb: (visible: boolean) => void): () => void {
+  if (typeof IntersectionObserver === "undefined") {
+    cb(true);
+    return () => {};
+  }
+  if (!sharedAvatarVisibilityObserver || sharedAvatarVisibilityObserverCtor !== IntersectionObserver) {
+    sharedAvatarVisibilityObserver?.disconnect();
+    sharedAvatarVisibilityObserverCtor = IntersectionObserver;
+    sharedAvatarVisibilityObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const handler = avatarVisibilityCallbacks.get(entry.target);
+          if (handler) handler(Boolean(entry.isIntersecting));
+        }
+      },
+      { rootMargin: "80px 0px" }
+    );
+  }
+  avatarVisibilityCallbacks.set(el, cb);
+  sharedAvatarVisibilityObserver.observe(el);
+  return () => {
+    avatarVisibilityCallbacks.delete(el);
+    sharedAvatarVisibilityObserver?.unobserve(el);
+  };
+}
+
 export const AvatarWithFlair: React.FC<{
   username: string;
   avatarTemplate?: string | null;
@@ -474,7 +824,8 @@ export const AvatarWithFlair: React.FC<{
   sizePx = 36,
   className = "",
 }) => {
-  const flairVis = sizePx >= 28 ? resolveFlairVisual(flair) : null;
+  const { lightweight, enableAnimations } = useUiVisualMode();
+  const flairVis = !lightweight && sizePx >= 28 ? resolveFlairVisual(flair) : null;
   // Unify <=48px CSS avatars onto Discourse's 96px bucket (~3KB, 2.6x Retina) so Feed, Notifications, and Topic floors hit 100% RAM cache!
   const targetBucket = sizePx <= 48 ? 96 : sizePx <= 96 ? 144 : 288;
   const hasTemplate = Boolean(avatarTemplate && avatarTemplate.trim());
@@ -527,14 +878,14 @@ export const AvatarWithFlair: React.FC<{
   const handleStaticError = () => {
     const failedKey = staticAvatarSrc;
     if (!failedKey) return;
-    if (loggedAvatarFallbackUrls.size < 120 && !loggedAvatarFallbackUrls.has(failedKey)) {
+    if (loggedAvatarFallbackUrls.size < 20 && !loggedAvatarFallbackUrls.has(failedKey)) {
       loggedAvatarFallbackUrls.add(failedKey);
       diagLog(
-        "WARN",
+        "INFO",
         "NETWORK",
         "AvatarFallback",
-        `头像直连加载失败，已启用降级恢复 (@${username || "unknown"})`,
-        `resolved=${failedKey} | raw=${avatarTemplate || ""}`
+        "头像直连加载失败，已启用降级恢复",
+        `path=${normalizeApiPathForDiag(failedKey)}`
       );
     }
 
@@ -568,8 +919,44 @@ export const AvatarWithFlair: React.FC<{
         ? activeFallback.bridgedUrl || ""
         : primaryResolvedSrc;
 
+  const shapeClass = isSquareAvatar(username, avatarTemplate) ? "lindo-avatar-square" : "rounded-full";
+  const glowClass = resolveAvatarGlowClass(username, primaryGroupName, avatarTemplate);
+  const shapeAndGlow = `h-full w-full ${shapeClass} ${glowClass} object-cover`.trim();
+  const haloClass =
+    !lightweight && sizePx >= 24
+      ? glowClass === "lindo-glow-gold"
+        ? "lindo-avatar-halo lindo-avatar-halo-gold"
+        : glowClass === "lindo-glow-blue"
+          ? "lindo-avatar-halo lindo-avatar-halo-blue"
+          : ""
+      : "";
+  const hasAnimCandidate = Boolean(animatedAvatar && animatedAvatar !== avatarTemplate);
+  const needsMotionGate = enableAnimations && (hasAnimCandidate || Boolean(haloClass));
+
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const [inViewport, setInViewport] = useState<boolean>(
+    () => typeof IntersectionObserver === "undefined"
+  );
+  const [windowActive, setWindowActive] = useState<boolean>(() => isWindowActive());
+
+  useEffect(() => {
+    if (!needsMotionGate) {
+      setInViewport(typeof IntersectionObserver === "undefined");
+      return;
+    }
+    setWindowActive(isWindowActive());
+    const unsubWindow = subscribeWindowActive(setWindowActive);
+    const el = wrapRef.current;
+    const unobserve = el ? observeAvatarInViewport(el, setInViewport) : () => {};
+    return () => {
+      unsubWindow();
+      unobserve();
+    };
+  }, [needsMotionGate]);
+
+  const canAnimateNow = enableAnimations && inViewport && windowActive;
   const rawAnimUrl =
-    animatedAvatar && animatedAvatar !== avatarTemplate
+    hasAnimCandidate && canAnimateNow
       ? resolveAvatarUrl(animatedAvatar, targetBucket)
       : null;
   const animatedSrc = useForumImageSrc(rawAnimUrl, "");
@@ -583,17 +970,6 @@ export const AvatarWithFlair: React.FC<{
       ? Math.round(badgeSize * 0.66)
       : Math.round(badgeSize * 0.8);
 
-  const shapeClass = isSquareAvatar(username, avatarTemplate) ? "lindo-avatar-square" : "rounded-full";
-  const glowClass = resolveAvatarGlowClass(username, primaryGroupName, avatarTemplate);
-  const shapeAndGlow = `h-full w-full ${shapeClass} ${glowClass} object-cover`.trim();
-  const haloClass =
-    sizePx >= 24
-      ? glowClass === "lindo-glow-gold"
-        ? "lindo-avatar-halo lindo-avatar-halo-gold"
-        : glowClass === "lindo-glow-blue"
-          ? "lindo-avatar-halo lindo-avatar-halo-blue"
-          : ""
-      : "";
   const letterMeta = useMemo(
     () => parseLetterAvatarMeta(avatarTemplate, username),
     [avatarTemplate, username]
@@ -602,11 +978,12 @@ export const AvatarWithFlair: React.FC<{
 
   return (
     <div
+      ref={wrapRef}
       className={`lindo-avatar-wrap relative inline-flex shrink-0 ${className}`}
       style={{ width: sizePx, height: sizePx }}
     >
-      {/* Dedicated GPU-composited breathing halo behind avatar (animates ONLY opacity + transform; zero per-frame box-shadow repaint) */}
-      {haloClass && (
+      {/* Dedicated GPU-composited breathing halo behind avatar (mounted only when animations enabled, in viewport & window active) */}
+      {haloClass && canAnimateNow && (
         <span
           aria-hidden="true"
           className={`pointer-events-none absolute inset-0 z-0 ${shapeClass} ${haloClass}`}
@@ -625,10 +1002,15 @@ export const AvatarWithFlair: React.FC<{
       ) : (
         <div
           aria-label={username}
-          className={`relative z-[1] ${shapeAndGlow} flex items-center justify-center select-none font-semibold text-white`}
+          className={`relative z-[1] ${shapeAndGlow} flex items-center justify-center select-none font-semibold ${lightweight ? "" : "text-white"}`}
           style={{
-            backgroundColor:
-              activeFallback.stage === "letter" ? letterMeta.bgColor : "var(--subtle-surface)",
+            backgroundColor: lightweight
+              ? "var(--subtle-surface)"
+              : activeFallback.stage === "letter"
+                ? letterMeta.bgColor
+                : "var(--subtle-surface)",
+            color: lightweight ? "var(--ink-primary)" : undefined,
+            border: lightweight ? "1px solid var(--hairline)" : undefined,
             fontSize: letterFontSize,
             lineHeight: 1,
           }}
@@ -636,8 +1018,8 @@ export const AvatarWithFlair: React.FC<{
           {activeFallback.stage === "letter" ? letterMeta.letter : null}
         </div>
       )}
-      {/* Overlay layer: seamlessly mounts animated GIF/WebP once bridged & ready; auto-paused during active scroll/pane-slide */}
-      {animatedSrc && animatedSrc !== displayImgSrc && (
+      {/* Overlay layer: mounts animated GIF/WebP ONLY when animations enabled, in viewport & window focused so WebKit releases offscreen/background ImageDecoder threads */}
+      {canAnimateNow && animatedSrc && animatedSrc !== displayImgSrc && (
         <img
           src={animatedSrc}
           alt=""
@@ -651,7 +1033,7 @@ export const AvatarWithFlair: React.FC<{
       {flairVis && (
         <span
           title={flairVis.name || primaryGroupName || undefined}
-          className="pointer-events-none absolute -right-[3px] -bottom-[2px] z-[3] flex items-center justify-center rounded-full"
+          className="lindo-avatar-flair pointer-events-none absolute -right-[3px] -bottom-[2px] z-[3] flex items-center justify-center rounded-full"
           style={{
             width: badgeSize,
             height: badgeSize,
@@ -689,6 +1071,141 @@ export const AvatarWithFlair: React.FC<{
         </span>
       )}
     </div>
+  );
+});
+
+export const SafeForumExcerptHtml: React.FC<{
+  html: string;
+  as?: "div" | "span";
+  className?: string;
+  style?: React.CSSProperties;
+  dataTestId?: string;
+  onLinkClick?: (resolvedHref: string, anchor: HTMLAnchorElement) => void;
+}> = React.memo(({ html, as = "div", className, style, dataTestId, onLinkClick }) => {
+  const ref = useRef<HTMLElement | null>(null);
+  const sanitized = useMemo(() => sanitizeForumExcerpt(html), [html]);
+  const onLinkClickRef = useRef(onLinkClick);
+  onLinkClickRef.current = onLinkClick;
+
+  useLayoutEffect(() => {
+    const root = ref.current;
+    if (!root) return;
+
+    const handleBrokenImg = (img: HTMLImageElement) => {
+      if (img.dataset.lindoExcerptFallbackApplied === "1") return;
+      if (
+        img.hasAttribute("data-lindo-src") ||
+        img.getAttribute("data-lindo-hydrating") === "1"
+      ) {
+        return;
+      }
+      const srcAttr = img.getAttribute("src") || "";
+      if (srcAttr === TRANSPARENT_1PX_GIF) return;
+
+      img.dataset.lindoExcerptFallbackApplied = "1";
+      img.style.display = "none";
+
+      const rawAlt = (img.getAttribute("alt") || img.getAttribute("title") || "").trim();
+      const isUrlAlt = /^https?:\/\//i.test(rawAlt);
+      const isEmojiCode = /^:[^:\s]+:$/.test(rawAlt);
+      if (rawAlt && !isUrlAlt && !isEmojiCode && rawAlt.length <= 48) {
+        const parentText = (img.parentElement?.textContent || "").trim();
+        if (!parentText.includes(rawAlt)) {
+          const badge = document.createElement("span");
+          badge.className = "lindo-excerpt-img-fallback";
+          badge.setAttribute("data-excerpt-img-fallback", "1");
+          badge.textContent = rawAlt;
+          img.insertAdjacentElement("afterend", badge);
+        }
+      }
+    };
+
+    const cleanupBridge = observeCookedForumImages(root);
+
+    const isJsdom =
+      typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent || "");
+    const checkExisting = () => {
+      root.querySelectorAll<HTMLImageElement>("img").forEach((img) => {
+        if (img.getAttribute("data-lindo-icon-error") === "1") {
+          handleBrokenImg(img);
+          return;
+        }
+        if (isJsdom) return;
+        const srcAttr = img.getAttribute("src") || "";
+        if (
+          srcAttr &&
+          srcAttr !== TRANSPARENT_1PX_GIF &&
+          !img.hasAttribute("data-lindo-src") &&
+          img.complete &&
+          img.naturalWidth === 0
+        ) {
+          handleBrokenImg(img);
+        }
+      });
+    };
+
+    const onImgErrorCapture = (ev: Event) => {
+      const target = ev.target;
+      if (target instanceof HTMLImageElement && root.contains(target)) {
+        handleBrokenImg(target);
+      }
+    };
+
+    const attrObserver =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver((records) => {
+            for (const rec of records) {
+              if (
+                rec.type === "attributes" &&
+                rec.target instanceof HTMLImageElement &&
+                rec.target.getAttribute("data-lindo-icon-error") === "1"
+              ) {
+                handleBrokenImg(rec.target);
+              }
+            }
+          })
+        : null;
+    attrObserver?.observe(root, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-lindo-icon-error"],
+    });
+
+    root.addEventListener("error", onImgErrorCapture, true);
+    checkExisting();
+
+    return () => {
+      cleanupBridge();
+      attrObserver?.disconnect();
+      root.removeEventListener("error", onImgErrorCapture, true);
+    };
+  }, [sanitized]);
+
+  const handleClick = useCallback((e: React.MouseEvent<HTMLElement>) => {
+    if (!onLinkClickRef.current) return;
+    const anchor = (e.target as HTMLElement).closest("a") as HTMLAnchorElement | null;
+    const rawHref = (anchor?.getAttribute("href") || "").trim();
+    if (!anchor || !rawHref) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const normalized = rawHref.startsWith("//")
+      ? `https:${rawHref}`
+      : rawHref.startsWith("/")
+        ? `https://linux.do${rawHref}`
+        : rawHref;
+    onLinkClickRef.current(normalized, anchor);
+  }, []);
+
+  const Tag = as;
+  return (
+    <Tag
+      ref={ref as any}
+      data-testid={dataTestId}
+      className={className}
+      style={style}
+      onClick={onLinkClick ? handleClick : undefined}
+      dangerouslySetInnerHTML={{ __html: sanitized }}
+    />
   );
 });
 
@@ -818,17 +1335,11 @@ export const BadgeDetailModal: React.FC<{
             {detailBadge.name}
           </h3>
 
-          <div
-            className="lindo-cooked mt-2 text-[13px] leading-relaxed"
+          <SafeForumExcerptHtml
+            html={descHtml}
+            className="lindo-cooked lindo-excerpt-html mt-2 text-[13px] leading-relaxed"
             style={{ color: "var(--ink-secondary)" }}
-            onClick={(e) => {
-              const anchor = (e.target as HTMLElement).closest("a");
-              if (anchor?.href) {
-                e.preventDefault();
-                openUrl(anchor.href);
-              }
-            }}
-            dangerouslySetInnerHTML={{ __html: sanitizeForumExcerpt(descHtml) }}
+            onLinkClick={(href) => openUrl(href)}
           />
 
           <div
@@ -941,7 +1452,7 @@ export const WelcomeLoginScreen: React.FC<{
           }`}
         >
           <div className="flex items-center gap-2">
-            <img src="/brand/lindo-mark.svg" alt="Lindo" className="h-7 w-7 object-contain" />
+            <BrandMarkIcon sizePx={28} alt="Lindo" />
             <span className="text-[19px] font-extrabold tracking-tight">
               <span>Lin</span>
               <span style={{ color: "var(--logo-do)" }}>do</span>
@@ -1107,6 +1618,8 @@ export const DiscoverView: React.FC<{
   ) => void;
   lastVerifiedAtMs?: number | null;
   onTriggerVerify?: () => void;
+  manualRefreshNonce?: number;
+  onRefreshStateChange?: (state: { loading: boolean; failed: boolean }) => void;
 }> = ({
   categories,
   isAuthorized,
@@ -1118,6 +1631,8 @@ export const DiscoverView: React.FC<{
   onOpenPortalUrl,
   lastVerifiedAtMs = null,
   onTriggerVerify,
+  manualRefreshNonce = 0,
+  onRefreshStateChange,
 }) => {
   const [hotPeriod, setHotPeriod] = useState<"daily" | "weekly">("daily");
   const [hotTopics, setHotTopics] = useState<TopicSummary[]>([]);
@@ -1157,6 +1672,18 @@ export const DiscoverView: React.FC<{
       loadHot(hotPeriod);
     }
   }, [lastVerifiedAtMs, hotError, hotTopics.length, hotPeriod]);
+
+  const lastHandledManualRefreshRef = useRef(manualRefreshNonce);
+  useEffect(() => {
+    if (manualRefreshNonce === lastHandledManualRefreshRef.current) return;
+    lastHandledManualRefreshRef.current = manualRefreshNonce;
+    loadHot(hotPeriod);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [manualRefreshNonce, hotPeriod]);
+
+  useEffect(() => {
+    onRefreshStateChange?.({ loading, failed: Boolean(hotError) });
+  }, [loading, hotError, onRefreshStateChange]);
 
   const popularTags = [
     "人工智能",
@@ -1333,7 +1860,7 @@ export const DiscoverView: React.FC<{
               style={{ color: "var(--ink-tertiary)" }}
               title="刷新热门"
             >
-              <SmoothRefreshIcon spinning={loading} size={15} />
+              <SmoothRefreshIcon spinning={loading} failed={Boolean(hotError)} size={15} />
             </button>
           </div>
           <div
@@ -1673,6 +2200,9 @@ export const MessagesView: React.FC<{
   currentUser: UserProfile | null;
   selectedTopicId?: number | null;
   pmRefreshNonce?: number;
+  notifRefreshNonce?: number;
+  manualRefreshNonce?: number;
+  onRefreshStateChange?: (state: { loading: boolean; failed: boolean }) => void;
   initialComposeRecipient?: string | null;
   onConsumeInitialRecipient?: () => void;
   onOpenNotificationTopic: (
@@ -1701,6 +2231,9 @@ export const MessagesView: React.FC<{
   currentUser,
   selectedTopicId,
   pmRefreshNonce = 0,
+  notifRefreshNonce = 0,
+  manualRefreshNonce = 0,
+  onRefreshStateChange,
   initialComposeRecipient,
   onConsumeInitialRecipient,
   onOpenNotificationTopic,
@@ -1748,7 +2281,8 @@ export const MessagesView: React.FC<{
   const [pmEmojiOpen, setPmEmojiOpen] = useState(false);
   const [pmLinkOpen, setPmLinkOpen] = useState(false);
   const [pmLinkMode, setPmLinkMode] = useState<"TOPIC" | "URL">("TOPIC");
-  const [pmTopicQuery, setPmTopicQuery] = useState("");
+  const pmTopicQueryInput = useImeSearchInput("");
+  const pmTopicQuery = pmTopicQueryInput.committedValue;
   const [pmTopicHits, setPmTopicHits] = useState<CommunitySearchHit[]>([]);
   const [pmRecentTopics, setPmRecentTopics] = useState<CommunitySearchHit[]>([]);
   const [pmTopicLoading, setPmTopicLoading] = useState(false);
@@ -1764,6 +2298,7 @@ export const MessagesView: React.FC<{
   const [msgOffscreenDir, setMsgOffscreenDir] = useState<"above" | "below" | null>(null);
   const msgScrollRef = useRef<HTMLDivElement | null>(null);
   const pmTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const pmPreviewRef = useRef<HTMLDivElement | null>(null);
   const pmFileInputRef = useRef<HTMLInputElement | null>(null);
   const pmBodyRef = useRef(pmBody);
   pmBodyRef.current = pmBody;
@@ -1864,7 +2399,7 @@ export const MessagesView: React.FC<{
   }, [initialComposeRecipient, onConsumeInitialRecipient]);
 
   const messageListRequest = useRef(0);
-  const loadNotifications = async (forceRefresh = false) => {
+  const loadNotifications = async (forceRefresh = false, silent = false) => {
     if (!isAuthorized) {
       setItems([]);
       setNextNotifsUrl(null);
@@ -1874,32 +2409,48 @@ export const MessagesView: React.FC<{
       return;
     }
     const generation = ++messageListRequest.current;
-    setLoadingMorePms(false);
-    setLoadingMoreNotifs(false);
-    setNotifsLoadMoreErr(null);
-    setLoading(true);
-    setLoadError(null);
-    setLoadErrorChallenge429(false);
-    setRetryAt(0);
-    loadErrorWaitingVerifyRef.current = false;
+    if (!silent) {
+      setLoadingMorePms(false);
+      setLoadingMoreNotifs(false);
+      setNotifsLoadMoreErr(null);
+      setLoading(true);
+      setLoadError(null);
+      setLoadErrorChallenge429(false);
+      setRetryAt(0);
+      loadErrorWaitingVerifyRef.current = false;
+    }
     try {
       const page = await fetchNotificationsPage(null, forceRefresh);
       if (generation !== messageListRequest.current) return;
-      setItems(page.items);
-      setNextNotifsUrl(page.nextPageUrl);
-      setHasMoreNotifs(Boolean(page.nextPageUrl));
+      if (silent) {
+        setItems((prev) => {
+          if (prev.length === 0) return page.items;
+          const freshIds = new Set(page.items.map((x) => x.id));
+          return [...page.items, ...prev.filter((x) => !freshIds.has(x.id))];
+        });
+        if (page.nextPageUrl) {
+          setNextNotifsUrl((prev) => prev ?? page.nextPageUrl);
+          setHasMoreNotifs(true);
+        }
+      } else {
+        setItems(page.items);
+        setNextNotifsUrl(page.nextPageUrl);
+        setHasMoreNotifs(Boolean(page.nextPageUrl));
+      }
       const pageUnread = page.items.filter((x) => !x.read).length;
       if (page.items.length < 60 || pageUnread < page.items.length) {
         onSyncUnreadCount?.(resolveAuthoritativeUnreadCount(page.items, pageUnread, 60));
       }
     } catch (err: any) {
       if (generation !== messageListRequest.current) return;
-      loadErrorWaitingVerifyRef.current = err instanceof SiteError && err.retryReadAfterVerification;
-      setLoadErrorChallenge429(err instanceof SiteError && err.isChallenge429);
-      setRetryAt(serverRetryDeadline(err));
-      setLoadError(err?.message || "通知加载失败，请重试");
+      if (!silent) {
+        loadErrorWaitingVerifyRef.current = err instanceof SiteError && err.retryReadAfterVerification;
+        setLoadErrorChallenge429(err instanceof SiteError && err.isChallenge429);
+        setRetryAt(serverRetryDeadline(err));
+        setLoadError(err?.message || "通知加载失败，请重试");
+      }
     } finally {
-      if (generation === messageListRequest.current) setLoading(false);
+      if (!silent && generation === messageListRequest.current) setLoading(false);
     }
   };
 
@@ -2039,6 +2590,21 @@ export const MessagesView: React.FC<{
     };
   }, [pmLinkOpen, pmLinkMode, pmTopicQuery, pmRecentTopics.length]);
 
+  const pmPreviewHtml = useMemo(() => {
+    if (!pmPreviewMode || !pmBody.trim()) return "";
+    return prepareCookedHtml(renderDiscourseMarkdownPreview(pmBody));
+  }, [pmPreviewMode, pmBody]);
+
+  useEffect(() => {
+    if (!pmPreviewMode || !pmPreviewHtml) return;
+    const cleanupImgs = observeCookedForumImages(pmPreviewRef.current);
+    const cleanupRich = observeCookedRichContent(pmPreviewRef.current);
+    return () => {
+      cleanupImgs();
+      cleanupRich();
+    };
+  }, [pmPreviewMode, pmPreviewHtml]);
+
   const hasUnsavedPmContent =
     subTab === "COMPOSE_PM" &&
     Boolean(pmRecipient.trim() || pmTitle.trim() || pmBody.trim());
@@ -2108,6 +2674,33 @@ export const MessagesView: React.FC<{
     if (subTab === "PM") loadPms(pmBox);
     else if (subTab === "NOTIFICATIONS") loadNotifications(false);
   }, [isAuthorized, subTab, pmBox, currentUser?.username, pmRefreshNonce]);
+
+  const lastHandledNotifNonceRef = useRef(notifRefreshNonce);
+  useEffect(() => {
+    if (notifRefreshNonce === lastHandledNotifNonceRef.current) return;
+    lastHandledNotifNonceRef.current = notifRefreshNonce;
+    if (isAuthorized && subTab === "NOTIFICATIONS") {
+      void loadNotifications(true, true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notifRefreshNonce, isAuthorized, subTab]);
+
+  const lastHandledManualRefreshRef = useRef(manualRefreshNonce);
+  useEffect(() => {
+    if (manualRefreshNonce === lastHandledManualRefreshRef.current) return;
+    lastHandledManualRefreshRef.current = manualRefreshNonce;
+    if (!isAuthorized) return;
+    if (subTab === "PM") {
+      void loadPms(pmBox);
+    } else if (subTab === "NOTIFICATIONS") {
+      void loadNotifications(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [manualRefreshNonce, isAuthorized, subTab, pmBox]);
+
+  useEffect(() => {
+    onRefreshStateChange?.({ loading, failed: Boolean(loadError) });
+  }, [loading, loadError, onRefreshStateChange]);
 
   const filteredItems = items.filter((n) => {
     if (catFilter === "ALL") return true;
@@ -2212,7 +2805,7 @@ export const MessagesView: React.FC<{
                   className="lindo-interactive flex h-7 w-7 items-center justify-center rounded-full"
                   style={{ color: "var(--ink-secondary)" }}
                 >
-                  <SmoothRefreshIcon spinning={loading} size={15} />
+                  <SmoothRefreshIcon spinning={loading} failed={Boolean(loadError)} size={15} />
                 </button>
               </>
             ) : (
@@ -2242,11 +2835,23 @@ export const MessagesView: React.FC<{
                 )}
               </button>
             )}
-            {onToggleReaderCollapse && (
+            {onToggleReaderCollapse && (() => {
+              const isNonMacPlatform =
+                (typeof document !== "undefined" &&
+                  (document.documentElement.dataset.platform === "windows" ||
+                    document.documentElement.dataset.platform === "linux")) ||
+                (typeof document !== "undefined" &&
+                  document.documentElement.dataset.platform !== "macos" &&
+                  typeof navigator !== "undefined" &&
+                  `${navigator.platform || ""} ${navigator.userAgent || ""}`
+                    .toLowerCase()
+                    .match(/win|linux/) !== null);
+              const modKey = isNonMacPlatform ? "Ctrl+" : "⌘";
+              return (
               <button
                 type="button"
                 onClick={onToggleReaderCollapse}
-                title={readerCollapsed ? "展开右侧阅读栏 (⌘⇧\\)" : "收起右侧阅读栏，居中浏览 (⌘⇧\\)"}
+                title={readerCollapsed ? `展开右侧阅读栏 (${modKey}←)` : `收起右侧阅读栏，居中浏览 (${modKey}→)`}
                 aria-label={readerCollapsed ? "展开右侧阅读栏" : "收起右侧阅读栏"}
                 aria-pressed={readerCollapsed}
                 className="lindo-interactive flex h-7 w-7 items-center justify-center rounded-full"
@@ -2254,7 +2859,8 @@ export const MessagesView: React.FC<{
               >
                 <PanelRightToggleIcon collapsed={readerCollapsed} size={16} />
               </button>
-            )}
+              );
+            })()}
           </div>
         </div>
 
@@ -2597,8 +3203,7 @@ export const MessagesView: React.FC<{
                           <input
                             type="text"
                             autoFocus
-                            value={pmTopicQuery}
-                            onChange={(e) => setPmTopicQuery(e.target.value)}
+                            {...pmTopicQueryInput.inputProps}
                             placeholder="搜索要引用的社区帖子（支持单字中文）..."
                             className="h-7 w-full rounded-lg px-2.5 text-[12px] outline-none"
                             style={{
@@ -2629,7 +3234,7 @@ export const MessagesView: React.FC<{
                                         ? `https://linux.do/t/topic/${hit.topicId}/${hit.postNumber}`
                                         : `https://linux.do/t/topic/${hit.topicId}`;
                                     insertPmTextAtCursor(`[${hit.title}](${url}) `);
-                                    setPmTopicQuery("");
+                                    pmTopicQueryInput.setDirect("");
                                     setPmLinkOpen(false);
                                   }}
                                   className="lindo-interactive flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[12px]"
@@ -2768,6 +3373,7 @@ export const MessagesView: React.FC<{
               <div className="relative">
                 {pmPreviewMode ? (
                   <div
+                    ref={pmPreviewRef}
                     className="lindo-cooked min-h-[144px] rounded-xl p-3 text-[13.5px] leading-relaxed"
                     style={{
                       backgroundColor: "var(--subtle-surface)",
@@ -2775,9 +3381,7 @@ export const MessagesView: React.FC<{
                       color: "var(--ink-primary)",
                     }}
                     dangerouslySetInnerHTML={{
-                      __html: pmBody.trim()
-                        ? prepareCookedHtml(renderDiscourseMarkdownPreview(pmBody))
-                        : '<p style="opacity:0.55">暂无私信内容可预览</p>',
+                      __html: pmPreviewHtml || '<p style="opacity:0.55">暂无私信内容可预览</p>',
                     }}
                   />
                 ) : (
@@ -3134,15 +3738,29 @@ export const MessagesView: React.FC<{
                         : n.actorUsername;
 
                 const cleanTitle =
-                  n.title && n.title !== "社区动态通知" ? n.title.trim() : "";
+                  n.title && n.title !== "社区动态通知" && n.title !== "社区通知"
+                    ? n.title.trim()
+                    : "";
+                const fallbackVerb = notificationFallbackVerb(n);
                 const secondaryLine =
                   n.notificationType === 12
-                    ? n.badgeName || cleanTitle || "授予社区徽章"
+                    ? n.badgeName
+                      ? `授予「${n.badgeName}」徽章`
+                      : cleanTitle || "授予社区徽章"
                     : n.notificationType === 20
                       ? cleanTitle || n.excerpt || "你的帖子已通过审核，现已公开发布"
-                      : [36, 800].includes(n.notificationType) && !cleanTitle
+                      : !n.topicId && [36, 800].includes(n.notificationType) && !cleanTitle
                         ? "关注了你"
-                        : cleanTitle || n.excerpt || notificationFallbackVerb(n.notificationType);
+                        : cleanTitle || n.excerpt || fallbackVerb;
+                const hasDistinctSubjectLine =
+                  Boolean(cleanTitle) &&
+                  !n.isConsolidatedReplies &&
+                  n.notificationType !== 12 &&
+                  n.notificationType !== 20 &&
+                  secondaryLine !== fallbackVerb;
+                const rawInlineAction = hasDistinctSubjectLine ? notificationInlineActionLabel(n) : "";
+                const inlineActionTag =
+                  rawInlineAction && rawInlineAction !== secondaryLine ? rawInlineAction : "";
 
                 const rowBg = selected
                   ? !n.read
@@ -3244,15 +3862,26 @@ export const MessagesView: React.FC<{
                         </span>
                       </div>
 
-                      {/* 右侧极简直观双层结构：第一行粗体发送者 / N个回复 + 时间；第二行双行标题/摘要 */}
+                      {/* 右侧极简直观双层结构：第一行粗体发送者 + 轻量动作说明 + 时间；第二行双行标题/具体动作 */}
                       <div className="min-w-0 flex-1">
                         <div className="flex items-baseline justify-between gap-2">
-                          <span
-                            className="truncate text-[13.8px] font-bold leading-snug"
-                            style={{ color: "var(--ink-primary)" }}
-                          >
-                            {primaryLine}
-                          </span>
+                          <div className="flex min-w-0 items-baseline gap-1.5">
+                            <span
+                              className="truncate text-[13.8px] font-bold leading-snug"
+                              style={{ color: "var(--ink-primary)" }}
+                            >
+                              {primaryLine}
+                            </span>
+                            {inlineActionTag && (
+                              <span
+                                data-notif-action-tag="1"
+                                className="shrink-0 whitespace-nowrap text-[11.8px] font-normal leading-snug"
+                                style={{ color: "var(--ink-tertiary)" }}
+                              >
+                                {inlineActionTag}
+                              </span>
+                            )}
+                          </div>
                           <span
                             className="shrink-0 text-[11px] tabular-nums"
                             style={{ color: "var(--ink-tertiary)" }}
@@ -3901,6 +4530,16 @@ export const ProfileSettingsView: React.FC<{
   betaUpdateProgress?: UpdateProgressPayload | null;
   onConfirmBetaUpdate?: () => void;
   onOpenMessages?: () => void;
+  onStartPm?: (recipient: string) => void;
+  pinnedTopics?: Array<{
+    topicId: number;
+    title: string;
+    slug?: string;
+    categoryName?: string;
+    pinnedAt: number;
+  }>;
+  onUnpinTopic?: (topicId: number) => void;
+  onMovePinnedTopic?: (topicId: number, direction: "up" | "down") => void;
   openSheetRequest?: {
     sheet: "activity";
     activityFilter: "pending";
@@ -3945,13 +4584,17 @@ export const ProfileSettingsView: React.FC<{
   betaUpdateProgress = null,
   onConfirmBetaUpdate,
   onOpenMessages,
+  onStartPm,
+  pinnedTopics = [],
+  onUnpinTopic,
+  onMovePinnedTopic,
   openSheetRequest,
   onConsumeOpenSheetRequest,
   lastVerifiedAtMs = null,
   onTriggerVerify,
 }) => {
   const [expandedRow, setExpandedRow] = useState<
-    "appearance" | "theme" | "density" | "font" | "custom" | null
+    "appearance" | "themeStyle" | "theme" | "density" | "font" | "custom" | null
   >(null);
   const [subSheet, setSubSheet] = useState<
     | "bookmarks"
@@ -3965,9 +4608,23 @@ export const ProfileSettingsView: React.FC<{
     | null
   >(null);
   const [showAuthorFeedback, setShowAuthorFeedback] = useState(false);
+
+  useEffect(() => {
+    if (!showAuthorFeedback) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (isImeComposingEvent(ev)) return;
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        setShowAuthorFeedback(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showAuthorFeedback]);
   const [showBetaConfirm, setShowBetaConfirm] = useState(false);
   const [diagFilter, setDiagFilter] = useState<DiagCategory | "ALL">("ALL");
-  const [diagQuery, setDiagQuery] = useState("");
+  const diagQueryInput = useImeSearchInput("");
+  const deferredDiagQuery = useDeferredValue(diagQueryInput.committedValue);
   const [diagSnapshot, setDiagSnapshot] = useState<DiagRuntimeSnapshot | null>(null);
   const [diagTick, setDiagTick] = useState(0);
   const [expandedDiagId, setExpandedDiagId] = useState<number | null>(null);
@@ -3975,6 +4632,7 @@ export const ProfileSettingsView: React.FC<{
   useEffect(() => {
     if (subSheet !== "diagnostics") return;
     let alive = true;
+    let throttleTimer: ReturnType<typeof setTimeout> | null = null;
     const refreshSnap = () => {
       fetchDiagRuntimeSnapshot().then((s) => {
         if (alive) setDiagSnapshot(s);
@@ -3982,11 +4640,17 @@ export const ProfileSettingsView: React.FC<{
     };
     refreshSnap();
     const unsub = subscribeDiagEntries(() => {
-      setDiagTick((n) => n + 1);
-      refreshSnap();
+      if (throttleTimer !== null) return;
+      throttleTimer = setTimeout(() => {
+        throttleTimer = null;
+        if (!alive) return;
+        setDiagTick((n) => n + 1);
+        refreshSnap();
+      }, 180);
     });
     return () => {
       alive = false;
+      if (throttleTimer !== null) clearTimeout(throttleTimer);
       unsub();
     };
   }, [subSheet]);
@@ -3998,7 +4662,7 @@ export const ProfileSettingsView: React.FC<{
   const diagEntries = useMemo(() => {
     if (subSheet !== "diagnostics") return [];
     const list = getDiagEntries(diagFilter);
-    const q = diagQuery.trim().toLowerCase();
+    const q = deferredDiagQuery.trim().toLowerCase();
     if (!q) return list;
     return list.filter(
       (e) =>
@@ -4009,7 +4673,7 @@ export const ProfileSettingsView: React.FC<{
         e.tag.toLowerCase().includes(q) ||
         (typeof e.status === "number" && String(e.status).includes(q))
     );
-  }, [subSheet, diagFilter, diagQuery, diagTick]);
+  }, [subSheet, diagFilter, deferredDiagQuery, diagTick]);
   const foldedDiagEntries = useMemo(() => {
     const out: Array<{ entry: (typeof diagEntries)[number]; repeatCount: number }> = [];
     for (const item of diagEntries) {
@@ -4053,6 +4717,7 @@ export const ProfileSettingsView: React.FC<{
   const [historyError, setHistoryError] = useState<SubLoadErrorState | null>(null);
   const historySearchInput = useImeSearchInput("");
   const historySearchQuery = historySearchInput.committedValue;
+  const deferredHistorySearchQuery = useDeferredValue(historySearchQuery);
   const readFloorsRef = useRef(readFloors);
   readFloorsRef.current = readFloors;
   const historySearchSeqRef = useRef(0);
@@ -4075,8 +4740,28 @@ export const ProfileSettingsView: React.FC<{
   const [badges, setBadges] = useState<any[]>([]);
   const [badgesError, setBadgesError] = useState<SubLoadErrorState | null>(null);
   const [earnedBadgeIds, setEarnedBadgeIds] = useState<Set<number>>(new Set());
-  const [badgeSearchQuery, setBadgeSearchQuery] = useState("");
+  const badgeSearchInput = useImeSearchInput("");
+  const deferredBadgeSearch = useDeferredValue(badgeSearchInput.committedValue);
   const [badgeTierFilter, setBadgeTierFilter] = useState<"ALL" | "GOLD" | "SILVER" | "BRONZE" | "EARNED">("ALL");
+
+  const filteredBadges = useMemo(() => {
+    if (subSheet !== "badges") return [];
+    const bq = deferredBadgeSearch.trim().toLowerCase();
+    return badges.filter((b: any) => {
+      const bId = Number(b.id ?? 0);
+      const bType = Number(b.badge_type_id ?? 3);
+      const isEarned = badgeTab === "mine" || earnedBadgeIds.has(bId);
+      if (badgeTierFilter === "GOLD" && bType !== 1) return false;
+      if (badgeTierFilter === "SILVER" && bType !== 2) return false;
+      if (badgeTierFilter === "BRONZE" && bType !== 3) return false;
+      if (badgeTierFilter === "EARNED" && !isEarned) return false;
+      if (bq) {
+        const hay = `${String(b.name || "")} ${String(b.description || "")}`.toLowerCase();
+        if (!hay.includes(bq)) return false;
+      }
+      return true;
+    });
+  }, [subSheet, badges, badgeTab, earnedBadgeIds, badgeTierFilter, deferredBadgeSearch]);
   const [subRetryNonce, setSubRetryNonce] = useState(0);
   const [subLoading, setSubLoading] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -4110,7 +4795,14 @@ export const ProfileSettingsView: React.FC<{
   }, [toast]);
 
   useEffect(() => {
-    if (!subSheet) return;
+    if (!subSheet) {
+      setSubLoading(false);
+      return;
+    }
+    if (subSheet === "diagnostics" || subSheet === "about") {
+      setSubLoading(false);
+      return;
+    }
     let cancelled = false;
     if (subSheet === "bookmarks" && isAuthorized && currentUser?.username) {
       setSubLoading(true);
@@ -4652,14 +5344,57 @@ export const ProfileSettingsView: React.FC<{
             </ExpandableSetting>
 
             <ExpandableSetting
+              icon={<LinDoIcons.Layers size={19} />}
+              title="界面主题"
+              value={normalizeThemeStyle(preferences.themeStyle) === "lightweight" ? "轻量" : "标准"}
+              expanded={expandedRow === "themeStyle"}
+              onToggle={() =>
+                setExpandedRow(expandedRow === "themeStyle" ? null : "themeStyle")
+              }
+            >
+              <div className="space-y-2">
+                <SettingsSegmentedChoices
+                  options={[
+                    {
+                      key: "standard" as const,
+                      label: "标准",
+                      visual: <LinDoIcons.Sparkles size={15} />,
+                    },
+                    {
+                      key: "lightweight" as const,
+                      label: "轻量",
+                      visual: <LinDoIcons.Layers size={15} />,
+                    },
+                  ]}
+                  selected={normalizeThemeStyle(preferences.themeStyle)}
+                  onSelect={(nextStyle) =>
+                    onUpdatePreferences({ ...preferences, themeStyle: nextStyle })
+                  }
+                />
+                <p className="text-[11.5px] leading-relaxed" style={{ color: "var(--ink-tertiary)" }}>
+                  {normalizeThemeStyle(preferences.themeStyle) === "lightweight"
+                    ? "轻量主题：直角纯平、零动效、统一单色按钮，并自动隐藏全部零度娘元素"
+                    : "标准主题（默认）：保留完整毛玻璃质感、品牌主题色与社区视觉特效"}
+                </p>
+              </div>
+            </ExpandableSetting>
+
+            <ExpandableSetting
               icon={<LinDoIcons.Palette size={19} />}
               title="主题色"
-              value={currentThemeSpec.label}
+              value={
+                normalizeThemeStyle(preferences.themeStyle) === "lightweight"
+                  ? "中性墨色（轻量）"
+                  : currentThemeSpec.label
+              }
               valueVisual={
                 <span
                   className="h-[18px] w-[18px] rounded-full"
                   style={{
-                    backgroundColor: currentThemeSpec.swatchColor,
+                    backgroundColor:
+                      normalizeThemeStyle(preferences.themeStyle) === "lightweight"
+                        ? "var(--ink-primary)"
+                        : currentThemeSpec.swatchColor,
                     border: "0.5px solid var(--hairline)",
                   }}
                 />
@@ -4668,12 +5403,19 @@ export const ProfileSettingsView: React.FC<{
               expanded={expandedRow === "theme"}
               onToggle={() => setExpandedRow(expandedRow === "theme" ? null : "theme")}
             >
-              <SettingsThemeSwatches
-                selectedKey={preferences.themeOption}
-                onSelect={(nextKey) =>
-                  onUpdatePreferences({ ...preferences, themeOption: nextKey })
-                }
-              />
+              <div className="space-y-1.5">
+                <SettingsThemeSwatches
+                  selectedKey={preferences.themeOption}
+                  onSelect={(nextKey) =>
+                    onUpdatePreferences({ ...preferences, themeOption: nextKey })
+                  }
+                />
+                {normalizeThemeStyle(preferences.themeStyle) === "lightweight" && (
+                  <p className="text-[11.5px]" style={{ color: "var(--ink-tertiary)" }}>
+                    轻量主题下自动收敛为中性墨色；切回标准主题后立即恢复所选主题色
+                  </p>
+                )}
+              </div>
             </ExpandableSetting>
           </div>
 
@@ -4765,6 +5507,29 @@ export const ProfileSettingsView: React.FC<{
                 <ToggleSettingRow title="保留多个打开的帖子"
                   checked={Boolean(preferences.keepOpenTopics)}
                   onChange={(keepOpenTopics) => onUpdatePreferences({ ...preferences, keepOpenTopics })} />
+                <ToggleSettingRow
+                  title="悬浮刷新按钮"
+                  checked={preferences.floatingRefreshButton === true}
+                  onChange={(floatingRefreshButton) =>
+                    onUpdatePreferences({ ...preferences, floatingRefreshButton })
+                  }
+                />
+                {(() => {
+                  const visualMode = resolveUiVisualMode(
+                    preferences.themeStyle,
+                    preferences.hideMascot,
+                    preferences.enableAnimations
+                  );
+                  return (
+                    <ToggleSettingRow
+                      title="隐藏零度娘元素"
+                      hint={visualMode.lightweight ? "轻量主题已自动联动" : undefined}
+                      checked={visualMode.hideMascot}
+                      disabled={visualMode.lightweight}
+                      onChange={(hideMascot) => onUpdatePreferences({ ...preferences, hideMascot })}
+                    />
+                  );
+                })()}
                 <NavigationOrderSettings saved={preferences.navOrder}
                   onChange={(navOrder) => onUpdatePreferences({ ...preferences, navOrder })} />
                 <DiscoverSectionOrderSettings saved={preferences.discoverSectionOrder}
@@ -4778,12 +5543,19 @@ export const ProfileSettingsView: React.FC<{
           {/* 6. 通用 */}
           <div className="lindo-hairline-b">
             <GroupHeader title="通用" />
-            <ToggleSettingRow
-              icon={<LinDoIcons.Sparkles size={19} />}
-              title="界面与头像动效"
-              checked={preferences.enableAnimations}
-              onChange={(v) => onUpdatePreferences({ ...preferences, enableAnimations: v })}
-            />
+            {(() => {
+              const isLite = normalizeThemeStyle(preferences.themeStyle) === "lightweight";
+              return (
+                <ToggleSettingRow
+                  icon={<LinDoIcons.Sparkles size={19} />}
+                  title="界面与头像动效"
+                  hint={isLite ? "轻量主题已自动关闭" : undefined}
+                  checked={isLite ? false : preferences.enableAnimations}
+                  disabled={isLite}
+                  onChange={(v) => onUpdatePreferences({ ...preferences, enableAnimations: v })}
+                />
+              );
+            })()}
             <SettingRow
               icon={<LinDoIcons.Trash size={19} />}
               title="清理本地缓存"
@@ -4848,7 +5620,7 @@ export const ProfileSettingsView: React.FC<{
             <SettingRow
               icon={<LinDoIcons.MessageCircle size={19} />}
               title="问题与建议反馈"
-              value={`@${LINDO_AUTHOR_USERNAME} / GitHub`}
+              value={`主贴 / @${LINDO_AUTHOR_USERNAME} / GitHub`}
               onClick={() => setShowAuthorFeedback(true)}
             />
             <SettingRow
@@ -5037,20 +5809,20 @@ export const ProfileSettingsView: React.FC<{
               <div className="flex items-baseline gap-2.5">
                 <span className="text-[15px] font-semibold" style={{ color: "var(--ink-primary)" }}>
                   {subSheet === "bookmarks"
-                    ? "我的书签与收藏"
-                    : subSheet === "history"
-                      ? "阅读历史"
-                      : subSheet === "drafts"
-                        ? "草稿箱（云端 + 本地）"
-                        : subSheet === "activity"
-                          ? "我的社区活动"
-                          : subSheet === "follows"
-                            ? "关注与粉丝"
-                            : subSheet === "badges"
-                              ? "社区徽章墙"
-                              : subSheet === "diagnostics"
-                                ? "运行日志"
-                                : "关于 Lindo"}
+                      ? "我的书签与收藏"
+                      : subSheet === "history"
+                        ? "阅读历史"
+                        : subSheet === "drafts"
+                          ? "草稿箱（云端 + 本地）"
+                          : subSheet === "activity"
+                            ? "我的社区活动"
+                            : subSheet === "follows"
+                              ? "关注与粉丝"
+                              : subSheet === "badges"
+                                ? "社区徽章墙"
+                                : subSheet === "diagnostics"
+                                  ? "运行日志"
+                                  : "关于 Lindo"}
                 </span>
                 {subSheet === "diagnostics" && (
                   <span
@@ -5303,8 +6075,7 @@ export const ProfileSettingsView: React.FC<{
                     <LinDoIcons.Search size={12.5} style={{ color: "var(--ink-tertiary)" }} />
                     <input
                       type="text"
-                      value={badgeSearchQuery}
-                      onChange={(e) => setBadgeSearchQuery(e.target.value)}
+                      {...badgeSearchInput.inputProps}
                       placeholder="搜索徽章..."
                       className="min-w-0 flex-1 bg-transparent text-[12px] outline-none"
                       style={{ color: "var(--ink-primary)" }}
@@ -5687,11 +6458,11 @@ export const ProfileSettingsView: React.FC<{
                   }
 
                   const allHistory = Array.from(mergedMap.values());
-                  const hasSearchQuery = historySearchQuery.trim().length > 0;
+                  const hasSearchQuery = deferredHistorySearchQuery.trim().length > 0;
                   const displayHistory = filterAndMergeHistoryItems(
                     allHistory,
                     historyCloudHits,
-                    historySearchQuery
+                    deferredHistorySearchQuery
                   );
                   if (displayHistory.length === 0) {
                     if (historyError && !hasSearchQuery) {
@@ -6388,10 +7159,11 @@ export const ProfileSettingsView: React.FC<{
                             <span>#{postNum} 楼</span>
                           </div>
                           {act.excerpt && (
-                            <span
-                              className="mt-1 line-clamp-2 text-[12px]"
+                            <SafeForumExcerptHtml
+                              as="span"
+                              html={act.excerpt}
+                              className="lindo-excerpt-html mt-1 line-clamp-2 text-[12px]"
                               style={{ color: "var(--ink-secondary)" }}
-                              dangerouslySetInnerHTML={{ __html: sanitizeForumExcerpt(act.excerpt) }}
                             />
                           )}
                         </button>
@@ -6658,21 +7430,6 @@ export const ProfileSettingsView: React.FC<{
                 )
               ) : subSheet === "badges" ? (
                 (() => {
-                  const bq = badgeSearchQuery.trim().toLowerCase();
-                  const filteredBadges = badges.filter((b: any) => {
-                    const bId = Number(b.id ?? 0);
-                    const bType = Number(b.badge_type_id ?? 3);
-                    const isEarned = badgeTab === "mine" || earnedBadgeIds.has(bId);
-                    if (badgeTierFilter === "GOLD" && bType !== 1) return false;
-                    if (badgeTierFilter === "SILVER" && bType !== 2) return false;
-                    if (badgeTierFilter === "BRONZE" && bType !== 3) return false;
-                    if (badgeTierFilter === "EARNED" && !isEarned) return false;
-                    if (bq) {
-                      const hay = `${String(b.name || "")} ${String(b.description || "")}`.toLowerCase();
-                      if (!hay.includes(bq)) return false;
-                    }
-                    return true;
-                  });
                   if (badgesError && badges.length === 0) {
                     return (
                       <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
@@ -6845,10 +7602,10 @@ export const ProfileSettingsView: React.FC<{
                               </div>
                             </div>
 
-                            <div
-                              className="mt-1.5 line-clamp-2 min-h-[34px] text-[11.5px] leading-[1.45]"
+                            <SafeForumExcerptHtml
+                              html={b.description || "社区荣誉徽章"}
+                              className="lindo-excerpt-html mt-1.5 line-clamp-2 min-h-[34px] text-[11.5px] leading-[1.45]"
                               style={{ color: "var(--ink-secondary)" }}
-                              dangerouslySetInnerHTML={{ __html: sanitizeForumExcerpt(b.description || "社区荣誉徽章") }}
                             />
                           </div>
                         );
@@ -7007,16 +7764,15 @@ export const ProfileSettingsView: React.FC<{
                           />
                           <input
                             type="text"
-                            value={diagQuery}
-                            onChange={(e) => setDiagQuery(e.target.value)}
+                            {...diagQueryInput.inputProps}
                             placeholder="筛选路径或状态…"
                             className="w-full min-w-0 bg-transparent text-[12px] outline-none placeholder:opacity-55"
                             style={{ color: "var(--ink-primary)" }}
                           />
-                          {diagQuery && (
+                          {diagQueryInput.inputValue && (
                             <button
                               type="button"
-                              onClick={() => setDiagQuery("")}
+                              onClick={() => diagQueryInput.setDirect("")}
                               className="shrink-0 opacity-60 hover:opacity-100 cursor-pointer"
                               style={{ color: "var(--ink-tertiary)" }}
                             >
@@ -7033,7 +7789,7 @@ export const ProfileSettingsView: React.FC<{
                             className="flex h-full flex-col items-center justify-center py-20 text-[12.5px]"
                             style={{ color: "var(--ink-tertiary)" }}
                           >
-                            <span>{diagQuery ? "没有匹配的日志记录" : "暂无运行日志"}</span>
+                            <span>{diagQueryInput.inputValue ? "没有匹配的日志记录" : "暂无运行日志"}</span>
                           </div>
                         ) : (
                           <div>
@@ -7265,7 +8021,7 @@ export const ProfileSettingsView: React.FC<{
                 })()
               ) : (
                 <div className="space-y-3 p-6 text-center">
-                  <img src="/brand/lindo-mark.svg" alt="Lindo" className="mx-auto h-14 w-14" />
+                  <BrandMarkIcon sizePx={56} alt="Lindo" className="mx-auto" />
                   <div className="text-[17px] font-bold" style={{ color: "var(--ink-primary)" }}>
                     Lindo Desktop v{updateInfo?.currentVersion || DESKTOP_APP_VERSION}
                   </div>
@@ -7310,16 +8066,182 @@ export const ProfileSettingsView: React.FC<{
       )}
 
       {showAuthorFeedback && (
-        <ConfirmDialog
-          title="问题与建议反馈"
-          detail={`请站内搜索 @${LINDO_AUTHOR_USERNAME} 进行私信交流，或前往 GitHub 提交 Issue。`}
-          confirmLabel="前往 GitHub Issues"
-          onCancel={() => setShowAuthorFeedback(false)}
-          onConfirm={() => {
-            setShowAuthorFeedback(false);
-            openUrl("https://github.com/lucaslus/LinDo/issues");
-          }}
-        />
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/62 p-4"
+          onClick={() => setShowAuthorFeedback(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="lindo-feedback-dialog-title"
+            className="w-full max-w-[420px] rounded-2xl p-5 shadow-2xl"
+            style={{
+              backgroundColor: "var(--card-surface)",
+              border: "0.5px solid var(--hairline)",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div
+              id="lindo-feedback-dialog-title"
+              className="text-[16px] font-bold"
+              style={{ color: "var(--ink-primary)" }}
+            >
+              问题与建议反馈
+            </div>
+            <p
+              className="mt-1.5 text-[12.8px] leading-relaxed"
+              style={{ color: "var(--ink-secondary)" }}
+            >
+              欢迎通过以下方式查看更新日志、反馈问题或交流建议：
+            </p>
+
+            <div className="mt-4 space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAuthorFeedback(false);
+                  onOpenTopicById(3328943, "Lindo 社区主贴与更新日志");
+                }}
+                className="lindo-interactive flex w-full items-center gap-3 rounded-xl px-3.5 py-3 text-left"
+                style={{
+                  backgroundColor: "var(--subtle-surface)",
+                  border: "0.5px solid var(--hairline)",
+                }}
+              >
+                <span
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"
+                  style={{
+                    backgroundColor: "var(--card-surface)",
+                    border: "0.5px solid var(--hairline)",
+                    color: "var(--brand-gold)",
+                  }}
+                >
+                  <LinDoIcons.BookOpen size={17} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span
+                    className="block text-[13.8px] font-semibold leading-snug"
+                    style={{ color: "var(--ink-primary)" }}
+                  >
+                    社区主贴与更新日志
+                  </span>
+                  <span
+                    className="mt-0.5 block text-[12px] leading-snug"
+                    style={{ color: "var(--ink-secondary)" }}
+                  >
+                    应用内直接打开 Lindo 官方主贴，查看下载说明与留言反馈
+                  </span>
+                </span>
+                <LinDoIcons.ChevronRight
+                  size={15}
+                  className="shrink-0"
+                  style={{ color: "var(--ink-tertiary)" }}
+                />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAuthorFeedback(false);
+                  if (onStartPm) {
+                    onStartPm(LINDO_AUTHOR_USERNAME);
+                  } else {
+                    onInspectUser(LINDO_AUTHOR_USERNAME);
+                  }
+                }}
+                className="lindo-interactive flex w-full items-center gap-3 rounded-xl px-3.5 py-3 text-left"
+                style={{
+                  backgroundColor: "var(--subtle-surface)",
+                  border: "0.5px solid var(--hairline)",
+                }}
+              >
+                <span
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"
+                  style={{
+                    backgroundColor: "var(--card-surface)",
+                    border: "0.5px solid var(--hairline)",
+                    color: "var(--brand-gold)",
+                  }}
+                >
+                  <LinDoIcons.MessageCircle size={17} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span
+                    className="block text-[13.8px] font-semibold leading-snug"
+                    style={{ color: "var(--ink-primary)" }}
+                  >
+                    私信作者 @{LINDO_AUTHOR_USERNAME}
+                  </span>
+                  <span
+                    className="mt-0.5 block text-[12px] leading-snug"
+                    style={{ color: "var(--ink-secondary)" }}
+                  >
+                    站内原生私信直接沟通问题与建议
+                  </span>
+                </span>
+                <LinDoIcons.ChevronRight
+                  size={15}
+                  className="shrink-0"
+                  style={{ color: "var(--ink-tertiary)" }}
+                />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAuthorFeedback(false);
+                  openUrl("https://github.com/lucaslus/LinDo/issues");
+                }}
+                className="lindo-interactive flex w-full items-center gap-3 rounded-xl px-3.5 py-3 text-left"
+                style={{
+                  backgroundColor: "var(--subtle-surface)",
+                  border: "0.5px solid var(--hairline)",
+                }}
+              >
+                <span
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"
+                  style={{
+                    backgroundColor: "var(--card-surface)",
+                    border: "0.5px solid var(--hairline)",
+                    color: "var(--brand-gold)",
+                  }}
+                >
+                  <LinDoIcons.ExternalLink size={17} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span
+                    className="block text-[13.8px] font-semibold leading-snug"
+                    style={{ color: "var(--ink-primary)" }}
+                  >
+                    前往 GitHub Issues
+                  </span>
+                  <span
+                    className="mt-0.5 block text-[12px] leading-snug"
+                    style={{ color: "var(--ink-secondary)" }}
+                  >
+                    提交 Bug 复现步骤或功能建议
+                  </span>
+                </span>
+                <LinDoIcons.ChevronRight
+                  size={15}
+                  className="shrink-0"
+                  style={{ color: "var(--ink-tertiary)" }}
+                />
+              </button>
+            </div>
+
+            <div className="mt-4 flex items-center justify-end">
+              <button
+                type="button"
+                onClick={() => setShowAuthorFeedback(false)}
+                className="lindo-interactive rounded-xl px-4 py-1.5 text-[13px] font-medium"
+                style={{ color: "var(--ink-secondary)" }}
+              >
+                关闭
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {toast && (
@@ -7759,24 +8681,37 @@ const SettingRow: React.FC<{
 const ToggleSettingRow: React.FC<{
   icon?: React.ReactNode;
   title: string;
+  hint?: string;
   checked: boolean;
+  disabled?: boolean;
   hideDivider?: boolean;
   onChange: (next: boolean) => void;
-}> = ({ icon, title, checked, hideDivider, onChange }) => (
+}> = ({ icon, title, hint, checked, disabled = false, hideDivider, onChange }) => (
   <div>
     <button
       type="button"
       role="switch"
       aria-checked={checked}
-      onClick={() => onChange(!checked)}
-      className={icon ? "lindo-interactive flex h-[46px] w-full items-center justify-between px-5 text-left" : "lindo-custom-row"}
+      aria-disabled={disabled || undefined}
+      disabled={disabled}
+      onClick={() => {
+        if (!disabled) onChange(!checked);
+      }}
+      className={`${icon ? "lindo-interactive flex h-[46px] w-full items-center justify-between px-5 text-left" : "lindo-custom-row"} ${disabled ? "opacity-75 cursor-default" : ""}`}
     >
       <span
-        className="flex items-center gap-3.5 text-[14.5px]"
+        className="flex min-w-0 items-center gap-3.5 text-[14.5px]"
         style={{ color: "var(--ink-primary)" }}
       >
         {icon && <span className="inline-flex shrink-0" style={{ color: "var(--ink-secondary)" }}>{icon}</span>}
-        <span>{title}</span>
+        <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+          <span>{title}</span>
+          {hint && (
+            <span className="text-[11.5px] font-normal" style={{ color: "var(--ink-tertiary)" }}>
+              {hint}
+            </span>
+          )}
+        </span>
       </span>
       <span
         className="inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors"
@@ -7785,8 +8720,9 @@ const ToggleSettingRow: React.FC<{
         }}
       >
         <span
-          className="h-5 w-5 rounded-full bg-white transition-transform"
+          className="h-5 w-5 rounded-full transition-transform"
           style={{
+            backgroundColor: checked ? "var(--publish-btn-fg)" : "#FFFFFF",
             transform: checked ? "translateX(20px)" : "translateX(0)",
           }}
         />
@@ -9084,11 +10020,18 @@ export const GlobalSearchModal: React.FC<{
   onClose,
 }) => {
   const globalSearchCache = useMemo(() => new SearchResultLruCache<Awaited<ReturnType<typeof searchCommunity>>>(32, 60_000), [historyOwner]);
+  const userDirectoryCache = useMemo(() => new SearchResultLruCache<CommunitySearchUserHit[]>(24, 60_000), [historyOwner]);
   const [recent, setRecent] = useState(() => readRecentSearches(historyOwner));
   const inputRef = useRef<HTMLInputElement>(null);
   const queryInput = useImeSearchInput("");
   const query = queryInput.inputValue;
-  const [submitted, setSubmitted] = useState<{ query: string; order: string; filters: CommunitySearchFilters } | null>(null);
+  const [searchScope, setSearchScope] = useState<"all" | "users">("all");
+  const [submitted, setSubmitted] = useState<{
+    scope: "all" | "users";
+    query: string;
+    order: "" | "latest" | "likes" | "views";
+    filters: CommunitySearchFilters;
+  } | null>(null);
   const [immediateNonce, setImmediateNonce] = useState(0);
   const [order, setOrder] = useState<"" | "latest" | "likes" | "views">("");
   const [showFilters, setShowFilters] = useState(false);
@@ -9097,6 +10040,9 @@ export const GlobalSearchModal: React.FC<{
   const authorFilterInput = useImeSearchInput("");
   const tagFilter = tagFilterInput.committedValue;
   const authorFilter = authorFilterInput.committedValue;
+  const [authorSuggestions, setAuthorSuggestions] = useState<CommunitySearchUserHit[]>([]);
+  const [authorSuggestOpen, setAuthorSuggestOpen] = useState(false);
+  const authorSuggestSeqRef = useRef(0);
   const [inTitle, setInTitle] = useState(false);
   const [solvedOnly, setSolvedOnly] = useState(false);
   const [afterDays, setAfterDays] = useState<number>(0);
@@ -9126,11 +10072,47 @@ export const GlobalSearchModal: React.FC<{
     if (isValidSearchQuery(raw)) updateRecent(withRecentSearch(recent, raw));
   }
 
-  function submitTerm(raw: string) {
-    if ((!isValidSearchQuery(raw) && !activeFilterCount) || queryInput.isComposing) return;
-    const next = { query: raw.trim(), order, filters: activeFilters };
-    recordTerm(raw);
+  function canSubmitForScope(
+    raw: string,
+    scope: "all" | "users",
+    filters: CommunitySearchFilters
+  ): boolean {
+    if (scope === "users") {
+      return raw.trim().replace(/^[@＠]/, "").trim().length >= 1;
+    }
+    const fCount =
+      (filters.categorySlug ? 1 : 0) +
+      (filters.tag ? 1 : 0) +
+      (filters.author ? 1 : 0) +
+      (filters.inTitle ? 1 : 0) +
+      (filters.solved ? 1 : 0) +
+      (filters.afterDays && filters.afterDays > 0 ? 1 : 0);
+    return isValidSearchQuery(raw) || fCount > 0;
+  }
+
+  function submitTerm(
+    raw: string,
+    overrides?: {
+      scope?: "all" | "users";
+      order?: "" | "latest" | "likes" | "views";
+      filters?: CommunitySearchFilters;
+      skipRecord?: boolean;
+    }
+  ) {
+    const nextScope = overrides?.scope ?? searchScope;
+    const nextOrder = overrides?.order ?? order;
+    const nextFilters = overrides?.filters ?? activeFilters;
+    if (!canSubmitForScope(raw, nextScope, nextFilters) || queryInput.isComposing) return;
+    const cleanQuery = raw.trim();
+    const next = {
+      scope: nextScope,
+      query: cleanQuery,
+      order: nextScope === "all" ? nextOrder : "",
+      filters: nextScope === "all" ? nextFilters : {},
+    };
+    if (!overrides?.skipRecord) recordTerm(raw);
     queryInput.setDirect(raw);
+    setAuthorSuggestOpen(false);
     if (JSON.stringify(submitted) === JSON.stringify(next)) {
       if (!searching) setImmediateNonce(n => n + 1);
     } else {
@@ -9167,8 +10149,105 @@ export const GlobalSearchModal: React.FC<{
     [categories]
   );
 
-  const draftChanged = !!submitted && (submitted.query !== query.trim() || submitted.order !== order ||
-    JSON.stringify(submitted.filters) !== JSON.stringify(activeFilters));
+  const applyDiscreteSearchUpdate = (next: {
+    order?: "" | "latest" | "likes" | "views";
+    filters?: CommunitySearchFilters;
+  }) => {
+    if (!submitted || submitted.scope !== "all" || searchScope !== "all") return;
+    const nextOrder = next.order ?? order;
+    const nextFilters = next.filters ?? activeFilters;
+    const effectiveQuery = query.trim() || submitted.query;
+    if (!canSubmitForScope(effectiveQuery, "all", nextFilters)) {
+      setSubmitted(null);
+      return;
+    }
+    const payload = {
+      scope: "all" as const,
+      query: effectiveQuery,
+      order: nextOrder,
+      filters: nextFilters,
+    };
+    if (JSON.stringify(submitted) !== JSON.stringify(payload)) {
+      setSubmitted(payload);
+    }
+  };
+
+  const switchSearchScope = (nextScope: "all" | "users") => {
+    if (nextScope === searchScope) return;
+    setSearchScope(nextScope);
+    setAuthorSuggestOpen(false);
+    if (nextScope === "users") {
+      setShowFilters(false);
+      const targetQ = query.trim() || submitted?.query || "";
+      if (canSubmitForScope(targetQ, "users", {})) {
+        setSubmitted({ scope: "users", query: targetQ, order: "", filters: {} });
+      } else {
+        setSubmitted(null);
+      }
+    } else {
+      const targetQ = query.trim() || submitted?.query || "";
+      if (canSubmitForScope(targetQ, "all", activeFilters)) {
+        setSubmitted({ scope: "all", query: targetQ, order, filters: activeFilters });
+      } else {
+        setSubmitted(null);
+      }
+    }
+  };
+
+  const searchPostsByAuthor = (username: string) => {
+    const clean = username.trim().replace(/^[@＠]/, "");
+    if (!clean) return;
+    const nextFilters: CommunitySearchFilters = {
+      ...activeFilters,
+      author: clean,
+    };
+    setSearchScope("all");
+    setShowFilters(true);
+    setAuthorSuggestOpen(false);
+    queryInput.setDirect("");
+    authorFilterInput.setDirect(clean);
+    setSubmitted({
+      scope: "all",
+      query: "",
+      order,
+      filters: nextFilters,
+    });
+  };
+
+  useEffect(() => {
+    if (!showFilters || searchScope !== "all" || authorFilterInput.isComposing) {
+      setAuthorSuggestions([]);
+      return;
+    }
+    const clean = authorFilterInput.inputValue.trim().replace(/^[@＠]/, "").trim();
+    if (!clean) {
+      setAuthorSuggestions([]);
+      return;
+    }
+    const seq = ++authorSuggestSeqRef.current;
+    const timer = setTimeout(() => {
+      searchDirectoryUsers(clean, 6)
+        .then((users) => {
+          if (authorSuggestSeqRef.current === seq) {
+            setAuthorSuggestions(users);
+          }
+        })
+        .catch(() => {
+          if (authorSuggestSeqRef.current === seq) {
+            setAuthorSuggestions([]);
+          }
+        });
+    }, 240);
+    return () => clearTimeout(timer);
+  }, [showFilters, searchScope, authorFilterInput.inputValue, authorFilterInput.isComposing]);
+
+  const draftChanged =
+    !!submitted &&
+    (submitted.scope !== searchScope ||
+      submitted.query !== query.trim() ||
+      (searchScope === "all" &&
+        (submitted.order !== order ||
+          JSON.stringify(submitted.filters) !== JSON.stringify(activeFilters))));
 
   useEffect(() => {
     const seq = ++searchSeqRef.current;
@@ -9177,7 +10256,7 @@ export const GlobalSearchModal: React.FC<{
     setError(null);
     setPage(1);
     setHasMore(false);
-    const scope = JSON.stringify([submitted?.query, submitted?.filters]);
+    const scope = JSON.stringify([submitted?.scope, submitted?.query, submitted?.filters]);
     if (displayedSearch.current !== scope) {
       displayedSearch.current = scope;
       setOpenedResults(new Set());
@@ -9192,6 +10271,33 @@ export const GlobalSearchModal: React.FC<{
     const cacheKey = JSON.stringify(submitted);
     const forceRefresh = lastImmediateNonceRef.current !== immediateNonce;
     lastImmediateNonceRef.current = immediateNonce;
+
+    if (submitted.scope === "users") {
+      const cachedUsers = !forceRefresh && userDirectoryCache.get(cacheKey);
+      if (cachedUsers) {
+        setUserHits(cachedUsers);
+        setSearching(false);
+        return;
+      }
+      let cancelled = false;
+      setSearching(true);
+      searchDirectoryUsers(submitted.query, 20)
+        .then((users) => {
+          if (cancelled || searchSeqRef.current !== seq) return;
+          userDirectoryCache.set(cacheKey, users);
+          setUserHits(users);
+        })
+        .catch((err) => {
+          if (!cancelled) setError(classifyVerifyRecoveryError(err, "搜索用户失败，请稍后重试"));
+        })
+        .finally(() => {
+          if (!cancelled) setSearching(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+
     const cached = !forceRefresh && globalSearchCache.get(cacheKey);
     const show = (res: Awaited<ReturnType<typeof searchCommunity>>) => {
       setHits(res.posts);
@@ -9217,10 +10323,10 @@ export const GlobalSearchModal: React.FC<{
       })
       .finally(() => { if (!cancelled) setSearching(false); });
     return () => { cancelled = true; };
-  }, [submitted, immediateNonce, globalSearchCache]);
+  }, [submitted, immediateNonce, globalSearchCache, userDirectoryCache]);
 
   const handleLoadMore = async () => {
-    if (!submitted || draftChanged || searching || loadingMore || !hasMore) return;
+    if (!submitted || submitted.scope !== "all" || draftChanged || searching || loadingMore || !hasMore) return;
     const nextPage = page + 1;
     const seq = searchSeqRef.current;
     setLoadingMore(true);
@@ -9255,9 +10361,12 @@ export const GlobalSearchModal: React.FC<{
     setCategorySlug("");
     tagFilterInput.setDirect("");
     authorFilterInput.setDirect("");
+    setAuthorSuggestions([]);
+    setAuthorSuggestOpen(false);
     setInTitle(false);
     setSolvedOnly(false);
     setAfterDays(0);
+    applyDiscreteSearchUpdate({ filters: {} });
   };
 
   return (
@@ -9288,7 +10397,11 @@ export const GlobalSearchModal: React.FC<{
                 submitTerm(query);
               }
             }}
-            placeholder="搜索话题、#标签 或 @用户..."
+            placeholder={
+              searchScope === "users"
+                ? "输入用户名或昵称查找佬友..."
+                : "搜索话题、#标签 或 @用户..."
+            }
             className="flex-1 bg-transparent text-[14.5px] outline-none"
             style={{ color: "var(--ink-primary)" }}
           />
@@ -9302,9 +10415,15 @@ export const GlobalSearchModal: React.FC<{
               <LinDoIcons.Close size={13.5} style={{ color: "var(--ink-tertiary)" }} />
             </button>
           )}
-          <button type="button" disabled={queryInput.isComposing || (!isValidSearchQuery(query) && !activeFilterCount)}
-            onClick={() => submitTerm(query)} className="lindo-interactive rounded-lg px-2 py-1 text-sm font-semibold disabled:opacity-40"
-            style={{ color: "var(--active-chip-text)" }}>搜索</button>
+          <button
+            type="button"
+            disabled={queryInput.isComposing || !canSubmitForScope(query, searchScope, activeFilters)}
+            onClick={() => submitTerm(query)}
+            className="lindo-interactive rounded-lg px-2 py-1 text-sm font-semibold disabled:opacity-40"
+            style={{ color: "var(--active-chip-text)" }}
+          >
+            搜索
+          </button>
           <button
             type="button"
             aria-label="关闭搜索" onClick={onClose}
@@ -9314,54 +10433,97 @@ export const GlobalSearchModal: React.FC<{
           </button>
         </div>
 
-        {/* 搜索排序切换条 + 高级筛选展开 */}
+        {/* 范围切换（综合 / 用户）+ 搜索排序切换条 + 高级筛选展开 */}
         <div className="lindo-hairline-b flex items-center justify-between gap-2 px-4 py-2">
           <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto">
-            {[
-              { key: "", label: "相关性" },
-              { key: "latest", label: "最新发帖" },
-              { key: "likes", label: "最多获赞" },
-              { key: "views", label: "最多浏览" },
-            ].map((opt) => (
-              <button
-                key={opt.key}
-                type="button"
-                onClick={() => setOrder(opt.key as any)}
-                className="shrink-0 rounded-full px-3 py-0.5 text-[11.8px] font-medium cursor-pointer"
-                style={{
-                  backgroundColor:
-                    order === opt.key ? "var(--active-chip-bg)" : "var(--subtle-surface)",
-                  color:
-                    order === opt.key ? "var(--active-chip-text)" : "var(--ink-secondary)",
-                }}
-              >
-                {opt.label}
-              </button>
-            ))}
+            <div
+              className="mr-1 inline-flex shrink-0 items-center rounded-full p-0.5"
+              style={{
+                backgroundColor: "var(--subtle-surface)",
+                border: "0.5px solid var(--hairline)",
+              }}
+            >
+              {(
+                [
+                  { key: "all", label: "综合" },
+                  { key: "users", label: "用户" },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  data-search-scope={tab.key}
+                  onClick={() => switchSearchScope(tab.key)}
+                  className="shrink-0 rounded-full px-2.5 py-0.5 text-[11.8px] font-semibold cursor-pointer transition-colors"
+                  style={{
+                    backgroundColor:
+                      searchScope === tab.key ? "var(--active-chip-bg)" : "transparent",
+                    color:
+                      searchScope === tab.key ? "var(--active-chip-text)" : "var(--ink-secondary)",
+                  }}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {searchScope === "all" ? (
+              [
+                { key: "", label: "相关性" },
+                { key: "latest", label: "最新发帖" },
+                { key: "likes", label: "最多获赞" },
+                { key: "views", label: "最多浏览" },
+              ].map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => {
+                    const nextOrder = opt.key as "" | "latest" | "likes" | "views";
+                    setOrder(nextOrder);
+                    applyDiscreteSearchUpdate({ order: nextOrder });
+                  }}
+                  className="shrink-0 rounded-full px-3 py-0.5 text-[11.8px] font-medium cursor-pointer"
+                  style={{
+                    backgroundColor:
+                      order === opt.key ? "var(--active-chip-bg)" : "var(--subtle-surface)",
+                    color:
+                      order === opt.key ? "var(--active-chip-text)" : "var(--ink-secondary)",
+                  }}
+                >
+                  {opt.label}
+                </button>
+              ))
+            ) : (
+              <span className="text-[11.5px]" style={{ color: "var(--ink-tertiary)" }}>
+                按用户名或昵称直达主页与帖子
+              </span>
+            )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowFilters((v) => !v)}
-            className="lindo-interactive flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11.8px] font-medium"
-            style={{
-              backgroundColor:
-                showFilters || activeFilterCount > 0
-                  ? "var(--active-chip-bg)"
-                  : "var(--subtle-surface)",
-              color:
-                showFilters || activeFilterCount > 0
-                  ? "var(--active-chip-text)"
-                  : "var(--ink-secondary)",
-            }}
-          >
-            <span>高级筛选{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}</span>
-            {showFilters ? <LinDoIcons.ChevronUp size={11.5} /> : <LinDoIcons.ChevronDown size={11.5} />}
-          </button>
+          {searchScope === "all" && (
+            <button
+              type="button"
+              onClick={() => setShowFilters((v) => !v)}
+              className="lindo-interactive flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11.8px] font-medium"
+              style={{
+                backgroundColor:
+                  showFilters || activeFilterCount > 0
+                    ? "var(--active-chip-bg)"
+                    : "var(--subtle-surface)",
+                color:
+                  showFilters || activeFilterCount > 0
+                    ? "var(--active-chip-text)"
+                    : "var(--ink-secondary)",
+              }}
+            >
+              <span>高级筛选{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}</span>
+              {showFilters ? <LinDoIcons.ChevronUp size={11.5} /> : <LinDoIcons.ChevronDown size={11.5} />}
+            </button>
+          )}
         </div>
 
         {/* 高级过滤条件面板 */}
-        {showFilters && (
+        {searchScope === "all" && showFilters && (
           <div
             className="lindo-hairline-b space-y-2.5 px-4 py-2.5 text-[12px]"
             style={{ backgroundColor: "var(--subtle-surface)" }}
@@ -9369,7 +10531,13 @@ export const GlobalSearchModal: React.FC<{
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
               <select
                 value={categorySlug}
-                onChange={(e) => setCategorySlug(e.target.value)}
+                onChange={(e) => {
+                  const nextSlug = e.target.value;
+                  setCategorySlug(nextSlug);
+                  applyDiscreteSearchUpdate({
+                    filters: { ...activeFilters, categorySlug: nextSlug || undefined },
+                  });
+                }}
                 className="h-8 rounded-lg px-2.5 text-[12px] outline-none"
                 style={{
                   backgroundColor: "var(--card-surface)",
@@ -9387,6 +10555,13 @@ export const GlobalSearchModal: React.FC<{
               <input
                 type="text"
                 {...tagFilterInput.inputProps}
+                onKeyDown={(e) => {
+                  if (isImeComposingEvent(e)) return;
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    submitTerm(query);
+                  }
+                }}
                 placeholder="限定标签（如 Claude）"
                 className="h-8 rounded-lg px-2.5 text-[12px] outline-none"
                 style={{
@@ -9395,24 +10570,88 @@ export const GlobalSearchModal: React.FC<{
                   color: "var(--ink-primary)",
                 }}
               />
-              <input
-                type="text"
-                {...authorFilterInput.inputProps}
-                placeholder="限定作者（@用户名）"
-                className="h-8 rounded-lg px-2.5 text-[12px] outline-none"
-                style={{
-                  backgroundColor: "var(--card-surface)",
-                  border: "0.5px solid var(--hairline)",
-                  color: "var(--ink-primary)",
-                }}
-              />
+              <div className="relative">
+                <input
+                  type="text"
+                  {...authorFilterInput.inputProps}
+                  onFocus={() => setAuthorSuggestOpen(true)}
+                  onBlur={() => setTimeout(() => setAuthorSuggestOpen(false), 160)}
+                  onChange={(e) => {
+                    authorFilterInput.inputProps.onChange(e);
+                    setAuthorSuggestOpen(true);
+                  }}
+                  onKeyDown={(e) => {
+                    if (isImeComposingEvent(e)) return;
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      setAuthorSuggestOpen(false);
+                      submitTerm(query);
+                    } else if (e.key === "Escape") {
+                      setAuthorSuggestOpen(false);
+                    }
+                  }}
+                  placeholder="限定作者（@用户名）"
+                  className="h-8 w-full rounded-lg px-2.5 text-[12px] outline-none"
+                  style={{
+                    backgroundColor: "var(--card-surface)",
+                    border: "0.5px solid var(--hairline)",
+                    color: "var(--ink-primary)",
+                  }}
+                />
+                {authorSuggestOpen && authorSuggestions.length > 0 && (
+                  <div
+                    data-author-suggestions="1"
+                    className="absolute left-0 right-0 top-9 z-30 max-h-48 overflow-y-auto rounded-lg py-1 shadow-xl"
+                    style={{
+                      backgroundColor: "var(--card-surface)",
+                      border: "0.5px solid var(--hairline)",
+                    }}
+                  >
+                    {authorSuggestions.map((u) => (
+                      <button
+                        key={u.username}
+                        type="button"
+                        data-author-suggestion={u.username}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          authorFilterInput.setDirect(u.username);
+                          setAuthorSuggestOpen(false);
+                          applyDiscreteSearchUpdate({
+                            filters: { ...activeFilters, author: u.username },
+                          });
+                        }}
+                        className="lindo-interactive flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[12px]"
+                        style={{ color: "var(--ink-primary)" }}
+                      >
+                        <AvatarWithFlair
+                          username={u.username}
+                          avatarTemplate={u.avatarTemplate}
+                          sizePx={18}
+                        />
+                        <span className="truncate font-medium">@{u.username}</span>
+                        {u.name && u.name !== u.username && (
+                          <span className="truncate text-[11px]" style={{ color: "var(--ink-tertiary)" }}>
+                            {u.name}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setInTitle((v) => !v)}
+                  onClick={() => {
+                    const nextVal = !inTitle;
+                    setInTitle(nextVal);
+                    applyDiscreteSearchUpdate({
+                      filters: { ...activeFilters, inTitle: nextVal || undefined },
+                    });
+                  }}
                   className="rounded-full px-2.5 py-0.5 text-[11.5px] font-medium cursor-pointer"
                   style={{
                     backgroundColor: inTitle ? "var(--active-chip-bg)" : "var(--card-surface)",
@@ -9424,7 +10663,13 @@ export const GlobalSearchModal: React.FC<{
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSolvedOnly((v) => !v)}
+                  onClick={() => {
+                    const nextVal = !solvedOnly;
+                    setSolvedOnly(nextVal);
+                    applyDiscreteSearchUpdate({
+                      filters: { ...activeFilters, solved: nextVal || undefined },
+                    });
+                  }}
                   className="rounded-full px-2.5 py-0.5 text-[11.5px] font-medium cursor-pointer"
                   style={{
                     backgroundColor: solvedOnly ? "var(--active-chip-bg)" : "var(--card-surface)",
@@ -9444,7 +10689,13 @@ export const GlobalSearchModal: React.FC<{
                   <button
                     key={d.days}
                     type="button"
-                    onClick={() => setAfterDays((prev) => (prev === d.days ? 0 : d.days))}
+                    onClick={() => {
+                      const nextDays = afterDays === d.days ? 0 : d.days;
+                      setAfterDays(nextDays);
+                      applyDiscreteSearchUpdate({
+                        filters: { ...activeFilters, afterDays: nextDays > 0 ? nextDays : undefined },
+                      });
+                    }}
                     className="rounded-full px-2.5 py-0.5 text-[11.5px] font-medium cursor-pointer"
                     style={{
                       backgroundColor:
@@ -9548,38 +10799,131 @@ export const GlobalSearchModal: React.FC<{
             </div>
           ) : hits.length === 0 && userHits.length === 0 && tagHits.length === 0 ? (
             !submitted ? (
-              <div className="space-y-4 p-6">
-                <div className="text-center text-[12.5px]" style={{ color: "var(--ink-tertiary)" }}>
-                  输入关键词或选择版块后，点击搜索或按回车
+              searchScope === "users" ? (
+                <div className="p-8 text-center text-[12.5px]" style={{ color: "var(--ink-tertiary)" }}>
+                  输入用户名或昵称后按回车，快速查看佬友主页或 TA 发布的帖子
                 </div>
-                <div className="space-y-2">
-                  <div className="text-[11.5px] font-medium" style={{ color: "var(--ink-tertiary)" }}>
-                    热门搜索
+              ) : (
+                <div className="space-y-4 p-6">
+                  <div className="text-center text-[12.5px]" style={{ color: "var(--ink-tertiary)" }}>
+                    输入关键词或选择版块后，点击搜索或按回车
                   </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {HOT_SEARCH_KEYWORDS.map((kw) => (
+                  <div className="space-y-2">
+                    <div className="text-[11.5px] font-medium" style={{ color: "var(--ink-tertiary)" }}>
+                      热门搜索
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {HOT_SEARCH_KEYWORDS.map((kw) => (
+                        <button
+                          key={kw}
+                          type="button"
+                          onClick={() => submitTerm(kw)}
+                          className="lindo-interactive rounded-full px-3 py-1 text-[12px] font-medium"
+                          style={{
+                            backgroundColor: "var(--subtle-surface)",
+                            border: "0.5px solid var(--hairline)",
+                            color: "var(--ink-primary)",
+                          }}
+                        >
+                          {kw}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )
+            ) : (
+              <div className="p-8 text-center text-[12.5px]" style={{ color: "var(--ink-tertiary)" }}>
+                {searchScope === "users"
+                  ? "未找到匹配的佬友，试试检查用户名拼写"
+                  : "未找到匹配结果，试试其他关键词或放宽筛选"}
+              </div>
+            )
+          ) : searchScope === "users" ? (
+            <div className="divide-y">
+              {userHits.map((u) => (
+                <div
+                  key={u.username}
+                  data-user-search-card={u.username}
+                  className="flex items-center justify-between gap-3 px-4 py-3"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onInspectUser) {
+                        onClose();
+                        onInspectUser(u.username);
+                      } else {
+                        searchPostsByAuthor(u.username);
+                      }
+                    }}
+                    className="lindo-interactive flex min-w-0 flex-1 items-center gap-3 rounded-xl p-1 text-left"
+                  >
+                    <AvatarWithFlair
+                      username={u.username}
+                      avatarTemplate={u.avatarTemplate}
+                      sizePx={36}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className="truncate text-[13.8px] font-semibold"
+                          style={{ color: "var(--ink-primary)" }}
+                        >
+                          {u.name && u.name !== u.username ? u.name : `@${u.username}`}
+                        </span>
+                        {typeof u.trustLevel === "number" && (
+                          <span
+                            className="shrink-0 rounded px-1.5 py-[1px] text-[10.5px] font-medium tabular-nums"
+                            style={{
+                              backgroundColor: "var(--subtle-surface)",
+                              color: "var(--ink-tertiary)",
+                            }}
+                          >
+                            Lv{u.trustLevel}
+                          </span>
+                        )}
+                      </div>
+                      <div className="truncate text-[12px]" style={{ color: "var(--ink-secondary)" }}>
+                        @{u.username}
+                      </div>
+                    </div>
+                  </button>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {onInspectUser && (
                       <button
-                        key={kw}
                         type="button"
-                        onClick={() => submitTerm(kw)}
-                        className="lindo-interactive rounded-full px-3 py-1 text-[12px] font-medium"
+                        data-user-action-profile={u.username}
+                        onClick={() => {
+                          onClose();
+                          onInspectUser(u.username);
+                        }}
+                        className="lindo-interactive rounded-full px-2.5 py-1 text-[11.5px] font-medium"
                         style={{
                           backgroundColor: "var(--subtle-surface)",
                           border: "0.5px solid var(--hairline)",
                           color: "var(--ink-primary)",
                         }}
                       >
-                        {kw}
+                        看主页
                       </button>
-                    ))}
+                    )}
+                    <button
+                      type="button"
+                      data-user-action-posts={u.username}
+                      onClick={() => searchPostsByAuthor(u.username)}
+                      className="lindo-interactive rounded-full px-2.5 py-1 text-[11.5px] font-medium"
+                      style={{
+                        backgroundColor: "var(--active-chip-bg)",
+                        color: "var(--active-chip-text)",
+                      }}
+                    >
+                      看他的帖子
+                    </button>
                   </div>
                 </div>
-              </div>
-            ) : (
-              <div className="p-8 text-center text-[12.5px]" style={{ color: "var(--ink-tertiary)" }}>
-                未找到匹配结果，试试其他关键词或放宽筛选
-              </div>
-            )
+              ))}
+            </div>
           ) : (
             <>
               {(userHits.length > 0 || tagHits.length > 0) && (
@@ -9587,32 +10931,57 @@ export const GlobalSearchModal: React.FC<{
                   {userHits.length > 0 && (
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-[11px]" style={{ color: "var(--ink-tertiary)" }}>
-                        用户
+                        相关用户
                       </span>
                       {userHits.map((u) => (
-                        <button
+                        <div
                           key={u.username}
-                          type="button"
-                          onClick={() => {
-                            if (onInspectUser) {
-                              onClose();
-                              onInspectUser(u.username);
-                            }
-                          }}
-                          className="lindo-interactive inline-flex items-center gap-1.5 rounded-full py-0.5 pl-1 pr-2.5 text-[11.8px]"
+                          data-inline-user-hit={u.username}
+                          className="inline-flex items-center overflow-hidden rounded-full text-[11.8px]"
                           style={{
                             backgroundColor: "var(--card-surface)",
                             border: "0.5px solid var(--hairline)",
                             color: "var(--ink-primary)",
                           }}
                         >
-                          <AvatarWithFlair
-                            username={u.username}
-                            avatarTemplate={u.avatarTemplate}
-                            sizePx={16}
-                          />
-                          <span className="font-medium">@{u.username}</span>
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (onInspectUser) {
+                                onClose();
+                                onInspectUser(u.username);
+                              } else {
+                                searchPostsByAuthor(u.username);
+                              }
+                            }}
+                            className="lindo-interactive inline-flex items-center gap-1.5 py-0.5 pl-1 pr-2"
+                          >
+                            <AvatarWithFlair
+                              username={u.username}
+                              avatarTemplate={u.avatarTemplate}
+                              sizePx={16}
+                            />
+                            <span className="font-medium">@{u.username}</span>
+                            {u.name && u.name !== u.username && (
+                              <span className="max-w-[84px] truncate text-[11px]" style={{ color: "var(--ink-tertiary)" }}>
+                                {u.name}
+                              </span>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            data-inline-user-posts={u.username}
+                            title={`查看 @${u.username} 的帖子`}
+                            onClick={() => searchPostsByAuthor(u.username)}
+                            className="lindo-interactive border-l px-2 py-0.5 text-[11px] font-medium"
+                            style={{
+                              borderColor: "var(--hairline)",
+                              color: "var(--active-chip-text)",
+                            }}
+                          >
+                            看帖
+                          </button>
+                        </div>
                       ))}
                     </div>
                   )}
@@ -10360,18 +11729,15 @@ export const PublicUserCardModal: React.FC<{
 
               {/* 2. 个人简介（安全拦截 <a> 点击） */}
               {profile.bioExcerptHtml && (
-                <div
-                  className="lindo-cooked mt-3 line-clamp-4 text-[13px] leading-relaxed"
+                <SafeForumExcerptHtml
+                  html={profile.bioExcerptHtml}
+                  dataTestId="user-profile-bio-excerpt"
+                  className="lindo-cooked lindo-excerpt-html lindo-scroll mt-3 max-h-[128px] overflow-y-auto pr-1 text-[13px] leading-relaxed"
                   style={{ color: "var(--ink-secondary)" }}
-                  onClick={(e) => {
-                    const anchor = (e.target as HTMLElement).closest("a") as HTMLAnchorElement | null;
-                    if (anchor?.getAttribute("href")) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      handleSmartUrlClick(anchor.getAttribute("href") || anchor.href, anchor);
-                    }
+                  onLinkClick={(_resolvedHref, anchor) => {
+                    const rawHref = anchor.getAttribute("href") || anchor.href;
+                    handleSmartUrlClick(rawHref, anchor);
                   }}
-                  dangerouslySetInnerHTML={{ __html: sanitizeForumExcerpt(profile.bioExcerptHtml) }}
                 />
               )}
 
@@ -10831,20 +12197,36 @@ export const ImageLightboxModal: React.FC<{
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
-    const update = () => {
+    let rafId = 0;
+    const measure = () => {
       const rect = el.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        setStageSize({ w: rect.width, h: rect.height });
+      const w = Math.round(rect.width);
+      const h = Math.round(rect.height);
+      if (w > 0 && h > 0) {
+        setStageSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
       }
     };
-    update();
+    const update = () => {
+      if (rafId !== 0) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        measure();
+      });
+    };
+    measure();
     if (typeof ResizeObserver !== "undefined") {
       const ro = new ResizeObserver(update);
       ro.observe(el);
-      return () => ro.disconnect();
+      return () => {
+        if (rafId !== 0) cancelAnimationFrame(rafId);
+        ro.disconnect();
+      };
     }
     window.addEventListener("resize", update);
-    return () => window.removeEventListener("resize", update);
+    return () => {
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+      window.removeEventListener("resize", update);
+    };
   }, []);
 
   const fittedBaseSize = useMemo(() => {
@@ -11639,7 +13021,7 @@ export const SiteBadgesModal: React.FC<{
 }> = ({ lastVerifiedAtMs, onTriggerVerify, onInspectBadge, onClose }) => {
   const [badges, setBadges] = useState<GrantedBadge[]>([]);
   const queryInput = useImeSearchInput("");
-  const query = queryInput.committedValue;
+  const query = useDeferredValue(queryInput.committedValue);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<SubLoadErrorState | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);

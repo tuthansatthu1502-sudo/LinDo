@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import "./styles/app.css";
 import { App } from "./App";
+import { AppErrorBoundary } from "./components/AppErrorBoundary";
 import { DESKTOP_APP_VERSION, installGlobalDiagHooks } from "./lib/diagnostics";
 
 // Pre-stamp `data-platform` synchronously before first paint so platform typography rules
@@ -21,6 +22,8 @@ if (typeof document !== "undefined" && !document.documentElement.dataset.platfor
 installGlobalDiagHooks(DESKTOP_APP_VERSION);
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    <App />
+    <AppErrorBoundary>
+      <App />
+    </AppErrorBoundary>
   </React.StrictMode>
 );

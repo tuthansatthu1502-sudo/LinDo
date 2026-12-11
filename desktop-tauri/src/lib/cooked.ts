@@ -896,12 +896,109 @@ function appendInlineStyle(el: Element, cssFragment: string): void {
 }
 
 export function sanitizeForumExcerpt(html: string): string {
-  return DOMPurify.sanitize(html, {
-    ALLOWED_TAGS: ["p", "br", "strong", "b", "em", "i", "a", "img", "span", "code", "ul", "ol", "li", "blockquote", "del", "small"],
-    ALLOWED_ATTR: ["href", "src", "alt", "title"],
+  if (!html) return "";
+  const sanitized = DOMPurify.sanitize(html, {
+    ALLOWED_TAGS: [
+      "p",
+      "br",
+      "strong",
+      "b",
+      "em",
+      "i",
+      "a",
+      "img",
+      "span",
+      "code",
+      "ul",
+      "ol",
+      "li",
+      "blockquote",
+      "del",
+      "small",
+    ],
+    ALLOWED_ATTR: ["href", "src", "alt", "title", "class", "width", "height"],
     ALLOW_DATA_ATTR: false,
     ALLOW_ARIA_ATTR: false,
   });
+
+  if (typeof DOMParser === "undefined") return sanitized;
+  const doc = new DOMParser().parseFromString(sanitized, "text/html");
+
+  // Strip `class`, `width`, and `height` from all non-<img> elements so arbitrary classes cannot leak.
+  doc.body.querySelectorAll("*").forEach((el) => {
+    if (el.tagName !== "IMG") {
+      el.removeAttribute("class");
+      el.removeAttribute("width");
+      el.removeAttribute("height");
+    }
+  });
+
+  // Normalize protocol-relative `//...` anchors while preserving root-relative `/u/...` hrefs.
+  doc.body.querySelectorAll<HTMLAnchorElement>("a[href]").forEach((anchor) => {
+    const rawHref = (anchor.getAttribute("href") || "").trim();
+    if (rawHref.startsWith("//")) {
+      anchor.setAttribute("href", `https:${rawHref}`);
+    }
+  });
+
+  // Rewrite relative `/...` & `//...` image URLs, preserve emoji vs badge classes & numeric dimensions,
+  // and route Cloudflare-protected `linux.do` images through the authenticated same-origin media bridge.
+  doc.body.querySelectorAll<HTMLImageElement>("img").forEach((img) => {
+    const rawSrc = (img.getAttribute("src") || "").trim();
+    if (!rawSrc) {
+      img.remove();
+      return;
+    }
+    const resolvedSrc = rawSrc.startsWith("//")
+      ? `https:${rawSrc}`
+      : rawSrc.startsWith("/")
+        ? `https://linux.do${rawSrc}`
+        : /^http:\/\//i.test(rawSrc)
+          ? rawSrc.replace(/^http:\/\//i, "https://")
+          : rawSrc;
+    if (!/^(?:https?:\/\/|data:image\/|blob:)/i.test(resolvedSrc)) {
+      img.remove();
+      return;
+    }
+
+    const origClasses = (img.getAttribute("class") || "")
+      .split(/\s+/)
+      .map((c) => c.trim())
+      .filter(Boolean);
+    const isEmoji =
+      origClasses.includes("emoji") ||
+      origClasses.includes("only-emoji") ||
+      /\/images\/emoji\/|\/emoji\//i.test(resolvedSrc);
+    if (isEmoji) {
+      img.setAttribute(
+        "class",
+        origClasses.includes("only-emoji") ? "emoji only-emoji" : "emoji"
+      );
+    } else {
+      img.setAttribute("class", "lindo-excerpt-img");
+    }
+
+    const cleanW = parsePositiveImgDimension(img.getAttribute("width"));
+    const cleanH = parsePositiveImgDimension(img.getAttribute("height"));
+    if (cleanW !== null) img.setAttribute("width", String(cleanW));
+    else img.removeAttribute("width");
+    if (cleanH !== null) img.setAttribute("height", String(cleanH));
+    else img.removeAttribute("height");
+
+    if (needsSameOriginMediaBridge(resolvedSrc)) {
+      const cachedBlob = getCachedForumMediaBlobUrl(resolvedSrc);
+      if (cachedBlob) {
+        img.setAttribute("src", cachedBlob);
+      } else {
+        img.setAttribute("src", TRANSPARENT_1PX_GIF);
+        img.setAttribute("data-lindo-src", resolvedSrc);
+      }
+    } else {
+      img.setAttribute("src", resolvedSrc);
+    }
+  });
+
+  return doc.body.innerHTML;
 }
 
 export function prepareCookedHtml(

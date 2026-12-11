@@ -1,5 +1,6 @@
 import { flushSync } from "react-dom";
 import { computeTieredFontScales } from "./typographyScale";
+import type { ThemeStylePref } from "./types";
 
 export type BrandThemeKey =
   | "OFFICIAL_GOLD"
@@ -191,17 +192,99 @@ export function resolveEmojiShortcodeUrl(raw?: string | null): string | null {
   return `https://cdn.ldstatic.com/images/emoji/twemoji/${encodeURIComponent(normalized)}.png?v=12`;
 }
 
-export function applyPaletteToDocument(isDark: boolean, optionKey: string, fontScale: number): void {
+export function applyPaletteToDocument(
+  isDark: boolean,
+  optionKey: string,
+  fontScale: number,
+  themeStyle: ThemeStylePref = "standard"
+): void {
   const opt = BRAND_THEMES.find((t) => t.key === optionKey) ?? BRAND_THEMES[0];
+  const isLightweight = themeStyle === "lightweight";
   const root = document.documentElement;
   const tiers = computeTieredFontScales(fontScale || 1);
   root.classList.toggle("dark", isDark);
+  root.classList.toggle("lindo-theme-lightweight", isLightweight);
+  root.dataset.themeStyle = isLightweight ? "lightweight" : "standard";
   root.style.colorScheme = isDark ? "dark" : "light";
   root.style.setProperty("--font-scale", String(tiers.reading));
   root.style.setProperty("--font-scale-meta", String(tiers.meta));
   root.style.setProperty("--font-scale-chrome", String(tiers.chrome));
 
+  if (isLightweight) {
+    if (isDark) {
+      root.style.setProperty("--canvas", "#111214");
+      root.style.setProperty("--grouped-canvas", "#111214");
+      root.style.setProperty("--card-surface", "#111214");
+      root.style.setProperty("--feed-surface", "#141619");
+      root.style.setProperty("--selected-card-bg", "#1C1F24");
+      root.style.setProperty("--selected-card-border", "transparent");
+      root.style.setProperty("--subtle-surface", "#1A1D22");
+      root.style.setProperty("--nav-bar-surface", "#141619");
+      root.style.setProperty("--tonal-pill", "#22252C");
+      root.style.setProperty("--on-tonal-pill", "#ECEEF2");
+      root.style.setProperty("--ink-primary", "#ECEEF2");
+      root.style.setProperty("--ink-body", "#D4D7DD");
+      root.style.setProperty("--ink-secondary", "#949BA8");
+      root.style.setProperty("--ink-tertiary", "#7D8492");
+      root.style.setProperty("--hairline", "#23262E");
+      root.style.setProperty("--hairline-soft", "#1C1F26");
+      root.style.setProperty("--accent", "#ECEEF2");
+      root.style.setProperty("--brand-gold", "#ECEEF2");
+      root.style.setProperty("--logo-do", "#9CA3AF");
+      root.style.setProperty("--tab-indicator", "#ECEEF2");
+      root.style.setProperty("--active-chip-bg", "#22252C");
+      root.style.setProperty("--active-chip-text", "#ECEEF2");
+      root.style.setProperty("--publish-btn-bg", "#ECEEF2");
+      root.style.setProperty("--publish-btn-fg", "#111214");
+      root.style.setProperty("--hover-overlay", "rgba(236, 238, 242, 0.05)");
+      root.style.setProperty("--press-overlay", "rgba(236, 238, 242, 0.085)");
+      root.style.setProperty("--solved-fg", "#D1D5DB");
+      root.style.setProperty("--solved-bg", "rgba(236, 238, 242, 0.08)");
+      root.style.setProperty("--solved-rail", "rgba(236, 238, 242, 0.36)");
+      root.style.setProperty("--error-fg", "#D4D7DD");
+      root.style.setProperty("--error-bg", "rgba(236, 238, 242, 0.06)");
+      root.style.setProperty("--error-border", "rgba(236, 238, 242, 0.28)");
+    } else {
+      root.style.setProperty("--canvas", "#FFFFFF");
+      root.style.setProperty("--grouped-canvas", "#FFFFFF");
+      root.style.setProperty("--card-surface", "#FFFFFF");
+      root.style.setProperty("--feed-surface", "#FAFAFB");
+      root.style.setProperty("--selected-card-bg", "#F2F4F7");
+      root.style.setProperty("--selected-card-border", "transparent");
+      root.style.setProperty("--subtle-surface", "#F3F4F6");
+      root.style.setProperty("--nav-bar-surface", "#F7F8FA");
+      root.style.setProperty("--tonal-pill", "#EEF0F4");
+      root.style.setProperty("--on-tonal-pill", "#111827");
+      root.style.setProperty("--ink-primary", "#111827");
+      root.style.setProperty("--ink-body", "#1F2937");
+      root.style.setProperty("--ink-secondary", "#525866");
+      root.style.setProperty("--ink-tertiary", "#687080");
+      root.style.setProperty("--hairline", "#E9ECF0");
+      root.style.setProperty("--hairline-soft", "#F0F2F5");
+      root.style.setProperty("--accent", "#111827");
+      root.style.setProperty("--brand-gold", "#111827");
+      root.style.setProperty("--logo-do", "#525866");
+      root.style.setProperty("--tab-indicator", "#111827");
+      root.style.setProperty("--active-chip-bg", "#EEF0F4");
+      root.style.setProperty("--active-chip-text", "#111827");
+      root.style.setProperty("--publish-btn-bg", "#111827");
+      root.style.setProperty("--publish-btn-fg", "#FFFFFF");
+      root.style.setProperty("--hover-overlay", "rgba(17, 24, 39, 0.04)");
+      root.style.setProperty("--press-overlay", "rgba(17, 24, 39, 0.07)");
+      root.style.setProperty("--solved-fg", "#374151");
+      root.style.setProperty("--solved-bg", "rgba(17, 24, 39, 0.06)");
+      root.style.setProperty("--solved-rail", "rgba(17, 24, 39, 0.32)");
+      root.style.setProperty("--error-fg", "#374151");
+      root.style.setProperty("--error-bg", "rgba(17, 24, 39, 0.05)");
+      root.style.setProperty("--error-border", "rgba(17, 24, 39, 0.28)");
+    }
+    return;
+  }
+
   if (isDark) {
+    root.style.setProperty("--error-fg", "#F87171");
+    root.style.setProperty("--error-bg", "rgba(248, 113, 113, 0.11)");
+    root.style.setProperty("--error-border", "rgba(248, 113, 113, 0.68)");
     root.style.setProperty("--canvas", "#161A23");
     root.style.setProperty("--grouped-canvas", "#161A23");
     root.style.setProperty("--card-surface", "#161A23");
@@ -270,6 +353,9 @@ export function applyPaletteToDocument(isDark: boolean, optionKey: string, fontS
     root.style.setProperty("--solved-fg", "#059669");
     root.style.setProperty("--solved-bg", "rgba(5, 150, 105, 0.10)");
     root.style.setProperty("--solved-rail", "rgba(5, 150, 105, 0.55)");
+    root.style.setProperty("--error-fg", "#DC2626");
+    root.style.setProperty("--error-bg", "rgba(220, 38, 38, 0.09)");
+    root.style.setProperty("--error-border", "rgba(220, 38, 38, 0.42)");
   }
 }
 
@@ -417,9 +503,14 @@ function normalizeSizedAvatarTemplate(trimmed: string, targetSize: string): stri
  * with normalized pre-generated Discourse sizes (`24/48/96/144/288`) for zero 302 redirects and instant load.
  */
 export function resolveAvatarUrl(template?: string | null, size = 96): string {
-  if (!template) return "/brand/lindo-mark.svg";
+  const defaultFallback =
+    typeof document !== "undefined" &&
+    document.documentElement.classList.contains("lindo-hide-mascot")
+      ? "/brand/linuxdo-mark.svg"
+      : "/brand/lindo-mark.svg";
+  if (!template) return defaultFallback;
   const trimmed = template.trim();
-  if (!trimmed) return "/brand/lindo-mark.svg";
+  if (!trimmed) return defaultFallback;
   if (trimmed.startsWith("/brand/") || trimmed.startsWith("data:") || trimmed.startsWith("blob:")) {
     return trimmed;
   }

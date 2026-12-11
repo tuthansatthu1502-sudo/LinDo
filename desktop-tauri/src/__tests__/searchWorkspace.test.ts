@@ -91,14 +91,10 @@ it.each(["macos", "windows", "linux"])("reopens search from the keyboard and sid
     await click(rail("搜索"));
     expect(dialog().querySelectorAll(marker)).toHaveLength(2);
     await click(button("最多浏览"));
-    expect(reads).toHaveLength(2);
-    await submit();
     await act(async () => { await vi.waitFor(() => expect(reads).toHaveLength(3)); });
     expect(button("命中第1页").querySelector(marker)).not.toBeNull();
     await click(button("高级筛选"));
     await click(button("仅搜标题"));
-    expect(reads).toHaveLength(3);
-    await submit();
     await act(async () => { await vi.waitFor(() => expect(reads).toHaveLength(4)); });
     expect(button("命中第1页").querySelector(marker)).toBeNull();
     // An explicit repeat refreshes even a warm first page. Reopening alone kept the two pages above.
@@ -107,6 +103,7 @@ it.each(["macos", "windows", "linux"])("reopens search from the keyboard and sid
     expect(reads[4]).toBe(reads[3]);
     expect(readRecentSearches("user:searchtester")).toEqual(["Claude"]);
     await click(button("仅搜标题"));
+    await settle();
     await click(dialog().querySelector('[aria-label="清空搜索词"]')!);
     await click(button("Claude"));
     await settle();

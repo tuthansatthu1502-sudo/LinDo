@@ -1,11 +1,16 @@
-import { MascotIllustration } from "./MascotIllustration";
+import { BrandMarkIcon, MascotIllustration } from "./MascotIllustration";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { CategoryMeta, FeedSort, TopPeriod, TopicSummary, UserProfile } from "../lib/types";
 import {
+  type BrowseTagSuggestion,
   handleTitlebarMouseDown,
   markManualRetryIntent,
+  normalizeBrowseTagInput,
+  searchBrowseTags,
   useRateLimitAutoRecovery,
 } from "../lib/api";
+import { isImeComposingEvent } from "../lib/imeGuard";
+import { useImeSearchInput } from "../lib/imeSearch";
 import { usePaneHeader } from "../lib/usePaneHeader";
 import { forumRecoveryAction, shouldOfferManualVerifyEscape } from "../lib/verificationStatus";
 import {
@@ -55,21 +60,39 @@ interface HomeFeedPaneProps {
   onSelectTopPeriod: (period: TopPeriod) => void;
   onSelectCategory: (categoryId: number | null) => void;
   onSelectTag: (tag: string | null) => void;
+  onSearchTags?: (query: string) => Promise<BrowseTagSuggestion[]>;
   onSelectTopic: (topic: TopicSummary, resumeFloor?: number | null) => void;
   onRefresh: () => void;
   onApplyPendingNew: () => void;
   onLoadMore: () => void;
   onToggleCompact: () => void;
-  onOpenSearch: () => void;
+  onOpenSearch?: () => void;
   onOpenNotifications: () => void;
   onOpenAuth: () => void;
   onTriggerVerify: () => void;
   readerCollapsed?: boolean;
   centeredFeedMaxWidthPx?: number;
+  scrollToTopNonce?: number;
   onToggleReaderCollapse?: () => void;
 }
 
 const NOOP_RETRY_CALLBACK = () => {};
+
+const POPULAR_BROWSE_TAGS: readonly string[] = [
+  "人工智能",
+  "OpenAI",
+  "Claude",
+  "Docker",
+  "Linux",
+  "开源项目",
+  "Cursor",
+  "DeepSeek",
+  "VPS",
+  "自建服务",
+  "纯水",
+  "福利",
+  "抽奖",
+];
 
 const SORT_TABS: Array<{ key: FeedSort; label: string; title: string; authOnly?: boolean }> = [
   { key: "latest", label: "动态", title: "按最新回复与发布时间排序" },
@@ -359,27 +382,231 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
   onSelectTopPeriod,
   onSelectCategory,
   onSelectTag,
+  onSearchTags = searchBrowseTags,
   onSelectTopic,
   onRefresh,
   onApplyPendingNew,
   onLoadMore,
   onToggleCompact,
-  onOpenSearch,
   onOpenAuth,
   onTriggerVerify,
   readerCollapsed = false,
   centeredFeedMaxWidthPx,
+  scrollToTopNonce = 0,
   onToggleReaderCollapse,
 }) => {
   const [catDrawerOpen, setCatDrawerOpen] = useState(false);
+  const [tagDrawerOpen, setTagDrawerOpen] = useState(false);
+  const [tagDraftEditedSinceOpen, setTagDraftEditedSinceOpen] = useState(false);
+  const tagSearchInput = useImeSearchInput("");
+  const tagDraft = tagSearchInput.inputValue;
+  const [remoteTagSuggestions, setRemoteTagSuggestions] = useState<BrowseTagSuggestion[]>([]);
+  const [tagSearchLoading, setTagSearchLoading] = useState(false);
   const [focusedParentCatId, setFocusedParentCatId] = useState<number | null>(null);
   const [pinnedExpanded, setPinnedExpanded] = useState(false);
   const [selectedOffscreenDir, setSelectedOffscreenDir] = useState<"above" | "below" | null>(null);
   const [locatedFlashId, setLocatedFlashId] = useState<number | null>(null);
   const locateFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const tagInputRef = useRef<HTMLInputElement | null>(null);
+  const tagInputSelectOnOpenRef = useRef(false);
+  const tagSearchSeqRef = useRef(0);
+  const onSearchTagsRef = useRef(onSearchTags);
+  onSearchTagsRef.current = onSearchTags;
   const header = usePaneHeader();
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const isNonMacPlatform = (() => {
+    if (typeof document !== "undefined") {
+      const dp = document.documentElement.dataset.platform;
+      if (dp === "windows" || dp === "linux") return true;
+      if (dp === "macos") return false;
+    }
+    if (typeof navigator !== "undefined") {
+      const plat = `${navigator.platform || ""} ${navigator.userAgent || ""}`.toLowerCase();
+      if (plat.includes("win") || plat.includes("linux")) return true;
+      if (plat.includes("mac")) return false;
+    }
+    return false;
+  })();
+  const modKey = isNonMacPlatform ? "Ctrl+" : "⌘";
+
+  const cleanTagQuery = useMemo(() => normalizeBrowseTagInput(tagDraft), [tagDraft]);
+  const cleanCommittedTagQuery = useMemo(
+    () => normalizeBrowseTagInput(tagSearchInput.committedValue),
+    [tagSearchInput.committedValue]
+  );
+  const cleanSelectedTag = useMemo(
+    () => (selectedTag ? normalizeBrowseTagInput(selectedTag) : ""),
+    [selectedTag]
+  );
+  const effectiveTagSearchQuery = useMemo(() => {
+    if (
+      !tagDraftEditedSinceOpen &&
+      cleanSelectedTag &&
+      cleanCommittedTagQuery.toLowerCase() === cleanSelectedTag.toLowerCase()
+    ) {
+      return "";
+    }
+    return cleanCommittedTagQuery;
+  }, [tagDraftEditedSinceOpen, cleanSelectedTag, cleanCommittedTagQuery]);
+
+  const localTagSuggestions = useMemo<string[]>(() => {
+    const counts = new Map<string, { name: string; freq: number; order: number }>();
+    let order = 0;
+    for (const topic of topics) {
+      for (const rawTag of topic.tags) {
+        const clean = normalizeBrowseTagInput(rawTag);
+        if (!clean) continue;
+        const key = clean.toLowerCase();
+        const existing = counts.get(key);
+        if (existing) {
+          existing.freq += 1;
+        } else {
+          counts.set(key, { name: clean, freq: 1, order: order++ });
+        }
+      }
+    }
+    const sortedTopicTags = Array.from(counts.values())
+      .sort((a, b) => (b.freq !== a.freq ? b.freq - a.freq : a.order - b.order))
+      .map((entry) => entry.name);
+
+    const seen = new Set(sortedTopicTags.map((t) => t.toLowerCase()));
+    const combined = [...sortedTopicTags];
+    for (const popular of POPULAR_BROWSE_TAGS) {
+      const key = popular.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        combined.push(popular);
+      }
+    }
+    return combined;
+  }, [topics]);
+
+  const mergedTagSuggestions = useMemo<BrowseTagSuggestion[]>(() => {
+    const qLower = effectiveTagSearchQuery.toLowerCase();
+    const matchedLocal = qLower
+      ? localTagSuggestions
+          .filter((name) => name.toLowerCase().includes(qLower))
+          .sort((a, b) => {
+            const aPrefix = a.toLowerCase().startsWith(qLower) ? 0 : 1;
+            const bPrefix = b.toLowerCase().startsWith(qLower) ? 0 : 1;
+            return aPrefix - bPrefix;
+          })
+      : localTagSuggestions.slice(0, 16);
+
+    const remoteByKey = new Map<string, BrowseTagSuggestion>();
+    for (const item of remoteTagSuggestions) {
+      const clean = normalizeBrowseTagInput(item.name);
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (!remoteByKey.has(key)) {
+        remoteByKey.set(key, { name: clean, count: item.count > 0 ? item.count : 0 });
+      }
+    }
+
+    const out: BrowseTagSuggestion[] = [];
+    const seen = new Set<string>();
+    for (const localName of matchedLocal) {
+      const key = localName.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const remoteMatch = remoteByKey.get(key);
+      out.push(remoteMatch ?? { name: localName, count: 0 });
+    }
+    if (qLower) {
+      for (const [key, item] of remoteByKey.entries()) {
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(item);
+      }
+    }
+    return out.slice(0, 20);
+  }, [effectiveTagSearchQuery, localTagSuggestions, remoteTagSuggestions]);
+
+  useEffect(() => {
+    if (!tagDrawerOpen) return;
+    const input = tagInputRef.current;
+    if (!input) return;
+    input.focus();
+    if (tagInputSelectOnOpenRef.current) {
+      input.select();
+      tagInputSelectOnOpenRef.current = false;
+    }
+  }, [tagDrawerOpen]);
+
+  useEffect(() => {
+    if (!tagDrawerOpen || !effectiveTagSearchQuery) {
+      tagSearchSeqRef.current += 1;
+      setRemoteTagSuggestions([]);
+      setTagSearchLoading(false);
+      return;
+    }
+    const seq = ++tagSearchSeqRef.current;
+    setTagSearchLoading(true);
+    const timer = setTimeout(() => {
+      Promise.resolve(onSearchTagsRef.current(effectiveTagSearchQuery))
+        .then((res) => {
+          if (tagSearchSeqRef.current !== seq) return;
+          setRemoteTagSuggestions(Array.isArray(res) ? res : []);
+          setTagSearchLoading(false);
+        })
+        .catch(() => {
+          if (tagSearchSeqRef.current !== seq) return;
+          setRemoteTagSuggestions([]);
+          setTagSearchLoading(false);
+        });
+    }, 300);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [tagDrawerOpen, effectiveTagSearchQuery]);
+
+  const openTagDrawer = (prefill: string, selectAll: boolean) => {
+    setCatDrawerOpen(false);
+    setTagDraftEditedSinceOpen(false);
+    tagSearchInput.setDirect(prefill);
+    tagInputSelectOnOpenRef.current = selectAll;
+    if (tagDrawerOpen) {
+      const input = tagInputRef.current;
+      if (input) {
+        input.focus();
+        if (selectAll) {
+          queueMicrotask(() => input.select());
+        }
+      }
+    } else {
+      setTagDrawerOpen(true);
+    }
+  };
+
+  const submitTagSelection = (rawTag: string) => {
+    const nextTag = normalizeBrowseTagInput(rawTag);
+    if (!nextTag) return;
+    const currentClean = selectedTag ? normalizeBrowseTagInput(selectedTag) : null;
+    setTagDrawerOpen(false);
+    if (currentClean !== nextTag) {
+      const el = scrollRef.current;
+      if (el) {
+        if (typeof el.scrollTo === "function") {
+          el.scrollTo({ top: 0, behavior: "smooth" });
+        } else {
+          el.scrollTop = 0;
+        }
+      }
+      onSelectTag(nextTag);
+    }
+  };
+
+  useEffect(() => {
+    if (!scrollToTopNonce) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    if (typeof el.scrollTo === "function") {
+      el.scrollTo({ top: 0, behavior: "smooth" });
+    } else {
+      el.scrollTop = 0;
+    }
+  }, [scrollToTopNonce]);
 
   // Infinite scroll sentinel
   useEffect(() => {
@@ -563,11 +790,7 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
           className="flex items-center justify-between gap-2"
         >
           <div className="flex min-w-0 items-center gap-2">
-            <img
-              src="/brand/lindo-mark.svg"
-              alt="Lindo"
-              className="h-[30px] w-[30px] shrink-0 object-contain pointer-events-none"
-            />
+            <BrandMarkIcon sizePx={30} alt="Lindo" className="shrink-0" />
             <div className="flex min-w-0 items-baseline gap-2">
               <span className="text-[18.5px] font-extrabold tracking-tight leading-none">
                 <span style={{ color: "var(--ink-primary)" }}>Lin</span>
@@ -600,11 +823,11 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                 scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
                 onRefresh();
               }}
-              title="刷新列表 (⌘R)"
+              title={`刷新列表 (${modKey}R)`}
               className="lindo-interactive flex h-7 w-7 items-center justify-center rounded-full"
               style={{ color: "var(--ink-secondary)" }}
             >
-              <SmoothRefreshIcon spinning={isLoading} size={15} />
+              <SmoothRefreshIcon spinning={isLoading} failed={Boolean(errorMessage)} size={15} />
             </button>
 
             <button
@@ -625,7 +848,7 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
               <button
                 type="button"
                 onClick={onToggleReaderCollapse}
-                title={readerCollapsed ? "展开右侧阅读栏 (⌘⇧\\)" : "收起右侧阅读栏，居中浏览 (⌘⇧\\)"}
+                title={readerCollapsed ? `展开右侧阅读栏 (${modKey}←)` : `收起右侧阅读栏，居中浏览 (${modKey}→)`}
                 aria-label={readerCollapsed ? "展开右侧阅读栏" : "收起右侧阅读栏"}
                 aria-pressed={readerCollapsed}
                 className="lindo-interactive flex h-7 w-7 items-center justify-center rounded-full"
@@ -637,37 +860,8 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
           </div>
         </div>
 
-        {/* 2. 常驻搜索胶囊入口 */}
-        <div className="lindo-no-drag mt-2.5">
-          <button
-            type="button"
-            onClick={onOpenSearch}
-            className="flex h-[34px] w-full items-center justify-between rounded-[10px] px-3 text-left transition-colors cursor-pointer"
-            style={{
-              backgroundColor: "color-mix(in srgb, var(--subtle-surface) 72%, transparent)",
-              border: "0.5px solid var(--hairline)",
-            }}
-          >
-            <span className="flex items-center gap-2 min-w-0">
-              <LinDoIcons.Search size={14} style={{ color: "var(--ink-tertiary)" }} />
-              <span className="truncate text-[12.8px]" style={{ color: "var(--ink-tertiary)" }}>
-                搜索话题、标签或用户
-              </span>
-            </span>
-            <kbd
-              className="rounded px-1.5 py-0.5 text-[10.5px] font-medium"
-              style={{
-                backgroundColor: "var(--tonal-pill)",
-                color: "var(--ink-tertiary)",
-              }}
-            >
-              ⌘K
-            </kbd>
-          </button>
-        </div>
-
-        {/* 3. 排序标签栏（完整展示「动态 · 热门 · 新帖 · 未读 · 关注」，绝不截断）与分类切换 */}
-        <div className="lindo-no-drag mt-2 flex items-center justify-between gap-2">
+        {/* 2. 排序标签栏（完整展示「动态 · 热门 · 新帖 · 未读 · 关注」，绝不截断）与分类切换 */}
+        <div className="lindo-no-drag mt-2.5 flex items-center justify-between gap-2">
           <div className="no-scrollbar flex flex-1 items-center gap-[18px] overflow-x-auto">
             {visibleSorts.map((tab) => {
               const selected = currentSort === tab.key;
@@ -701,29 +895,61 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
             })}
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setFocusedParentCatId(activeCategory?.parentId ?? activeCategory?.id ?? null);
-              setCatDrawerOpen((v) => !v);
-            }}
-            className="lindo-interactive flex h-[28px] shrink-0 items-center gap-1 rounded-md px-1.5 text-[12.8px] font-medium"
-            style={{
-              color:
-                catDrawerOpen || selectedCategoryId
-                  ? "var(--active-chip-text)"
-                  : "var(--ink-secondary)",
-            }}
-          >
-            <span className="max-w-[96px] truncate">
-              {activeCategory
-                ? activeCategory.subLabel
-                  ? `${parentCategories.find((p) => p.id === activeCategory.parentId)?.name ?? ""} · ${activeCategory.subLabel}`
-                  : activeCategory.name
-                : "分类"}
-            </span>
-            {catDrawerOpen ? <LinDoIcons.ChevronUp size={12} /> : <LinDoIcons.ChevronDown size={12} />}
-          </button>
+          <div className="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                setFocusedParentCatId(activeCategory?.parentId ?? activeCategory?.id ?? null);
+                setTagDrawerOpen(false);
+                setCatDrawerOpen((v) => !v);
+              }}
+              className="lindo-interactive flex h-[28px] shrink-0 items-center gap-1 rounded-md px-1.5 text-[12.8px] font-medium"
+              style={{
+                color:
+                  catDrawerOpen || selectedCategoryId
+                    ? "var(--active-chip-text)"
+                    : "var(--ink-secondary)",
+              }}
+            >
+              <span className="max-w-[96px] truncate">
+                {activeCategory
+                  ? activeCategory.subLabel
+                    ? `${parentCategories.find((p) => p.id === activeCategory.parentId)?.name ?? ""} · ${activeCategory.subLabel}`
+                    : activeCategory.name
+                  : "分类"}
+              </span>
+              {catDrawerOpen ? <LinDoIcons.ChevronUp size={12} /> : <LinDoIcons.ChevronDown size={12} />}
+            </button>
+
+            <button
+              type="button"
+              data-testid="home-tag-filter-btn"
+              title={
+                selectedTag
+                  ? `当前标签：#${normalizeBrowseTagInput(selectedTag)}（点击浏览或切换标签）`
+                  : "按标签浏览"
+              }
+              aria-expanded={tagDrawerOpen}
+              onClick={() => {
+                if (tagDrawerOpen) {
+                  setTagDrawerOpen(false);
+                } else {
+                  openTagDrawer("", false);
+                }
+              }}
+              className="lindo-interactive flex h-[28px] shrink-0 items-center gap-1 rounded-md px-1.5 text-[12.8px] font-medium"
+              style={{
+                color:
+                  tagDrawerOpen || selectedTag
+                    ? "var(--active-chip-text)"
+                    : "var(--ink-secondary)",
+              }}
+            >
+              <LinDoIcons.FaTag size={11} className="lindo-tag-icon shrink-0" />
+              <span>标签</span>
+              {tagDrawerOpen ? <LinDoIcons.ChevronUp size={12} /> : <LinDoIcons.ChevronDown size={12} />}
+            </button>
+          </div>
         </div>
 
         {/* 热门二级周期胶囊 */}
@@ -762,18 +988,37 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
               const ActiveCatIcon = activeVis.Icon;
               return (
                 <span
-                  className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-medium"
+                  className="inline-flex items-center overflow-hidden rounded-full text-[11.5px] font-medium"
                   style={{
                     backgroundColor: "var(--active-chip-bg)",
                     color: "var(--active-chip-text)",
                   }}
                 >
-                  <ActiveCatIcon size={11.5} style={{ color: activeVis.color }} />
-                  <span>{activeCategory.displayName}</span>
                   <button
                     type="button"
-                    onClick={() => onSelectCategory(null)}
-                    className="ml-0.5 rounded-full p-0.5 hover:opacity-75 cursor-pointer"
+                    data-testid="home-active-category-switch-btn"
+                    title="点击切换分类"
+                    onClick={() => {
+                      setFocusedParentCatId(activeCategory.parentId ?? activeCategory.id);
+                      setTagDrawerOpen(false);
+                      setCatDrawerOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 py-0.5 pl-2.5 pr-1 hover:opacity-80 cursor-pointer transition-opacity"
+                  >
+                    <ActiveCatIcon size={11.5} style={{ color: activeVis.color }} />
+                    <span>{activeCategory.displayName}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="home-active-category-clear-btn"
+                    aria-label="清除分类筛选"
+                    title="清除分类筛选"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setCatDrawerOpen(false);
+                      onSelectCategory(null);
+                    }}
+                    className="inline-flex items-center justify-center rounded-full py-0.5 pl-0.5 pr-2 hover:opacity-75 cursor-pointer transition-opacity"
                   >
                     <LinDoIcons.Close size={11} />
                   </button>
@@ -781,25 +1026,49 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
               );
             })()}
             {selectedTag && (() => {
-              const activeTagVis = resolveOfficialTagVisual(selectedTag);
+              const cleanActiveTag = normalizeBrowseTagInput(selectedTag);
+              const activeTagVis = resolveOfficialTagVisual(cleanActiveTag);
               const ActiveTagIcon = activeTagVis ? activeTagVis.Icon : LinDoIcons.FaTag;
               return (
                 <span
-                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11.5px] font-medium"
+                  className="inline-flex items-center overflow-hidden rounded-full text-[11.5px] font-medium"
                   style={{
                     backgroundColor: "var(--tonal-pill)",
                     color: "var(--ink-primary)",
                   }}
                 >
-                  <ActiveTagIcon
-                    size={10.5}
-                    style={{ color: activeTagVis ? activeTagVis.color : "var(--ink-tertiary)" }}
-                  />
-                  <span>{selectedTag}</span>
                   <button
                     type="button"
-                    onClick={() => onSelectTag(null)}
-                    className="ml-0.5 rounded-full p-0.5 hover:opacity-75 cursor-pointer"
+                    data-testid="home-active-tag-edit-btn"
+                    title="点击浏览、搜索或切换标签"
+                    onClick={() => {
+                      if (tagDrawerOpen) {
+                        setTagDrawerOpen(false);
+                      } else {
+                        openTagDrawer(cleanActiveTag, true);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 py-0.5 pl-2.5 pr-1 hover:opacity-80 cursor-pointer transition-opacity"
+                  >
+                    <ActiveTagIcon
+                      size={10.5}
+                      className="lindo-tag-icon"
+                      style={{ color: activeTagVis ? activeTagVis.color : "var(--ink-tertiary)" }}
+                    />
+                    <span>{cleanActiveTag}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="home-active-tag-clear-btn"
+                    aria-label="清除标签筛选"
+                    title="清除标签筛选"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setTagDrawerOpen(false);
+                      onSelectTag(null);
+                    }}
+                    className="inline-flex items-center justify-center rounded-full py-0.5 pl-0.5 pr-2 hover:opacity-75 cursor-pointer transition-opacity"
+                    style={{ color: "var(--ink-secondary)" }}
                   >
                     <LinDoIcons.Close size={11} />
                   </button>
@@ -920,6 +1189,172 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                   );
                 })}
               </div>
+            )}
+          </div>
+        )}
+
+        {/* 可展开标签直达 / 修改切换面板 (GitHub Issue #8) */}
+        {tagDrawerOpen && (
+          <div
+            data-testid="home-tag-filter-drawer"
+            className="lindo-no-drag mt-2.5 rounded-xl p-2.5"
+            style={{
+              backgroundColor: "var(--subtle-surface)",
+              border: "0.5px solid var(--hairline)",
+            }}
+          >
+            <div className="flex items-center gap-1.5">
+              <div
+                className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2.5 h-[30px]"
+                style={{
+                  backgroundColor: "var(--card-surface)",
+                  border: "0.5px solid var(--hairline)",
+                }}
+              >
+                <LinDoIcons.FaTag
+                  size={11}
+                  className="lindo-tag-icon shrink-0"
+                  style={{ color: "var(--ink-tertiary)" }}
+                />
+                <input
+                  ref={tagInputRef}
+                  type="text"
+                  data-testid="home-tag-filter-input"
+                  {...tagSearchInput.inputProps}
+                  onChange={(e) => {
+                    setTagDraftEditedSinceOpen(true);
+                    tagSearchInput.inputProps.onChange(e);
+                  }}
+                  onKeyDown={(e) => {
+                    if (
+                      tagSearchInput.isComposing ||
+                      isImeComposingEvent(e) ||
+                      e.nativeEvent.isComposing ||
+                      e.keyCode === 229
+                    ) {
+                      return;
+                    }
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      submitTagSelection(tagDraft);
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      setTagDrawerOpen(false);
+                    }
+                  }}
+                  placeholder="输入或搜索标签名，回车直达"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="min-w-0 flex-1 bg-transparent text-[12.5px] outline-none"
+                  style={{ color: "var(--ink-primary)" }}
+                />
+                {tagDraft.length > 0 && (
+                  <button
+                    type="button"
+                    aria-label="清空输入"
+                    title="清空输入"
+                    onClick={() => {
+                      setTagDraftEditedSinceOpen(true);
+                      tagSearchInput.setDirect("");
+                      tagInputRef.current?.focus();
+                    }}
+                    className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full hover:opacity-75 cursor-pointer"
+                    style={{ color: "var(--ink-tertiary)" }}
+                  >
+                    <LinDoIcons.Close size={11} />
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                data-testid="home-tag-filter-submit"
+                disabled={!cleanTagQuery}
+                onClick={() => submitTagSelection(tagDraft)}
+                className="h-[30px] shrink-0 rounded-lg px-3 text-[12px] font-medium transition-opacity cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                style={{
+                  backgroundColor: cleanTagQuery ? "var(--active-chip-bg)" : "var(--card-surface)",
+                  color: cleanTagQuery ? "var(--active-chip-text)" : "var(--ink-tertiary)",
+                  border: "0.5px solid var(--hairline)",
+                }}
+              >
+                浏览
+              </button>
+            </div>
+
+            <div className="mt-2 flex items-center justify-between gap-2 text-[11px]">
+              <span style={{ color: "var(--ink-tertiary)" }}>
+                {effectiveTagSearchQuery
+                  ? tagSearchLoading
+                    ? "正在匹配社区标签…"
+                    : "匹配标签"
+                  : "当前与热门标签"}
+              </span>
+              {selectedTag && (
+                <button
+                  type="button"
+                  data-testid="home-tag-drawer-clear-btn"
+                  onClick={() => {
+                    setTagDrawerOpen(false);
+                    onSelectTag(null);
+                  }}
+                  className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] font-medium hover:opacity-80 cursor-pointer"
+                  style={{ color: "var(--ink-secondary)" }}
+                >
+                  <LinDoIcons.Close size={10} />
+                  <span>清除标签筛选</span>
+                </button>
+              )}
+            </div>
+
+            {mergedTagSuggestions.length > 0 ? (
+              <div className="mt-1.5 flex max-h-[168px] flex-wrap gap-1.5 lindo-scroll">
+                {mergedTagSuggestions.map((item) => {
+                  const isActive =
+                    Boolean(selectedTag) &&
+                    normalizeBrowseTagInput(selectedTag!).toLowerCase() === item.name.toLowerCase();
+                  const tagVis = resolveOfficialTagVisual(item.name);
+                  const TagIcon = tagVis ? tagVis.Icon : LinDoIcons.FaTag;
+                  return (
+                    <button
+                      key={item.name.toLowerCase()}
+                      type="button"
+                      data-testid={`home-tag-suggestion-${item.name}`}
+                      onClick={() => submitTagSelection(item.name)}
+                      className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer"
+                      style={{
+                        backgroundColor: isActive ? "var(--active-chip-bg)" : "var(--card-surface)",
+                        color: isActive ? "var(--active-chip-text)" : "var(--ink-secondary)",
+                      }}
+                    >
+                      <TagIcon
+                        size={11}
+                        className="lindo-tag-icon shrink-0"
+                        style={{
+                          color: isActive
+                            ? "var(--active-chip-text)"
+                            : tagVis
+                              ? tagVis.color
+                              : "var(--ink-tertiary)",
+                        }}
+                      />
+                      <span>{item.name}</span>
+                      {item.count > 0 && (
+                        <span className="text-[10.5px] opacity-65 tabular-nums">
+                          {formatCompactCount(item.count)}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              cleanTagQuery &&
+              !tagSearchLoading && (
+                <div className="mt-1.5 text-[11.5px]" style={{ color: "var(--ink-tertiary)" }}>
+                  未找到预设匹配，按回车或点击「浏览」直达 #{cleanTagQuery}
+                </div>
+              )
             )}
           </div>
         )}
@@ -1381,14 +1816,6 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
         </div>
       </div>
 
-      {isLoading && topics.length > 0 && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 grid place-items-center" style={{ top: header.height }}>
-          <div role="status" className="flex items-center gap-2 rounded-full border border-[var(--hairline)] bg-[var(--card-surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--ink-primary)] shadow-md">
-            <MascotIllustration pose="waiting" sizePx={26} className="lindo-refresh-mascot" />
-            正在刷新
-          </div>
-        </div>
-      )}
       {/* 右下角极简方向箭头：回到正在阅读的话题（仅当已选帖子滑出视口时自动浮现） */}
       {selectedInList && selectedOffscreenDir && (
         <button

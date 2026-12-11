@@ -229,6 +229,8 @@ internal class KeystorePreferences private constructor(
     private val secrets = SECRET_KEYS
     private val prefix = CIPHERTEXT_PREFIX
     private val keyLock = Any()
+    @Volatile
+    private var cachedKey: SecretKey? = null
     private val transientlyUnreadableKeys: MutableSet<String> =
         java.util.Collections.synchronizedSet(LinkedHashSet())
 
@@ -247,22 +249,39 @@ internal class KeystorePreferences private constructor(
     internal fun transientlyUnreadableKeysSnapshot(): Set<String> =
         synchronized(transientlyUnreadableKeys) { transientlyUnreadableKeys.toSet() }
 
-    private fun key(recreate: Boolean = false): SecretKey = synchronized(keyLock) {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        if (recreate) runCatching { store.deleteEntry(KEY_ALIAS) }
-        else (store.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return@synchronized it }
-        KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
-            init(KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
-        }.generateKey()
+    private fun key(recreate: Boolean = false): SecretKey {
+        if (!recreate) {
+            cachedKey?.let { return it }
+        }
+        return synchronized(keyLock) {
+            if (!recreate) {
+                cachedKey?.let { return@synchronized it }
+            }
+            val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            if (recreate) {
+                cachedKey = null
+                runCatching { store.deleteEntry(KEY_ALIAS) }
+            } else {
+                (store.getKey(KEY_ALIAS, null) as? SecretKey)?.let {
+                    cachedKey = it
+                    return@synchronized it
+                }
+            }
+            KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+                init(KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+            }.generateKey().also { cachedKey = it }
+        }
     }
     private fun deleteKeyAliasQuietly() {
         val override = deleteAlias
         if (override != null) {
+            cachedKey = null
             runCatching { override() }
             return
         }
         synchronized(keyLock) {
+            cachedKey = null
             runCatching {
                 KeyStore.getInstance("AndroidKeyStore").apply {
                     load(null)
@@ -319,6 +338,7 @@ internal class KeystorePreferences private constructor(
         } catch (err: Throwable) {
             when {
                 err is GeneralSecurityException || err is ProviderException || err is IllegalArgumentException -> {
+                    cachedKey = null
                     when (classifyKeystoreDecryptError(err)) {
                         KeystoreDecryptErrorAction.DELETE_KEY_AND_REMOVE_ENTRY -> {
                             deleteKeyAliasQuietly()
@@ -380,6 +400,7 @@ internal class KeystorePreferences private constructor(
         secretKeys = secrets,
         encryptSecret = { _, value ->
             runCatching { encrypt(value) }.recoverCatching { err ->
+                cachedKey = null
                 val recreate = isUnrecoverableKeyError(err)
                 encrypt(value, recreate = recreate)
             }

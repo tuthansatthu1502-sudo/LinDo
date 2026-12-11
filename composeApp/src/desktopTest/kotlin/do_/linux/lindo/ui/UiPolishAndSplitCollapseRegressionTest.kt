@@ -116,6 +116,7 @@ class UiPolishAndSplitCollapseRegressionTest {
         }
         BackNavigationBridge.canGoBack = false
         BackNavigationBridge.onBack = null
+        SplitPaneShortcutBridge.onDirectionShortcut = null
     }
 
     private fun <T> edt(block: () -> T): T {
@@ -322,8 +323,7 @@ class UiPolishAndSplitCollapseRegressionTest {
                 onNodeWithTag("feed_toggle_reader_pane_btn").assertIsDisplayed()
             }
 
-            // 2. Collapse right Reader pane -> Feed column centers horizontally with max-width <= 820dp
-            edt { onNodeWithContentDescription("收起阅读区").performClick() }
+            // 2. 新用户首次进入宽屏、无打开帖子：右侧默认已收起 -> Feed column centers horizontally with max-width <= 820dp
             waitForContentDescription("展开阅读区")
             edt {
                 val feedBounds = onNodeWithTag("wide_feed_pane_container").fetchSemanticsNode().boundsInRoot
@@ -336,7 +336,11 @@ class UiPolishAndSplitCollapseRegressionTest {
                 )
             }
 
-            // 3. Back press cleanly restores split pane from Feed-only
+            // 3. Manually expand then manually collapse the Reader; Back press cleanly restores split pane from Feed-only
+            edt { onNodeWithContentDescription("展开阅读区").performClick() }
+            waitForContentDescription("收起阅读区")
+            edt { onNodeWithContentDescription("收起阅读区").performClick() }
+            waitForContentDescription("展开阅读区")
             assertTrue(edt { BackNavigationBridge.dispatchBack() })
             waitForContentDescription("收起阅读区")
 
@@ -369,6 +373,24 @@ class UiPolishAndSplitCollapseRegressionTest {
             edt { onNodeWithContentDescription("展开话题列表").performClick() }
             waitForContentDescription("收起话题列表")
             waitForTag("wide_feed_pane_container")
+
+            // 7. Directional Cmd+Left / Cmd+Right bridge transitions cleanly through all 3 states
+            edt { assertTrue(SplitPaneShortcutBridge.dispatch(foldLeft = true)) }
+            waitForContentDescription("展开话题列表")
+            edt { assertTrue(SplitPaneShortcutBridge.dispatch(foldLeft = false)) }
+            waitForTag("wide_feed_pane_container")
+            edt { assertTrue(SplitPaneShortcutBridge.dispatch(foldLeft = false)) }
+            waitForContentDescription("展开阅读区")
+            edt { assertTrue(SplitPaneShortcutBridge.dispatch(foldLeft = true)) }
+            waitForContentDescription("收起阅读区")
+
+            // 8. Issue #6: Double-tapping 首页 triggers a fresh /latest.json refresh (single tap does not)
+            val beforeDoubleTap = latestRequests.get()
+            edt { onNodeWithText("首页").performClick() }
+            waitForIdle()
+            assertEquals(beforeDoubleTap, latestRequests.get(), "Single tap on active 首页 should not spuriously re-fetch")
+            edt { onNodeWithText("首页").performClick() }
+            waitUntil(timeoutMillis = 5_000L) { latestRequests.get() > beforeDoubleTap }
         }
 
     // -------------------------------------------------------------------------
@@ -428,6 +450,25 @@ class UiPolishAndSplitCollapseRegressionTest {
             }
             waitForText(LinDoFeedCopy.GLOBAL_SEARCH_TITLE.text)
             waitForText(LinDoFeedCopy.SEARCH_PLACEHOLDER.text)
+        }
+
+    @Test
+    fun mobileBottomNavDoubleTapHomeTriggersLiveRefresh() =
+        runDesktopComposeUiTest(width = 390, height = 840) {
+            isAndroidRuntimeOverrideForTest = true
+            UserApiKeyAuthManager.onSessionAuthenticated(
+                AuthenticatedUserProfile(userId = 42, username = "lucas", displayName = "Lucas", trustLevel = 3),
+                rawCookies = "_t=valid_session_cookie"
+            )
+            setContent { LinDoApp(systemAnimationsEnabled = false) }
+            waitForText("普通讨论话题 A")
+
+            val beforeTap = latestRequests.get()
+            edt { onNodeWithText("首页").performClick() }
+            waitForIdle()
+            assertEquals(beforeTap, latestRequests.get(), "Single tap on mobile bottom 首页 should only scroll to top")
+            edt { onNodeWithText("首页").performClick() }
+            waitUntil(timeoutMillis = 5_000L) { latestRequests.get() > beforeTap }
         }
 
     // -------------------------------------------------------------------------

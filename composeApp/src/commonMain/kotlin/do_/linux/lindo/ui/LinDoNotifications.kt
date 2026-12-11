@@ -58,6 +58,8 @@ import org.jetbrains.compose.resources.painterResource
 internal fun LinDoNotificationActions(
     canMarkAll: Boolean,
     enabled: Boolean,
+    isRefreshing: Boolean = false,
+    failed: Boolean = false,
     onMarkAll: () -> Unit,
     onRefresh: () -> Unit
 ) {
@@ -71,9 +73,13 @@ internal fun LinDoNotificationActions(
         }
     }
     IconButton(onClick = onRefresh, enabled = enabled) {
-        Icon(
-            LinDoIcons.Refresh, LinDoMessagesCopy.REFRESH_NOTIFICATIONS_DESC.text, Modifier.size(18.dp),
-            tint = if (enabled) palette.inkSecondary else palette.inkTertiary
+        LinDoRefreshActionIcon(
+            isRefreshing = isRefreshing,
+            contentDescription = LinDoMessagesCopy.REFRESH_NOTIFICATIONS_DESC.text,
+            size = 18.dp,
+            tint = if (enabled) palette.inkSecondary else palette.inkTertiary,
+            refreshingTint = palette.brandGold,
+            failed = failed
         )
     }
 }
@@ -175,11 +181,31 @@ internal fun LinDoNotificationRow(
     val excerpt = effectiveItem.excerpt.takeUnless { it.isBlank() || it.equals(title, ignoreCase = true) }
     val secondaryContent = remember(effectiveItem, notificationKind, title, excerpt) {
         when {
-            notificationKind == DiscourseNotificationKind.GRANTED_BADGE ->
-                effectiveItem.badgeName.ifBlank { title.ifBlank { effectiveItem.typeLabel } }
+            notificationKind == DiscourseNotificationKind.GRANTED_BADGE -> {
+                val b = effectiveItem.badgeName.trim()
+                when {
+                    b.isNotEmpty() -> if ("徽章" in b) "授予「$b」" else "授予「$b」徽章"
+                    title.isNotBlank() -> title
+                    else -> effectiveItem.typeLabel
+                }
+            }
             title.isNotBlank() -> title
             excerpt != null -> excerpt
             else -> effectiveItem.typeLabel
+        }
+    }
+    val inlineActionTag = remember(effectiveItem, notificationKind, actor, title, secondaryContent) {
+        val hasDistinctSubjectLine = title.isNotBlank() &&
+            actor != null &&
+            notificationKind != DiscourseNotificationKind.GRANTED_BADGE &&
+            notificationKind != DiscourseNotificationKind.POST_APPROVED &&
+            secondaryContent != effectiveItem.typeLabel
+        if (!hasDistinctSubjectLine) {
+            ""
+        } else {
+            resolveNotificationInlineActionLabel(effectiveItem).takeIf {
+                it.isNotBlank() && it != secondaryContent
+            }.orEmpty()
         }
     }
 
@@ -280,12 +306,27 @@ internal fun LinDoNotificationRow(
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.5.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    primaryHeadline, modifier = Modifier.weight(1f),
-                    color = palette.inkPrimary, fontSize = 13.8.sp, lineHeight = 18.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        primaryHeadline, modifier = Modifier.weight(1f, fill = false),
+                        color = palette.inkPrimary, fontSize = 13.8.sp, lineHeight = 18.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    if (inlineActionTag.isNotBlank()) {
+                        Text(
+                            inlineActionTag,
+                            color = palette.inkTertiary,
+                            fontSize = 11.8.sp,
+                            lineHeight = 16.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
                 if (item.createdAtText.isNotBlank()) {
                     Text(item.createdAtText, color = palette.inkTertiary, fontSize = 11.2.sp, maxLines = 1)
                 }
@@ -304,8 +345,81 @@ internal fun LinDoNotificationRow(
     HorizontalDivider(Modifier.padding(start = 65.dp, end = 16.dp), thickness = 0.5.dp, color = palette.hairline)
 }
 
+internal fun resolveNotificationInlineActionLabel(item: UserNotificationItem): String {
+    if (item.customActionLabel.isNotBlank()) {
+        return when {
+            "采纳" in item.customActionLabel -> "采纳了回答"
+            "指派" in item.customActionLabel -> "指派了话题"
+            else -> item.customActionLabel
+        }
+    }
+    return when (DiscourseNotificationKind.fromCode(item.notificationType)) {
+        DiscourseNotificationKind.MENTIONED -> "提及了你"
+        DiscourseNotificationKind.REPLIED -> "回复了你"
+        DiscourseNotificationKind.POSTED -> "回复了话题"
+        DiscourseNotificationKind.QUOTED -> "引用了你"
+        DiscourseNotificationKind.EDITED -> "编辑了帖子"
+        DiscourseNotificationKind.LIKED,
+        DiscourseNotificationKind.LIKED_CONSOLIDATED -> if (item.postNumber > 1) "赞了回复" else "赞了主帖"
+        DiscourseNotificationKind.PRIVATE_MESSAGE -> "发来私信"
+        DiscourseNotificationKind.INVITED_TO_PRIVATE_MESSAGE -> "私信邀请"
+        DiscourseNotificationKind.INVITEE_ACCEPTED -> "接受了邀请"
+        DiscourseNotificationKind.MOVED_POST -> "移动了帖子"
+        DiscourseNotificationKind.LINKED -> "关联了帖子"
+        DiscourseNotificationKind.GRANTED_BADGE -> "获得徽章"
+        DiscourseNotificationKind.INVITED_TO_TOPIC -> "邀请参与话题"
+        DiscourseNotificationKind.CUSTOM -> "系统通知"
+        DiscourseNotificationKind.GROUP_MENTIONED ->
+            if (item.groupName.isNotBlank()) "提及 @${item.groupName}" else "群组提及"
+        DiscourseNotificationKind.GROUP_MESSAGE_SUMMARY -> "群组消息"
+        DiscourseNotificationKind.WATCHING_FIRST_POST -> "关注分类新帖"
+        DiscourseNotificationKind.TOPIC_REMINDER -> "话题提醒"
+        DiscourseNotificationKind.POST_APPROVED -> "审核已通过"
+        DiscourseNotificationKind.CODE_REVIEW_COMMIT_APPROVED -> "代码审查通过"
+        DiscourseNotificationKind.MEMBERSHIP_REQUEST_ACCEPTED,
+        DiscourseNotificationKind.MEMBERSHIP_REQUEST_CONSOLIDATED -> "群组申请"
+        DiscourseNotificationKind.BOOKMARK_REMINDER -> "书签提醒"
+        DiscourseNotificationKind.REACTION -> "加了表情"
+        DiscourseNotificationKind.VOTES_RELEASED -> "投票已归还"
+        DiscourseNotificationKind.EVENT_REMINDER -> "活动提醒"
+        DiscourseNotificationKind.EVENT_INVITATION -> "活动邀请"
+        DiscourseNotificationKind.CHAT_MENTION,
+        DiscourseNotificationKind.CHAT_GROUP_MENTION -> "聊天提及"
+        DiscourseNotificationKind.CHAT_MESSAGE -> "聊天消息"
+        DiscourseNotificationKind.CHAT_INVITATION -> "聊天邀请"
+        DiscourseNotificationKind.CHAT_QUOTED -> "聊天引用"
+        DiscourseNotificationKind.ASSIGNED -> "指派了话题"
+        DiscourseNotificationKind.QUESTION_ANSWER_COMMENTED -> "评论了问答"
+        DiscourseNotificationKind.WATCHING_CATEGORY_OR_TAG ->
+            if (item.topicId > 0) "关注分类新帖" else "关注了你"
+        DiscourseNotificationKind.FOLLOWING_CREATED_TOPIC ->
+            if (item.topicId > 0) "发布了新话题" else "新功能通知"
+        DiscourseNotificationKind.FOLLOWING_REPLIED ->
+            if (item.topicId > 0) "发表了新回复" else "站点提醒"
+        DiscourseNotificationKind.CIRCLE_REACTION ->
+            if (item.reactionIcon.isNotBlank()) "加了表情" else if (item.topicId > 0) "关联了帖子" else "圈子动态"
+        DiscourseNotificationKind.BOOST_LEGACY ->
+            if (item.chatChannelId > 0) "关注聊天串" else "发了短评"
+        DiscourseNotificationKind.UPCOMING_CHANGE_AVAILABLE,
+        DiscourseNotificationKind.UPCOMING_CHANGE_PROMOTED -> "功能更新"
+        DiscourseNotificationKind.BOOST,
+        DiscourseNotificationKind.PLUGIN_BOOST -> "发了短评"
+        DiscourseNotificationKind.SUGGESTED_EDIT_CREATED -> "提出修改建议"
+        DiscourseNotificationKind.SUGGESTED_EDIT_ACCEPTED -> "采纳修改建议"
+        DiscourseNotificationKind.PLUGIN_FOLLOWED -> "关注了你"
+        DiscourseNotificationKind.PLUGIN_FOLLOW_TOPIC -> "发布了新话题"
+        DiscourseNotificationKind.PLUGIN_FOLLOW_POST -> "发表了新回复"
+        DiscourseNotificationKind.PLUGIN_REACTION_EXT -> "加了表情"
+        DiscourseNotificationKind.LIVE_INVITATION -> "实时互动邀请"
+        DiscourseNotificationKind.UNKNOWN -> ""
+    }
+}
+
 internal fun resolveNotificationCornerBadgeIcon(item: UserNotificationItem): ImageVector {
     val rx = item.reactionIcon.trim().lowercase()
+    if (item.notificationType == 40 && item.chatChannelId > 0) {
+        return LinDoIcons.MessageCircle
+    }
     when (rx) {
         "rocket" -> return LinDoIcons.BoostRocket
         "+1", "thumbsup", "clap", "tieba_087" -> return LinDoIcons.ThumbUp
@@ -323,10 +437,16 @@ internal fun resolveNotificationCornerBadgeIcon(item: UserNotificationItem): Ima
         DiscourseNotificationKind.BOOST,
         DiscourseNotificationKind.PLUGIN_BOOST -> LinDoIcons.BoostRocket
 
+        DiscourseNotificationKind.CIRCLE_REACTION -> when {
+            rx.isEmpty() && item.topicId > 0 -> LinDoIcons.Link
+            item.isGroupedReply -> LinDoIcons.Reply
+            item.badgeId > 0 -> LinDoIcons.Trophy
+            else -> LinDoIcons.HeartFilled
+        }
+
         DiscourseNotificationKind.LIKED,
         DiscourseNotificationKind.LIKED_CONSOLIDATED,
         DiscourseNotificationKind.REACTION,
-        DiscourseNotificationKind.CIRCLE_REACTION,
         DiscourseNotificationKind.PLUGIN_REACTION_EXT -> when {
             item.isGroupedReply -> LinDoIcons.Reply
             item.badgeId > 0 -> LinDoIcons.Trophy
@@ -335,6 +455,7 @@ internal fun resolveNotificationCornerBadgeIcon(item: UserNotificationItem): Ima
 
         DiscourseNotificationKind.REPLIED,
         DiscourseNotificationKind.POSTED,
+        DiscourseNotificationKind.QUESTION_ANSWER_COMMENTED,
         DiscourseNotificationKind.FOLLOWING_REPLIED,
         DiscourseNotificationKind.PLUGIN_FOLLOW_POST,
         DiscourseNotificationKind.WATCHING_FIRST_POST,
@@ -355,7 +476,18 @@ internal fun resolveNotificationCornerBadgeIcon(item: UserNotificationItem): Ima
 
         DiscourseNotificationKind.GRANTED_BADGE -> LinDoIcons.Trophy
 
-        DiscourseNotificationKind.WATCHING_CATEGORY_OR_TAG,
+        DiscourseNotificationKind.EDITED,
+        DiscourseNotificationKind.SUGGESTED_EDIT_CREATED,
+        DiscourseNotificationKind.SUGGESTED_EDIT_ACCEPTED -> LinDoIcons.Edit
+
+        DiscourseNotificationKind.BOOKMARK_REMINDER -> LinDoIcons.Bookmark
+
+        DiscourseNotificationKind.LINKED -> LinDoIcons.Link
+
+        DiscourseNotificationKind.WATCHING_CATEGORY_OR_TAG ->
+            if (item.topicId > 0) LinDoIcons.Bell else LinDoIcons.User
+
+        DiscourseNotificationKind.INVITEE_ACCEPTED,
         DiscourseNotificationKind.PLUGIN_FOLLOWED -> LinDoIcons.User
 
         else -> resolveNotificationIcon(item)
@@ -367,17 +499,21 @@ internal fun resolveNotificationIcon(item: UserNotificationItem): ImageVector {
         item.typeLabel.contains("助力") ||
         item.typeLabel.contains("boost", ignoreCase = true)
     return when (DiscourseNotificationKind.fromCode(item.notificationType)) {
-        DiscourseNotificationKind.WATCHING_CATEGORY_OR_TAG,
+        DiscourseNotificationKind.WATCHING_CATEGORY_OR_TAG ->
+            if (item.topicId > 0) LinDoIcons.FileText else LinDoIcons.User
+        DiscourseNotificationKind.INVITEE_ACCEPTED,
         DiscourseNotificationKind.PLUGIN_FOLLOWED -> LinDoIcons.User
 
         DiscourseNotificationKind.WATCHING_FIRST_POST,
         DiscourseNotificationKind.FOLLOWING_CREATED_TOPIC,
         DiscourseNotificationKind.PLUGIN_FOLLOW_TOPIC -> LinDoIcons.FileText
 
+        DiscourseNotificationKind.QUESTION_ANSWER_COMMENTED,
         DiscourseNotificationKind.FOLLOWING_REPLIED,
         DiscourseNotificationKind.PLUGIN_FOLLOW_POST -> LinDoIcons.Reply
 
-        DiscourseNotificationKind.BOOST_LEGACY,
+        DiscourseNotificationKind.BOOST_LEGACY ->
+            if (item.chatChannelId > 0) LinDoIcons.MessageCircle else LinDoIcons.BoostRocket
         DiscourseNotificationKind.BOOST,
         DiscourseNotificationKind.PLUGIN_BOOST -> LinDoIcons.BoostRocket
 
@@ -409,10 +545,14 @@ internal fun resolveNotificationIcon(item: UserNotificationItem): ImageVector {
         DiscourseNotificationKind.POST_APPROVED -> LinDoIcons.ShieldCheck
 
         DiscourseNotificationKind.EDITED,
+        DiscourseNotificationKind.SUGGESTED_EDIT_CREATED,
+        DiscourseNotificationKind.SUGGESTED_EDIT_ACCEPTED -> LinDoIcons.Edit
+
+        DiscourseNotificationKind.BOOKMARK_REMINDER -> LinDoIcons.Bookmark
+        DiscourseNotificationKind.LINKED -> LinDoIcons.Link
+
         DiscourseNotificationKind.INVITED_TO_PRIVATE_MESSAGE,
-        DiscourseNotificationKind.INVITEE_ACCEPTED,
         DiscourseNotificationKind.MOVED_POST,
-        DiscourseNotificationKind.LINKED,
         DiscourseNotificationKind.INVITED_TO_TOPIC,
         DiscourseNotificationKind.CUSTOM,
         DiscourseNotificationKind.GROUP_MENTIONED,
@@ -421,15 +561,17 @@ internal fun resolveNotificationIcon(item: UserNotificationItem): ImageVector {
         DiscourseNotificationKind.CODE_REVIEW_COMMIT_APPROVED,
         DiscourseNotificationKind.MEMBERSHIP_REQUEST_ACCEPTED,
         DiscourseNotificationKind.MEMBERSHIP_REQUEST_CONSOLIDATED,
-        DiscourseNotificationKind.BOOKMARK_REMINDER,
         DiscourseNotificationKind.VOTES_RELEASED,
         DiscourseNotificationKind.EVENT_REMINDER,
         DiscourseNotificationKind.EVENT_INVITATION,
         DiscourseNotificationKind.CHAT_INVITATION,
         DiscourseNotificationKind.CHAT_GROUP_MENTION,
         DiscourseNotificationKind.ASSIGNED,
+        DiscourseNotificationKind.UPCOMING_CHANGE_AVAILABLE,
+        DiscourseNotificationKind.UPCOMING_CHANGE_PROMOTED,
         DiscourseNotificationKind.CIRCLE_REACTION,
         DiscourseNotificationKind.PLUGIN_REACTION_EXT,
+        DiscourseNotificationKind.LIVE_INVITATION,
         DiscourseNotificationKind.UNKNOWN -> when {
             isBoostLabel -> LinDoIcons.BoostRocket
             item.isGroupedReply -> LinDoIcons.MessageCircle

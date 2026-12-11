@@ -2621,10 +2621,10 @@ export const LinDoCategoryBadge: React.FC<{
   const CatIcon = vis.Icon;
   return (
     <span
-      className={`inline-flex shrink-0 items-center gap-[4px] font-normal leading-none ${className}`}
+      className={`lindo-category-badge inline-flex shrink-0 items-center gap-[4px] font-normal leading-none ${className}`}
       style={{ color: "var(--ink-secondary)" }}
     >
-      <CatIcon size={iconSize} style={{ color: vis.color }} />
+      <CatIcon size={iconSize} className="lindo-category-icon" style={{ color: vis.color }} />
       {vis.restricted ? (
         <LinDoIcons.FaLock
           size={Math.round(iconSize * 0.85 * 10) / 10}
@@ -2649,7 +2649,7 @@ export const LinDoTopicTagChip: React.FC<{
   return (
     <span
       onClick={onClick}
-      className={`inline-flex shrink-0 items-center gap-[3.5px] rounded-[4px] ${
+      className={`lindo-tag-chip inline-flex shrink-0 items-center gap-[3.5px] rounded-[4px] ${
         compact ? "h-[19px] px-[5px] text-[10.8px]" : "h-[21px] px-[6px] text-[11.2px]"
       } font-normal leading-none ${onClick ? "cursor-pointer hover:opacity-80" : ""}`}
       style={{
@@ -2659,6 +2659,7 @@ export const LinDoTopicTagChip: React.FC<{
     >
       <TagIcon
         size={iconSize}
+        className="lindo-tag-icon"
         style={{ color: vis ? vis.color : "var(--ink-tertiary)" }}
       />
       <span className="truncate max-w-[112px]">{clean}</span>

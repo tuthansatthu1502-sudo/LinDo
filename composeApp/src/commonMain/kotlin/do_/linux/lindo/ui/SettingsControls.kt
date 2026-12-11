@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.luminance
 import do_.linux.lindo.ui.components.LinDoIcons
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -123,9 +124,11 @@ internal fun <T> SettingsChoices(
                                 role = Role.RadioButton, onClick = { onSelect(option) })
                             .padding(horizontal = 2.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
                             val tint = if (active) palette.activeChipText else palette.inkSecondary
-                            Row(Modifier.fillMaxSize().clip(RoundedCornerShape(7.dp))
+                            val segShape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(7.dp)
+                            Row(Modifier.fillMaxSize().clip(segShape)
                                 .background(if (active) palette.activeChipBg else palette.subtleSurface.copy(alpha = 0.65f))
-                                .rowStateLayer(interaction, radius = 7.dp)
+                                .then(if (palette.isLightweight) Modifier.border(0.75.dp, if (active) palette.inkPrimary else palette.hairline, segShape) else Modifier)
+                                .rowStateLayer(interaction, radius = if (palette.isLightweight) 0.dp else 7.dp)
                                 .padding(horizontal = 6.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center) {
@@ -153,14 +156,15 @@ internal fun SettingsThemeChoices(selected: BrandThemeOption, onSelect: (BrandTh
         .horizontalScroll(rememberScrollState()).selectableGroup()) {
         BrandThemeOption.displayOrder.forEach { option ->
             val active = selected == option
-            Box(Modifier.size(48.dp).clip(CircleShape)
+            val swatchShape = if (palette.isLightweight) RectangleShape else CircleShape
+            Box(Modifier.size(48.dp).clip(swatchShape)
                 .semantics { contentDescription = option.label }
                 .selectable(selected = active, role = Role.RadioButton, onClick = { onSelect(option) }),
                 contentAlignment = Alignment.Center) {
                 Box(Modifier.size(30.dp).border(if (active) 1.dp else 0.dp,
-                    if (active) palette.activeChipText else Color.Transparent, CircleShape),
+                    if (active) palette.activeChipText else Color.Transparent, swatchShape),
                     contentAlignment = Alignment.Center) {
-                    Box(Modifier.size(22.dp).background(option.swatchColor, CircleShape), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(22.dp).background(option.swatchColor, swatchShape), contentAlignment = Alignment.Center) {
                         if (active) Icon(LinDoIcons.Check, null, Modifier.size(13.dp),
                             tint = if (option.swatchColor.luminance() > 0.4f) Color(0xFF101217) else Color.White)
                     }
@@ -189,8 +193,10 @@ internal fun SettingsAppearanceVisual(value: String, tint: Color) {
 
 @Composable
 internal fun SettingsThemeSwatch(theme: BrandThemeOption) {
-    Box(Modifier.size(18.dp).background(theme.swatchColor, CircleShape)
-        .border(0.5.dp, LocalPalette.current.hairline, CircleShape))
+    val palette = LocalPalette.current
+    val shape = if (palette.isLightweight) RectangleShape else CircleShape
+    Box(Modifier.size(18.dp).background(theme.swatchColor, shape)
+        .border(0.5.dp, palette.hairline, shape))
 }
 
 @Composable
@@ -203,22 +209,42 @@ internal fun SettingsFontPreview(scale: Float, tint: Color) {
 
 
 @Composable
-internal fun SettingsToggleRow(icon: ImageVector?, title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SettingsToggleRow(
+    icon: ImageVector?,
+    title: String,
+    checked: Boolean,
+    hint: String? = null,
+    enabled: Boolean = true,
+    onChange: (Boolean) -> Unit
+) {
     val palette = LocalPalette.current
     val inset = if (icon == null) 0.dp else LinDoTokens.PageHorizontalPadding
     Row(Modifier.fillMaxWidth().heightIn(min = LinDoTokens.SettingRowHeight)
-        .pointerHoverIcon(PointerIcon.Hand)
-        .rowToggleable(value = checked, onValueChange = onChange)
+        .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand).rowToggleable(value = checked, onValueChange = onChange) else Modifier)
         .padding(horizontal = inset),
         verticalAlignment = Alignment.CenterVertically) {
         if (icon != null) {
             Icon(icon, null, Modifier.size(20.dp), tint = palette.inkSecondary)
             Spacer(Modifier.width(14.dp))
         }
-        Text(title, Modifier.weight(1f), fontSize = 15.sp, color = palette.inkPrimary)
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 15.sp, color = if (enabled) palette.inkPrimary else palette.inkSecondary)
+            if (!hint.isNullOrBlank()) {
+                Text(hint, fontSize = 11.5.sp, lineHeight = 15.sp, color = palette.inkTertiary)
+            }
+        }
         Spacer(Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = null,
-            colors = SwitchDefaults.colors(checkedThumbColor = palette.onAccent, checkedTrackColor = palette.brandGold))
+        Switch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = null,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = palette.onAccent,
+                checkedTrackColor = palette.brandGold,
+                disabledCheckedThumbColor = palette.onAccent.copy(alpha = 0.85f),
+                disabledCheckedTrackColor = palette.brandGold.copy(alpha = 0.65f)
+            )
+        )
     }
     HorizontalDivider(Modifier.padding(start = if (icon == null) 0.dp else 50.dp, end = inset),
         thickness = 0.5.dp, color = palette.hairline)

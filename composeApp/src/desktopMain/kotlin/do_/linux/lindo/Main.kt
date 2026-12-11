@@ -573,17 +573,23 @@ private object DesktopStateStore {
         UserApiKeyAuthManager.uiDarkTheme = props.getProperty("ui_dark_theme")?.toBooleanStrictOrNull() ?: false
         UserApiKeyAuthManager.uiEnableAnimations = props.getProperty("ui_enable_animations")?.toBooleanStrictOrNull() ?: true
         UserApiKeyAuthManager.uiThemeAccent = props.getProperty("ui_theme_accent")?.takeIf { it.isNotBlank() } ?: "WARM_ORANGE"
+        UserApiKeyAuthManager.uiThemeStyle = props.getProperty("ui_theme_style")?.takeIf { it.isNotBlank() } ?: "STANDARD"
         CommunityCustomization.restore(props.getProperty("ui_show_home_motto")?.toBooleanStrictOrNull() ?: false,
             props.getProperty("ui_keep_open_topics")?.toBooleanStrictOrNull() ?: false, props.getProperty("ui_nav_order"),
             props.getProperty("ui_auto_open_first_topic")?.toBooleanStrictOrNull() ?: false,
             props.getProperty("ui_remember_reading_floor")?.toBooleanStrictOrNull() ?: true,
-            props.getProperty("ui_discover_section_order"))
+            props.getProperty("ui_discover_section_order"),
+            props.getProperty("ui_hide_mascot")?.toBooleanStrictOrNull() ?: false,
+            props.getProperty("ui_floating_refresh_button")?.toBooleanStrictOrNull() ?: false,
+            props.getProperty("ui_floating_refresh_on_right")?.toBooleanStrictOrNull() ?: true,
+            props.getProperty("ui_floating_refresh_y_ratio")?.toFloatOrNull() ?: do_.linux.lindo.ui.FLOATING_REFRESH_DEFAULT_Y_RATIO)
         UserApiKeyAuthManager.uiCompactFeed = props.getProperty("ui_compact_feed")?.toBooleanStrictOrNull() ?: true
         UserApiKeyAuthManager.uiHomeSearchExpanded = props.getProperty("ui_home_search_expanded")?.toBooleanStrictOrNull() ?: true
         UserApiKeyAuthManager.uiSplitFraction =
             (props.getProperty("ui_split_fraction")?.toFloatOrNull() ?: 0.42f).coerceIn(0.28f, 0.62f)
         LinuxDoRepository.restoreReadTopics(props.getProperty("read_topic_posts"))
         do_.linux.lindo.core.site.TopicLastViewedFloorStore.restore(props.getProperty("topic_last_viewed_floors"))
+        do_.linux.lindo.core.site.PinnedTopicsStore.restore(props.getProperty("pinned_topics"))
 
         val username = props.getProperty("username")?.trim()
         val profile = if (!username.isNullOrBlank() && username != "linuxdo_user") {
@@ -730,6 +736,10 @@ private object DesktopStateStore {
                 setProperty("ui_remember_reading_floor", custom.rememberReadingFloor.toString())
                 setProperty("ui_nav_order", custom.navOrder.joinToString(",") { it.name })
                 setProperty("ui_discover_section_order", DiscoverSection.serialize(custom.discoverSectionOrder))
+                setProperty("ui_hide_mascot", custom.hideMascot.toString())
+                setProperty("ui_floating_refresh_button", custom.floatingRefreshButton.toString())
+                setProperty("ui_floating_refresh_on_right", custom.floatingRefreshOnRight.toString())
+                setProperty("ui_floating_refresh_y_ratio", custom.floatingRefreshYRatio.toString())
             }
         }
         UserApiKeyAuthManager.onPersistHomeSearchExpanded = { expanded ->
@@ -739,6 +749,11 @@ private object DesktopStateStore {
             update {
                 setProperty("ui_theme_accent", themeAccent)
                 setProperty("ui_compact_feed", compactFeed.toString())
+            }
+        }
+        UserApiKeyAuthManager.onPersistThemeStyle = { themeStyle ->
+            update {
+                setProperty("ui_theme_style", themeStyle)
             }
         }
         UserApiKeyAuthManager.onPersistSplitFraction = { splitFraction ->
@@ -751,6 +766,9 @@ private object DesktopStateStore {
         }
         do_.linux.lindo.core.site.TopicLastViewedFloorStore.onPersist = { encoded ->
             update { putOrRemove("topic_last_viewed_floors", encoded) }
+        }
+        do_.linux.lindo.core.site.PinnedTopicsStore.onPersist = { encoded ->
+            update { putOrRemove("pinned_topics", encoded) }
         }
         UserApiKeyAuthManager.onSyncCookieToPlatform = { rawSetCookie ->
             if (rawSetCookie.contains("_t=") ||
@@ -1628,6 +1646,27 @@ fun main(args: Array<String> = emptyArray()) {
         append(')')
     }
     LinDoDiagnosticLogger.configurePersistence(logsDir, platformInfo = desktopPlatformSummary)
+    LinDoDiagnosticLogger.runtimeEnvironmentProvider = {
+        buildList {
+            val rt = Runtime.getRuntime()
+            val usedMb = (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L)
+            val maxMb = rt.maxMemory() / (1024L * 1024L)
+            val screenInfo = runCatching {
+                val ge = java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment()
+                if (ge.isHeadlessInstance) {
+                    "headless"
+                } else {
+                    val cfg = ge.defaultScreenDevice.defaultConfiguration
+                    val bounds = cfg.bounds
+                    val scale = cfg.defaultTransform.scaleX
+                    val scaleStr = String.format(java.util.Locale.US, "%.2f", scale)
+                    "${bounds.width}x${bounds.height}(scale=$scaleStr)"
+                }
+            }.getOrDefault("unknown")
+            add("DesktopEnv   : screen=$screenInfo, cpus=${rt.availableProcessors()}")
+            add("MemorySnap   : jvmHeap=${usedMb}/${maxMb}MB")
+        }
+    }
     restrictFilePermissionsToOwner(logsDir, isDirectory = true)
     LinDoDiagnosticLogger.installUncaughtExceptionHandler()
     LinDoDiagnosticLogger.exportSaveHandler = { suggestedFileName, content, onResult ->
@@ -1854,10 +1893,11 @@ fun main(args: Array<String> = emptyArray()) {
             state = windowState,
             title = LinDoCommonCopy.APP_NAME.text,
             onKeyEvent = { event ->
-                if (isDesktopBackShortcut(event)) {
-                    BackNavigationBridge.dispatchBack()
-                } else {
-                    false
+                val splitFoldLeft = do_.linux.lindo.ui.resolveSplitPaneKeyEventDirection(event)
+                when {
+                    isDesktopBackShortcut(event) -> BackNavigationBridge.dispatchBack()
+                    splitFoldLeft != null -> do_.linux.lindo.ui.SplitPaneShortcutBridge.dispatch(splitFoldLeft)
+                    else -> false
                 }
             }
         ) {
@@ -1915,10 +1955,11 @@ fun main(args: Array<String> = emptyArray()) {
                 modifier = Modifier
                     .fillMaxSize()
                     .onKeyEvent { event ->
-                        if (isDesktopBackShortcut(event)) {
-                            BackNavigationBridge.dispatchBack()
-                        } else {
-                            false
+                        val splitFoldLeft = do_.linux.lindo.ui.resolveSplitPaneKeyEventDirection(event)
+                        when {
+                            isDesktopBackShortcut(event) -> BackNavigationBridge.dispatchBack()
+                            splitFoldLeft != null -> do_.linux.lindo.ui.SplitPaneShortcutBridge.dispatch(splitFoldLeft)
+                            else -> false
                         }
                     }
             ) {

@@ -38,23 +38,33 @@ internal fun LinDoInputDecoration(
             }
         }) { measurables, constraints ->
             val field = measurables[0].measure(constraints)
-            val hint = measurables.getOrNull(1)?.measure(constraints.copy(minWidth = 0, minHeight = 0))
-            val fieldBaseline = field[FirstBaseline]
-            val hintBaseline = hint?.get(FirstBaseline) ?: AlignmentLine.Unspecified
-            // Align the first line even when CJK fallback glyphs and the empty editor have different metrics.
-            val offset = if (fieldBaseline != AlignmentLine.Unspecified && hintBaseline != AlignmentLine.Unspecified) {
-                fieldBaseline - hintBaseline
+            val hintMeasurable = measurables.getOrNull(1)
+            if (hintMeasurable == null) {
+                layout(
+                    constraints.constrainWidth(field.width),
+                    constraints.constrainHeight(field.height)
+                ) {
+                    field.placeRelative(0, 0)
+                }
             } else {
-                (field.height - (hint?.height ?: field.height)) / 2
-            }
-            val fieldTop = (-offset).coerceAtLeast(0)
-            val hintTop = offset.coerceAtLeast(0)
-            layout(
-                constraints.constrainWidth(maxOf(field.width, hint?.width ?: 0)),
-                constraints.constrainHeight(maxOf(fieldTop + field.height, hintTop + (hint?.height ?: 0)))
-            ) {
-                hint?.placeRelative(0, hintTop)
-                field.placeRelative(0, fieldTop)
+                val hint = hintMeasurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+                val fieldBaseline = field[FirstBaseline]
+                val hintBaseline = hint[FirstBaseline]
+                // Align the first line even when CJK fallback glyphs and the empty editor have different metrics.
+                val offset = if (fieldBaseline != AlignmentLine.Unspecified && hintBaseline != AlignmentLine.Unspecified) {
+                    fieldBaseline - hintBaseline
+                } else {
+                    (field.height - hint.height) / 2
+                }
+                val fieldTop = (-offset).coerceAtLeast(0)
+                val hintTop = offset.coerceAtLeast(0)
+                layout(
+                    constraints.constrainWidth(maxOf(field.width, hint.width)),
+                    constraints.constrainHeight(maxOf(fieldTop + field.height, hintTop + hint.height))
+                ) {
+                    hint.placeRelative(0, hintTop)
+                    field.placeRelative(0, fieldTop)
+                }
             }
         }
     }

@@ -19,8 +19,10 @@ use bridge::{
 };
 use futures_util::StreamExt;
 use legacy::{
-    load_or_migrate_state, normalize_discover_section_order, prune_read_floors_map, save_state,
-    LocalDraftRecord, PersistedState, UserPreferences, UserProfile, MAX_PERSISTED_READ_FLOORS,
+    load_or_migrate_state, normalize_discover_section_order, normalize_pinned_topics,
+    normalize_theme_style, prune_read_floors_map, save_state, snapshot_active_account_state,
+    LocalDraftRecord, PersistedState, PinnedTopicRecord, UserPreferences, UserProfile,
+    MAX_PERSISTED_READ_FLOORS,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -125,6 +127,7 @@ struct BootstrapState {
     preferences: UserPreferences,
     read_floors: HashMap<String, i32>,
     drafts: HashMap<String, LocalDraftRecord>,
+    pinned_topics: Vec<PinnedTopicRecord>,
 }
 
 impl From<&PersistedState> for BootstrapState {
@@ -140,6 +143,7 @@ impl From<&PersistedState> for BootstrapState {
             preferences: state.preferences.clone(),
             read_floors: state.read_floors.clone(),
             drafts: state.drafts.clone(),
+            pinned_topics: state.pinned_topics.clone(),
         }
     }
 }
@@ -407,6 +411,7 @@ async fn save_preferences(
     engine: State<'_, Arc<BridgeEngine>>,
     mut preferences: UserPreferences,
 ) -> Result<(), String> {
+    preferences.theme_style = normalize_theme_style(&preferences.theme_style);
     preferences.discover_section_order =
         normalize_discover_section_order(&preferences.discover_section_order);
     let appearance = preferences.appearance.clone();
@@ -542,6 +547,25 @@ async fn delete_local_draft(
         save_state(&st);
     }
     Ok(())
+}
+
+#[tauri::command]
+async fn save_pinned_topics(
+    engine: State<'_, Arc<BridgeEngine>>,
+    topics: Vec<PinnedTopicRecord>,
+) -> Result<Vec<PinnedTopicRecord>, String> {
+    let normalized = normalize_pinned_topics(topics);
+    let snapshot = {
+        let mut st = engine.state.lock().unwrap();
+        st.pinned_topics = normalized.clone();
+        snapshot_active_account_state(&mut st);
+        st.clone()
+    };
+    let _ = tokio::task::spawn_blocking(move || {
+        save_state(&snapshot);
+    })
+    .await;
+    Ok(normalized)
 }
 
 #[tauri::command]
@@ -1336,7 +1360,7 @@ fn parse_github_release_for_desktop_channel(
 fn build_update_http_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent(concat!("Lindo-Desktop/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(std::time::Duration::from_secs(10))
+        .connect_timeout(std::time::Duration::from_secs(15))
         .timeout(std::time::Duration::from_secs(timeout_secs))
         .build()
         .map_err(|e| format!("初始化网络客户端失败: {e}"))
@@ -1351,40 +1375,57 @@ fn require_update_sha256(value: &str) -> Result<&str, String> {
     valid_sha256(value).then_some(value).ok_or_else(|| "更新包缺少有效的 SHA-256 校验值，请重新检查更新".into())
 }
 
-async fn stream_download_and_verify_sha256(
+fn is_transient_update_download_status(status: reqwest::StatusCode) -> bool {
+    status == reqwest::StatusCode::REQUEST_TIMEOUT
+        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || status.is_server_error()
+}
+
+async fn stream_download_once_and_hash(
+    client: &reqwest::Client,
     url: &str,
     dest_path: &std::path::Path,
-    expected_sha256: &str,
-    mut on_progress: impl FnMut(u64, u64),
-) -> Result<(u64, String), String> {
-    let expected = require_update_sha256(expected_sha256)?;
-    let client = build_update_http_client(600)?;
+    on_progress: &mut impl FnMut(u64, u64),
+) -> Result<(u64, String), (String, bool)> {
     let resp = client
         .get(url)
         .header("Cache-Control", "no-cache")
         .send()
         .await
-        .map_err(|e| format!("无法连接安装包下载源: {e}"))?;
+        .map_err(|e| (format!("无法连接安装包下载源: {e}"), true))?;
 
     let status = resp.status();
     if !status.is_success() {
-        return Err(format!("安装包下载失败 (HTTP {})", status.as_u16()));
+        return Err((
+            format!("安装包下载失败 (HTTP {})", status.as_u16()),
+            is_transient_update_download_status(status),
+        ));
     }
 
     let total_bytes = resp.content_length().unwrap_or(0);
     on_progress(0, total_bytes);
 
     let mut file = std::fs::File::create(dest_path)
-        .map_err(|e| format!("无法创建本地安装包文件: {e}"))?;
+        .map_err(|e| (format!("无法创建本地安装包文件: {e}"), false))?;
     let mut hasher = Sha256::new();
     let mut downloaded: u64 = 0;
     let mut last_emit = std::time::Instant::now();
     let mut stream = resp.bytes_stream();
 
     while let Some(chunk_res) = stream.next().await {
-        let chunk = chunk_res.map_err(|e| format!("下载数据包中断: {e}"))?;
-        std::io::Write::write_all(&mut file, &chunk)
-            .map_err(|e| format!("写入本地安装包失败: {e}"))?;
+        let chunk = match chunk_res {
+            Ok(c) => c,
+            Err(e) => {
+                drop(file);
+                let _ = std::fs::remove_file(dest_path);
+                return Err((format!("下载数据包中断: {e}"), true));
+            }
+        };
+        if let Err(e) = std::io::Write::write_all(&mut file, &chunk) {
+            drop(file);
+            let _ = std::fs::remove_file(dest_path);
+            return Err((format!("写入本地安装包失败: {e}"), false));
+        }
         hasher.update(&chunk);
         downloaded += chunk.len() as u64;
 
@@ -1393,12 +1434,42 @@ async fn stream_download_and_verify_sha256(
             last_emit = std::time::Instant::now();
         }
     }
-    std::io::Write::flush(&mut file).map_err(|e| format!("刷新安装包缓存失败: {e}"))?;
+    if let Err(e) = std::io::Write::flush(&mut file) {
+        drop(file);
+        let _ = std::fs::remove_file(dest_path);
+        return Err((format!("刷新安装包缓存失败: {e}"), false));
+    }
     drop(file);
     on_progress(downloaded, total_bytes.max(downloaded));
 
     let digest_bytes = hasher.finalize();
     let actual_hex: String = digest_bytes.iter().map(|b| format!("{b:02x}")).collect();
+    Ok((downloaded, actual_hex))
+}
+
+async fn stream_download_and_verify_sha256(
+    url: &str,
+    dest_path: &std::path::Path,
+    expected_sha256: &str,
+    mut on_progress: impl FnMut(u64, u64),
+) -> Result<(u64, String), String> {
+    let expected = require_update_sha256(expected_sha256)?;
+    let client = build_update_http_client(600)?;
+
+    const MAX_ATTEMPTS: usize = 2;
+    let mut attempt = 0;
+    let (downloaded, actual_hex) = loop {
+        attempt += 1;
+        match stream_download_once_and_hash(&client, url, dest_path, &mut on_progress).await {
+            Ok(ok) => break ok,
+            Err((err, retryable)) if retryable && attempt < MAX_ATTEMPTS => {
+                let _ = std::fs::remove_file(dest_path);
+                tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                let _ = err;
+            }
+            Err((err, _)) => return Err(err),
+        }
+    };
 
     if !actual_hex.eq_ignore_ascii_case(expected) {
         let _ = std::fs::remove_file(dest_path);
@@ -1597,7 +1668,9 @@ async fn check_app_update() -> Result<DesktopUpdateInfo, String> {
 
     if !parsed.has_update {
         if let (Ok(_idle), Some(home)) = (INSTALL_LOCK.try_lock(), dirs::home_dir().or_else(dirs::cache_dir)) {
-            let _ = std::fs::remove_dir_all(home.join(".lindo").join("updates"));
+            let updates_dir = home.join(".lindo").join("updates");
+            clean_stale_update_entries(&updates_dir);
+            let _ = std::fs::remove_dir(&updates_dir);
         }
     }
     Ok(parsed)
@@ -1653,6 +1726,105 @@ async fn check_beta_app_update() -> Result<DesktopUpdateInfo, String> {
     .await)
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+fn format_native_process_memory_diag(
+    platform: &str,
+    pid: u32,
+    rss_bytes: u64,
+    peak_rss_bytes: Option<u64>,
+    footprint_bytes: Option<u64>,
+) -> String {
+    let to_mb = |b: u64| (b as f64) / (1024.0 * 1024.0);
+    let mut parts = vec![format!(
+        "{platform} host pid={pid} rss={:.1}MB",
+        to_mb(rss_bytes)
+    )];
+    if let Some(peak) = peak_rss_bytes.filter(|&v| v > 0) {
+        parts.push(format!("peak={:.1}MB", to_mb(peak)));
+    }
+    if let Some(fp) = footprint_bytes.filter(|&v| v > 0) {
+        parts.push(format!("footprint={:.1}MB", to_mb(fp)));
+    }
+    parts.join(" ")
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_linux_proc_status_kb(raw: &str) -> (Option<u64>, Option<u64>) {
+    let mut rss = None;
+    let mut hwm = None;
+    for line in raw.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            if let Some(kb) = rest.split_whitespace().next().and_then(|s| s.parse::<u64>().ok()) {
+                rss = Some(kb.saturating_mul(1024));
+            }
+        } else if let Some(rest) = line.strip_prefix("VmHWM:") {
+            if let Some(kb) = rest.split_whitespace().next().and_then(|s| s.parse::<u64>().ok()) {
+                hwm = Some(kb.saturating_mul(1024));
+            }
+        }
+    }
+    (rss, hwm)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_linux_proc_statm_rss_bytes(raw: &str, page_size_bytes: u64) -> Option<u64> {
+    let rss_pages = raw.split_whitespace().nth(1)?.parse::<u64>().ok()?;
+    if rss_pages == 0 || page_size_bytes == 0 {
+        return None;
+    }
+    Some(rss_pages.saturating_mul(page_size_bytes))
+}
+
+#[cfg(target_os = "macos")]
+fn collect_macos_memory_diag() -> Option<String> {
+    extern "C" {
+        fn lindo_macos_process_memory(
+            rss_bytes: *mut u64,
+            peak_rss_bytes: *mut u64,
+            footprint_bytes: *mut u64,
+        ) -> std::os::raw::c_int;
+    }
+    let mut rss = 0u64;
+    let mut peak = 0u64;
+    let mut footprint = 0u64;
+    let rc = unsafe { lindo_macos_process_memory(&mut rss, &mut peak, &mut footprint) };
+    if rc != 0 && rss == 0 {
+        return None;
+    }
+    Some(format_native_process_memory_diag(
+        "macOS",
+        std::process::id(),
+        rss,
+        (peak > 0).then_some(peak),
+        (footprint > 0).then_some(footprint),
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn collect_linux_memory_diag() -> Option<String> {
+    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+        let (rss, hwm) = parse_linux_proc_status_kb(&status);
+        if let Some(rss_bytes) = rss {
+            return Some(format_native_process_memory_diag(
+                "Linux",
+                std::process::id(),
+                rss_bytes,
+                hwm,
+                None,
+            ));
+        }
+    }
+    let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
+    let rss_bytes = parse_linux_proc_statm_rss_bytes(&statm, 4096)?;
+    Some(format_native_process_memory_diag(
+        "Linux",
+        std::process::id(),
+        rss_bytes,
+        None,
+        None,
+    ))
+}
+
 #[tauri::command]
 async fn get_diag_runtime_snapshot(
     #[cfg_attr(not(target_os = "windows"), allow(unused_variables))] app: AppHandle,
@@ -1663,6 +1835,14 @@ async fn get_diag_runtime_snapshot(
     #[cfg(target_os = "windows")]
     {
         snapshot.memory_diag = win_webview_bridge::collect_windows_memory_diag(&app).await;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        snapshot.memory_diag = collect_macos_memory_diag();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        snapshot.memory_diag = collect_linux_memory_diag();
     }
     Ok(snapshot)
 }
@@ -1748,6 +1928,154 @@ fn install_asset<'a>(release: &'a DesktopUpdateInfo, expected_version: &str) -> 
     Ok((url, require_update_sha256(&release.sha256)?))
 }
 
+fn sanitize_update_version_token(version: &str) -> String {
+    let cleaned: String = version
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(32)
+        .collect();
+    let trimmed = cleaned.trim_matches(['.', '-', '_']);
+    if trimmed.is_empty() {
+        "latest".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn build_unique_update_filename(
+    target_url: &str,
+    expected_version: &str,
+    timestamp_ms: u128,
+    pid: u32,
+) -> String {
+    let lower_url = target_url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(target_url)
+        .to_ascii_lowercase();
+    let ver = sanitize_update_version_token(expected_version);
+    if lower_url.ends_with(".exe") {
+        format!("Lindo-update-{ver}-{timestamp_ms}-{pid}-setup.exe")
+    } else if lower_url.ends_with(".msi") {
+        format!("Lindo-update-{ver}-{timestamp_ms}-{pid}.msi")
+    } else if lower_url.ends_with(".pkg.tar.zst") {
+        format!("Lindo-update-{ver}-{timestamp_ms}-{pid}.pkg.tar.zst")
+    } else if lower_url.ends_with(".appimage") {
+        format!("Lindo-update-{ver}-{timestamp_ms}-{pid}.AppImage")
+    } else if lower_url.ends_with(".deb") {
+        format!("Lindo-update-{ver}-{timestamp_ms}-{pid}.deb")
+    } else if lower_url.ends_with(".rpm") {
+        format!("Lindo-update-{ver}-{timestamp_ms}-{pid}.rpm")
+    } else if lower_url.ends_with(".tar.gz") {
+        format!("Lindo-update-{ver}-{timestamp_ms}-{pid}.tar.gz")
+    } else if lower_url.ends_with(".zip") {
+        format!("Lindo-update-{ver}-{timestamp_ms}-{pid}.zip")
+    } else {
+        format!("Lindo-update-{ver}-{timestamp_ms}-{pid}.dmg")
+    }
+}
+
+/// Best-effort cleanup of stale update cache entries: ignores individual locked files
+/// (e.g. Windows Defender / antivirus scanners or a previously opened installer handle)
+/// so new updates are never blocked by stale locks.
+fn clean_stale_update_entries(base_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(base_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let _ = std::fs::remove_dir_all(&path);
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+fn prepare_update_cache_dir(base_dir: &Path) -> Result<(), String> {
+    if base_dir.is_file() {
+        let _ = std::fs::remove_file(base_dir);
+    } else if base_dir.is_dir() {
+        clean_stale_update_entries(base_dir);
+    }
+    std::fs::create_dir_all(base_dir).map_err(|e| format!("无法创建更新缓存目录: {e}"))
+}
+
+#[cfg(target_os = "windows")]
+async fn launch_windows_installer(pkg_path: &Path, is_msi: bool) -> Result<(), String> {
+    let path_owned = pkg_path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        if is_msi {
+            match std::process::Command::new("msiexec")
+                .arg("/i")
+                .arg(&path_owned)
+                .spawn()
+            {
+                Ok(_) => Ok(()),
+                Err(msi_err) => {
+                    bridge::record_native_diag_ring(
+                        "WARN",
+                        "SYSTEM",
+                        "Updater",
+                        "msiexec 启动失败，回退系统 ShellExecute",
+                        Some(&msi_err.to_string()),
+                    );
+                    match tauri_plugin_opener::open_path(&path_owned, None::<&str>) {
+                        Ok(()) => Ok(()),
+                        Err(tauri_plugin_opener::Error::Io(io_err))
+                            if io_err.raw_os_error() == Some(1223) =>
+                        {
+                            Err("已取消管理员授权，未启动 MSI 安装程序".to_string())
+                        }
+                        Err(shell_err) => Err(format!(
+                            "启动 MSI 安装程序失败: {msi_err} (回退启动失败: {shell_err})"
+                        )),
+                    }
+                }
+            }
+        } else {
+            // Launch NSIS `.exe` via ShellExecuteExW (`tauri_plugin_opener::open_path`) so
+            // installers requesting UAC elevation cleanly prompt Windows UAC instead of failing
+            // with CreateProcessW OS Error 740 (`ERROR_ELEVATION_REQUIRED`).
+            match tauri_plugin_opener::open_path(&path_owned, None::<&str>) {
+                Ok(()) => Ok(()),
+                Err(tauri_plugin_opener::Error::Io(io_err))
+                    if io_err.raw_os_error() == Some(1223) =>
+                {
+                    Err("已取消管理员授权，未启动 Windows 安装程序".to_string())
+                }
+                Err(shell_err) => {
+                    bridge::record_native_diag_ring(
+                        "WARN",
+                        "SYSTEM",
+                        "Updater",
+                        "ShellExecute 启动安装程序失败，回退直接启动",
+                        Some(&shell_err.to_string()),
+                    );
+                    std::process::Command::new(&path_owned)
+                        .spawn()
+                        .map(|_| ())
+                        .map_err(|spawn_err| {
+                            format!(
+                                "启动 Windows 安装程序失败: {shell_err} (直接启动失败: {spawn_err})"
+                            )
+                        })
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|e| format!("启动 Windows 安装程序任务异常: {e}"))?
+}
+
 #[tauri::command]
 async fn download_and_install_update(
     app: AppHandle,
@@ -1763,47 +2091,40 @@ async fn download_and_install_update(
     let (target_url, expected_sha256) = install_asset(&release, &expected_version)?;
 
     let lower_url = target_url
-        .split('?')
+        .split(['?', '#'])
         .next()
         .unwrap_or(target_url)
         .to_ascii_lowercase();
-    let pkg_filename = if lower_url.ends_with(".exe") {
-        "Lindo-update-setup.exe"
-    } else if lower_url.ends_with(".msi") {
-        "Lindo-update.msi"
-    } else if lower_url.ends_with(".pkg.tar.zst") {
-        "Lindo-update.pkg.tar.zst"
-    } else if lower_url.ends_with(".appimage") {
-        "Lindo-update.AppImage"
-    } else if lower_url.ends_with(".deb") {
-        "Lindo-update.deb"
-    } else if lower_url.ends_with(".rpm") {
-        "Lindo-update.rpm"
-    } else if lower_url.ends_with(".tar.gz") {
-        "Lindo-update.tar.gz"
-    } else if lower_url.ends_with(".zip") {
-        "Lindo-update.zip"
-    } else {
-        "Lindo-update.dmg"
-    };
+    let ts_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let pkg_filename = build_unique_update_filename(target_url, &expected_version, ts_ms, pid);
 
     let base_dir = dirs::home_dir()
         .or_else(dirs::cache_dir)
         .ok_or_else(|| "无法定位本地更新缓存目录".to_string())?
         .join(".lindo")
         .join("updates");
-    match std::fs::remove_dir_all(&base_dir) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound =>
-            return Err(format!("无法清理旧的更新缓存: {error}")),
-        _ => (),
-    }
-    std::fs::create_dir_all(&base_dir).map_err(|e| format!("无法创建更新缓存目录: {e}"))?;
+    prepare_update_cache_dir(&base_dir)?;
 
-    let pkg_path = base_dir.join(pkg_filename);
+    let pkg_path = base_dir.join(&pkg_filename);
+    bridge::emit_diag(
+        &app,
+        "INFO",
+        "SYSTEM",
+        "Updater",
+        &format!("开始下载更新 v{expected_version}"),
+        Some(&format!("channel={parsed_channel:?} file={pkg_filename}")),
+    );
+    record_startup(&format!(
+        "update download start v{expected_version} channel={parsed_channel:?} file={pkg_filename}"
+    ));
 
     let app_progress = app.clone();
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-    let (downloaded_bytes, _) = stream_download_and_verify_sha256(
+    let (downloaded_bytes, verified_sha) = match stream_download_and_verify_sha256(
         target_url,
         &pkg_path,
         expected_sha256,
@@ -1827,7 +2148,34 @@ async fn download_and_install_update(
             );
         },
     )
-    .await?;
+    .await
+    {
+        Ok(res) => res,
+        Err(err) => {
+            bridge::emit_diag(
+                &app,
+                "ERROR",
+                "SYSTEM",
+                "Updater",
+                &format!("更新下载或 SHA-256 校验失败 v{expected_version}"),
+                Some(&err),
+            );
+            record_startup(&format!("update download/verify failed v{expected_version}: {err}"));
+            return Err(err);
+        }
+    };
+    let sha_prefix: String = verified_sha.chars().take(12).collect();
+    bridge::emit_diag(
+        &app,
+        "INFO",
+        "SYSTEM",
+        "Updater",
+        &format!("更新包下载并校验通过 v{expected_version} ({downloaded_bytes}B)"),
+        Some(&format!("file={pkg_filename} sha256={sha_prefix}")),
+    );
+    record_startup(&format!(
+        "update verified v{expected_version} bytes={downloaded_bytes} sha256={sha_prefix}"
+    ));
 
     #[cfg(target_os = "windows")]
     {
@@ -1841,17 +2189,28 @@ async fn download_and_install_update(
                 message: "完整性校验通过，正在启动安装向导...".to_string(),
             },
         );
-        if lower_url.ends_with(".msi") {
-            std::process::Command::new("msiexec")
-                .arg("/i")
-                .arg(&pkg_path)
-                .spawn()
-                .map_err(|e| format!("启动 MSI 安装程序失败: {e}"))?;
-        } else {
-            std::process::Command::new(&pkg_path)
-                .spawn()
-                .map_err(|e| format!("启动 Windows 安装程序失败: {e}"))?;
+        let is_msi = lower_url.ends_with(".msi");
+        if let Err(err) = launch_windows_installer(&pkg_path, is_msi).await {
+            bridge::emit_diag(
+                &app,
+                "ERROR",
+                "SYSTEM",
+                "Updater",
+                "启动 Windows 安装程序失败",
+                Some(&format!("msi={is_msi} err={err}")),
+            );
+            record_startup(&format!("windows installer launch failed msi={is_msi}: {err}"));
+            return Err(err);
         }
+        bridge::emit_diag(
+            &app,
+            "INFO",
+            "SYSTEM",
+            "Updater",
+            "已启动 Windows 安装程序，准备退出主进程",
+            Some(&format!("msi={is_msi} file={pkg_filename}")),
+        );
+        record_startup(&format!("windows installer launched msi={is_msi} file={pkg_filename}"));
         tokio::time::sleep(std::time::Duration::from_millis(320)).await;
         EXPLICIT_QUIT_REQUESTED.store(true, Ordering::SeqCst);
         app.exit(0);
@@ -1863,7 +2222,11 @@ async fn download_and_install_update(
         if !lower_url.ends_with(".zip") {
             let status = tokio::process::Command::new("/usr/bin/open").arg(&pkg_path)
                 .status().await.map_err(|e| format!("无法打开安装包: {e}"))?;
-            if !status.success() { return Err("无法打开安装包".into()); }
+            if !status.success() {
+                bridge::emit_diag(&app, "ERROR", "SYSTEM", "Updater", "打开 macOS DMG 安装包失败", None);
+                return Err("无法打开安装包".into());
+            }
+            bridge::emit_diag(&app, "INFO", "SYSTEM", "Updater", "已打开 macOS DMG 安装包", Some(&pkg_filename));
             return Ok("opened_dmg".to_string());
         }
 
@@ -1884,32 +2247,64 @@ async fn download_and_install_update(
         let stage = target.as_deref().and_then(Path::parent)
             .and_then(|parent| macos_update::staging_dir(parent).ok());
         let extract_dir = stage.as_ref().map(|dir| dir.path().to_owned())
-            .unwrap_or_else(|| base_dir.join("extracted"));
+            .unwrap_or_else(|| base_dir.join(format!("extracted-{ts_ms}-{pid}")));
         std::fs::create_dir_all(&extract_dir).map_err(|e| format!("无法创建解压目录: {e}"))?;
         let status = tokio::process::Command::new("/usr/bin/ditto")
             .args(["-x", "-k"]).arg(&pkg_path).arg(&extract_dir).status().await
             .map_err(|e| format!("解压安装包失败: {e}"))?;
-        if !status.success() { return Err("解压 Lindo.app 失败".into()); }
+        if !status.success() {
+            bridge::emit_diag(&app, "ERROR", "SYSTEM", "Updater", "解压 macOS 更新包失败 (ditto)", None);
+            return Err("解压 Lindo.app 失败".into());
+        }
         let extracted = extract_dir.join("Lindo.app");
         let signature = tokio::process::Command::new("/usr/bin/codesign")
             .args(["--verify", "--deep", "--strict"]).arg(&extracted).status().await
             .map_err(|e| format!("无法检查应用签名: {e}"))?;
-        if !signature.success() { return Err("更新包的应用签名无效".into()); }
+        if !signature.success() {
+            bridge::emit_diag(&app, "ERROR", "SYSTEM", "Updater", "macOS 更新包签名校验未通过 (codesign)", None);
+            return Err("更新包的应用签名无效".into());
+        }
 
         if let (Some(stage), Some(target)) = (stage, target) {
             use std::os::unix::process::CommandExt;
             let executable = std::env::current_exe().map_err(|e| e.to_string())?;
             let relative = executable.strip_prefix(&target).map_err(|e| e.to_string())?;
-            if !extracted.join(relative).is_file() { return Err("更新包缺少应用程序".into()); }
+            if !extracted.join(relative).is_file() {
+                bridge::emit_diag(&app, "ERROR", "SYSTEM", "Updater", "macOS 更新包缺少主可执行文件", None);
+                return Err("更新包缺少应用程序".into());
+            }
+            record_startup(&format!(
+                "macos update atomic swap+exec v{expected_version} target={}",
+                target.display()
+            ));
+            bridge::emit_diag(
+                &app,
+                "INFO",
+                "SYSTEM",
+                "Updater",
+                &format!("正在原子替换应用包并重启 v{expected_version}"),
+                None,
+            );
             let mut restart = std::process::Command::new(&executable);
             restart.env(macos_update::BACKUP_ENV, stage.path().file_name().unwrap());
             // exec keeps the running process intact on failure. On success its old
             // single-instance listener closes before the replacement initializes.
-            return Err(macos_update::replace_and_restart(stage, &target, || restart.exec()));
+            let err = macos_update::replace_and_restart(stage, &target, || restart.exec());
+            bridge::emit_diag(&app, "ERROR", "SYSTEM", "Updater", "macOS 更新替换或重启失败", Some(&err));
+            record_startup(&format!("macos update swap/exec failed: {err}"));
+            return Err(err);
         }
 
         app.opener().reveal_item_in_dir(&extracted)
             .map_err(|e| format!("无法在访达中显示更新包: {e}"))?;
+        bridge::emit_diag(
+            &app,
+            "INFO",
+            "SYSTEM",
+            "Updater",
+            "无法就地替换，已在访达中显示解压后的更新包",
+            Some(&extracted.display().to_string()),
+        );
         let _ = app.emit(
             "lindo://update-progress",
             UpdateProgressEvent {
@@ -1936,7 +2331,7 @@ async fn download_and_install_update(
                 .rsplit('/')
                 .next()
                 .filter(|s| !s.is_empty())
-                .unwrap_or(pkg_filename);
+                .unwrap_or(&pkg_filename);
             let out_path = dl_dir.join(out_name);
             if std::fs::copy(&pkg_path, &out_path).is_ok() {
                 out_path
@@ -1955,6 +2350,14 @@ async fn download_and_install_update(
                 let _ = std::fs::set_permissions(&dest_path, perms);
             }
         }
+        bridge::emit_diag(
+            &app,
+            "INFO",
+            "SYSTEM",
+            "Updater",
+            "Linux 更新包已保存到本地目录",
+            Some(&dest_path.display().to_string()),
+        );
         let _ = app.emit(
             "lindo://update-progress",
             UpdateProgressEvent {
@@ -1968,6 +2371,1301 @@ async fn download_and_install_update(
         let _ = app.opener().reveal_item_in_dir(&dest_path);
         Ok("downloaded_linux_package".to_string())
     }
+}
+
+const MAX_ATTACHMENT_REDIRECTS: usize = 5;
+const MAX_WEBVIEW_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
+const MAX_ATTACHMENT_DOWNLOAD_BYTES: u64 = 150 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteAttachmentDownloadResult {
+    pub ok: bool,
+    pub status: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    pub bytes: u64,
+    pub opened: bool,
+}
+
+impl SiteAttachmentDownloadResult {
+    fn success(
+        status: u16,
+        file_name: String,
+        saved_path: PathBuf,
+        content_type: String,
+        bytes: u64,
+        opened: bool,
+    ) -> Self {
+        Self {
+            ok: true,
+            status,
+            error_kind: None,
+            error_message: None,
+            file_name: Some(file_name),
+            saved_path: Some(saved_path.to_string_lossy().to_string()),
+            content_type: Some(content_type),
+            bytes,
+            opened,
+        }
+    }
+
+    fn err(status: u16, kind: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            status,
+            error_kind: Some(kind.into()),
+            error_message: Some(message.into()),
+            file_name: None,
+            saved_path: None,
+            content_type: None,
+            bytes: 0,
+            opened: false,
+        }
+    }
+}
+
+fn is_linux_do_host(host: &str) -> bool {
+    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    h == "linux.do" || h == "www.linux.do"
+}
+
+fn is_ldstatic_host(host: &str) -> bool {
+    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    h == "ldstatic.com" || h.ends_with(".ldstatic.com")
+}
+
+#[cfg(test)]
+fn has_download_query_flag(parsed: &url::Url) -> bool {
+    parsed.query_pairs().any(|(k, v)| {
+        let kl = k.to_ascii_lowercase();
+        (kl == "dl" || kl == "download") && matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true")
+    })
+}
+
+fn extract_lowercase_path_ext(path: &str) -> Option<String> {
+    let base = path.rsplit('/').next().unwrap_or("");
+    let (stem, ext) = base.rsplit_once('.')?;
+    if stem.is_empty() {
+        return None;
+    }
+    let clean = ext.trim().to_ascii_lowercase();
+    if !clean.is_empty() && clean.len() <= 16 && clean.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        Some(clean)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+fn is_image_attachment_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "avif"
+            | "bmp"
+            | "svg"
+            | "ico"
+            | "heic"
+            | "heif"
+            | "tif"
+            | "tiff"
+    )
+}
+
+fn is_web_page_ext(ext: &str) -> bool {
+    matches!(ext, "html" | "htm" | "xhtml" | "php" | "asp" | "aspx" | "jsp")
+}
+
+/// Strict allowlist of passive, viewable document/image/media extensions that are safe to
+/// auto-open in the OS default viewer after download.
+/// Explicitly EXCLUDES `svg`, `html`/`htm`, all Office/macro formats, all archives
+/// (`.zip`/`.7z`/`.rar`/`.tar.*`), and all executables/scripts/installers/shortcuts so a
+/// malicious forum attachment can NEVER achieve 1-click code execution.
+fn is_safe_auto_open_attachment_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "pdf"
+            | "txt"
+            | "md"
+            | "csv"
+            | "json"
+            | "xml"
+            | "log"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "bmp"
+            | "ico"
+            | "heic"
+            | "heif"
+            | "tif"
+            | "tiff"
+            | "mp3"
+            | "wav"
+            | "ogg"
+            | "flac"
+            | "m4a"
+            | "mp4"
+            | "mov"
+            | "webm"
+            | "mkv"
+            | "epub"
+    )
+}
+
+fn is_safe_auto_open_path(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|s| s.to_str())
+        .and_then(extract_lowercase_path_ext)
+        .as_deref()
+        .is_some_and(is_safe_auto_open_attachment_ext)
+}
+
+fn validate_site_attachment_url(raw_url: &str) -> Result<url::Url, String> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Err("无效的附件链接".to_string());
+    }
+    let parsed = url::Url::parse(trimmed).map_err(|_| "附件链接格式无效".to_string())?;
+    if parsed.scheme() != "https" {
+        return Err("仅支持通过 HTTPS 下载社区附件".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("附件链接包含非法凭据段".to_string());
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err("附件链接缺少主机名".to_string());
+    };
+    let path = parsed.path();
+    let lower_path = path.to_ascii_lowercase();
+    if path.split('/').any(|seg| seg == "..") {
+        return Err("附件路径不合法".to_string());
+    }
+    if extract_lowercase_path_ext(&lower_path)
+        .as_deref()
+        .is_some_and(is_web_page_ext)
+    {
+        return Err("不支持将网页路径作为附件下载".to_string());
+    }
+
+    if is_linux_do_host(host) {
+        if lower_path == "/uploads/lookup-urls" || lower_path.starts_with("/uploads/lookup-urls/") {
+            return Err("不支持下载接口路径".to_string());
+        }
+        let valid_prefix = lower_path
+            .strip_prefix("/uploads/short-url/")
+            .or_else(|| lower_path.strip_prefix("/uploads/default/"))
+            .or_else(|| lower_path.strip_prefix("/secure-uploads/"))
+            .or_else(|| lower_path.strip_prefix("/uploads/"));
+        let Some(rest) = valid_prefix else {
+            return Err("仅支持下载 linux.do 社区上传附件".to_string());
+        };
+        if rest.trim_matches('/').is_empty() {
+            return Err("附件链接缺少文件名".to_string());
+        }
+        return Ok(parsed);
+    }
+
+    if is_ldstatic_host(host) {
+        let valid_prefix = lower_path
+            .strip_prefix("/original/")
+            .or_else(|| lower_path.strip_prefix("/uploads/"))
+            .or_else(|| lower_path.strip_prefix("/optimized/"));
+        let Some(rest) = valid_prefix else {
+            return Err("仅支持下载 ldstatic.com 附件资源".to_string());
+        };
+        if rest.trim_matches('/').is_empty() {
+            return Err("附件链接缺少文件名".to_string());
+        }
+        return Ok(parsed);
+    }
+
+    Err("仅支持下载 linux.do / ldstatic.com 社区附件".to_string())
+}
+
+#[cfg(test)]
+fn is_allowed_site_attachment_url(raw_url: &str) -> bool {
+    validate_site_attachment_url(raw_url).is_ok()
+}
+
+/// Classifies whether clicking a URL should automatically download & open via the authenticated
+/// site-attachment flow (NEVER hijacking normal topics, `/chat`, Connect, mini-apps, or images).
+#[cfg(test)]
+fn is_auto_download_site_attachment_url(raw_url: &str) -> bool {
+    let Ok(parsed) = validate_site_attachment_url(raw_url) else {
+        return false;
+    };
+    let lower_path = parsed.path().to_ascii_lowercase();
+    if has_download_query_flag(&parsed) {
+        return true;
+    }
+    match extract_lowercase_path_ext(&lower_path) {
+        Some(ext) => !is_image_attachment_ext(&ext) && !is_web_page_ext(&ext),
+        None => lower_path.starts_with("/uploads/short-url/"),
+    }
+}
+
+fn extract_short_upload_key(parsed: &url::Url) -> Option<String> {
+    if !parsed.host_str().is_some_and(is_linux_do_host) {
+        return None;
+    }
+    let rest = parsed.path().strip_prefix("/uploads/short-url/")?;
+    let key = rest.split('/').next().unwrap_or("").trim();
+    if key.is_empty() {
+        None
+    } else {
+        Some(key.to_string())
+    }
+}
+
+fn is_blocked_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    let is_this_network = octets[0] == 0;
+    let is_cgnat = octets[0] == 100 && (octets[1] & 0b1100_0000) == 64;
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || ip.is_documentation()
+        || is_this_network
+        || is_cgnat
+}
+
+fn validate_attachment_redirect_url(next_url: &url::Url) -> Result<(), String> {
+    if next_url.scheme() != "https" {
+        return Err("已拦截非 HTTPS 的附件重定向".to_string());
+    }
+    if !next_url.username().is_empty() || next_url.password().is_some() {
+        return Err("已拦截包含凭据段的附件重定向".to_string());
+    }
+    match next_url.host() {
+        Some(url::Host::Domain(domain)) => {
+            let d = domain.trim_end_matches('.').to_ascii_lowercase();
+            if d.is_empty()
+                || d == "localhost"
+                || d.ends_with(".localhost")
+                || d.ends_with(".local")
+                || d.ends_with(".internal")
+            {
+                return Err("已拦截指向本地地址的附件重定向".to_string());
+            }
+            Ok(())
+        }
+        Some(url::Host::Ipv4(ip)) => {
+            if is_blocked_ipv4(ip) {
+                return Err("已拦截指向内网 IP 的附件重定向".to_string());
+            }
+            Ok(())
+        }
+        Some(url::Host::Ipv6(ip)) => {
+            if let Some(mapped_v4) = ip.to_ipv4_mapped() {
+                if is_blocked_ipv4(mapped_v4) {
+                    return Err("已拦截指向内网 IPv4 映射地址的附件重定向".to_string());
+                }
+            }
+            let segs = ip.segments();
+            if segs[..6] == [0, 0, 0, 0, 0, 0] && !ip.is_unspecified() && !ip.is_loopback() {
+                let compat_v4 = std::net::Ipv4Addr::new(
+                    (segs[6] >> 8) as u8,
+                    (segs[6] & 0xff) as u8,
+                    (segs[7] >> 8) as u8,
+                    (segs[7] & 0xff) as u8,
+                );
+                if is_blocked_ipv4(compat_v4) {
+                    return Err("已拦截指向内网 IPv6 兼容地址的附件重定向".to_string());
+                }
+            }
+            let seg0 = segs[0];
+            let is_unique_local = (seg0 & 0xfe00) == 0xfc00;
+            let is_unicast_link_local = (seg0 & 0xffc0) == 0xfe80;
+            if ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_multicast()
+                || is_unique_local
+                || is_unicast_link_local
+            {
+                return Err("已拦截指向内网 IPv6 的附件重定向".to_string());
+            }
+            Ok(())
+        }
+        None => Err("附件重定向缺少目标主机".to_string()),
+    }
+}
+
+fn percent_decode_utf8(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex_str, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_content_disposition_filename(header: &str) -> Option<String> {
+    let mut ext_star_name: Option<String> = None;
+    let mut plain_name: Option<String> = None;
+
+    for raw_part in header.split(';') {
+        let part = raw_part.trim();
+        let Some((key_raw, val_raw)) = part.split_once('=') else {
+            continue;
+        };
+        let key = key_raw.trim().to_ascii_lowercase();
+        let val = val_raw.trim();
+        if key == "filename*" {
+            let unquoted = val.trim_matches('"').trim_matches('\'');
+            let encoded = if let Some((_, rest)) = unquoted.split_once("''") {
+                rest
+            } else {
+                unquoted
+            };
+            let decoded = percent_decode_utf8(encoded).trim().to_string();
+            if !decoded.is_empty() {
+                ext_star_name = Some(decoded);
+            }
+        } else if key == "filename" && plain_name.is_none() {
+            let unquoted = val
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .or_else(|| val.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                .unwrap_or(val)
+                .replace("\\\"", "\"")
+                .replace("\\\\", "\\");
+            let decoded = if unquoted.contains('%') {
+                percent_decode_utf8(&unquoted)
+            } else {
+                unquoted
+            };
+            let trimmed = decoded.trim().to_string();
+            if !trimmed.is_empty() {
+                plain_name = Some(trimmed);
+            }
+        }
+    }
+
+    ext_star_name.or(plain_name)
+}
+
+fn extension_from_content_type(content_type: &str) -> Option<&'static str> {
+    let mime = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    match mime.as_str() {
+        "application/pdf" => Some("pdf"),
+        "application/zip" | "application/x-zip-compressed" => Some("zip"),
+        "application/x-7z-compressed" => Some("7z"),
+        "application/vnd.rar" | "application/x-rar-compressed" => Some("rar"),
+        "application/gzip" | "application/x-gzip" => Some("gz"),
+        "application/msword" => Some("doc"),
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => Some("docx"),
+        "application/vnd.ms-excel" => Some("xls"),
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => Some("xlsx"),
+        "application/vnd.ms-powerpoint" => Some("ppt"),
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" => Some("pptx"),
+        "application/epub+zip" => Some("epub"),
+        "text/plain" => Some("txt"),
+        "text/markdown" => Some("md"),
+        "text/csv" => Some("csv"),
+        "application/json" => Some("json"),
+        "image/png" => Some("png"),
+        "image/jpeg" => Some("jpg"),
+        "image/webp" => Some("webp"),
+        "image/gif" => Some("gif"),
+        "audio/mpeg" => Some("mp3"),
+        "video/mp4" => Some("mp4"),
+        _ => None,
+    }
+}
+
+fn split_filename_stem_and_ext(name: &str) -> (&str, &str) {
+    let lower = name.to_ascii_lowercase();
+    for compound in [".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".pkg.tar.zst"] {
+        if lower.ends_with(compound) && name.len() > compound.len() {
+            let split_at = name.len() - compound.len();
+            return (&name[..split_at], &name[split_at..]);
+        }
+    }
+    if let Some(dot) = name.rfind('.') {
+        let ext = &name[dot + 1..];
+        if dot > 0
+            && !ext.is_empty()
+            && ext.len() <= 16
+            && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+        {
+            return (&name[..dot], &name[dot..]);
+        }
+    }
+    (name, "")
+}
+
+fn is_windows_reserved_device_name(stem: &str) -> bool {
+    let base = stem
+        .split('.')
+        .next()
+        .unwrap_or(stem)
+        .trim()
+        .to_ascii_uppercase();
+    matches!(
+        base.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn sanitize_attachment_filename(raw: &str, fallback_ext: Option<&str>) -> String {
+    let last_segment = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    let cleaned: String = last_segment
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_end_matches(['.', ' ']).trim();
+    let base_name = if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        "attachment".to_string()
+    } else {
+        trimmed.to_string()
+    };
+
+    let (raw_stem, raw_ext) = split_filename_stem_and_ext(&base_name);
+    let truncated_stem: String = raw_stem.trim().chars().take(120).collect();
+    let mut stem = truncated_stem.trim().trim_end_matches(['.', ' ']).trim().to_string();
+    if stem.is_empty() || stem == "." || stem == ".." {
+        stem = "attachment".to_string();
+    }
+    if is_windows_reserved_device_name(&stem) {
+        stem = format!("_{stem}");
+    }
+
+    let ext = if !raw_ext.is_empty() {
+        raw_ext.to_string()
+    } else if let Some(fb) = fallback_ext
+        .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s.len() <= 16 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+    {
+        format!(".{fb}")
+    } else {
+        String::new()
+    };
+
+    format!("{stem}{ext}")
+}
+
+fn derive_attachment_filename(
+    content_disposition: Option<&str>,
+    final_url: &url::Url,
+    original_url: &url::Url,
+    content_type: Option<&str>,
+) -> String {
+    let cd_name = content_disposition
+        .and_then(parse_content_disposition_filename)
+        .or_else(|| {
+            final_url
+                .query_pairs()
+                .find(|(k, _)| k.eq_ignore_ascii_case("response-content-disposition"))
+                .and_then(|(_, v)| parse_content_disposition_filename(&v))
+        });
+
+    let orig_base = original_url
+        .path_segments()
+        .and_then(|segs| segs.filter(|s| !s.is_empty()).next_back())
+        .map(percent_decode_utf8)
+        .filter(|s| !s.trim().is_empty());
+    let final_base = final_url
+        .path_segments()
+        .and_then(|segs| segs.filter(|s| !s.is_empty()).next_back())
+        .map(percent_decode_utf8)
+        .filter(|s| !s.trim().is_empty());
+
+    let fallback_ext = orig_base
+        .as_deref()
+        .and_then(extract_lowercase_path_ext)
+        .or_else(|| final_base.as_deref().and_then(extract_lowercase_path_ext))
+        .or_else(|| content_type.and_then(extension_from_content_type).map(str::to_string));
+
+    let chosen = cd_name
+        .or(orig_base)
+        .or(final_base)
+        .unwrap_or_else(|| "attachment".to_string());
+
+    sanitize_attachment_filename(&chosen, fallback_ext.as_deref())
+}
+
+#[cfg(test)]
+fn deduplicate_download_path(dir: &Path, filename: &str) -> PathBuf {
+    let direct = dir.join(filename);
+    if !direct.exists() {
+        return direct;
+    }
+    let (stem, ext) = split_filename_stem_and_ext(filename);
+    for idx in 1..=999 {
+        let candidate = dir.join(format!("{stem} ({idx}){ext}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    dir.join(format!("{stem}-{ts}{ext}"))
+}
+
+fn create_unique_download_file(dir: &Path, filename: &str) -> Result<(PathBuf, std::fs::File), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("无法创建下载目录: {e}"))?;
+    let (stem, ext) = split_filename_stem_and_ext(filename);
+    for idx in 0..=999 {
+        let candidate = if idx == 0 {
+            dir.join(filename)
+        } else {
+            dir.join(format!("{stem} ({idx}){ext}"))
+        };
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => return Ok((candidate, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("无法创建下载文件: {e}")),
+        }
+    }
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let fallback = dir.join(format!("{stem}-{ts}{ext}"));
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&fallback)
+        .map_err(|e| format!("无法创建下载文件: {e}"))?;
+    Ok((fallback, file))
+}
+
+fn looks_like_auth_required_html(head: &str) -> bool {
+    let lower = head.to_ascii_lowercase();
+    lower.contains("not_logged_in")
+        || lower.contains("need to be logged in")
+        || lower.contains("login-required")
+        || lower.contains("action=\"/login\"")
+        || lower.contains("href=\"/login\"")
+        || head.contains("请先登录")
+        || head.contains("不公开页面")
+}
+
+fn looks_like_not_found_html(head: &str) -> bool {
+    let lower = head.to_ascii_lowercase();
+    head.contains("该页面不存在")
+        || head.contains("糟糕！")
+        || lower.contains("page doesn't exist")
+        || lower.contains("page not found")
+        || lower.contains("404")
+}
+
+fn contains_active_svg_script(head_lower: &str) -> bool {
+    if head_lower.contains("<script")
+        || head_lower.contains("javascript:")
+        || head_lower.contains("<foreignobject")
+    {
+        return true;
+    }
+    // Check inline SVG/HTML event attributes like `onload=`, `onerror=`, `onclick=`, `onbegin=`
+    let bytes = head_lower.as_bytes();
+    let mut i = 0;
+    while i + 4 < bytes.len() {
+        let preceded_by_boundary = i == 0 || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b'<';
+        if preceded_by_boundary && bytes[i] == b'o' && bytes[i + 1] == b'n' {
+            let mut j = i + 2;
+            while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
+                j += 1;
+            }
+            let attr_len = j - (i + 2);
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if attr_len >= 3 && j < bytes.len() && bytes[j] == b'=' {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn starts_like_html_document(bytes: &[u8]) -> bool {
+    let stripped = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let window = &stripped[..stripped.len().min(4096)];
+    let lower = String::from_utf8_lossy(window).to_ascii_lowercase();
+    let mut rest = lower.trim_start();
+
+    if rest.starts_with("<!--lindo-cf-challenge-->") {
+        return true;
+    }
+
+    // Skip one or more leading HTML comments (`<!-- ... -->`) so comment-prefixed HTML/error pages
+    // cannot slip past sniffing.
+    while rest.starts_with("<!--") {
+        if let Some(end_idx) = rest.find("-->") {
+            rest = rest[end_idx + 3..].trim_start();
+        } else {
+            return rest.contains("<!doctype html")
+                || rest.contains("<html")
+                || rest.contains("<script")
+                || rest.contains("<head");
+        }
+    }
+
+    if rest.starts_with("<!doctype html")
+        || rest.starts_with("<html")
+        || rest.starts_with("<head")
+        || rest.starts_with("<title")
+        || rest.starts_with("<meta ")
+        || rest.starts_with("<script")
+        || rest.starts_with("<body")
+        || rest.starts_with("<iframe")
+    {
+        return true;
+    }
+
+    if rest.starts_with("<svg") && contains_active_svg_script(rest) {
+        return true;
+    }
+
+    false
+}
+
+/// Validates an attachment HTTP response & payload prefix BEFORE writing anything to disk.
+/// Strictly rejects Cloudflare challenges, login/404 HTML pages, web-page filenames from
+/// `Content-Disposition`, script-bearing SVGs, and corrupt non-PDF payloads so error/active HTML
+/// is NEVER saved as a `.pdf` or binary attachment.
+fn inspect_attachment_payload(
+    status: u16,
+    content_type: &str,
+    cf_mitigated: &str,
+    body_prefix: &[u8],
+    expected_filename: &str,
+    is_logged_in: bool,
+) -> Result<(), (String, String)> {
+    let head_len = body_prefix.len().min(4096);
+    let head_str = String::from_utf8_lossy(&body_prefix[..head_len]);
+    let head_lower = head_str.to_ascii_lowercase();
+    let ct_lower = content_type.to_ascii_lowercase();
+    let expected_ext = extract_lowercase_path_ext(expected_filename);
+
+    if cf_mitigated.trim().eq_ignore_ascii_case("challenge")
+        || BridgeEngine::looks_like_challenge(&head_str)
+    {
+        return Err((
+            "challenge".to_string(),
+            "下载附件需要先完成站点安全验证".to_string(),
+        ));
+    }
+
+    if status == 401 {
+        return Err((
+            "auth_required".to_string(),
+            "当前附件需要登录后才能下载".to_string(),
+        ));
+    }
+    if status == 403 {
+        if !is_logged_in || looks_like_auth_required_html(&head_str) {
+            return Err((
+                "auth_required".to_string(),
+                "当前附件需要登录后才能下载".to_string(),
+            ));
+        }
+        return Err((
+            "error".to_string(),
+            "当前账号暂无权限下载该附件 (HTTP 403)".to_string(),
+        ));
+    }
+    if status == 404 {
+        if !is_logged_in {
+            return Err((
+                "auth_required".to_string(),
+                "该附件不存在或仅对已登录成员开放，请登录后重试".to_string(),
+            ));
+        }
+        return Err((
+            "not_found".to_string(),
+            "附件不存在，或当前账号暂未获得访问权限 (HTTP 404)".to_string(),
+        ));
+    }
+    if status == 429 {
+        return Err((
+            "error".to_string(),
+            "请求过于频繁，请稍后再试 (HTTP 429)".to_string(),
+        ));
+    }
+    if !(200..300).contains(&status) {
+        return Err(("error".to_string(), format!("附件下载失败 (HTTP {status})")));
+    }
+
+    if expected_ext.as_deref().is_some_and(is_web_page_ext) {
+        return Err((
+            "error".to_string(),
+            "检测到网页文件响应而非安全附件，已取消保存".to_string(),
+        ));
+    }
+
+    if ct_lower.contains("text/html") || ct_lower.contains("application/xhtml") {
+        if !is_logged_in || looks_like_auth_required_html(&head_str) {
+            return Err((
+                "auth_required".to_string(),
+                "服务器返回了登录或受限页面而非附件，请确认登录状态后重试".to_string(),
+            ));
+        }
+        if looks_like_not_found_html(&head_str) {
+            return Err((
+                "not_found".to_string(),
+                "附件页面不存在或无法访问，已取消保存".to_string(),
+            ));
+        }
+        return Err((
+            "error".to_string(),
+            "服务器返回了网页内容而非附件文件，已取消保存".to_string(),
+        ));
+    }
+
+    if body_prefix.is_empty() {
+        return Err(("error".to_string(), "下载的附件内容为空".to_string()));
+    }
+
+    if (expected_ext.as_deref() == Some("svg") || ct_lower.contains("image/svg"))
+        && contains_active_svg_script(&head_lower)
+    {
+        return Err((
+            "error".to_string(),
+            "检测到包含脚本的 SVG 文件，已安全拦截".to_string(),
+        ));
+    }
+
+    if starts_like_html_document(body_prefix) {
+        if !is_logged_in || looks_like_auth_required_html(&head_str) {
+            return Err((
+                "auth_required".to_string(),
+                "检测到登录或受限网页响应而非附件，已取消保存".to_string(),
+            ));
+        }
+        return Err((
+            "error".to_string(),
+            "检测到网页错误响应而非附件文件，已取消保存".to_string(),
+        ));
+    }
+
+    if expected_filename.to_ascii_lowercase().ends_with(".pdf") {
+        let pdf_window = &body_prefix[..body_prefix.len().min(1024)];
+        let has_pdf_magic = pdf_window.windows(5).any(|w| w == b"%PDF-");
+        if !has_pdf_magic {
+            if ct_lower.contains("application/json") {
+                if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&head_str) {
+                    if let Some(first_err) = parsed
+                        .get("errors")
+                        .and_then(|e| e.as_array())
+                        .and_then(|a| a.first())
+                        .and_then(|s| s.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        return Err(("error".to_string(), first_err.trim().to_string()));
+                    }
+                }
+            }
+            return Err((
+                "error".to_string(),
+                "服务器返回的内容不是有效的 PDF 文件，已取消保存".to_string(),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+fn build_attachment_http_client(
+    user_agent: &str,
+    use_ech_proxy: bool,
+) -> Result<reqwest::Client, String> {
+    let ua = if user_agent.trim().is_empty() {
+        concat!("Lindo-Desktop/", env!("CARGO_PKG_VERSION"))
+    } else {
+        user_agent.trim()
+    };
+    let mut builder = reqwest::Client::builder()
+        .user_agent(ua)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .timeout(std::time::Duration::from_secs(180));
+
+    if use_ech_proxy {
+        let port = lindo_ech::current_gateway_port();
+        if port > 0 {
+            let cert_path = legacy::lindo_home_dir().join("ech_ca_cert.pem");
+            if let Ok(pem_bytes) = std::fs::read(&cert_path) {
+                if let Ok(cert) = reqwest::Certificate::from_pem(&pem_bytes) {
+                    if let Ok(proxy) = reqwest::Proxy::all(format!("http://127.0.0.1:{port}")) {
+                        builder = builder.proxy(proxy).add_root_certificate(cert);
+                    }
+                }
+            }
+        }
+    }
+
+    builder
+        .build()
+        .map_err(|e| format!("初始化附件下载客户端失败: {e}"))
+}
+
+fn resolve_downloads_dir() -> Result<PathBuf, String> {
+    dirs::download_dir()
+        .or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))
+        .ok_or_else(|| "无法定位系统下载目录".to_string())
+}
+
+async fn open_downloaded_attachment(app: &AppHandle, saved_path: &Path) -> bool {
+    // Only auto-open explicitly allowlisted passive viewable file types (e.g. `.pdf`, `.txt`, images, audio/video).
+    // Executables, scripts, installers, archives, Office docs, SVGs, and unknown/extensionless files
+    // are NEVER passed to `open_path` (`ShellExecuteExW`/`open`/`xdg-open`) — only revealed in the Downloads folder.
+    if !is_safe_auto_open_path(saved_path) {
+        let _ = app.opener().reveal_item_in_dir(saved_path);
+        return false;
+    }
+    let path_owned = saved_path.to_path_buf();
+    let opened = tokio::task::spawn_blocking(move || {
+        tauri_plugin_opener::open_path(&path_owned, None::<&str>).is_ok()
+    })
+    .await
+    .unwrap_or(false);
+    if !opened {
+        let _ = app.opener().reveal_item_in_dir(saved_path);
+    }
+    opened
+}
+
+async fn download_attachment_via_http(
+    start_url: &url::Url,
+    original_url: &url::Url,
+    snapshot: &bridge::AttachmentSessionSnapshot,
+    downloads_dir: &Path,
+) -> Result<SiteAttachmentDownloadResult, String> {
+    let ech_active = lindo_ech::current_gateway_port() > 0;
+    let client = build_attachment_http_client(&snapshot.user_agent, ech_active)?;
+
+    let mut current_url = start_url.clone();
+    let mut tried_direct_fallback = false;
+    let mut active_client = client;
+
+    let (resp, final_url) = {
+        let mut hop = 0usize;
+        loop {
+            let mut req = active_client
+                .get(current_url.clone())
+                .header("Accept", "application/pdf,application/octet-stream,*/*;q=0.9")
+                .header("Referer", "https://linux.do/")
+                .header("Cache-Control", "no-cache");
+
+            // Strictly scope Discourse/Cloudflare cookies to `linux.do` origin ONLY;
+            // never leak `_t` / `_forum_session` to CDN or third-party redirect hops.
+            if current_url.host_str().is_some_and(is_linux_do_host)
+                && !snapshot.cookie_header.is_empty()
+            {
+                req = req.header("Cookie", &snapshot.cookie_header);
+            }
+
+            let resp = match req.send().await {
+                Ok(r) => r,
+                Err(e) if ech_active && !tried_direct_fallback && hop == 0 => {
+                    tried_direct_fallback = true;
+                    active_client = build_attachment_http_client(&snapshot.user_agent, false)?;
+                    let _ = e;
+                    continue;
+                }
+                Err(e) => {
+                    return Ok(SiteAttachmentDownloadResult::err(
+                        0,
+                        "error",
+                        format!("连接附件服务器失败: {e}"),
+                    ));
+                }
+            };
+
+            let status = resp.status();
+            if status.is_redirection() {
+                let Some(loc) = resp
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return Ok(SiteAttachmentDownloadResult::err(
+                        status.as_u16(),
+                        "error",
+                        "附件重定向响应缺少目标地址",
+                    ));
+                };
+                if hop >= MAX_ATTACHMENT_REDIRECTS {
+                    return Ok(SiteAttachmentDownloadResult::err(
+                        status.as_u16(),
+                        "error",
+                        "附件重定向次数过多，已中止下载",
+                    ));
+                }
+                let next_url = current_url
+                    .join(loc)
+                    .map_err(|_| "附件重定向地址格式无效".to_string())?;
+                if let Err(err_msg) = validate_attachment_redirect_url(&next_url) {
+                    return Ok(SiteAttachmentDownloadResult::err(
+                        status.as_u16(),
+                        "invalid_url",
+                        err_msg,
+                    ));
+                }
+                current_url = next_url;
+                hop += 1;
+                continue;
+            }
+            break (resp, current_url);
+        }
+    };
+
+    let status = resp.status().as_u16();
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let content_disposition = resp
+        .headers()
+        .get(reqwest::header::CONTENT_DISPOSITION)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let cf_mitigated = resp
+        .headers()
+        .get("cf-mitigated")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+
+    if let Some(cl) = resp.content_length() {
+        if cl > MAX_ATTACHMENT_DOWNLOAD_BYTES {
+            return Ok(SiteAttachmentDownloadResult::err(
+                413,
+                "too_large",
+                "附件体积超过安全上限 (150 MB)，请改用浏览器下载",
+            ));
+        }
+    }
+
+    let derived_name = derive_attachment_filename(
+        content_disposition.as_deref(),
+        &final_url,
+        original_url,
+        Some(&content_type),
+    );
+
+    let mut stream = resp.bytes_stream();
+    let mut sniff_buf: Vec<u8> = Vec::new();
+    while sniff_buf.len() < 4096 {
+        match stream.next().await {
+            Some(Ok(chunk)) => {
+                sniff_buf.extend_from_slice(&chunk);
+                if sniff_buf.len() as u64 > MAX_ATTACHMENT_DOWNLOAD_BYTES {
+                    return Ok(SiteAttachmentDownloadResult::err(
+                        413,
+                        "too_large",
+                        "附件体积超过安全上限 (150 MB)，请改用浏览器下载",
+                    ));
+                }
+                if !(200..300).contains(&status) && sniff_buf.len() >= 1024 {
+                    break;
+                }
+            }
+            Some(Err(e)) => {
+                return Ok(SiteAttachmentDownloadResult::err(
+                    status,
+                    "error",
+                    format!("下载附件数据中断: {e}"),
+                ));
+            }
+            None => break,
+        }
+    }
+
+    if let Err((kind, msg)) = inspect_attachment_payload(
+        status,
+        &content_type,
+        &cf_mitigated,
+        &sniff_buf,
+        &derived_name,
+        snapshot.is_logged_in,
+    ) {
+        return Ok(SiteAttachmentDownloadResult::err(status, kind, msg));
+    }
+
+    let (saved_path, mut file) = create_unique_download_file(downloads_dir, &derived_name)?;
+    let final_file_name = saved_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&derived_name)
+        .to_string();
+
+    let mut total_written: u64 = 0;
+    if let Err(e) = std::io::Write::write_all(&mut file, &sniff_buf) {
+        drop(file);
+        let _ = std::fs::remove_file(&saved_path);
+        return Err(format!("写入下载文件失败: {e}"));
+    }
+    total_written += sniff_buf.len() as u64;
+
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = match chunk_res {
+            Ok(c) => c,
+            Err(e) => {
+                drop(file);
+                let _ = std::fs::remove_file(&saved_path);
+                return Ok(SiteAttachmentDownloadResult::err(
+                    status,
+                    "error",
+                    format!("下载附件数据中断: {e}"),
+                ));
+            }
+        };
+        total_written = total_written.saturating_add(chunk.len() as u64);
+        if total_written > MAX_ATTACHMENT_DOWNLOAD_BYTES {
+            drop(file);
+            let _ = std::fs::remove_file(&saved_path);
+            return Ok(SiteAttachmentDownloadResult::err(
+                413,
+                "too_large",
+                "附件体积超过安全上限 (150 MB)，请改用浏览器下载",
+            ));
+        }
+        if let Err(e) = std::io::Write::write_all(&mut file, &chunk) {
+            drop(file);
+            let _ = std::fs::remove_file(&saved_path);
+            return Err(format!("写入下载文件失败: {e}"));
+        }
+    }
+    if let Err(e) = std::io::Write::flush(&mut file) {
+        drop(file);
+        let _ = std::fs::remove_file(&saved_path);
+        return Err(format!("保存下载文件失败: {e}"));
+    }
+    drop(file);
+
+    Ok(SiteAttachmentDownloadResult::success(
+        status,
+        final_file_name,
+        saved_path,
+        content_type,
+        total_written,
+        false,
+    ))
+}
+
+#[tauri::command]
+async fn download_and_open_site_attachment(
+    app: AppHandle,
+    engine: State<'_, Arc<BridgeEngine>>,
+    url: String,
+) -> Result<SiteAttachmentDownloadResult, String> {
+    let parsed_url = match validate_site_attachment_url(&url) {
+        Ok(u) => u,
+        Err(msg) => return Ok(SiteAttachmentDownloadResult::err(400, "invalid_url", msg)),
+    };
+    let downloads_dir = resolve_downloads_dir()?;
+
+    let snapshot = match engine.attachment_session_snapshot().await {
+        Ok(snap) => snap,
+        Err(err) => {
+            if err.contains("论坛连接尚未恢复") {
+                return Ok(SiteAttachmentDownloadResult::err(403, "challenge", err));
+            }
+            return Ok(SiteAttachmentDownloadResult::err(0, "error", err));
+        }
+    };
+
+    if snapshot.bootstrap_challenged {
+        return Ok(SiteAttachmentDownloadResult::err(
+            403,
+            "challenge",
+            "下载附件需要先完成站点安全验证",
+        ));
+    }
+
+    let is_forum_origin = parsed_url.host_str().is_some_and(is_linux_do_host);
+    let short_key = extract_short_upload_key(&parsed_url);
+
+    // Stage 1: For `linux.do` origin URLs, try same-origin WebView fetch first so we leverage
+    // the WebView's authentic TLS fingerprint, cookies, `cf_clearance`, and ECH gateway directly.
+    if is_forum_origin && snapshot.origin_ready {
+        if let Ok(wv_res) = engine
+            .fetch_site_attachment_via_webview(parsed_url.as_str(), MAX_WEBVIEW_ATTACHMENT_BYTES)
+            .await
+        {
+            if !wv_res.fallback_to_http {
+                let final_url = url::Url::parse(&wv_res.final_url).unwrap_or_else(|_| parsed_url.clone());
+                let derived_name = derive_attachment_filename(
+                    (!wv_res.content_disposition.is_empty()).then_some(wv_res.content_disposition.as_str()),
+                    &final_url,
+                    &parsed_url,
+                    Some(&wv_res.content_type),
+                );
+                if let Err((kind, msg)) = inspect_attachment_payload(
+                    wv_res.status,
+                    &wv_res.content_type,
+                    &wv_res.cf_mitigated,
+                    &wv_res.bytes,
+                    &derived_name,
+                    snapshot.is_logged_in,
+                ) {
+                    bridge::record_native_diag_ring(
+                        "WARN",
+                        "NETWORK",
+                        "Attachment",
+                        &format!("WebView attachment rejected ({kind}, status={})", wv_res.status),
+                        Some(&msg),
+                    );
+                    return Ok(SiteAttachmentDownloadResult::err(wv_res.status, kind, msg));
+                }
+
+                let (saved_path, mut file) = create_unique_download_file(&downloads_dir, &derived_name)?;
+                if let Err(e) = std::io::Write::write_all(&mut file, &wv_res.bytes)
+                    .and_then(|_| std::io::Write::flush(&mut file))
+                {
+                    drop(file);
+                    let _ = std::fs::remove_file(&saved_path);
+                    return Err(format!("写入下载文件失败: {e}"));
+                }
+                drop(file);
+                let final_file_name = saved_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&derived_name)
+                    .to_string();
+                let opened = open_downloaded_attachment(&app, &saved_path).await;
+                return Ok(SiteAttachmentDownloadResult::success(
+                    wv_res.status,
+                    final_file_name,
+                    saved_path,
+                    wv_res.content_type,
+                    wv_res.bytes.len() as u64,
+                    opened,
+                ));
+            }
+        }
+    }
+
+    // Stage 2: Authenticated streaming HTTP download with manual safe redirect following (up to 5 hops).
+    let mut http_result =
+        download_attachment_via_http(&parsed_url, &parsed_url, &snapshot, &downloads_dir).await?;
+
+    // Stage 3: If `/uploads/short-url/<key>` hit a Cloudflare challenge on non-browser TLS,
+    // resolve the canonical CDN URL via the authenticated WebView `POST /uploads/lookup-urls`
+    // and stream directly from the CDN!
+    if !http_result.ok
+        && http_result.error_kind.as_deref() == Some("challenge")
+        && short_key.is_some()
+    {
+        if let Some(resolved_str) = engine
+            .resolve_upload_short_url(&app, short_key.as_deref().unwrap_or(""))
+            .await
+        {
+            if let Ok(resolved_url) = url::Url::parse(&resolved_str) {
+                if validate_attachment_redirect_url(&resolved_url).is_ok() {
+                    http_result = download_attachment_via_http(
+                        &resolved_url,
+                        &parsed_url,
+                        &snapshot,
+                        &downloads_dir,
+                    )
+                    .await?;
+                }
+            }
+        }
+    }
+
+    if http_result.ok {
+        if let Some(ref saved_str) = http_result.saved_path {
+            let opened = open_downloaded_attachment(&app, Path::new(saved_str)).await;
+            http_result.opened = opened;
+        }
+    } else {
+        bridge::record_native_diag_ring(
+            "WARN",
+            "NETWORK",
+            "Attachment",
+            &format!(
+                "Attachment download failed (kind={}, status={})",
+                http_result.error_kind.as_deref().unwrap_or("error"),
+                http_result.status
+            ),
+            http_result.error_message.as_deref(),
+        );
+    }
+
+    Ok(http_result)
 }
 
 fn terminate_app_cleanly(app: &AppHandle) {
@@ -1996,19 +3694,159 @@ fn focus_main_window(app: &AppHandle) {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+        let _ = w.emit("lindo://window-focus", true);
     }
 }
 
 fn record_startup(stage: &str) {
     use std::io::Write;
     let path = legacy::lindo_home_dir().join("startup.log");
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
     // A second launch can be forwarded to the existing window. Append so both PIDs are identifiable.
     let rotate = std::fs::metadata(&path).is_ok_and(|m| m.len() > 64 * 1024);
+    let safe_stage = bridge::redact_native_diag_fragment(stage);
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).write(true)
         .truncate(rotate).append(!rotate).open(path)
     {
         let _ = writeln!(file, "{} pid={} v{} {}", chrono::Utc::now().to_rfc3339(),
-            std::process::id(), env!("CARGO_PKG_VERSION"), stage);
+            std::process::id(), env!("CARGO_PKG_VERSION"), safe_stage);
+        let _ = file.flush();
+    }
+}
+
+struct ReentrancyGuard(&'static std::thread::LocalKey<std::cell::Cell<bool>>);
+
+impl ReentrancyGuard {
+    fn enter(flag: &'static std::thread::LocalKey<std::cell::Cell<bool>>) -> Option<Self> {
+        let entered = flag.with(|cell| {
+            if cell.get() {
+                false
+            } else {
+                cell.set(true);
+                true
+            }
+        });
+        entered.then_some(Self(flag))
+    }
+}
+
+impl Drop for ReentrancyGuard {
+    fn drop(&mut self) {
+        self.0.with(|cell| cell.set(false));
+    }
+}
+
+fn format_panic_diag_summary(
+    payload: &str,
+    location: Option<(&str, u32, u32)>,
+    thread_name: Option<&str>,
+) -> String {
+    let thread = thread_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("unnamed");
+    let safe_msg = bridge::redact_native_diag_fragment(payload.trim());
+    let mut summary = match location {
+        Some((file, line, col)) => {
+            let safe_file = bridge::redact_native_diag_fragment(file);
+            format!("panic thread={thread} at {safe_file}:{line}:{col}: {safe_msg}")
+        }
+        None => format!("panic thread={thread}: {safe_msg}"),
+    };
+    if summary.chars().count() > 500 {
+        summary = summary.chars().take(500).collect::<String>() + "…";
+    }
+    summary
+}
+
+fn install_panic_hook() {
+    thread_local! {
+        static IN_PANIC_HOOK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if let Some(_reentrancy) = ReentrancyGuard::enter(&IN_PANIC_HOOK) {
+                let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+                    *s
+                } else if let Some(s) = info.payload().downcast_ref::<String>() {
+                    s.as_str()
+                } else {
+                    "<non-string panic payload>"
+                };
+                let loc = info.location().map(|l| (l.file(), l.line(), l.column()));
+                let current = std::thread::current();
+                let summary = format_panic_diag_summary(payload, loc, current.name());
+                record_startup(&format!("PANIC {summary}"));
+                let _ = bridge::try_record_native_diag_ring(
+                    "ERROR",
+                    "SYSTEM",
+                    "RustPanic",
+                    &summary,
+                    None,
+                );
+            }
+            prev(info);
+        }));
+    });
+}
+
+fn record_rust_log_message(level: log::Level, target: &str, message: &str, persist_startup: bool) {
+    if level > log::Level::Warn {
+        return;
+    }
+    let level_str = match level {
+        log::Level::Error => "ERROR",
+        _ => "WARN",
+    };
+    let tag = target
+        .rsplit("::")
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("RustLog");
+    let safe_msg = bridge::redact_native_diag_fragment(message);
+    let _ = bridge::try_record_native_diag_ring(level_str, "SYSTEM", tag, &safe_msg, None);
+    if persist_startup
+        && (level == log::Level::Error
+            || target.starts_with("lindo_desktop")
+            || target.starts_with("lindo_ech"))
+    {
+        record_startup(&format!("[{level_str}/{tag}] {safe_msg}"));
+    }
+}
+
+struct NativeDiagLogger;
+
+impl log::Log for NativeDiagLogger {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.level() <= log::Level::Warn
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        thread_local! {
+            static IN_NATIVE_LOG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        let Some(_reentrancy) = ReentrancyGuard::enter(&IN_NATIVE_LOG) else {
+            return;
+        };
+        let msg = format!("{}", record.args());
+        record_rust_log_message(record.level(), record.target(), &msg, true);
+    }
+
+    fn flush(&self) {}
+}
+
+static NATIVE_DIAG_LOGGER: NativeDiagLogger = NativeDiagLogger;
+
+fn install_native_logger() {
+    if log::set_logger(&NATIVE_DIAG_LOGGER).is_ok() {
+        log::set_max_level(log::LevelFilter::Warn);
     }
 }
 
@@ -2023,6 +3861,8 @@ fn clear_startup_log() -> Result<(), String> {
 }
 
 pub fn run() {
+    install_native_logger();
+    install_panic_hook();
     record_startup("process started");
     let initial_state = load_or_migrate_state();
     record_startup("local state loaded");
@@ -2165,6 +4005,7 @@ pub fn run() {
                     }
                     WindowEvent::Focused(focused) => {
                         bridge::set_main_window_active(*focused);
+                        let _ = window.emit("lindo://window-focus", *focused);
                         #[cfg(target_os = "windows")]
                         if *focused {
                             win_webview_bridge::set_main_window_memory_low(window.app_handle(), false);
@@ -2179,6 +4020,7 @@ pub fn run() {
                             // Keep app running in background (Tray / Dock) on macOS & Windows
                             api.prevent_close();
                             bridge::set_main_window_active(false);
+                            let _ = window.emit("lindo://window-focus", false);
                             #[cfg(target_os = "macos")]
                             if window.is_fullscreen().unwrap_or(false) {
                                 let _ = window.set_fullscreen(false);
@@ -2216,12 +4058,14 @@ pub fn run() {
             import_manual_credential,
             generate_qr_login,
             open_in_app_forum_panel,
+            download_and_open_site_attachment,
             save_preferences,
             record_read_floor,
             clear_read_history,
             clear_local_caches,
             save_local_draft,
             delete_local_draft,
+            save_pinned_topics,
             set_unread_badge,
             check_app_update,
             check_beta_app_update,
@@ -2290,10 +4134,12 @@ mod tests {
         let state: PersistedState = serde_json::from_value(serde_json::json!({
             "currentUser": profile, "clientId":"private", "rawCookies":"private",
             "readFloors":{"current":2}, "drafts":{},
-            "savedAccounts":[{"profile":profile,"cookies":"private","readFloors":{"other":4},"needsLogin":true}]
+            "pinnedTopics":[{"topicId":3328943,"title":"Lindo 官方主贴","pinnedAt":100}],
+            "savedAccounts":[{"profile":profile,"cookies":"private","readFloors":{"other":4},"pinnedTopics":[{"topicId":99,"title":"private pin","pinnedAt":1}],"needsLogin":true}]
         })).unwrap();
         let ui = serde_json::to_value(BootstrapState::from(&state)).unwrap();
         assert_eq!(ui["readFloors"]["current"], 2);
+        assert_eq!(ui["pinnedTopics"][0]["topicId"], 3328943);
         assert_eq!(ui["savedAccounts"][0], serde_json::json!({"profile":ui["currentUser"],"needsLogin":true}));
         assert!(!ui.to_string().contains("private"));
         assert!(ui.get("rawCookies").is_none());
@@ -2991,5 +4837,665 @@ mod tests {
         assert_eq!(UpdateChannel::from_opt(Some("stable")).unwrap(), UpdateChannel::Stable);
         assert_eq!(UpdateChannel::from_opt(Some("beta")).unwrap(), UpdateChannel::Beta);
         assert!(UpdateChannel::from_opt(Some("nightly")).is_err());
+    }
+
+    #[test]
+    fn unique_update_filename_embeds_version_timestamp_pid_and_preserves_package_extension() {
+        let exe_a = build_unique_update_filename(
+            "https://github.com/lucaslus/LinDo/releases/download/v1.1.60/Lindo-1.1.60-windows-x64-setup.exe?token=1",
+            "1.1.60",
+            1735000000001,
+            4200,
+        );
+        let exe_b = build_unique_update_filename(
+            "https://github.com/lucaslus/LinDo/releases/download/v1.1.60/Lindo-1.1.60-windows-x64-setup.exe",
+            "1.1.60",
+            1735000000002,
+            4200,
+        );
+        assert_eq!(exe_a, "Lindo-update-1.1.60-1735000000001-4200-setup.exe");
+        assert_ne!(exe_a, exe_b);
+
+        let msi = build_unique_update_filename(
+            "https://github.com/lucaslus/LinDo/releases/download/v1.1.60-beta.2/Lindo-1.1.60-beta.2-windows-x64.msi",
+            "v1.1.60-beta.2",
+            1735000000123,
+            9001,
+        );
+        assert_eq!(msi, "Lindo-update-1.1.60-beta.2-1735000000123-9001.msi");
+
+        let zip = build_unique_update_filename(
+            "https://github.com/lucaslus/LinDo/releases/download/v1.1.60/Lindo-1.1.60-macos-arm64.zip",
+            "1.1.60/evil:name",
+            100,
+            7,
+        );
+        assert_eq!(zip, "Lindo-update-1.1.60_evil_name-100-7.zip");
+        assert!(!zip.contains('/') && !zip.contains(':'));
+
+        let zst = build_unique_update_filename(
+            "https://github.com/lucaslus/LinDo/releases/download/v1.1.60/lindo-1.1.60-1-x86_64.pkg.tar.zst",
+            "1.1.60",
+            55,
+            8,
+        );
+        assert_eq!(zst, "Lindo-update-1.1.60-55-8.pkg.tar.zst");
+
+        let appimage = build_unique_update_filename(
+            "https://github.com/lucaslus/LinDo/releases/download/v1.1.60/Lindo.AppImage",
+            "",
+            55,
+            8,
+        );
+        assert_eq!(appimage, "Lindo-update-latest-55-8.AppImage");
+    }
+
+    #[test]
+    fn prepare_update_cache_dir_cleans_unlocked_entries_and_tolerates_stale_locked_leftovers() {
+        let root = std::env::temp_dir().join(format!("lindo_upd_cache_test_{}", uuid::Uuid::new_v4()));
+        let updates_dir = root.join("updates");
+        std::fs::create_dir_all(updates_dir.join("old_extracted")).unwrap();
+        std::fs::write(updates_dir.join("Lindo-update-setup.exe"), b"old").unwrap();
+        std::fs::write(updates_dir.join("old_extracted").join("a.txt"), b"stale").unwrap();
+
+        // Standard cleanup removes stale files/dirs and ensures updates_dir exists.
+        prepare_update_cache_dir(&updates_dir).unwrap();
+        assert!(updates_dir.is_dir());
+        assert!(!updates_dir.join("Lindo-update-setup.exe").exists());
+        assert!(!updates_dir.join("old_extracted").exists());
+
+        // Simulate a stale locked nested file (non-writable subdir on Unix prevents unlink)
+        // and verify prepare_update_cache_dir does NOT hard-fail and still allows writing
+        // a newly-named update package into updates_dir!
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked_sub = updates_dir.join("locked_av_dir");
+            std::fs::create_dir_all(&locked_sub).unwrap();
+            let locked_file = locked_sub.join("locked.exe");
+            std::fs::write(&locked_file, b"held-by-av").unwrap();
+            let mut ro = std::fs::metadata(&locked_sub).unwrap().permissions();
+            ro.set_mode(0o555);
+            std::fs::set_permissions(&locked_sub, ro).unwrap();
+
+            // Must NOT return Err even though locked_av_dir/locked.exe cannot be deleted!
+            prepare_update_cache_dir(&updates_dir).expect("stale locked entry must not fail update prep");
+            let fresh_pkg = updates_dir.join(build_unique_update_filename(
+                "https://github.com/lucaslus/LinDo/releases/download/v1.1.60/Lindo-setup.exe",
+                "1.1.60",
+                999,
+                1234,
+            ));
+            std::fs::write(&fresh_pkg, b"new-installer").unwrap();
+            assert!(fresh_pkg.is_file());
+
+            // Restore permissions before cleaning up test directory
+            let mut rw = std::fs::metadata(&locked_sub).unwrap().permissions();
+            rw.set_mode(0o755);
+            std::fs::set_permissions(&locked_sub, rw).unwrap();
+        }
+
+        // If a regular file sits at base_dir, prepare_update_cache_dir replaces it with a directory.
+        let file_blocking = root.join("file_blocking_updates");
+        std::fs::write(&file_blocking, b"not-a-dir").unwrap();
+        prepare_update_cache_dir(&file_blocking).unwrap();
+        assert!(file_blocking.is_dir());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn site_attachment_url_classification_and_redirect_guard_are_strict_and_accurate() {
+        // Accepted attachment URLs
+        for allowed in [
+            "https://linux.do/uploads/short-url/abc123XYZ.pdf",
+            "https://linux.do/uploads/short-url/abc123XYZ.pdf?dl=1",
+            "https://linux.do/uploads/short-url/abc123XYZ",
+            "https://linux.do/uploads/short-url/photo.png?dl=1",
+            "https://linux.do/uploads/default/original/4X/a/b/c/spec.docx",
+            "https://linux.do/secure-uploads/original/4X/a/b/c/report.pdf",
+            "https://cdn3.ldstatic.com/original/4X/a/b/c/manual.pdf",
+            "https://cdn.ldstatic.com/uploads/default/original/bundle.zip",
+        ] {
+            assert!(
+                is_allowed_site_attachment_url(allowed),
+                "expected allowed attachment URL: {allowed}"
+            );
+            assert!(
+                is_auto_download_site_attachment_url(allowed),
+                "expected auto-download attachment URL: {allowed}"
+            );
+        }
+
+        // Bare images on uploads/ldstatic are NOT auto-downloaded (must remain image lightbox links)
+        for image_url in [
+            "https://linux.do/uploads/short-url/screenshot.png",
+            "https://linux.do/uploads/default/original/4X/a/b/c/photo.jpeg",
+            "https://cdn3.ldstatic.com/original/4X/a/b/c/cover.webp",
+        ] {
+            assert!(
+                !is_auto_download_site_attachment_url(image_url),
+                "bare image URL must never be auto-hijacked: {image_url}"
+            );
+        }
+
+        // Normal forum routes, mini-apps, Connect, API endpoints, web pages, and external/malicious hosts are REJECTED
+        for rejected in [
+            "https://linux.do/t/topic/12345",
+            "https://linux.do/t/pdf-guide/999/3",
+            "https://linux.do/chat",
+            "https://linux.do/chat/c/general/1",
+            "https://connect.linux.do/",
+            "https://credit.linux.do/redenvelope/abc123",
+            "https://cdk.linux.do/receive/xyz",
+            "https://linux.do/apps/mini-game",
+            "https://linux.do/uploads/lookup-urls",
+            "https://linux.do/uploads/short-url/page.html",
+            "https://linux.do/uploads/short-url/../../etc/passwd",
+            "http://linux.do/uploads/short-url/insecure.pdf",
+            "https://evil.example/uploads/short-url/a.pdf",
+            "https://linux.do.evil.com/uploads/short-url/a.pdf",
+            "https://user:pass@linux.do/uploads/short-url/a.pdf",
+            "javascript:alert(1)",
+        ] {
+            assert!(
+                !is_allowed_site_attachment_url(rejected),
+                "expected rejected attachment URL: {rejected}"
+            );
+            assert!(
+                !is_auto_download_site_attachment_url(rejected),
+                "expected non-auto-download URL: {rejected}"
+            );
+        }
+
+        // Redirect target guard (including IPv4-mapped IPv6, 0.0.0.0/8, and 100.64.0.0/10 CGNAT)
+        assert!(validate_attachment_redirect_url(
+            &url::Url::parse("https://cdn3.ldstatic.com/original/4X/file.pdf").unwrap()
+        )
+        .is_ok());
+        assert!(validate_attachment_redirect_url(
+            &url::Url::parse("https://bucket.r2.cloudflarestorage.com/obj.pdf?sig=1").unwrap()
+        )
+        .is_ok());
+        assert!(validate_attachment_redirect_url(
+            &url::Url::parse("https://1.1.1.1/public.pdf").unwrap()
+        )
+        .is_ok());
+        assert!(validate_attachment_redirect_url(
+            &url::Url::parse("https://[2606:4700:4700::1111]/public.pdf").unwrap()
+        )
+        .is_ok());
+        for bad_redir in [
+            "http://cdn3.ldstatic.com/original/file.pdf",
+            "https://127.0.0.1/secret.pdf",
+            "https://192.168.1.10/secret.pdf",
+            "https://10.0.0.1/secret.pdf",
+            "https://0.1.2.3/secret.pdf",
+            "https://100.64.0.1/secret.pdf",
+            "https://100.127.255.254/secret.pdf",
+            "https://[::1]/secret.pdf",
+            "https://[::ffff:127.0.0.1]/secret.pdf",
+            "https://[::ffff:169.254.169.254]/latest/meta-data",
+            "https://[::ffff:10.0.0.5]/internal.pdf",
+            "https://[::ffff:100.64.1.2]/cgnat.pdf",
+            "https://[::127.0.0.1]/compat.pdf",
+            "https://localhost/secret.pdf",
+            "https://user:pass@cdn3.ldstatic.com/file.pdf",
+        ] {
+            assert!(
+                validate_attachment_redirect_url(&url::Url::parse(bad_redir).unwrap()).is_err(),
+                "expected blocked redirect URL: {bad_redir}"
+            );
+        }
+    }
+
+    #[test]
+    fn attachment_filename_derivation_sanitization_and_deduplication_preserve_extensions_safely() {
+        // RFC 5987 UTF-8 filename* takes priority over ASCII fallback filename
+        let cd_utf8 = "attachment; filename=\"fallback.pdf\"; filename*=UTF-8''%E6%9E%B6%E6%9E%84%E6%96%87%E6%A1%A3.pdf";
+        assert_eq!(
+            parse_content_disposition_filename(cd_utf8).as_deref(),
+            Some("架构文档.pdf")
+        );
+
+        let orig = url::Url::parse("https://linux.do/uploads/short-url/abc123.pdf").unwrap();
+        let final_cdn = url::Url::parse(
+            "https://cdn3.ldstatic.com/original/4X/deadbeef.pdf?response-content-disposition=attachment%3B%20filename%3D%22%E4%BD%BF%E7%94%A8%E6%8C%87%E5%8D%97.pdf%22"
+        ).unwrap();
+        assert_eq!(
+            derive_attachment_filename(Some(cd_utf8), &final_cdn, &orig, Some("application/pdf")),
+            "架构文档.pdf"
+        );
+        assert_eq!(
+            derive_attachment_filename(None, &final_cdn, &orig, Some("application/pdf")),
+            "使用指南.pdf"
+        );
+
+        // Path traversal, Windows illegal characters, reserved device names, and trailing dots
+        assert_eq!(sanitize_attachment_filename("../../etc\\evil:name?.pdf", None), "evil_name_.pdf");
+        assert_eq!(sanitize_attachment_filename("CON.pdf", None), "_CON.pdf");
+        assert_eq!(sanitize_attachment_filename("CON .foo.pdf", None), "_CON .foo.pdf");
+        assert_eq!(sanitize_attachment_filename("  NUL .txt", None), "_NUL.txt");
+        assert_eq!(sanitize_attachment_filename("NUL", Some("pdf")), "_NUL.pdf");
+        assert_eq!(sanitize_attachment_filename("notes... ", Some("pdf")), "notes.pdf");
+        assert_eq!(sanitize_attachment_filename("   ", Some("pdf")), "attachment.pdf");
+
+        // Truncation at 120 chars must trim trailing dot/space AFTER truncation (Windows safe)
+        let trunc_dot = format!("{}.very_long_non_extension_suffix_over_16_chars", "a".repeat(119));
+        let sanitized_trunc_dot = sanitize_attachment_filename(&trunc_dot, None);
+        assert!(!sanitized_trunc_dot.ends_with('.') && !sanitized_trunc_dot.ends_with(' '));
+        assert_eq!(sanitized_trunc_dot.len(), 119);
+
+        let trunc_space = format!("{} tail_after_space", "b".repeat(119));
+        let sanitized_trunc_space = sanitize_attachment_filename(&trunc_space, None);
+        assert!(!sanitized_trunc_space.ends_with(' ') && !sanitized_trunc_space.ends_with('.'));
+        assert_eq!(sanitized_trunc_space.len(), 119);
+
+        let very_long = format!("{}.pdf", "文".repeat(200));
+        let sanitized_long = sanitize_attachment_filename(&very_long, None);
+        assert!(sanitized_long.ends_with(".pdf"));
+        assert!(sanitized_long.chars().count() <= 124);
+
+        // Deduplication in Downloads directory
+        let tmp = std::env::temp_dir().join(format!("lindo_dl_dedup_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let (p0, f0) = create_unique_download_file(&tmp, "guide.pdf").unwrap();
+        drop(f0);
+        assert_eq!(p0.file_name().unwrap().to_str().unwrap(), "guide.pdf");
+
+        assert_eq!(
+            deduplicate_download_path(&tmp, "guide.pdf").file_name().unwrap().to_str().unwrap(),
+            "guide (1).pdf"
+        );
+        let (p1, f1) = create_unique_download_file(&tmp, "guide.pdf").unwrap();
+        drop(f1);
+        assert_eq!(p1.file_name().unwrap().to_str().unwrap(), "guide (1).pdf");
+
+        let (t0, ft0) = create_unique_download_file(&tmp, "archive.tar.gz").unwrap();
+        drop(ft0);
+        assert_eq!(t0.file_name().unwrap().to_str().unwrap(), "archive.tar.gz");
+        let (t1, ft1) = create_unique_download_file(&tmp, "archive.tar.gz").unwrap();
+        drop(ft1);
+        assert_eq!(t1.file_name().unwrap().to_str().unwrap(), "archive (1).tar.gz");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn attachment_payload_inspection_rejects_html_challenges_404_and_corrupt_pdfs() {
+        // Valid PDF and ZIP pass
+        assert!(inspect_attachment_payload(
+            200,
+            "application/pdf",
+            "",
+            b"%PDF-1.7\n1 0 obj\n<<>>\nendobj",
+            "manual.pdf",
+            true
+        )
+        .is_ok());
+        assert!(inspect_attachment_payload(
+            200,
+            "application/zip",
+            "",
+            b"PK\x03\x04\x14\x00\x00\x00",
+            "bundle.zip",
+            true
+        )
+        .is_ok());
+
+        // Cloudflare challenge header or Turnstile HTML is rejected as "challenge"
+        let (kind, _) = inspect_attachment_payload(
+            403,
+            "text/html; charset=utf-8",
+            "challenge",
+            b"<!DOCTYPE html><html><title>Just a moment...</title></html>",
+            "manual.pdf",
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(kind, "challenge");
+
+        let (kind_200_cf, _) = inspect_attachment_payload(
+            200,
+            "text/html",
+            "",
+            b"<html><head><title>Just a moment...</title></head><div class=\"cf-turnstile\"></div></html>",
+            "manual.pdf",
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(kind_200_cf, "challenge");
+
+        // Issue #7 exact failure mode: Discourse 404 HTML ("糟糕！该页面不存在或者是一个不公开页面")
+        let disc_404_html = "<!DOCTYPE html><html><body><h1>糟糕！该页面不存在或者是一个不公开页面。</h1><a href=\"/login\">登录</a></body></html>".as_bytes();
+        let (kind_guest_404, _) = inspect_attachment_payload(
+            404,
+            "text/html; charset=utf-8",
+            "",
+            disc_404_html,
+            "manual.pdf",
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(kind_guest_404, "auth_required");
+
+        let (kind_authed_404, _) = inspect_attachment_payload(
+            404,
+            "text/html; charset=utf-8",
+            "",
+            disc_404_html,
+            "manual.pdf",
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(kind_authed_404, "not_found");
+
+        // Disguised HTML served with 200 application/octet-stream MUST NEVER be saved as .pdf!
+        assert!(inspect_attachment_payload(
+            200,
+            "application/octet-stream",
+            "",
+            b"  \n<!DOCTYPE html><html><body>Error</body></html>",
+            "manual.pdf",
+            true,
+        )
+        .is_err());
+
+        // Discourse JSON error served as 200 MUST NEVER be saved as .pdf!
+        let (_, json_msg) = inspect_attachment_payload(
+            200,
+            "application/json",
+            "",
+            r#"{"errors":["找不到上传的文件"]}"#.as_bytes(),
+            "manual.pdf",
+            true,
+        )
+        .unwrap_err();
+        assert!(json_msg.contains("找不到上传的文件"));
+
+        // Empty body rejected
+        assert!(inspect_attachment_payload(200, "application/pdf", "", b"", "manual.pdf", true).is_err());
+
+        // Leading HTML comment prefix bypass MUST be rejected
+        assert!(inspect_attachment_payload(
+            200,
+            "application/octet-stream",
+            "",
+            b"<!-- benign comment -->\n<!DOCTYPE html><html><body>phish</body></html>",
+            "notes.txt",
+            true,
+        )
+        .is_err());
+        assert!(inspect_attachment_payload(
+            200,
+            "application/octet-stream",
+            "",
+            b"<!-- unclosed comment <script>alert(1)</script>",
+            "notes.txt",
+            true,
+        )
+        .is_err());
+
+        // Content-Disposition web-page derived filename MUST be rejected even on 200 octet-stream
+        for bad_name in ["evil.html", "evil.htm", "evil.xhtml", "shell.php"] {
+            assert!(
+                inspect_attachment_payload(
+                    200,
+                    "application/octet-stream",
+                    "",
+                    b"plain payload",
+                    bad_name,
+                    true,
+                )
+                .is_err(),
+                "web-page derived filename must be rejected: {bad_name}"
+            );
+        }
+
+        // Script-bearing SVG MUST be rejected regardless of MIME or filename
+        assert!(inspect_attachment_payload(
+            200,
+            "image/svg+xml",
+            "",
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>",
+            "diagram.svg",
+            true,
+        )
+        .is_err());
+        assert!(inspect_attachment_payload(
+            200,
+            "application/octet-stream",
+            "",
+            b"<svg onload=\"alert(1)\"></svg>",
+            "attachment",
+            true,
+        )
+        .is_err());
+
+        // Legitimate plain XML still passes cleanly
+        assert!(inspect_attachment_payload(
+            200,
+            "application/xml",
+            "",
+            b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><config><ok>true</ok></config>",
+            "config.xml",
+            true,
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn auto_open_allowlist_permits_only_passive_viewable_files_and_blocks_executables_archives_office_and_svg() {
+        for safe in [
+            "manual.pdf",
+            "MANUAL.PDF",
+            "readme.txt",
+            "notes.md",
+            "data.csv",
+            "config.json",
+            "feed.xml",
+            "app.log",
+            "photo.png",
+            "photo.jpg",
+            "photo.jpeg",
+            "anim.gif",
+            "img.webp",
+            "pic.bmp",
+            "icon.ico",
+            "shot.heic",
+            "shot.heif",
+            "scan.tif",
+            "scan.tiff",
+            "audio.mp3",
+            "clip.wav",
+            "track.ogg",
+            "lossless.flac",
+            "voice.m4a",
+            "video.mp4",
+            "movie.mov",
+            "clip.webm",
+            "film.mkv",
+            "book.epub",
+        ] {
+            assert!(
+                is_safe_auto_open_path(Path::new(safe)),
+                "expected safe passive viewable extension: {safe}"
+            );
+        }
+
+        for unsafe_file in [
+            "setup.exe",
+            "installer.msi",
+            "run.bat",
+            "script.cmd",
+            "payload.ps1",
+            "macro.vbs",
+            "dropper.js",
+            "dropper.jse",
+            "shortcut.lnk",
+            "keys.reg",
+            "screen.scr",
+            "app.jar",
+            "install.sh",
+            "launch.command",
+            "bundle.app",
+            "disk.dmg",
+            "pkg.pkg",
+            "mobile.apk",
+            "pkg.deb",
+            "pkg.rpm",
+            "tool.AppImage",
+            "archive.zip",
+            "archive.7z",
+            "archive.rar",
+            "archive.tar.gz",
+            "vector.svg",
+            "page.html",
+            "page.htm",
+            "doc.doc",
+            "doc.docx",
+            "doc.docm",
+            "sheet.xlsx",
+            "sheet.xlsm",
+            "deck.pptx",
+            "deck.pptm",
+            "note.rtf",
+            "tutorial.pdf.exe",
+            "tutorial.pdf.bat",
+            "extensionless_file",
+            ".pdf",
+        ] {
+            assert!(
+                !is_safe_auto_open_path(Path::new(unsafe_file)),
+                "unsafe or non-passive file must NEVER auto-open: {unsafe_file}"
+            );
+        }
+    }
+
+    #[test]
+    fn panic_diag_summary_formats_location_thread_and_redacts_secrets_and_paths() {
+        let summary = format_panic_diag_summary(
+            "failed syncing Cookie: _t=super_secret_tok for alice@example.com in C:\\Users\\Alice\\AppData\\Local\\Temp",
+            Some(("/Users/devuser/Work/lindo/src/lib.rs", 142, 9)),
+            Some("bridge-worker"),
+        );
+        assert!(summary.contains("panic thread=bridge-worker"));
+        assert!(summary.contains("/Users/<USER>/Work/lindo/src/lib.rs:142:9"));
+        assert!(summary.contains("C:\\Users\\<USER>\\AppData\\Local\\Temp"));
+        assert!(!summary.contains("super_secret_tok"));
+        assert!(!summary.contains("alice@example.com"));
+        assert!(!summary.contains("/Users/devuser/"));
+        assert!(summary.contains("<REDACTED>"));
+        assert!(summary.contains("<REDACTED_EMAIL>"));
+
+        let no_loc = format_panic_diag_summary("unexpected unwrap", None, None);
+        assert_eq!(no_loc, "panic thread=unnamed: unexpected unwrap");
+    }
+
+    #[test]
+    fn native_logger_forwards_warn_and_error_into_ring_with_redaction() {
+        let _guard = bridge::NATIVE_DIAG_RING_TEST_LOCK.lock().unwrap();
+        bridge::clear_native_diag_ring();
+        record_rust_log_message(
+            log::Level::Info,
+            "lindo_desktop_lib::win_webview_bridge",
+            "ignored info noise",
+            false,
+        );
+        assert!(bridge::snapshot_native_diag_ring().is_empty());
+
+        record_rust_log_message(
+            log::Level::Warn,
+            "lindo_desktop_lib::win_webview_bridge",
+            "[win_webview_bridge] setCookies failed for _t=secret_cookie_val at C:\\Users\\Bob\\AppData",
+            false,
+        );
+        let snap = bridge::snapshot_native_diag_ring();
+        assert_eq!(snap.len(), 1);
+        assert!(snap[0].contains("[WARN] [SYSTEM/win_webview_bridge]"));
+        assert!(!snap[0].contains("secret_cookie_val"));
+        assert!(!snap[0].contains("C:\\Users\\Bob\\"));
+        assert!(snap[0].contains("C:\\Users\\<USER>\\AppData"));
+        bridge::clear_native_diag_ring();
+    }
+
+    #[test]
+    fn native_memory_diag_formats_rss_and_parses_linux_proc_files() {
+        let formatted = format_native_process_memory_diag(
+            "Linux",
+            4242,
+            64 * 1024 * 1024,
+            Some(96 * 1024 * 1024),
+            None,
+        );
+        assert_eq!(formatted, "Linux host pid=4242 rss=64.0MB peak=96.0MB");
+
+        let proc_status = "Name:\tlindo-desktop\nVmHWM:\t  102400 kB\nVmRSS:\t   51200 kB\n";
+        let (rss, hwm) = parse_linux_proc_status_kb(proc_status);
+        assert_eq!(rss, Some(51200 * 1024));
+        assert_eq!(hwm, Some(102400 * 1024));
+
+        assert_eq!(
+            parse_linux_proc_statm_rss_bytes("12000 4096 2000 100 0 8000 0", 4096),
+            Some(4096 * 4096)
+        );
+        assert_eq!(parse_linux_proc_statm_rss_bytes("12000 0 0", 4096), None);
+
+        #[cfg(target_os = "macos")]
+        {
+            let mac_mem = collect_macos_memory_diag().expect("macOS RSS reading should succeed");
+            assert!(mac_mem.starts_with("macOS host pid="), "unexpected: {mac_mem}");
+            assert!(mac_mem.contains("rss="), "unexpected: {mac_mem}");
+            assert!(!mac_mem.contains("rss=0.0MB"), "expected non-zero RSS: {mac_mem}");
+        }
+    }
+
+    #[test]
+    fn nonblocking_ring_and_reentrancy_guard_prevent_panic_and_logger_deadlocks() {
+        let _test_guard = bridge::NATIVE_DIAG_RING_TEST_LOCK.lock().unwrap();
+        bridge::clear_native_diag_ring();
+
+        // While the current thread holds NATIVE_DIAG_RING, try_record_native_diag_ring must
+        // return false immediately instead of deadlocking.
+        {
+            let _held = bridge::lock_native_diag_ring_for_test();
+            assert!(!bridge::try_record_native_diag_ring(
+                "ERROR",
+                "SYSTEM",
+                "RustPanic",
+                "panic while holding ring lock",
+                None,
+            ));
+        }
+        // Once released, non-blocking recording succeeds normally.
+        assert!(bridge::try_record_native_diag_ring(
+            "ERROR",
+            "SYSTEM",
+            "RustPanic",
+            "panic after lock release",
+            None,
+        ));
+        let snap = bridge::snapshot_native_diag_ring();
+        assert_eq!(snap.len(), 1);
+        assert!(snap[0].contains("panic after lock release"));
+        bridge::clear_native_diag_ring();
+
+        // ReentrancyGuard blocks nested entry and resets cleanly even across unwinds.
+        thread_local! {
+            static TEST_REENTER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        let outer = ReentrancyGuard::enter(&TEST_REENTER);
+        assert!(outer.is_some());
+        assert!(ReentrancyGuard::enter(&TEST_REENTER).is_none());
+        drop(outer);
+        let unwind_res = std::panic::catch_unwind(|| {
+            let _g = ReentrancyGuard::enter(&TEST_REENTER).expect("should enter before panic");
+            panic!("simulated nested panic");
+        });
+        assert!(unwind_res.is_err());
+        assert!(
+            ReentrancyGuard::enter(&TEST_REENTER).is_some(),
+            "RAII guard must reset flag on unwind"
+        );
     }
 }

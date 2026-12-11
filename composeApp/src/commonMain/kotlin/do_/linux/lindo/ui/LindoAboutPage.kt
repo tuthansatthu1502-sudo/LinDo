@@ -11,6 +11,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -20,6 +22,7 @@ import do_.linux.lindo.core.site.AuthorFeedbackSpec
 import do_.linux.lindo.ui.components.LinDoIcons
 import lindo.composeapp.generated.resources.Res
 import lindo.composeapp.generated.resources.lindo_brand_mark
+import lindo.composeapp.generated.resources.lindo_linuxdo_mark
 import org.jetbrains.compose.resources.painterResource
 
 private const val LINDO_PROJECT_URL = "https://github.com/lucaslus/LinDo"
@@ -45,7 +48,18 @@ internal fun LindoAboutPage(
                         Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 36.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Image(painterResource(Res.drawable.lindo_brand_mark), "Lindo 零度娘 LOGO", Modifier.size(76.dp))
+                        val hideMascot = LocalLinDoHideMascot.current
+                        val monochromeFilter = remember(palette.isLightweight) {
+                            if (palette.isLightweight) {
+                                ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+                            } else null
+                        }
+                        Image(
+                            painterResource(if (hideMascot) Res.drawable.lindo_linuxdo_mark else Res.drawable.lindo_brand_mark),
+                            if (hideMascot) "Lindo LOGO" else "Lindo 零度娘 LOGO",
+                            Modifier.size(if (hideMascot) 64.dp else 76.dp),
+                            colorFilter = monochromeFilter
+                        )
                         Spacer(Modifier.height(14.dp))
                         Text("Lindo", fontSize = 24.sp, fontWeight = FontWeight.SemiBold, color = palette.inkPrimary)
                         Spacer(Modifier.height(4.dp))

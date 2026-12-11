@@ -51,8 +51,8 @@ data class DiagnosticLogEntry(
  * 3. 本地双文件滚动持久化（上限约 1.5 MB），支持跨重启保留上次崩溃现场，并支持一键导出 `.log` 或在清理缓存时一并清空。
  */
 object LinDoDiagnosticLogger {
-    const val DEFAULT_APP_VERSION_NAME: String = "1.1.59"
-    const val DEFAULT_APP_BUILD: Int = 161
+    const val DEFAULT_APP_VERSION_NAME: String = "1.1.60"
+    const val DEFAULT_APP_BUILD: Int = 162
 
     @Volatile
     var APP_VERSION_NAME: String = DEFAULT_APP_VERSION_NAME
@@ -129,6 +129,13 @@ object LinDoDiagnosticLogger {
     @Volatile
     var runtimeEnvironmentProvider: (() -> List<String>)? = null
 
+    /**
+     * Optional UI state snapshot hook supplying a single privacy-safe line of active appearance/layout
+     * flags (themeStyle, darkMode, animations, compactFeed, hideMascot, floatingRefresh, splitFraction, pinnedCount).
+     */
+    @Volatile
+    var uiStateSnapshotProvider: (() -> String)? = null
+
     @Volatile
     internal var clockMsProvider: () -> Long = { System.currentTimeMillis() }
 
@@ -171,6 +178,145 @@ object LinDoDiagnosticLogger {
     private val topicDirectPathRegex = Regex("""(?i)^/t/(\d+)(?:/(\d+))?(\.json)?$""")
     private val userProfilePathRegex = Regex("""(?i)^/(u|users)/[^/]+(.*)$""")
     private val numericSegmentRegex = Regex("""/\d+(?=[/.]|$)""")
+    private val turnstileConsoleProbeRegex = Regex("""%c%[do]\b""", RegexOption.IGNORE_CASE)
+    private val foldableFrameworkPrefixes = listOf(
+        "androidx.compose.",
+        "android.view.",
+        "android.os.",
+        "android.app.",
+        "com.android.internal.",
+        "java.lang.reflect.",
+        "kotlinx.coroutines."
+    )
+
+    internal fun isNoisyWebViewConsoleError(sourceHost: String, message: String): Boolean {
+        val host = sourceHost.trim().lowercase()
+        val msg = message.trim()
+        if (msg.isEmpty()) return true
+        val isCfOrInline = host == "challenges.cloudflare.com" ||
+            host.endsWith(".cloudflare.com") ||
+            host == "inline"
+        if (isCfOrInline && (
+                msg.contains("font-size:0", ignoreCase = true) ||
+                    msg.contains("color:transparent", ignoreCase = true) ||
+                    turnstileConsoleProbeRegex.containsMatchIn(msg)
+                )
+        ) {
+            return true
+        }
+        if (msg.contains("cdn-cgi/challenge-platform", ignoreCase = true) &&
+            (msg.contains("font-size:0", ignoreCase = true) || turnstileConsoleProbeRegex.containsMatchIn(msg))
+        ) {
+            return true
+        }
+        return false
+    }
+
+    internal fun isBenignModalHttpError(
+        host: String,
+        path: String,
+        statusCode: Int,
+        isMainFrame: Boolean
+    ): Boolean {
+        if (isMainFrame) return false
+        val cleanHost = host.trim().lowercase()
+        val cleanPath = path.trim().lowercase()
+        if (statusCode == 401 &&
+            (cleanHost == "challenges.cloudflare.com" || cleanHost.endsWith(".cloudflare.com")) &&
+            cleanPath.contains("/pat/")
+        ) {
+            return true
+        }
+        if (statusCode == 404 &&
+            (cleanPath.endsWith("/favicon.ico") || cleanPath == "favicon.ico" || cleanPath.endsWith(".map"))
+        ) {
+            return true
+        }
+        return false
+    }
+
+    internal fun formatCrashStackTrace(throwable: Throwable, maxChars: Int = 12_000): String {
+        val chain = ArrayList<Throwable>(4)
+        var cur: Throwable? = throwable
+        while (cur != null && chain.size < 12 && chain.none { it === cur }) {
+            chain.add(cur)
+            cur = cur.cause
+        }
+
+        fun isFrameworkFrame(frame: StackTraceElement): Boolean {
+            val cls = frame.className
+            return foldableFrameworkPrefixes.any { cls.startsWith(it) }
+        }
+
+        fun formatSingleThrowable(t: Throwable, isRoot: Boolean, maxKeptFrames: Int): String {
+            val sb = StringBuilder(512)
+            if (!isRoot) sb.append("Caused by: ")
+            sb.append(t::class.java.name)
+            t.message?.takeIf { it.isNotBlank() }?.let {
+                sb.append(": ").append(it)
+            }
+            val frames = t.stackTrace
+            if (frames.isEmpty()) return sb.toString()
+
+            val headUnfolded = if (isRoot) 6 else 4
+            var kept = 0
+            var i = 0
+            while (i < frames.size && kept < maxKeptFrames) {
+                if (i >= headUnfolded && isFrameworkFrame(frames[i])) {
+                    var runEnd = i + 1
+                    while (runEnd < frames.size && isFrameworkFrame(frames[runEnd])) {
+                        runEnd++
+                    }
+                    val runLen = runEnd - i
+                    if (runLen >= 4) {
+                        sb.append("\n\tat ").append(frames[i])
+                        sb.append("\n\t... ").append(runLen - 1).append(" framework frames folded ...")
+                        kept += 2
+                        i = runEnd
+                        continue
+                    }
+                }
+                sb.append("\n\tat ").append(frames[i])
+                kept++
+                i++
+            }
+            val remaining = frames.size - i
+            if (remaining > 0) {
+                sb.append("\n\t... ").append(remaining).append(" more frames")
+            }
+            return sb.toString()
+        }
+
+        val sections = chain.mapIndexed { idx, t ->
+            formatSingleThrowable(t, isRoot = idx == 0, maxKeptFrames = if (idx == 0) 36 else 16)
+        }
+        val combined = sections.joinToString("\n")
+        if (combined.length <= maxChars) return combined
+
+        // Preserve every `Caused by:` section first so root causes are never truncated away
+        val causeSections = sections.drop(1)
+        val causeText = if (causeSections.isEmpty()) "" else "\n" + causeSections.joinToString("\n")
+        val reservedForCauses = causeText.length.coerceAtMost((maxChars * 2) / 3)
+        val primaryBudget = (maxChars - reservedForCauses - 32).coerceAtLeast(256)
+        val trimmedPrimary = if (sections[0].length <= primaryBudget) {
+            sections[0]
+        } else {
+            sections[0].take(primaryBudget).substringBeforeLast('\n', sections[0].take(primaryBudget)) +
+                "\n\t... (primary frames truncated)"
+        }
+        val trimmedCauses = if (causeText.length <= maxChars - trimmedPrimary.length) {
+            causeText
+        } else {
+            // Keep all Caused by headers even under extreme budget pressure
+            val headerOnly = chain.drop(1).joinToString("\n") { c ->
+                val m = c.message?.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
+                "Caused by: ${c::class.java.name}$m"
+            }
+            val budget = (maxChars - trimmedPrimary.length - 1).coerceAtLeast(0)
+            if (budget == 0) "" else "\n" + headerOnly.take(budget)
+        }
+        return (trimmedPrimary + trimmedCauses).take(maxChars)
+    }
 
     private fun buildDefaultPlatformSummary(): String {
         val osName = System.getProperty("os.name").orEmpty()
@@ -460,10 +606,6 @@ object LinDoDiagnosticLogger {
 
     fun recordUncaughtCrash(thread: Thread?, throwable: Throwable, contextNote: String? = null) {
         val threadName = thread?.name ?: "unknown-thread"
-        val sw = StringWriter(1024)
-        PrintWriter(sw).use { pw ->
-            throwable.printStackTrace(pw)
-        }
         val title = buildString {
             append(
                 LinDoNetworkCopy.DIAGNOSTIC_UNCAUGHT_CRASH.format(
@@ -476,13 +618,31 @@ object LinDoDiagnosticLogger {
                 append(contextNote.trim())
             }
         }
-        val msg = throwable.message?.takeIf { it.isNotBlank() }?.let { "message: $it\n" }.orEmpty()
+        val recentCrumbs = synchronized(lock) {
+            breadcrumbs.takeLast(15)
+        }
+        val stackText = formatCrashStackTrace(throwable, maxChars = 12_000)
+        val fullDetail = buildString(stackText.length + 512) {
+            append(stackText)
+            if (recentCrumbs.isNotEmpty()) {
+                appendLine()
+                appendLine("recent_breadcrumbs (last ${recentCrumbs.size}):")
+                for (bc in recentCrumbs) {
+                    append("  [")
+                    append(bc.timestampIso)
+                    append("] [")
+                    append(bc.tag)
+                    append("] ")
+                    appendLine(bc.action)
+                }
+            }
+        }.trimEnd()
         appendEntryInternal(
             level = DiagnosticLevel.FATAL,
             category = DiagnosticCategory.CRASH,
             tag = "UncaughtException",
             summary = redactSecrets(title).take(260),
-            detail = redactSecrets(msg + sw.toString()).take(6_000),
+            detail = redactSecrets(fullDetail).take(14_500),
             forceSyncDisk = true
         )
     }
@@ -941,6 +1101,7 @@ object LinDoDiagnosticLogger {
             cachedPersistedSizeBytes = 0L
             exportSaveHandler = null
             runtimeEnvironmentProvider = null
+            uiStateSnapshotProvider = null
             clockMsProvider = { System.currentTimeMillis() }
         }
         bumpVersion()
@@ -1037,6 +1198,10 @@ object LinDoDiagnosticLogger {
                     appendLine(redactSecrets(line.trim()))
                 }
             }
+            val uiStateLine = runCatching { uiStateSnapshotProvider?.invoke()?.trim() }.getOrNull()
+            if (!uiStateLine.isNullOrBlank()) {
+                appendLine("UiState      : ${redactSecrets(uiStateLine)}")
+            }
             if (!recentTrafficLine.isNullOrBlank()) {
                 appendLine("Traffic(60s) : $recentTrafficLine")
             }
@@ -1058,7 +1223,25 @@ object LinDoDiagnosticLogger {
             if (snap.isEmpty()) {
                 appendLine("(No diagnostic or crash events recorded.)")
             } else {
-                for (item in snap) {
+                var idx = 0
+                while (idx < snap.size) {
+                    val item = snap[idx]
+                    var runCount = 1
+                    if (item.level != DiagnosticLevel.FATAL) {
+                        while (idx + runCount < snap.size) {
+                            val next = snap[idx + runCount]
+                            if (next.level == item.level &&
+                                next.category == item.category &&
+                                next.tag == item.tag &&
+                                next.summary == item.summary &&
+                                next.detail == item.detail
+                            ) {
+                                runCount++
+                            } else {
+                                break
+                            }
+                        }
+                    }
                     append('[')
                     append(item.timestampIso)
                     append("] [")
@@ -1068,13 +1251,20 @@ object LinDoDiagnosticLogger {
                     append("] [")
                     append(item.tag)
                     append("] ")
-                    appendLine(item.summary)
+                    append(item.summary)
+                    if (runCount > 1) {
+                        append(" (×")
+                        append(runCount)
+                        append(')')
+                    }
+                    appendLine()
                     if (!item.detail.isNullOrBlank()) {
                         item.detail.lines().forEach { dLine ->
                             append("    ")
                             appendLine(dLine)
                         }
                     }
+                    idx += runCount
                 }
             }
         }

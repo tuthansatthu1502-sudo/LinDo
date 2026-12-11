@@ -6,6 +6,7 @@
 let katexPromise: Promise<typeof import("katex")> | null = null;
 let mermaidPromise: Promise<typeof import("mermaid")> | null = null;
 let mermaidSeq = 0;
+const PREVIEW_NODE_SIG_SYMBOL = Symbol.for("lindo.previewNodeSig");
 
 async function loadKatex() {
   if (!katexPromise) {
@@ -128,6 +129,11 @@ export async function renderMermaidBlock(preEl: HTMLElement): Promise<void> {
       svgEl.style.maxWidth = "100%";
       svgEl.style.height = "auto";
       svgEl.style.display = "inline-block";
+    }
+    if (!preEl.isConnected) return;
+    const preSig = (preEl as unknown as Record<symbol, string | undefined>)[PREVIEW_NODE_SIG_SYMBOL];
+    if (preSig !== undefined) {
+      (wrapper as unknown as Record<symbol, string | undefined>)[PREVIEW_NODE_SIG_SYMBOL] = preSig;
     }
     preEl.replaceWith(wrapper);
   } catch {

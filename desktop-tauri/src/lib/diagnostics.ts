@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
+import { getVersion as getTauriAppVersion } from "@tauri-apps/api/app";
 import type { DiagRuntimeSnapshot } from "./types";
 
-export const DESKTOP_APP_VERSION = "1.1.59";
+export const DESKTOP_APP_VERSION = "1.1.60";
 
 export type DiagCategory = "NETWORK" | "AUTH" | "ERROR" | "SYSTEM";
 export type DiagLevel = "INFO" | "WARN" | "ERROR";
@@ -25,8 +26,10 @@ export interface DiagEntry extends DiagEntryMeta {
 }
 
 const STORAGE_KEY = "lindo_desktop_diag_v1";
+const BREADCRUMBS_STORAGE_KEY = "lindo_desktop_diag_breadcrumbs_v1";
 const MAX_ENTRIES = 1200;
 const MAX_PERSISTED_ENTRIES = 400;
+const MAX_PERSISTED_BREADCRUMBS = 20;
 const PERSIST_DEBOUNCE_MS = 1500;
 const DUPLICATE_FOLD_WINDOW_MS = 30_000;
 const MAX_TRAFFIC_SAMPLES = 120;
@@ -39,6 +42,12 @@ const SENSITIVE_PATTERNS: Array<[RegExp, string]> = [
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, "<REDACTED_JWT>"],
   [/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, "<REDACTED_EMAIL>"],
   [/(\/session\/otp\/)([^/?#\s"']+)/gi, "$1<REDACTED_OTP>"],
+  [/(\/(?:Users|home)\/)([^/\s"'`<>]+)/g, "$1<REDACTED_USER>"],
+  [/([A-Za-z]:[\\/]+Users[\\/]+)([^\\/\s"'`<>]+)/gi, "$1<REDACTED_USER>"],
+  [/(\/(?:u|users|follow)\/)([A-Za-z0-9._%-]+)\.json\b/gi, "$1<REDACTED_USER>.json"],
+  [/(\/(?:u|users|follow)\/)([A-Za-z0-9._%-]+)/gi, "$1<REDACTED_USER>"],
+  [/(\/user_avatar\/[^/\s"'?#]+\/)([^/\s"'?#]+)/gi, "$1<REDACTED_USER>"],
+  [/(^|[\s([{"'，。：:])@(?![A-Za-z0-9_-]+\/)([A-Za-z0-9][A-Za-z0-9._-]{1,39})\b/g, "$1@<REDACTED_USER>"],
   [
     /([?&](?:payload|oneTimePassword|one_time_password|public_key|nonce|api_key|user_api_key|token|csrf|password|secret|q|term|search|query|email|login|username)=)([^&#\s"']+)/gi,
     "$1<REDACTED>",
@@ -75,7 +84,10 @@ export function normalizeApiPathForDiag(rawUrl: string): string {
     pathname = pathname
       .replace(/^\/t\/[^/]+\/\d+(\/\d+)?(\.json)?$/i, (_m, fl, ext) => `/t/:id${fl ? "/:floor" : ""}${ext || ""}`)
       .replace(/^\/t\/\d+(\/\d+)?(\.json)?$/i, (_m, fl, ext) => `/t/:id${fl ? "/:floor" : ""}${ext || ""}`)
-      .replace(/^\/(u|users)\/[^/]+(.*)$/i, (_m, p, rest) => `/${p.toLowerCase()}/:user${rest || ""}`)
+      .replace(
+        /^\/(u|users|follow)\/([^/]+?)(\.json)?(\/.*)?$/i,
+        (_m, p, _u, ext, rest) => `/${p.toLowerCase()}/:user${ext || ""}${rest || ""}`
+      )
       .replace(/\/\d+(?=[/.]|$)/g, "/:id");
   }
   const hostPrefix = host && host !== "linux.do" && host !== "www.linux.do" ? host : "";
@@ -92,6 +104,41 @@ export function redactDiagText(raw: string): string {
     out = out.replace(re, rep);
   }
   return out;
+}
+
+export const sanitizeDiagText = redactDiagText;
+
+let resolvedRuntimeAppVersion: string | null = null;
+let runtimeVersionPromise: Promise<string> | null = null;
+
+export function resolveRuntimeAppVersion(): Promise<string> {
+  if (resolvedRuntimeAppVersion) return Promise.resolve(resolvedRuntimeAppVersion);
+  if (runtimeVersionPromise) return runtimeVersionPromise;
+  runtimeVersionPromise = Promise.resolve()
+    .then(() => getTauriAppVersion())
+    .then((ver) => {
+      const clean = typeof ver === "string" ? ver.trim() : "";
+      if (clean) {
+        resolvedRuntimeAppVersion = clean;
+        return clean;
+      }
+      return DESKTOP_APP_VERSION;
+    })
+    .catch(() => DESKTOP_APP_VERSION);
+  return runtimeVersionPromise;
+}
+
+export function getEffectiveDesktopAppVersion(explicitVersion?: string | null): string {
+  const clean = explicitVersion?.trim();
+  if (clean && clean !== DESKTOP_APP_VERSION) {
+    return clean;
+  }
+  return resolvedRuntimeAppVersion || clean || DESKTOP_APP_VERSION;
+}
+
+export function resetRuntimeAppVersionForTest(): void {
+  resolvedRuntimeAppVersion = null;
+  runtimeVersionPromise = null;
 }
 
 interface ApiTrafficSample {
@@ -113,10 +160,12 @@ interface DiagBreadcrumb {
 
 let nextId = Date.now();
 let memoryEntries: DiagEntry[] | null = null;
+let breadcrumbsLoaded = false;
 const listeners = new Set<() => void>();
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let diagUnloadHookInstalled = false;
 const memoryCollectors = new Map<string, () => Record<string, number>>();
+let uiSettingsCollector: (() => string) | null = null;
 const apiTrafficRing: ApiTrafficSample[] = [];
 const diagBreadcrumbs: DiagBreadcrumb[] = [];
 let lastFoldMeta: {
@@ -126,6 +175,84 @@ let lastFoldMeta: {
   key: string;
   count: number;
 } | null = null;
+
+function ensureBreadcrumbsLoaded(): DiagBreadcrumb[] {
+  if (breadcrumbsLoaded) return diagBreadcrumbs;
+  breadcrumbsLoaded = true;
+  try {
+    if (typeof localStorage === "undefined") return diagBreadcrumbs;
+    const raw = localStorage.getItem(BREADCRUMBS_STORAGE_KEY);
+    if (!raw) return diagBreadcrumbs;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      for (const item of parsed.slice(-MAX_PERSISTED_BREADCRUMBS)) {
+        if (
+          item &&
+          typeof item.ts === "number" &&
+          typeof item.tsIso === "string" &&
+          typeof item.tag === "string" &&
+          typeof item.action === "string"
+        ) {
+          diagBreadcrumbs.push({
+            ts: item.ts,
+            tsIso: item.tsIso,
+            tag: item.tag.slice(0, 28),
+            action: redactDiagText(item.action).slice(0, 160),
+          });
+        }
+      }
+      if (diagBreadcrumbs.length > MAX_BREADCRUMBS) {
+        diagBreadcrumbs.splice(0, diagBreadcrumbs.length - MAX_BREADCRUMBS);
+      }
+    }
+  } catch {
+    // ignore corrupted breadcrumb cache
+  }
+  return diagBreadcrumbs;
+}
+
+export function setUiSettingsCollector(collector: (() => string) | null): void {
+  uiSettingsCollector = collector;
+}
+
+function formatRecentBreadcrumbsBlock(maxItems = 15): string {
+  const list = ensureBreadcrumbsLoaded();
+  if (list.length === 0) return "";
+  const slice = list.slice(-maxItems);
+  return (
+    `recent_breadcrumbs(${slice.length}):\n` +
+    slice.map((b) => `  [${b.tsIso}] [${b.tag}] ${b.action}`).join("\n")
+  );
+}
+
+function normalizeSummaryForFoldKey(summary: string): string {
+  return summary.replace(/\b\d+(?:\.\d+)?ms\b/gi, "<ms>");
+}
+
+function stripFoldSuffix(summary: string): string {
+  return summary.replace(/\s+\[x\d+ in 30s\]$/, "").trim();
+}
+
+function parseNativeRingLine(line: string): {
+  tsMs: number | null;
+  level: string;
+  category: string;
+  tag: string;
+  summary: string;
+} | null {
+  const m = line.match(/^\[([^\]]+)\]\s+\[([A-Z]+)\]\s+\[([^/\]]+)\/([^\]]+)\]\s+([\s\S]+)$/);
+  if (!m) return null;
+  const [, tsRaw, level, category, tag, rest] = m;
+  const parsedTs = Date.parse(tsRaw);
+  const summaryPart = rest.split(" | ")[0]?.trim() || rest.trim();
+  return {
+    tsMs: Number.isFinite(parsedTs) ? parsedTs : null,
+    level,
+    category,
+    tag,
+    summary: summaryPart,
+  };
+}
 
 export function recordApiTraffic(
   method: string,
@@ -199,6 +326,7 @@ export function formatLast10sApiTraffic(windowMs = 10_000, maxItems = 12): strin
 }
 
 export function recordDiagBreadcrumb(tag: string, action: string): void {
+  const list = ensureBreadcrumbsLoaded();
   const cleanTag = (tag || "UI").replace(/[|\r\n]/g, "/").trim().slice(0, 28) || "UI";
   const cleanAction = redactDiagText(action || "")
     .replace(/[\r\n]+/g, " ")
@@ -206,19 +334,31 @@ export function recordDiagBreadcrumb(tag: string, action: string): void {
     .slice(0, 160);
   if (!cleanAction) return;
   const now = Date.now();
-  const prev = diagBreadcrumbs[diagBreadcrumbs.length - 1];
+  const prev = list[list.length - 1];
   if (prev && prev.tag === cleanTag && prev.action === cleanAction && now - prev.ts < 500) {
     return;
   }
-  diagBreadcrumbs.push({
+  list.push({
     ts: now,
     tsIso: new Date(now).toISOString(),
     tag: cleanTag,
     action: cleanAction,
   });
-  if (diagBreadcrumbs.length > MAX_BREADCRUMBS) {
-    diagBreadcrumbs.splice(0, diagBreadcrumbs.length - MAX_BREADCRUMBS);
+  if (list.length > MAX_BREADCRUMBS) {
+    list.splice(0, list.length - MAX_BREADCRUMBS);
   }
+  scheduleDiagPersistenceOnly();
+}
+
+export const recordBreadcrumb = recordDiagBreadcrumb;
+
+export function getDiagBreadcrumbs(): DiagBreadcrumb[] {
+  return [...ensureBreadcrumbsLoaded()];
+}
+
+export function resetBreadcrumbsCacheForTest(): void {
+  diagBreadcrumbs.length = 0;
+  breadcrumbsLoaded = false;
 }
 
 export function registerDiagMemoryCollector(
@@ -305,9 +445,19 @@ export function flushDiagPersistenceNow(): void {
       // ignore
     }
   }
+  if (breadcrumbsLoaded) {
+    try {
+      localStorage.setItem(
+        BREADCRUMBS_STORAGE_KEY,
+        JSON.stringify(diagBreadcrumbs.slice(-MAX_PERSISTED_BREADCRUMBS))
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }
 }
 
-function persistAndNotify(immediate = false): void {
+function ensureDiagUnloadHook(): void {
   if (!diagUnloadHookInstalled && typeof window !== "undefined") {
     diagUnloadHookInstalled = true;
     const flush = () => {
@@ -316,6 +466,17 @@ function persistAndNotify(immediate = false): void {
     window.addEventListener("pagehide", flush);
     window.addEventListener("beforeunload", flush);
   }
+}
+
+function scheduleDiagPersistenceOnly(): void {
+  ensureDiagUnloadHook();
+  if (persistTimer === null) {
+    persistTimer = setTimeout(flushDiagPersistenceNow, PERSIST_DEBOUNCE_MS);
+  }
+}
+
+function persistAndNotify(immediate = false): void {
+  ensureDiagUnloadHook();
   if (immediate) {
     flushDiagPersistenceNow();
   } else if (persistTimer === null) {
@@ -335,7 +496,7 @@ export function diagLog(
   const list = ensureLoaded();
   const nowMs = Date.now();
   const safeSummary = redactDiagText(summary).slice(0, 360);
-  const foldKey = `${level}|${category}|${tag}|${safeSummary}`;
+  const foldKey = `${level}|${category}|${tag}|${normalizeSummaryForFoldKey(safeSummary)}`;
   if (
     lastFoldMeta &&
     lastFoldMeta.key === foldKey &&
@@ -392,10 +553,13 @@ export function getDiagEntries(category?: DiagCategory | "ALL"): DiagEntry[] {
 }
 
 export function clearDiagEntries(): void {
-  void invoke("clear_startup_log").catch(() => {});
+  void Promise.resolve()
+    .then(() => invoke("clear_startup_log"))
+    .catch(() => {});
   memoryEntries = [];
   apiTrafficRing.length = 0;
   diagBreadcrumbs.length = 0;
+  breadcrumbsLoaded = false;
   lastFoldMeta = null;
   if (persistTimer !== null) {
     clearTimeout(persistTimer);
@@ -403,6 +567,7 @@ export function clearDiagEntries(): void {
   }
   try {
     localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(BREADCRUMBS_STORAGE_KEY);
   } catch {
     // ignore
   }
@@ -457,12 +622,22 @@ export function buildDiagReport(
         : "light"
       : "unknown";
   const visState = typeof document !== "undefined" ? document.visibilityState || "unknown" : "unknown";
+  const effectiveVersion = getEffectiveDesktopAppVersion(appVersion);
+  let uiSettingsLine = "";
+  if (uiSettingsCollector) {
+    try {
+      uiSettingsLine = redactDiagText(uiSettingsCollector() || "").trim();
+    } catch {
+      uiSettingsLine = "";
+    }
+  }
   const headerLines = [
     `=== Lindo Desktop Diagnostics Report ===`,
-    `Version      : v${appVersion}`,
+    `Version      : v${effectiveVersion}`,
     `ExportedAt   : ${new Date().toISOString()}`,
     `Platform     : ${snapshot ? `${snapshot.os} (${snapshot.arch})` : navigator.platform || "unknown"} · DPR ${window.devicePixelRatio || 1} · ${window.innerWidth}x${window.innerHeight} · ${navigator.onLine ? "Online" : "Offline"}`,
     `ClientEnv    : ${[screenInfo, hwInfo, `theme=${themeMode}`, `visibility=${visState}`].filter(Boolean).join(" · ")}`,
+    ...(uiSettingsLine ? [`UiSettings   : ${uiSettingsLine}`] : []),
     `UserAgent    : ${redactDiagText(navigator.userAgent)}`,
     `Session      : ${sessionLabel}${snapshot ? ` · SavedAccounts=${snapshot.savedAccountsCount}` : ""}`,
   ];
@@ -497,16 +672,31 @@ export function buildDiagReport(
     headerLines.push("Native startup", snapshot.startupLog.trimEnd(), "");
   }
   if (snapshot?.nativeDiagRing && snapshot.nativeDiagRing.length > 0 && (!category || category === "ALL" || category === "SYSTEM" || category === "NETWORK")) {
-    headerLines.push(
-      `--- Native Bridge Ring (last ${snapshot.nativeDiagRing.length}) ---`,
-      ...snapshot.nativeDiagRing.map((line) => redactDiagText(line)),
-      ""
-    );
+    const mirroredKeys = new Set<string>();
+    for (const e of entries) {
+      const baseSummary = normalizeSummaryForFoldKey(stripFoldSuffix(e.summary));
+      mirroredKeys.add(`${e.level}|${e.category}|${e.tag}|${baseSummary}`);
+    }
+    const uniqueNativeLines = snapshot.nativeDiagRing.filter((rawLine) => {
+      const safeLine = redactDiagText(rawLine);
+      const parsed = parseNativeRingLine(safeLine);
+      if (!parsed) return true;
+      const key = `${parsed.level}|${parsed.category}|${parsed.tag}|${normalizeSummaryForFoldKey(parsed.summary)}`;
+      return !mirroredKeys.has(key);
+    });
+    if (uniqueNativeLines.length > 0) {
+      headerLines.push(
+        `--- Native Bridge Ring (last ${uniqueNativeLines.length}) ---`,
+        ...uniqueNativeLines.map((line) => redactDiagText(line)),
+        ""
+      );
+    }
   }
-  if (diagBreadcrumbs.length > 0 && (!category || category === "ALL" || category === "SYSTEM")) {
+  const breadcrumbs = ensureBreadcrumbsLoaded();
+  if (breadcrumbs.length > 0 && (!category || category === "ALL" || category === "SYSTEM")) {
     headerLines.push(
-      `--- Recent Breadcrumbs (last ${diagBreadcrumbs.length}) ---`,
-      ...diagBreadcrumbs.map((b) => `[${b.tsIso}] [${b.tag}] ${b.action}`),
+      `--- Recent Breadcrumbs (last ${breadcrumbs.length}) ---`,
+      ...breadcrumbs.map((b) => `[${b.tsIso}] [${b.tag}] ${b.action}`),
       ""
     );
   }
@@ -531,6 +721,7 @@ export async function exportDiagLogToFile(
   category?: DiagCategory | "ALL",
   username?: string | null
 ): Promise<string> {
+  await resolveRuntimeAppVersion();
   const snapshot = await fetchDiagRuntimeSnapshot();
   const now = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -542,15 +733,43 @@ export async function exportDiagLogToFile(
   return invoke<string>("export_diagnostic_log", { fileName, content });
 }
 
+export function recordErrorBoundaryCrash(
+  error: Error,
+  componentStack?: string | null
+): void {
+  const parts: string[] = [];
+  if (error?.stack) {
+    parts.push(`stack:\n${String(error.stack)}`);
+  }
+  const comp = (componentStack || "").trim();
+  if (comp) {
+    parts.push(`componentStack:\n${comp}`);
+  }
+  const crumbs = formatRecentBreadcrumbsBlock();
+  if (crumbs) {
+    parts.push(crumbs);
+  }
+  diagLog(
+    "ERROR",
+    "ERROR",
+    "ErrorBoundary",
+    error?.message ? `React 渲染异常: ${error.message}` : "React 渲染异常",
+    parts.join("\n\n") || undefined
+  );
+  flushDiagPersistenceNow();
+}
+
 let globalHooksInstalled = false;
 export function installGlobalDiagHooks(appVersion: string): void {
   if (globalHooksInstalled || typeof window === "undefined") return;
   globalHooksInstalled = true;
+  ensureBreadcrumbsLoaded();
+  void resolveRuntimeAppVersion();
   diagLog(
     "INFO",
     "SYSTEM",
     "Bootstrap",
-    `Lindo Desktop v${appVersion} 界面启动`,
+    `Lindo Desktop v${getEffectiveDesktopAppVersion(appVersion)} 界面启动`,
     `viewport=${window.innerWidth}x${window.innerHeight} dpr=${window.devicePixelRatio || 1} online=${navigator.onLine} platform=${navigator.platform || "unknown"}`
   );
   window.addEventListener("online", () => {
@@ -568,24 +787,31 @@ export function installGlobalDiagHooks(appVersion: string): void {
   }
   window.addEventListener("beforeunload", flushDiagPersistenceNow);
   window.addEventListener("error", (ev) => {
+    const baseDetail = ev.error?.stack
+      ? String(ev.error.stack)
+      : `${ev.filename || ""}:${ev.lineno || 0}`;
+    const crumbs = formatRecentBreadcrumbsBlock();
     diagLog(
       "ERROR",
       "ERROR",
       "WindowError",
       ev.message || "未捕获运行时异常",
-      ev.error?.stack ? String(ev.error.stack) : `${ev.filename || ""}:${ev.lineno || 0}`
+      crumbs ? `${baseDetail}\n\n${crumbs}` : baseDetail
     );
   });
   window.addEventListener("unhandledrejection", (ev) => {
     const reason = ev.reason;
     const msg =
       reason instanceof Error ? reason.message : typeof reason === "string" ? reason : "Promise 异常";
+    const baseDetail = reason instanceof Error && reason.stack ? String(reason.stack) : "";
+    const crumbs = formatRecentBreadcrumbsBlock();
+    const detail = [baseDetail, crumbs].filter(Boolean).join("\n\n") || undefined;
     diagLog(
       "WARN",
       "ERROR",
       "UnhandledRejection",
       msg,
-      reason instanceof Error ? reason.stack : undefined
+      detail
     );
   });
 }

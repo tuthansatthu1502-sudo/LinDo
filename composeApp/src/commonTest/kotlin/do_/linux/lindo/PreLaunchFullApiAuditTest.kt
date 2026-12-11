@@ -859,11 +859,22 @@ class PreLaunchFullApiAuditTest {
                         200 to """{"boost":{"id":9901,"post_id":602,"cooked":"<p>🚀 前排支持</p>","can_delete":true,"user":{"id":42,"username":"lucas"}}}"""
                     url == "https://linux.do/discourse-boosts/boosts/9901.json" && method == "DELETE" ->
                         200 to """{"success":"OK"}"""
-                    url == "https://linux.do/t/8800/bookmark.json" && method == "PUT" ->
-                        200 to """{"success":"OK"}"""
+                    url == "https://linux.do/bookmarks.json" && method == "POST" -> {
+                        val bType = form?.get("bookmarkable_type")
+                        val bId = form?.get("bookmarkable_id")
+                        when {
+                            bType == "Post" && bId == "601" -> 200 to """{"id":773,"bookmarkable_id":601,"bookmarkable_type":"Post"}"""
+                            bType == "Topic" && bId == "8800" -> 200 to """{"id":772,"bookmarkable_id":8800,"bookmarkable_type":"Topic"}"""
+                            else -> 422 to """{"errors":["unexpected bookmark params: $bType/$bId"]}"""
+                        }
+                    }
                     url == "https://linux.do/t/8800/remove_bookmarks.json" && method == "PUT" ->
                         200 to """{"success":"OK"}"""
                     url == "https://linux.do/bookmarks/771.json" && method == "DELETE" ->
+                        200 to """{"success":"OK"}"""
+                    url == "https://linux.do/bookmarks/772.json" && method == "DELETE" ->
+                        200 to """{"success":"OK"}"""
+                    url == "https://linux.do/bookmarks/773.json" && method == "DELETE" ->
                         200 to """{"success":"OK"}"""
                     url == "https://linux.do/t/8800/notifications.json" && method == "POST" -> {
                         assertEquals("3", form?.get("notification_level"))
@@ -946,8 +957,16 @@ class PreLaunchFullApiAuditTest {
             assertTrue(deletedBoost.ok)
             assertTrue(LinuxDoRepository.getPostBoostSnapshot(602)?.boosts.isNullOrEmpty())
 
-            // Bookmarks, Notification Level, Solution, Flag
+            // Bookmarks (modern POST /bookmarks.json -> cached DELETE /bookmarks/{id}.json -> fallback remove_bookmarks)
             assertTrue(LinuxDoRepository.setTopicBookmark(8800, bookmarked = true))
+            assertEquals(772, LinuxDoRepository.cachedTopicBookmarkId(8800))
+            assertTrue(LinuxDoRepository.setTopicBookmark(8800, bookmarked = false))
+            assertEquals(null, LinuxDoRepository.cachedTopicBookmarkId(8800))
+            // Post-level bookmark via firstPostId (matches Discourse Web / Desktop) + cached delete
+            assertTrue(LinuxDoRepository.setTopicBookmark(8800, bookmarked = true, firstPostId = 601))
+            assertEquals(773, LinuxDoRepository.cachedTopicBookmarkId(8800))
+            assertTrue(LinuxDoRepository.setTopicBookmark(8800, bookmarked = false))
+            // Fallback when bookmarkId is unknown (e.g. legacy session bookmark)
             assertTrue(LinuxDoRepository.setTopicBookmark(8800, bookmarked = false))
             assertTrue(LinuxDoRepository.deleteBookmark(771))
             assertTrue(LinuxDoRepository.setTopicNotificationLevel(8800, level = 3))

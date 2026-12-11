@@ -28,6 +28,114 @@ fn default_trust_level() -> i32 {
     1
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PinnedTopicRecord {
+    pub topic_id: i64,
+    pub title: String,
+    #[serde(default)]
+    pub slug: String,
+    #[serde(default)]
+    pub category_name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub category_color_hex: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub category_restricted: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub author_username: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub author_avatar_template: String,
+    #[serde(default)]
+    pub pinned_at: i64,
+}
+
+pub const MAX_PINNED_TOPICS: usize = 20;
+
+fn sanitize_pinned_text(raw: &str, max_chars: usize) -> String {
+    let mut out = String::with_capacity(raw.len().min(max_chars * 4));
+    let mut prev_space = true;
+    let mut count = 0usize;
+    for ch in raw.chars() {
+        if ch == '\r' || ch == '\n' || ch == '\t' || ch == ' ' {
+            if !prev_space && count < max_chars {
+                out.push(' ');
+                count += 1;
+                prev_space = true;
+            }
+            continue;
+        }
+        if ch.is_control() {
+            continue;
+        }
+        if count >= max_chars {
+            break;
+        }
+        out.push(ch);
+        count += 1;
+        prev_space = false;
+    }
+    out.trim().to_string()
+}
+
+pub fn normalize_pinned_topics(raw: Vec<PinnedTopicRecord>) -> Vec<PinnedTopicRecord> {
+    let mut out = Vec::with_capacity(raw.len().min(MAX_PINNED_TOPICS));
+    for item in raw {
+        if item.topic_id <= 0 {
+            continue;
+        }
+        if out.iter().any(|existing: &PinnedTopicRecord| existing.topic_id == item.topic_id) {
+            continue;
+        }
+        let clean_title = sanitize_pinned_text(&item.title, 180);
+        let title = if clean_title.is_empty() {
+            format!("话题 #{}", item.topic_id)
+        } else {
+            clean_title
+        };
+        let slug = sanitize_pinned_text(&item.slug, 160);
+        let category_name = sanitize_pinned_text(&item.category_name, 64);
+        let category_color_hex = sanitize_pinned_text(&item.category_color_hex, 16);
+        let author_username = sanitize_pinned_text(&item.author_username, 64);
+        let author_avatar_template = sanitize_pinned_text(&item.author_avatar_template, 300);
+        let mut tags = Vec::with_capacity(item.tags.len().min(5));
+        for raw_tag in item.tags {
+            let clean_tag = sanitize_pinned_text(&raw_tag, 36);
+            if clean_tag.is_empty() {
+                continue;
+            }
+            if tags.iter().any(|t: &String| t.eq_ignore_ascii_case(&clean_tag)) {
+                continue;
+            }
+            tags.push(clean_tag);
+            if tags.len() >= 5 {
+                break;
+            }
+        }
+        out.push(PinnedTopicRecord {
+            topic_id: item.topic_id,
+            title,
+            slug,
+            category_name,
+            category_color_hex,
+            category_restricted: item.category_restricted,
+            tags,
+            author_username,
+            author_avatar_template,
+            pinned_at: item.pinned_at.max(0),
+        });
+        if out.len() >= MAX_PINNED_TOPICS {
+            break;
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedAccountEntry {
@@ -40,6 +148,8 @@ pub struct SavedAccountEntry {
     pub read_floors: HashMap<String, i32>,
     #[serde(default)]
     pub drafts: HashMap<String, LocalDraftRecord>,
+    #[serde(default)]
+    pub pinned_topics: Vec<PinnedTopicRecord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -51,6 +161,9 @@ pub struct UserPreferences {
     /// "WARM_ORANGE" | "OFFICIAL_GOLD" | "GEEK_BLUE" | "BAMBOO_GREEN" | "IDEAL_RED" | "SOFT_PURPLE" | "CLEAR_TEAL"
     #[serde(default = "default_theme_option")]
     pub theme_option: String,
+    /// "standard" | "lightweight"
+    #[serde(default = "default_theme_style")]
+    pub theme_style: String,
     #[serde(default = "default_font_scale")]
     pub font_scale: f32,
     #[serde(default = "default_split_fraction")]
@@ -68,6 +181,14 @@ pub struct UserPreferences {
     #[serde(default)]
     pub keep_open_topics: bool,
     #[serde(default)]
+    pub hide_mascot: bool,
+    #[serde(default)]
+    pub floating_refresh_button: bool,
+    #[serde(default = "default_floating_refresh_edge")]
+    pub floating_refresh_edge: String,
+    #[serde(default = "default_floating_refresh_y_ratio")]
+    pub floating_refresh_y_ratio: f32,
+    #[serde(default)]
     pub nav_order: Vec<String>,
     #[serde(default = "default_discover_section_order")]
     pub discover_section_order: Vec<String>,
@@ -81,6 +202,16 @@ fn default_appearance() -> String {
 }
 fn default_theme_option() -> String {
     "WARM_ORANGE".to_string()
+}
+fn default_theme_style() -> String {
+    "standard".to_string()
+}
+pub fn normalize_theme_style(raw: &str) -> String {
+    if raw.trim().eq_ignore_ascii_case("lightweight") {
+        "lightweight".to_string()
+    } else {
+        "standard".to_string()
+    }
 }
 fn default_font_scale() -> f32 {
     1.0
@@ -122,6 +253,12 @@ pub fn normalize_discover_section_order(saved: &[String]) -> Vec<String> {
     normalized
 }
 
+fn default_floating_refresh_edge() -> String {
+    "right".to_string()
+}
+fn default_floating_refresh_y_ratio() -> f32 {
+    0.82
+}
 fn default_ech_routing_mode() -> String {
     "smart_auto".to_string()
 }
@@ -131,6 +268,7 @@ impl Default for UserPreferences {
         Self {
             appearance: default_appearance(),
             theme_option: default_theme_option(),
+            theme_style: default_theme_style(),
             font_scale: default_font_scale(),
             split_fraction: default_split_fraction(),
             compact_feed: true,
@@ -139,6 +277,10 @@ impl Default for UserPreferences {
             show_home_motto: false,
             auto_open_first_topic: false,
             keep_open_topics: false,
+            hide_mascot: false,
+            floating_refresh_button: false,
+            floating_refresh_edge: default_floating_refresh_edge(),
+            floating_refresh_y_ratio: default_floating_refresh_y_ratio(),
             nav_order: Vec::new(),
             discover_section_order: default_discover_section_order(),
             ech_routing_mode: default_ech_routing_mode(),
@@ -200,6 +342,8 @@ pub struct PersistedState {
     pub read_floors: HashMap<String, i32>,
     #[serde(default)]
     pub drafts: HashMap<String, LocalDraftRecord>,
+    #[serde(default)]
+    pub pinned_topics: Vec<PinnedTopicRecord>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -381,8 +525,14 @@ pub fn load_or_migrate_state() -> PersistedState {
     if legacy_file.exists() {
         let _ = fs::rename(&legacy_file, legacy_file.with_extension("properties.migrated"));
     }
+    existing.preferences.theme_style =
+        normalize_theme_style(&existing.preferences.theme_style);
     existing.preferences.discover_section_order =
         normalize_discover_section_order(&existing.preferences.discover_section_order);
+    existing.pinned_topics = normalize_pinned_topics(existing.pinned_topics);
+    for acct in &mut existing.saved_accounts {
+        acct.pinned_topics = normalize_pinned_topics(std::mem::take(&mut acct.pinned_topics));
+    }
     prune_read_floors_map(&mut existing.read_floors, MAX_PERSISTED_READ_FLOORS);
     enforce_private_file_permissions(&state_file);
     existing
@@ -434,6 +584,7 @@ fn apply_legacy_props(target: &mut PersistedState, props: &HashMap<String, Strin
                     needs_login: s.needs_login,
                     read_floors: HashMap::new(),
                     drafts: HashMap::new(),
+                    pinned_topics: Vec::new(),
                 })
                 .collect();
         }
@@ -449,6 +600,12 @@ fn apply_legacy_props(target: &mut PersistedState, props: &HashMap<String, Strin
     }
     if let Some(theme) = props.get("theme_option").filter(|s| !s.is_empty()) {
         target.preferences.theme_option = theme.clone();
+    }
+    if let Some(style) = props.get("ui_theme_style").filter(|s| !s.is_empty()) {
+        target.preferences.theme_style = normalize_theme_style(style);
+    }
+    if let Some(hide_mascot) = props.get("ui_hide_mascot").and_then(|value| value.parse::<bool>().ok()) {
+        target.preferences.hide_mascot = hide_mascot;
     }
     if let Some(scale) = props
         .get("ui_font_scale_mac_v3")
@@ -496,6 +653,7 @@ pub fn snapshot_active_account_state(st: &mut PersistedState) {
         entry.profile = active.clone();
         entry.read_floors = st.read_floors.clone();
         entry.drafts = st.drafts.clone();
+        entry.pinned_topics = st.pinned_topics.clone();
     } else {
         st.saved_accounts.push(SavedAccountEntry {
             profile: active.clone(),
@@ -503,6 +661,7 @@ pub fn snapshot_active_account_state(st: &mut PersistedState) {
             needs_login: false,
             read_floors: st.read_floors.clone(),
             drafts: st.drafts.clone(),
+            pinned_topics: st.pinned_topics.clone(),
         });
     }
 }
@@ -525,6 +684,7 @@ pub fn apply_switch_saved_account_state(
     st.expired_username = None;
     st.read_floors = target.read_floors.clone();
     st.drafts = target.drafts.clone();
+    st.pinned_topics = normalize_pinned_topics(target.pinned_topics.clone());
     Some(target)
 }
 
@@ -543,6 +703,7 @@ pub fn apply_logout_state(st: &mut PersistedState, remove_saved: bool) {
     st.unread_notifications = 0;
     st.read_floors.clear();
     st.drafts.clear();
+    st.pinned_topics.clear();
     let cf_only: Vec<String> = st
         .raw_cookies
         .split(';')
@@ -591,6 +752,10 @@ static STATE_FILE_WRITE_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::s
 pub fn save_state_to_path(state: &PersistedState, path: &Path) {
     let mut sanitized = state.clone();
     prune_read_floors_map(&mut sanitized.read_floors, MAX_PERSISTED_READ_FLOORS);
+    sanitized.pinned_topics = normalize_pinned_topics(sanitized.pinned_topics);
+    for acct in &mut sanitized.saved_accounts {
+        acct.pinned_topics = normalize_pinned_topics(std::mem::take(&mut acct.pinned_topics));
+    }
     sanitized.raw_cookies = sanitized
         .raw_cookies
         .split(';')
@@ -723,6 +888,7 @@ mod tests {
             needs_login: false,
             read_floors: HashMap::new(),
             drafts: HashMap::new(),
+            pinned_topics: Vec::new(),
         });
         st.saved_accounts.push(SavedAccountEntry {
             profile: sample_user(2, "bob"),
@@ -730,6 +896,7 @@ mod tests {
             needs_login: false,
             read_floors: bob_floors,
             drafts: bob_drafts,
+            pinned_topics: Vec::new(),
         });
 
         // Switch Alice -> Bob: Alice's floors & drafts snapshotted, Bob's restored
@@ -840,6 +1007,210 @@ mod tests {
             reloaded.preferences.discover_section_order,
             vec!["tags", "hot-topics", "ecosystem", "categories"]
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn theme_style_and_hide_mascot_default_safely_and_roundtrip() {
+        // Legacy JSON missing both fields defaults to standard theme + mascot visible
+        let legacy_prefs: UserPreferences = serde_json::from_str(r#"{"appearance":"dark"}"#).unwrap();
+        assert_eq!(legacy_prefs.theme_style, "standard");
+        assert!(!legacy_prefs.hide_mascot);
+
+        assert_eq!(normalize_theme_style("LIGHTWEIGHT"), "lightweight");
+        assert_eq!(normalize_theme_style(" lightweight "), "lightweight");
+        assert_eq!(normalize_theme_style("unexpected"), "standard");
+
+        let dir = std::env::temp_dir().join(format!(
+            "lindo_theme_style_test_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let path = dir.join("tauri_state.json");
+        let mut st = PersistedState::default();
+        st.preferences.theme_style = "lightweight".into();
+        st.preferences.hide_mascot = true;
+        save_state_to_path(&st, &path);
+
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"themeStyle\""));
+        assert!(raw.contains("\"hideMascot\""));
+        let reloaded: PersistedState = serde_json::from_str(&raw).unwrap();
+        assert_eq!(reloaded.preferences.theme_style, "lightweight");
+        assert!(reloaded.preferences.hide_mascot);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn floating_refresh_preferences_default_off_and_roundtrip() {
+        let legacy_prefs: UserPreferences = serde_json::from_str(r#"{"appearance":"dark"}"#).unwrap();
+        assert!(!legacy_prefs.floating_refresh_button);
+        assert_eq!(legacy_prefs.floating_refresh_edge, "right");
+        assert!((legacy_prefs.floating_refresh_y_ratio - 0.82).abs() < 0.001);
+
+        let dir = std::env::temp_dir().join(format!(
+            "lindo_floating_refresh_test_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let path = dir.join("tauri_state.json");
+        let mut st = PersistedState::default();
+        st.preferences.floating_refresh_button = true;
+        st.preferences.floating_refresh_edge = "left".into();
+        st.preferences.floating_refresh_y_ratio = 0.35;
+        save_state_to_path(&st, &path);
+
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"floatingRefreshButton\""));
+        assert!(raw.contains("\"floatingRefreshEdge\""));
+        assert!(raw.contains("\"floatingRefreshYRatio\""));
+        let reloaded: PersistedState = serde_json::from_str(&raw).unwrap();
+        assert!(reloaded.preferences.floating_refresh_button);
+        assert_eq!(reloaded.preferences.floating_refresh_edge, "left");
+        assert!((reloaded.preferences.floating_refresh_y_ratio - 0.35).abs() < 0.001);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn sample_pinned(topic_id: i64, title: &str) -> PinnedTopicRecord {
+        PinnedTopicRecord {
+            topic_id,
+            title: title.to_string(),
+            slug: format!("topic-{topic_id}"),
+            category_name: "开发调优".to_string(),
+            category_color_hex: "0088CC".to_string(),
+            tags: vec!["Rust".to_string(), "Tauri".to_string()],
+            author_username: "alice".to_string(),
+            author_avatar_template: "/user_avatar/linux.do/alice/{size}/1.png".to_string(),
+            pinned_at: 1_700_000_000 + topic_id,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn pinned_topics_deserialize_legacy_json_and_normalize_cap_dedup_and_control_chars() {
+        // 1. Legacy JSON without `pinnedTopics` deserializes cleanly to empty Vec
+        let legacy_state: PersistedState = serde_json::from_str(r#"{"unreadNotifications": 0}"#).unwrap();
+        assert!(legacy_state.pinned_topics.is_empty());
+
+        let legacy_acct: SavedAccountEntry = serde_json::from_str(
+            r#"{"profile":{"userId":1,"username":"alice","displayName":"Alice","avatarTemplate":""}}"#,
+        )
+        .unwrap();
+        assert!(legacy_acct.pinned_topics.is_empty());
+
+        // 2. Deduplicates by topic_id, filters invalid <= 0 IDs, strips control chars, trims, caps at 20
+        let mut raw = vec![
+            sample_pinned(0, "invalid zero"),
+            sample_pinned(-5, "invalid negative"),
+            PinnedTopicRecord {
+                topic_id: 101,
+                title: "  \u{0000}Lindo\t\n主贴\x1b指南  ".to_string(),
+                slug: "  lindo\x07-main  ".to_string(),
+                category_name: " 开发\n调优 ".to_string(),
+                category_color_hex: " 0088CC ".to_string(),
+                category_restricted: true,
+                tags: vec![
+                    " 纯水 ".to_string(),
+                    "纯水".to_string(),
+                    "人工智能".to_string(),
+                    "   ".to_string(),
+                ],
+                author_username: " trader ".to_string(),
+                author_avatar_template: "/user_avatar/linux.do/trader/{size}/1.png".to_string(),
+                pinned_at: -10,
+            },
+            sample_pinned(101, "Duplicate 101 must be ignored"),
+            PinnedTopicRecord {
+                topic_id: 102,
+                title: "   \u{0007}   ".to_string(),
+                pinned_at: 500,
+                ..Default::default()
+            },
+        ];
+        for id in 200..230 {
+            raw.push(sample_pinned(id, &format!("Topic {id}")));
+        }
+
+        let normalized = normalize_pinned_topics(raw);
+        assert_eq!(normalized.len(), MAX_PINNED_TOPICS);
+        assert_eq!(normalized[0].topic_id, 101);
+        assert_eq!(normalized[0].title, "Lindo 主贴指南");
+        assert_eq!(normalized[0].slug, "lindo-main");
+        assert_eq!(normalized[0].category_name, "开发 调优");
+        assert_eq!(normalized[0].category_color_hex, "0088CC");
+        assert!(normalized[0].category_restricted);
+        assert_eq!(normalized[0].tags, vec!["纯水".to_string(), "人工智能".to_string()]);
+        assert_eq!(normalized[0].author_username, "trader");
+        assert_eq!(
+            normalized[0].author_avatar_template,
+            "/user_avatar/linux.do/trader/{size}/1.png"
+        );
+        assert_eq!(normalized[0].pinned_at, 0);
+        assert_eq!(normalized[1].topic_id, 102);
+        assert_eq!(normalized[1].title, "话题 #102");
+        assert_eq!(normalized[2].topic_id, 200);
+        assert_eq!(normalized.last().unwrap().topic_id, 217);
+    }
+
+    #[test]
+    fn pinned_topics_are_isolated_per_account_on_switch_logout_and_disk_roundtrip() {
+        let mut st = PersistedState::default();
+        st.current_user = Some(sample_user(1, "alice"));
+        st.raw_cookies = "_t=tok_alice".to_string();
+        st.pinned_topics = vec![
+            sample_pinned(3328943, "Lindo 官方主贴"),
+            sample_pinned(1001, "Alice 专属资料"),
+        ];
+        st.saved_accounts.push(SavedAccountEntry {
+            profile: sample_user(1, "alice"),
+            cookies: "_t=tok_alice".to_string(),
+            needs_login: false,
+            read_floors: HashMap::new(),
+            drafts: HashMap::new(),
+            pinned_topics: Vec::new(),
+        });
+        st.saved_accounts.push(SavedAccountEntry {
+            profile: sample_user(2, "bob"),
+            cookies: "_t=tok_bob".to_string(),
+            needs_login: false,
+            read_floors: HashMap::new(),
+            drafts: HashMap::new(),
+            pinned_topics: vec![sample_pinned(2002, "Bob 固定话题")],
+        });
+
+        // Switch Alice -> Bob: Alice's pinned topics snapshotted, Bob's restored
+        assert!(apply_switch_saved_account_state(&mut st, "bob").is_some());
+        assert_eq!(st.pinned_topics.len(), 1);
+        assert_eq!(st.pinned_topics[0].topic_id, 2002);
+
+        // Bob pins another topic, then logs out keeping saved account
+        st.pinned_topics.push(sample_pinned(2003, "Bob 第二条"));
+        apply_logout_state(&mut st, false);
+        assert!(st.pinned_topics.is_empty());
+
+        // Switch back to Alice: Alice's exact 2 pinned topics restored with zero Bob leakage
+        assert!(apply_switch_saved_account_state(&mut st, "alice").is_some());
+        assert_eq!(st.pinned_topics.len(), 2);
+        assert_eq!(st.pinned_topics[0].topic_id, 3328943);
+        assert_eq!(st.pinned_topics[1].topic_id, 1001);
+
+        // Disk round-trip preserves camelCase `pinnedTopics`
+        let dir = std::env::temp_dir().join(format!(
+            "lindo_pinned_topics_test_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let path = dir.join("tauri_state.json");
+        save_state_to_path(&st, &path);
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"pinnedTopics\""));
+        let reloaded: PersistedState = serde_json::from_str(&raw).unwrap();
+        assert_eq!(reloaded.pinned_topics.len(), 2);
+        assert_eq!(reloaded.pinned_topics[0].topic_id, 3328943);
+
+        // Switch to Bob from reloaded state: both Bob pins preserved
+        let mut reloaded_mut = reloaded;
+        assert!(apply_switch_saved_account_state(&mut reloaded_mut, "bob").is_some());
+        assert_eq!(reloaded_mut.pinned_topics.len(), 2);
+        assert_eq!(reloaded_mut.pinned_topics[1].topic_id, 2003);
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

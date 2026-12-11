@@ -28,9 +28,14 @@ export type EchRoutingModePref =
   | "ech_priority"
   | "system_default";
 
+export type ThemeStylePref = "standard" | "lightweight";
+
+export type FloatingRefreshEdge = "left" | "right";
+
 export interface UserPreferences {
   appearance: "system" | "light" | "dark";
   themeOption: string;
+  themeStyle?: ThemeStylePref;
   fontScale: number;
   splitFraction: number;
   compactFeed: boolean;
@@ -39,6 +44,10 @@ export interface UserPreferences {
   showHomeMotto?: boolean;
   keepOpenTopics?: boolean;
   autoOpenFirstTopic?: boolean;
+  hideMascot?: boolean;
+  floatingRefreshButton?: boolean;
+  floatingRefreshEdge?: FloatingRefreshEdge;
+  floatingRefreshYRatio?: number;
   navOrder?: string[];
   discoverSectionOrder?: DiscoverSectionId[];
   echRoutingMode?: EchRoutingModePref | "smart_bypass" | "direct_only";
@@ -73,6 +82,19 @@ export interface CloudDraftItem {
   createdAt?: string;
 }
 
+export interface PinnedTopicRecord {
+  topicId: number;
+  title: string;
+  slug?: string;
+  categoryName?: string;
+  categoryColorHex?: string;
+  categoryRestricted?: boolean;
+  tags?: string[];
+  authorUsername?: string;
+  authorAvatarTemplate?: string;
+  pinnedAt: number;
+}
+
 export interface BootstrapState {
   currentUser?: UserProfile | null;
   expiredUsername?: string | null;
@@ -81,6 +103,7 @@ export interface BootstrapState {
   preferences: UserPreferences;
   readFloors: Record<string, number>;
   drafts: Record<string, LocalDraftRecord>;
+  pinnedTopics?: PinnedTopicRecord[];
 }
 
 export interface BootstrapPayload {
@@ -414,6 +437,8 @@ export interface PostItemModel {
   editReason?: string | null;
   canEdit: boolean;
   canDelete: boolean;
+  yours?: boolean;
+  canLike?: boolean;
   isSmallAction?: boolean;
   actionCode?: string | null;
   isDeletedTombstone?: boolean;
@@ -453,6 +478,9 @@ export interface TopicDetailModel {
   canEditTopic?: boolean;
   hasSummary: boolean;
   summarizable?: boolean;
+  replyCost?: number;
+  viewerParticipated?: boolean;
+  participantUsernames?: string[];
 }
 
 export interface ConnectMetricItem {
@@ -497,6 +525,9 @@ export interface NotificationItem {
   badgeId?: number;
   badgeName?: string;
   chatChannelId?: number;
+  chatChannelTitle?: string;
+  groupName?: string;
+  customActionLabel?: string;
 }
 
 export interface TagChoiceOption {
@@ -637,6 +668,9 @@ export interface ComposerLaunchRequest {
   replyQuote?: string;
   initialTags?: string[];
   draftKeyOverride?: string;
+  replyCost?: number;
+  isLotteryTopic?: boolean;
+  hasParticipated?: boolean;
 }
 
 export interface DesktopUpdateInfo {

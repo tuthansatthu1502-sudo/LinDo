@@ -123,16 +123,18 @@ class AndroidCommunityCustomizationPersistenceTest {
             navOrder = customNav,
             autoOpenFirstTopic = true,
             rememberReadingFloor = false,
-            discoverSectionOrder = customOrder
+            discoverSectionOrder = customOrder,
+            hideMascot = true
         )
 
         persistAndroidCommunityCustomization(prefs, expected)
 
         assertEquals("ECOSYSTEM,TAGS,HOT_TOPICS,CATEGORIES", prefs.getString("ui_discover_section_order", null))
         assertEquals("PROFILE,HOME,DISCOVER,PUBLISH,MESSAGES", prefs.getString("ui_nav_order", null))
+        assertEquals(true, prefs.getBoolean("ui_hide_mascot", false))
 
         // Reset in-memory state to defaults, then verify restore reconstructs exact persisted prefs
-        CommunityCustomization.restore(false, false, null, false, true, null)
+        CommunityCustomization.restore(false, false, null, false, true, null, false)
         restoreAndroidCommunityCustomization(prefs)
 
         assertEquals(expected, CommunityCustomization.preferences)

@@ -1,5 +1,7 @@
 import { MascotIllustration } from "./MascotIllustration";
+import { useUiVisualMode } from "../lib/uiVisualMode";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import readingMascot from "../assets/lindo_mascot_reading.png?url";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { usePaneHeader } from "../lib/usePaneHeader";
@@ -25,6 +27,8 @@ import {
   archivePrivateMessage,
   canShowPostBoostAction,
   classifyBoostSubmitFailure,
+  isPostOwnedByCurrentUser,
+  isPostReactionBlocked,
   deletePostBoost,
   deletePostFloor,
   desktopScreenTrack,
@@ -41,6 +45,8 @@ import {
   flagPost,
   getEnabledReactionsSync,
   handleTitlebarMouseDown,
+  hasViewerParticipatedInTopic,
+  isLotteryTopicTags,
   markManualRetryIntent,
   removePollVote,
   sendPostBoost,
@@ -99,6 +105,10 @@ import {
 
 import { SiteEmojiPicker } from "./SiteEmojiPicker";
 import { useLiveTopicReplies } from "../lib/useLiveTopicReplies";
+import {
+  type InlineReplyJumpTarget,
+  shouldAnchorMiddleGapFromBelow,
+} from "../lib/postReplyJump";
 
 interface TopicReaderPaneProps {
   onViewportScroll?: (topicId: number, scrollTop: number) => void;
@@ -117,6 +127,7 @@ interface TopicReaderPaneProps {
   highlightTargetFloor?: boolean;
   focusTargetFooter?: boolean;
   targetJumpNonce: number;
+  targetInlineReply?: InlineReplyJumpTarget | null;
   onlyOpFilter: boolean;
   summaryFilter?: boolean;
   isAuthorized: boolean;
@@ -152,6 +163,8 @@ interface TopicReaderPaneProps {
   onPmArchiveChanged?: () => void;
   onRequestGuestLogin: (title: string, subtitle: string) => void;
   onTriggerVerify: () => void;
+  isPinned?: boolean;
+  onTogglePin?: () => void;
   cfAttentionNeeded?: boolean;
   onDismissCfAttention?: () => void;
   onFloorSeen: (topicId: number, floor: number) => void;
@@ -293,7 +306,7 @@ export function createReplyFetchQueue() {
 
 function LazyReaderLoad({ label, load, onScrollUp = false }: {
   label: string;
-  load: (element: HTMLElement, isCurrent: () => boolean) => Promise<void>;
+  load: (element: HTMLElement, isCurrent: () => boolean) => Promise<boolean | void>;
   onScrollUp?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -302,6 +315,7 @@ function LazyReaderLoad({ label, load, onScrollUp = false }: {
   const [state, setState] = useState<"waiting" | "loading" | "done" | "failed">("waiting");
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  const [rearm, setRearm] = useState(0);
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
@@ -313,7 +327,15 @@ function LazyReaderLoad({ label, load, onScrollUp = false }: {
       started = true;
       setState("loading");
       void latestLoad.current(element, () => current).then(
-        () => { if (current) setState("done"); },
+        (result) => {
+          if (!current) return;
+          if (result === false) {
+            setState("waiting");
+            setRearm((n) => n + 1);
+          } else {
+            setState("done");
+          }
+        },
         reason => {
           if (!current) return;
           setError(reason instanceof Error && reason.message ? reason.message : label + "加载失败");
@@ -376,7 +398,7 @@ function LazyReaderLoad({ label, load, onScrollUp = false }: {
       root?.removeEventListener("scroll", check);
       window.removeEventListener("resize", check);
     };
-  }, [attempt, label, onScrollUp]);
+  }, [attempt, rearm, label, onScrollUp]);
   return (
     <div ref={ref} className="relative min-h-px text-center text-[12px]" style={{ color: "var(--ink-secondary)" }}>
       {onScrollUp && state === "waiting" && <button type="button" className="sr-only focus:not-sr-only" onClick={() => setAttempt(n => n + 1)}>加载{label}</button>}
@@ -408,6 +430,236 @@ const NOTIFICATION_LEVELS: Array<{ level: number; label: string; desc: string }>
   { level: 1, label: "常规", desc: "仅被 @ 或回复时通知" },
   { level: 0, label: "免扰", desc: "屏蔽此话题通知" },
 ];
+
+const BoostInlineComposer = React.memo<{
+  post: PostItemModel;
+  topicId?: number;
+  siteCustomEmojis: CustomEmojiItem[];
+  onEnsureSiteEmojis: () => void;
+  onAppendPosts: (posts: PostItemModel[], position: "before" | "after") => void;
+  onRefresh: () => void;
+  onShowToast: (msg: string) => void;
+  onClose: () => void;
+}>(function BoostInlineComposer({
+  post,
+  topicId,
+  siteCustomEmojis,
+  onEnsureSiteEmojis,
+  onAppendPosts,
+  onRefresh,
+  onShowToast,
+  onClose,
+}) {
+  const [draftText, setDraftText] = useState("");
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  const boostStats = computeBoostStats(draftText);
+  const counterOverLimit = boostStats.exceedsLength || boostStats.exceedsEmojiLimit;
+  const canSendNow = boostStats.canSubmit && !submitting;
+
+  const submitBoostNow = async (rawText: string) => {
+    const stats = computeBoostStats(rawText);
+    if (!stats.canSubmit || submitting) return;
+    setSubmitting(true);
+    try {
+      const created = await sendPostBoost(
+        post.id,
+        rawText.trim(),
+        topicId && topicId > 0 ? { topicId } : undefined
+      );
+      if (created) {
+        onAppendPosts(
+          [
+            {
+              ...post,
+              boosts: [...post.boosts, created],
+              canBoost: false,
+              hasBoostsField: true,
+              hasCanBoostField: true,
+            },
+          ],
+          "after"
+        );
+      } else {
+        onRefresh();
+      }
+      setDraftText("");
+      setEmojiOpen(false);
+      onClose();
+    } catch (err: any) {
+      if (err instanceof SiteError && err.isVerification) {
+        // User dismissed the already-presented compact security card
+      } else {
+        const classified = classifyBoostSubmitFailure(err);
+        if (classified.disableCanBoost) {
+          onAppendPosts(
+            [
+              {
+                ...post,
+                canBoost: false,
+                hasCanBoostField: true,
+              },
+            ],
+            "after"
+          );
+          setEmojiOpen(false);
+          onClose();
+        }
+        onShowToast(classified.message);
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="mt-2 space-y-1.5">
+      {counterOverLimit && (
+        <div className="px-1 text-[11.8px] font-medium" style={{ color: "#EF4444" }}>
+          {boostStats.exceedsEmojiLimit
+            ? `最多添加 ${boostStats.maxEmojiCount} 个表情`
+            : `最多输入 ${boostStats.maxVisibleLength} 个字符`}
+        </div>
+      )}
+
+      <div
+        className="flex h-[38px] items-center gap-1.5 rounded-[10px] px-1.5"
+        style={{
+          backgroundColor: "var(--subtle-surface)",
+          border: counterOverLimit
+            ? "0.5px solid var(--error-border)"
+            : "0.5px solid var(--hairline)",
+        }}
+      >
+        <button
+          type="button"
+          title={emojiOpen ? "收起表情与快捷短语" : "选择表情或快捷短语"}
+          onClick={() => {
+            setEmojiOpen((v) => {
+              const next = !v;
+              if (next) onEnsureSiteEmojis();
+              return next;
+            });
+          }}
+          className="lindo-interactive flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-lg"
+          style={{
+            backgroundColor: emojiOpen ? "var(--active-chip-bg)" : "transparent",
+            color: emojiOpen ? "var(--brand-gold)" : "var(--ink-secondary)",
+          }}
+        >
+          <LinDoIcons.Smile size={17} />
+        </button>
+
+        <input
+          type="text"
+          autoFocus
+          value={draftText}
+          onChange={(e) => setDraftText(e.target.value.replace(/\n/g, " "))}
+          placeholder="说点什么…"
+          className="flex-1 bg-transparent px-1 text-[13px] outline-none"
+          style={{ color: "var(--ink-primary)" }}
+          onKeyDown={(e) => {
+            if (isImeComposingEvent(e)) return;
+            if (e.key === "Enter") {
+              e.preventDefault();
+              void submitBoostNow(draftText);
+            } else if (e.key === "Escape") {
+              setEmojiOpen(false);
+              onClose();
+            }
+          }}
+        />
+
+        <span
+          className="shrink-0 text-[11.8px] font-medium tabular-nums"
+          style={{
+            color: counterOverLimit ? "#EF4444" : "var(--ink-tertiary)",
+          }}
+        >
+          {boostStats.visibleLength}/{boostStats.maxVisibleLength}
+        </span>
+
+        <button
+          type="button"
+          disabled={!canSendNow}
+          onClick={() => void submitBoostNow(draftText)}
+          title="发送短评"
+          className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:cursor-default"
+          style={{
+            backgroundColor: canSendNow ? "var(--active-chip-bg)" : "transparent",
+            color: canSendNow
+              ? "var(--brand-gold)"
+              : "color-mix(in srgb, var(--ink-tertiary) 45%, transparent)",
+          }}
+        >
+          <LinDoIcons.Send size={15.5} />
+        </button>
+
+        <button
+          type="button"
+          title="收起短评"
+          onClick={() => {
+            setEmojiOpen(false);
+            onClose();
+          }}
+          className="lindo-interactive flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
+          style={{ color: "var(--ink-tertiary)" }}
+        >
+          <LinDoIcons.Close size={13.5} />
+        </button>
+      </div>
+
+      {emojiOpen && (
+        <div
+          className="rounded-xl p-2.5 space-y-2"
+          style={{
+            backgroundColor: "var(--subtle-surface)",
+            border: "0.5px solid var(--hairline-soft)",
+          }}
+        >
+          <div className="flex flex-wrap items-center gap-1">
+            {BOOST_QUICK_PHRASES.map((phrase) => (
+              <button
+                key={phrase}
+                type="button"
+                onClick={() => setDraftText(phrase)}
+                className="lindo-interactive rounded-full px-2.5 py-0.5 text-[11.2px] font-medium"
+                style={{
+                  backgroundColor: "var(--canvas)",
+                  border: "0.5px solid var(--hairline)",
+                  color: "var(--ink-secondary)",
+                }}
+              >
+                {phrase}
+              </button>
+            ))}
+          </div>
+          <SiteEmojiPicker
+            items={siteCustomEmojis}
+            disabled={!boostStats.canAddEmoji}
+            onSelect={(item) => setDraftText((prev) => `${prev}:${item.name}: `)}
+            quick={
+              <div className="flex flex-wrap items-center gap-0.5">
+                {BOOST_QUICK_EMOJIS.map((em) => (
+                  <button
+                    key={em}
+                    type="button"
+                    disabled={!boostStats.canAddEmoji}
+                    onClick={() => setDraftText((prev) => `${prev}${em}`)}
+                    className="lindo-interactive flex h-7 w-7 items-center justify-center rounded-lg text-[15px] disabled:opacity-35 cursor-pointer"
+                  >
+                    {em}
+                  </button>
+                ))}
+              </div>
+            }
+          />
+        </div>
+      )}
+    </div>
+  );
+});
 
 const ReplyThumbPreview = React.memo<{
   url: string;
@@ -459,8 +711,18 @@ const MemoizedCookedBody = React.memo<{
   currentTopicId?: number;
   onCookedClick: (e: React.MouseEvent<HTMLDivElement>) => void;
   className?: string;
+  quotePostId?: number;
+  quoteFloor?: number;
 }>(
-  ({ rawHtml, stripPolls, currentTopicId, onCookedClick, className = "lindo-cooked mt-3" }) => {
+  ({
+    rawHtml,
+    stripPolls,
+    currentTopicId,
+    onCookedClick,
+    className = "lindo-cooked mt-3",
+    quotePostId,
+    quoteFloor,
+  }) => {
     const bodyRef = useRef<HTMLDivElement | null>(null);
     const sanitized = useMemo(
       () => prepareCookedHtml(rawHtml, { stripPolls, currentTopicId }),
@@ -478,6 +740,8 @@ const MemoizedCookedBody = React.memo<{
       <div
         ref={bodyRef}
         className={className}
+        data-quote-post-id={quotePostId}
+        data-quote-floor={quoteFloor}
         onClick={onCookedClick}
         dangerouslySetInnerHTML={{ __html: sanitized }}
       />
@@ -488,7 +752,9 @@ const MemoizedCookedBody = React.memo<{
     prev.stripPolls === next.stripPolls &&
     prev.currentTopicId === next.currentTopicId &&
     prev.onCookedClick === next.onCookedClick &&
-    prev.className === next.className
+    prev.className === next.className &&
+    prev.quotePostId === next.quotePostId &&
+    prev.quoteFloor === next.quoteFloor
 );
 
 function ToolbarTopicTitle({ title }: { title: string }) {
@@ -525,6 +791,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   highlightTargetFloor = false,
   focusTargetFooter = false,
   targetJumpNonce,
+  targetInlineReply = null,
   onlyOpFilter,
   summaryFilter = false,
   isAuthorized,
@@ -546,7 +813,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   onAppendPosts,
   onUpdateDetail,
   onRemovePost,
-  onOpenComposer,
+  onOpenComposer: rawOnOpenComposer,
   onInspectUser,
   onInspectBadge,
   onOpenImageLightbox,
@@ -557,10 +824,43 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   onPmArchiveChanged,
   onRequestGuestLogin,
   onTriggerVerify,
+  isPinned = false,
+  onTogglePin,
   cfAttentionNeeded = false,
   onDismissCfAttention,
   onFloorSeen,
 }) => {
+  const { hideMascot } = useUiVisualMode();
+  const onOpenComposer = useCallback(
+    (req: ComposerLaunchRequest) => {
+      if (req.action === "REPLY" && detail) {
+        const effTags = detail.tags?.length ? detail.tags : summary?.tags;
+        rawOnOpenComposer({
+          replyCost: Math.max(0, detail.replyCost ?? 0),
+          isLotteryTopic: isLotteryTopicTags(effTags),
+          hasParticipated: hasViewerParticipatedInTopic(detail, currentUser),
+          ...req,
+        });
+        return;
+      }
+      rawOnOpenComposer(req);
+    },
+    [rawOnOpenComposer, detail, summary?.tags, currentUser]
+  );
+  const isNonMacPlatform = (() => {
+    if (typeof document !== "undefined") {
+      const dp = document.documentElement.dataset.platform;
+      if (dp === "windows" || dp === "linux") return true;
+      if (dp === "macos") return false;
+    }
+    if (typeof navigator !== "undefined") {
+      const plat = `${navigator.platform || ""} ${navigator.userAgent || ""}`.toLowerCase();
+      if (plat.includes("win") || plat.includes("linux")) return true;
+      if (plat.includes("mac")) return false;
+    }
+    return false;
+  })();
+  const modKey = isNonMacPlatform ? "Ctrl+" : "⌘";
   const header = usePaneHeader();
   const headerHeightRef = header.heightRef;
   const replyFetchQueue = useMemo(() => createReplyFetchQueue(), [detail?.id]);
@@ -576,7 +876,157 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   const [aiSummaryLoading, setAiSummaryLoading] = useState(false);
   const [flashTarget, setFlashTarget] = useState<{ topicId: number; floor: number } | null>(null);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [flashInlineReply, setFlashInlineReply] = useState<{ topicId: number; postId: number } | null>(null);
+  const flashInlineTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const jumpSettlingUntilRef = useRef(0);
+  const activeJumpTargetFloorRef = useRef<number | null>(targetFloor);
+  const activeJumpWatchCleanupRef = useRef<(() => void) | null>(null);
+  const lastHandledInlineJumpNonceRef = useRef(0);
+  const targetFloorRef = useRef<number | null>(targetFloor);
+  targetFloorRef.current = targetFloor;
   const [currentVisibleFloor, setCurrentVisibleFloor] = useState(1);
+
+  const cancelActiveJumpWatch = useCallback(() => {
+    const cleanup = activeJumpWatchCleanupRef.current;
+    activeJumpWatchCleanupRef.current = null;
+    if (cleanup) cleanup();
+  }, []);
+
+  const alignFloorElement = useCallback(
+    (
+      container: HTMLElement,
+      el: HTMLElement,
+      options?: {
+        focusFooter?: boolean;
+        highlight?: boolean;
+        mode?: "exact" | "nearest" | "last";
+        behavior?: ScrollBehavior;
+      }
+    ) => {
+      const focusFooter = Boolean(options?.focusFooter);
+      const mode = options?.mode ?? "exact";
+      const behavior = options?.behavior ?? ("instant" as ScrollBehavior);
+      const containerRect = container.getBoundingClientRect();
+      const floorRect = el.getBoundingClientRect();
+      const hasMeasuredLayout = container.clientHeight > 0 && floorRect.height > 0;
+
+      if (focusFooter) {
+        const footerEl = el.querySelector<HTMLElement>('[data-floor-actions="1"]') ?? el;
+        const footerRect = footerEl.getBoundingClientRect();
+        if (!hasMeasuredLayout) {
+          footerEl.scrollIntoView({ block: "end", behavior });
+          return;
+        }
+        const topPadding = Math.max(headerHeightRef.current, 56) + 12;
+        const bottomPadding = 72;
+        const floorTopInContent = container.scrollTop + (floorRect.top - containerRect.top);
+        const footerBottomInContent =
+          container.scrollTop + (footerRect.bottom - containerRect.top);
+        const nextTop =
+          footerBottomInContent - floorTopInContent <=
+          container.clientHeight - topPadding - bottomPadding
+            ? Math.max(0, floorTopInContent - topPadding)
+            : Math.max(0, footerBottomInContent - (container.clientHeight - bottomPadding));
+        if (behavior === "smooth" && typeof container.scrollTo === "function") {
+          container.scrollTo({ top: nextTop, behavior: "smooth" });
+        } else {
+          container.scrollTop = nextTop;
+        }
+        return;
+      }
+
+      if (!hasMeasuredLayout) {
+        el.scrollIntoView({
+          block: options?.highlight ? "center" : "start",
+          behavior,
+        });
+        return;
+      }
+
+      const topPadding = Math.max(headerHeightRef.current, 56) + 12;
+      const bottomPadding = 72;
+      const floorTopInContent = container.scrollTop + (floorRect.top - containerRect.top);
+      const available = container.clientHeight - topPadding - bottomPadding;
+
+      let nextTop: number;
+      if (mode === "last") {
+        const floorBottomInContent = container.scrollTop + (floorRect.bottom - containerRect.top);
+        if (floorRect.height <= available) {
+          nextTop = Math.max(
+            0,
+            Math.min(
+              floorTopInContent - topPadding,
+              Math.max(0, floorBottomInContent - (container.clientHeight - bottomPadding))
+            )
+          );
+        } else {
+          nextTop = Math.max(0, floorTopInContent - topPadding);
+        }
+      } else if (options?.highlight && floorRect.height <= available) {
+        nextTop = Math.max(
+          0,
+          floorTopInContent - Math.max(topPadding, (container.clientHeight - floorRect.height) * 0.35)
+        );
+      } else {
+        nextTop = Math.max(0, floorTopInContent - topPadding);
+      }
+
+      if (behavior === "smooth" && typeof container.scrollTo === "function") {
+        container.scrollTo({ top: nextTop, behavior: "smooth" });
+      } else {
+        container.scrollTop = nextTop;
+      }
+    },
+    [headerHeightRef]
+  );
+
+  const attachJumpSettleWatch = useCallback(
+    (
+      container: HTMLElement,
+      observeEls: HTMLElement[],
+      onAlign: () => void,
+      durationMs: number
+    ): (() => void) => {
+      cancelActiveJumpWatch();
+      let stopped = false;
+      let observer: ResizeObserver | null = null;
+      let stopTimer: ReturnType<typeof setTimeout> | null = null;
+      const stopWatching = () => {
+        if (stopped) return;
+        stopped = true;
+        jumpSettlingUntilRef.current = 0;
+        if (activeJumpWatchCleanupRef.current === stopWatching) {
+          activeJumpWatchCleanupRef.current = null;
+        }
+        observer?.disconnect();
+        observer = null;
+        if (stopTimer) {
+          clearTimeout(stopTimer);
+          stopTimer = null;
+        }
+        container.removeEventListener("wheel", stopWatching);
+        container.removeEventListener("pointerdown", stopWatching);
+        container.removeEventListener("touchstart", stopWatching);
+        container.removeEventListener("keydown", stopWatching);
+      };
+      if (typeof ResizeObserver !== "undefined" && observeEls.length > 0) {
+        observer = new ResizeObserver(() => {
+          if (!stopped) onAlign();
+        });
+        for (const node of observeEls) observer.observe(node);
+        container.addEventListener("wheel", stopWatching, { passive: true });
+        container.addEventListener("pointerdown", stopWatching, { passive: true });
+        container.addEventListener("touchstart", stopWatching, { passive: true });
+        container.addEventListener("keydown", stopWatching, { passive: true });
+        stopTimer = setTimeout(stopWatching, durationMs);
+        activeJumpWatchCleanupRef.current = stopWatching;
+      }
+      return stopWatching;
+    },
+    [cancelActiveJumpWatch]
+  );
+
+  useEffect(() => cancelActiveJumpWatch, [cancelActiveJumpWatch]);
 
   const opFloorPost = useMemo(
     () => detail?.posts.find((p) => p.postNumber === 1) ?? null,
@@ -630,7 +1080,28 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     }, 1450);
   }, []);
 
+  const clearInlineReplyFlash = useCallback(() => {
+    if (flashInlineTimerRef.current) {
+      clearTimeout(flashInlineTimerRef.current);
+      flashInlineTimerRef.current = null;
+    }
+    setFlashInlineReply(null);
+  }, []);
+
+  const triggerInlineReplyFlash = useCallback((topicId: number, postId: number) => {
+    if (flashInlineTimerRef.current) {
+      clearTimeout(flashInlineTimerRef.current);
+      flashInlineTimerRef.current = null;
+    }
+    setFlashInlineReply({ topicId, postId });
+    flashInlineTimerRef.current = setTimeout(() => {
+      flashInlineTimerRef.current = null;
+      setFlashInlineReply(null);
+    }, 1800);
+  }, []);
+
   useEffect(() => clearFloorFlash, [clearFloorFlash]);
+  useEffect(() => clearInlineReplyFlash, [clearInlineReplyFlash]);
   const [floorNavOpen, setFloorNavOpen] = useState(false);
   const floorNavButtonRef = useRef<HTMLButtonElement>(null);
   const [floorInputVal, setFloorInputVal] = useState("1");
@@ -640,12 +1111,27 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     Math.max(postCount, detail?.highestPostNumber ?? 0, summary?.highestPostNumber ?? 0)
   ), [postCount, detail?.posts, detail?.highestPostNumber, summary?.highestPostNumber]);
   const jumpSequence = useRef(0);
-  const [pendingScroll, setPendingScroll] = useState<{ floor: number; sequence: number } | null>(null);
-  useLayoutEffect(() => () => { jumpSequence.current++; }, [
-    summary?.id, detail?.id, onlyOpFilter, summaryFilter, targetJumpNonce,
+  const [pendingScroll, setPendingScroll] = useState<{
+    floor: number;
+    sequence: number;
+    mode: "exact" | "nearest" | "last";
+  } | null>(null);
+  const pendingScrollRef = useRef(pendingScroll);
+  pendingScrollRef.current = pendingScroll;
+  useLayoutEffect(() => () => {
+    jumpSequence.current++;
+    cancelActiveJumpWatch();
+  }, [
+    summary?.id, detail?.id, onlyOpFilter, summaryFilter, targetJumpNonce, cancelActiveJumpWatch,
   ]);
   const [loadingMoreBottom, setLoadingMoreBottom] = useState(false);
   const [refreshingTail, setRefreshingTail] = useState(false);
+  const [readerManualRefreshing, setReaderManualRefreshing] = useState(false);
+  const [readerRefreshFailed, setReaderRefreshFailed] = useState(false);
+  useEffect(() => {
+    setReaderManualRefreshing(false);
+    setReaderRefreshFailed(false);
+  }, [summary?.id]);
   const [tailFeedback, setTailFeedback] = useState<{ text: string; pose: "success" | "retry" } | null>(null);
   const tailFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
@@ -664,21 +1150,60 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     if (row) root.scrollTop += row.getBoundingClientRect().top - anchor.top;
   }, [detail?.id, detail?.posts, onlyOpFilter, summaryFilter]);
   useLayoutEffect(() => {
-    if (!pendingScroll || !detail || pendingScroll.sequence !== jumpSequence.current) return;
-    const row = scrollContainerRef.current?.querySelector<HTMLElement>(`[data-floor="${pendingScroll.floor}"]`);
+    const container = scrollContainerRef.current;
+    if (!container || !pendingScroll || !detail || pendingScroll.sequence !== jumpSequence.current) return;
+    const row = container.querySelector<HTMLElement>(`[data-floor="${pendingScroll.floor}"]`);
     if (!row) return;
-    row.scrollIntoView({ block: "start", behavior: "instant" });
+    cancelActiveJumpWatch();
+    activeJumpTargetFloorRef.current = pendingScroll.floor;
+    jumpSettlingUntilRef.current = performance.now() + 700;
+    const align = () =>
+      alignFloorElement(container, row, {
+        mode: pendingScroll.mode,
+        behavior: "instant" as ScrollBehavior,
+      });
+    align();
+    attachJumpSettleWatch(container, [row], align, 650);
+    visibleFloorRef.current = pendingScroll.floor;
+    setCurrentVisibleFloor(pendingScroll.floor);
+    if (floorBadgeTextRef.current) {
+      const clamped = Math.min(Math.max(1, pendingScroll.floor), lastFloor);
+      floorBadgeTextRef.current.textContent = `${clamped} / ${lastFloor} 楼`;
+    }
     triggerFloorFlash(detail.id, pendingScroll.floor);
+    pendingScrollRef.current = null;
     setPendingScroll(null);
-  }, [detail, pendingScroll, triggerFloorFlash]);
+  }, [
+    detail,
+    pendingScroll,
+    lastFloor,
+    alignFloorElement,
+    attachJumpSettleWatch,
+    cancelActiveJumpWatch,
+    triggerFloorFlash,
+  ]);
   const [activeReactionPickerPostId, setActiveReactionPickerPostId] = useState<number | null>(null);
   const [activeFloorMorePostId, setActiveFloorMorePostId] = useState<number | null>(null);
   const pendingReactionPostsRef = useRef<Set<number>>(new Set());
   const [pendingReactionPostIds, setPendingReactionPostIds] = useState<Set<number>>(() => new Set());
   const [activeBoostComposerPostId, setActiveBoostComposerPostId] = useState<number | null>(null);
   const [expandedLinkPostIds, setExpandedLinkPostIds] = useState<Set<number>>(() => new Set());
-  const [boostEmojiOpen, setBoostEmojiOpen] = useState(false);
   const [siteCustomEmojis, setSiteCustomEmojis] = useState<CustomEmojiItem[]>([]);
+  const siteCustomEmojisLoadedRef = useRef(false);
+  const ensureSiteCustomEmojis = useCallback(() => {
+    if (siteCustomEmojisLoadedRef.current) return;
+    siteCustomEmojisLoadedRef.current = true;
+    fetchSiteCustomEmojis()
+      .then((list) => {
+        setSiteCustomEmojis(list);
+      })
+      .catch(() => {
+        siteCustomEmojisLoadedRef.current = false;
+      });
+  }, []);
+  const handleCloseBoostComposer = useCallback(() => {
+    setActiveBoostComposerPostId(null);
+  }, []);
   const [enabledReactions, setEnabledReactions] = useState<string[]>(() =>
     getEnabledReactionsSync()
   );
@@ -692,26 +1217,25 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   }, [siteCustomEmojis]);
 
   useEffect(() => {
-    if (!boostEmojiOpen && activeReactionPickerPostId === null) return;
+    if (activeReactionPickerPostId === null) return;
     let alive = true;
     fetchSiteCustomEmojis()
       .then((list) => {
-        if (alive) setSiteCustomEmojis(list);
+        if (alive) {
+          siteCustomEmojisLoadedRef.current = true;
+          setSiteCustomEmojis(list);
+        }
       })
       .catch(() => {});
-    if (activeReactionPickerPostId !== null) {
-      fetchSiteEnabledReactions()
-        .then((list) => {
-          if (alive && list.length > 0) setEnabledReactions(list);
-        })
-        .catch(() => {});
-    }
+    fetchSiteEnabledReactions()
+      .then((list) => {
+        if (alive && list.length > 0) setEnabledReactions(list);
+      })
+      .catch(() => {});
     return () => {
       alive = false;
     };
-  }, [boostEmojiOpen, activeReactionPickerPostId]);
-  const [boostDraftText, setBoostDraftText] = useState("");
-  const [boostSubmitting, setBoostSubmitting] = useState(false);
+  }, [activeReactionPickerPostId]);
   const [expandedBoostId, setExpandedBoostId] = useState<number | null>(null);
   const [expandedStatusPostId, setExpandedStatusPostId] = useState<number | null>(null);
   const [copiedFloorId, setCopiedFloorId] = useState<number | null>(null);
@@ -723,6 +1247,8 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   const [pendingExternalLink, setPendingExternalLink] =
     useState<ExternalUrlAssessment | null>(null);
   const [expandedRepliesMap, setExpandedRepliesMap] = useState<Record<number, PostItemModel[]>>({});
+  const expandedRepliesMapRef = useRef(expandedRepliesMap);
+  expandedRepliesMapRef.current = expandedRepliesMap;
   const [replyExpansion, setReplyExpansion] = useState<Record<number, boolean>>({});
   const [fetchedReplyCounts, setFetchedReplyCounts] = useState<Record<number, number>>({});
   const [resolvedParentMap, setResolvedParentMap] = useState<Record<number, PostItemModel>>({});
@@ -1432,7 +1958,10 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     [summary?.id]
   );
 
-  useEffect(() => {
+  const prevTopicResetIdRef = useRef<number | undefined>(summary?.id);
+  useLayoutEffect(() => {
+    if (prevTopicResetIdRef.current === summary?.id) return;
+    prevTopicResetIdRef.current = summary?.id;
     setMoreMenuOpen(false);
     setNotifMenuOpen(false);
     setAiSummaryOpen(false);
@@ -1441,6 +1970,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     setSelectionQuote(null);
     setActiveReactionPickerPostId(null);
     setActiveFloorMorePostId(null);
+    setActiveBoostComposerPostId(null);
     setExpandedRepliesMap({});
     setFetchedReplyCounts({});
     setReplyExpansion({});
@@ -1457,10 +1987,13 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     setBookmarkModalPost(null);
     visibleFloorRef.current = 1;
     setCurrentVisibleFloor(1);
+    activeJumpTargetFloorRef.current = targetFloorRef.current;
+    lastHandledInlineJumpNonceRef.current = 0;
+    cancelActiveJumpWatch();
     attemptedParentFloorsRef.current = new Set();
     locallyViewedRef.current = new Set();
     setLocallyViewedFloors(new Set());
-  }, [summary?.id]);
+  }, [summary?.id, cancelActiveJumpWatch]);
 
   useEffect(() => {
     if (activeFloorMorePostId === null && activeReactionPickerPostId === null && !aiSummaryOpen && !floorNavOpen) return;
@@ -1495,6 +2028,17 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
 
   const executeToggleReaction = useCallback(
     async (postId: number, reactionId: string, fallbackErrMsg: string) => {
+      const targetPost = detail?.posts.find((item) => item.id === postId);
+      if (
+        targetPost &&
+        isPostReactionBlocked({
+          post: targetPost,
+          currentUser,
+          topicArchived: Boolean(detail?.archived ?? summary?.archived),
+        })
+      ) {
+        return;
+      }
       if (pendingReactionPostsRef.current.has(postId)) return;
       pendingReactionPostsRef.current.add(postId);
       setPendingReactionPostIds(new Set(pendingReactionPostsRef.current));
@@ -1511,7 +2055,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         setPendingReactionPostIds(new Set(pendingReactionPostsRef.current));
       }
     },
-    [onAppendPosts]
+    [onAppendPosts, detail?.posts, detail?.archived, summary?.archived, currentUser]
   );
 
   useEffect(() => {
@@ -1530,82 +2074,52 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       return;
     }
     if (targetFloor && (targetFloor > 1 || focusTargetFooter)) {
-      const el = container.querySelector<HTMLElement>(`[data-floor="${targetFloor}"]`);
-      if (el) {
-        let cleanupFooterWatch: (() => void) | undefined;
-        if (focusTargetFooter) {
-          const alignFooter = () => {
-            const footerEl =
-              el.querySelector<HTMLElement>('[data-floor-actions="1"]') ?? el;
-            const containerRect = container.getBoundingClientRect();
-            const floorRect = el.getBoundingClientRect();
-            const footerRect = footerEl.getBoundingClientRect();
-            const hasMeasuredLayout = container.clientHeight > 0 && floorRect.height > 0;
-            if (!hasMeasuredLayout) {
-              footerEl.scrollIntoView({ block: "end", behavior: "instant" as ScrollBehavior });
-              return;
-            }
-            const topPadding = 68;
-            const bottomPadding = 72;
-            const floorTopInContent = container.scrollTop + (floorRect.top - containerRect.top);
-            const footerBottomInContent =
-              container.scrollTop + (footerRect.bottom - containerRect.top);
-            if (
-              footerBottomInContent - floorTopInContent <=
-              container.clientHeight - topPadding - bottomPadding
-            ) {
-              container.scrollTop = Math.max(0, floorTopInContent - topPadding);
-            } else {
-              container.scrollTop = Math.max(
-                0,
-                footerBottomInContent - (container.clientHeight - bottomPadding)
-              );
-            }
-          };
-          alignFooter();
-          // Follow late image decode growth inside the target floor briefly, stopping immediately on user scroll.
-          let stopped = false;
-          let observer: ResizeObserver | null = null;
-          let stopTimer: ReturnType<typeof setTimeout> | null = null;
-          const stopWatching = () => {
-            if (stopped) return;
-            stopped = true;
-            observer?.disconnect();
-            observer = null;
-            if (stopTimer) {
-              clearTimeout(stopTimer);
-              stopTimer = null;
-            }
-            container.removeEventListener("wheel", stopWatching);
-            container.removeEventListener("pointerdown", stopWatching);
-            container.removeEventListener("touchstart", stopWatching);
-            container.removeEventListener("keydown", stopWatching);
-          };
-          if (typeof ResizeObserver !== "undefined") {
-            observer = new ResizeObserver(() => {
-              if (!stopped) alignFooter();
-            });
-            observer.observe(el);
-            container.addEventListener("wheel", stopWatching, { passive: true });
-            container.addEventListener("pointerdown", stopWatching, { passive: true });
-            container.addEventListener("touchstart", stopWatching, { passive: true });
-            container.addEventListener("keydown", stopWatching, { passive: true });
-            stopTimer = setTimeout(stopWatching, 1500);
-          }
-          cleanupFooterWatch = stopWatching;
-        } else {
-          el.scrollIntoView({ block: "center", behavior: "instant" as ScrollBehavior });
+      let resolvedFloor = targetFloor;
+      let el = container.querySelector<HTMLElement>(`[data-floor="${resolvedFloor}"]`);
+      if (!el && targetFloor >= (detail.highestPostNumber ?? 0)) {
+        const tailPost = detail.posts[detail.posts.length - 1];
+        if (tailPost) {
+          resolvedFloor = tailPost.postNumber;
+          el = container.querySelector<HTMLElement>(`[data-floor="${resolvedFloor}"]`);
         }
-        visibleFloorRef.current = targetFloor;
-        setCurrentVisibleFloor(targetFloor);
+      }
+      if (el) {
+        cancelActiveJumpWatch();
+        activeJumpTargetFloorRef.current = resolvedFloor;
+        jumpSettlingUntilRef.current = performance.now() + 750;
+        let cleanupWatch: (() => void) | undefined;
+        const targetEl = el;
+        const alignTarget = () =>
+          alignFloorElement(container, targetEl, {
+            focusFooter: focusTargetFooter,
+            highlight: !focusTargetFooter,
+            behavior: "instant" as ScrollBehavior,
+          });
+        alignTarget();
+        if (focusTargetFooter || highlightTargetFloor) {
+          cleanupWatch = attachJumpSettleWatch(
+            container,
+            [targetEl],
+            alignTarget,
+            focusTargetFooter ? 1500 : 650
+          );
+        }
+        visibleFloorRef.current = resolvedFloor;
+        setCurrentVisibleFloor(resolvedFloor);
+        if (floorBadgeTextRef.current) {
+          const clamped = Math.min(Math.max(1, resolvedFloor), lastFloor);
+          floorBadgeTextRef.current.textContent = `${clamped} / ${lastFloor} 楼`;
+        }
         if (highlightTargetFloor) {
-          triggerFloorFlash(detail.id, targetFloor);
+          triggerFloorFlash(detail.id, resolvedFloor);
         } else {
           clearFloorFlash();
         }
-        return cleanupFooterWatch;
+        return cleanupWatch;
       }
     } else if (!targetFloor) {
+      cancelActiveJumpWatch();
+      activeJumpTargetFloorRef.current = null;
       clearFloorFlash();
       container.scrollTop = 0;
       const initialFloor = detail.posts[0]?.postNumber ?? 1;
@@ -1619,8 +2133,96 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     focusTargetFooter,
     targetJumpNonce,
     resumeScrollTop,
+    lastFloor,
+    alignFloorElement,
+    attachJumpSettleWatch,
+    cancelActiveJumpWatch,
     triggerFloorFlash,
     clearFloorFlash,
+  ]);
+
+  // Direct inline reply jump under floor #K (auto-expands #K, caches reply, scrolls cleanly below sticky header & flashes)
+  useLayoutEffect(() => {
+    const container = scrollContainerRef.current;
+    if (
+      !container ||
+      !detail ||
+      !targetInlineReply ||
+      onlyOpFilter ||
+      summaryFilter ||
+      targetInlineReply.topicId !== detail.id ||
+      targetInlineReply.nonce === lastHandledInlineJumpNonceRef.current
+    ) {
+      return;
+    }
+
+    const { parentPostId, parentFloor, replyPost, nonce } = targetInlineReply;
+    const parentPost = detail.posts.find((p) => p.id === parentPostId);
+    const existingReplies = expandedRepliesMapRef.current[parentPostId] ?? [];
+    const mergedReplies = mergeInlineReplies(existingReplies, [replyPost]);
+    setReplyExpansion((prev) => (prev[parentPostId] === true ? prev : { ...prev, [parentPostId]: true }));
+    setExpandedRepliesMap((prev) => {
+      const merged = mergeInlineReplies(prev[parentPostId] ?? [], [replyPost]);
+      return { ...prev, [parentPostId]: merged };
+    });
+    if (parentPost && mergedReplies.length >= parentPost.replyCount) {
+      setFetchedReplyCounts((counts) =>
+        counts[parentPostId] === parentPost.replyCount
+          ? counts
+          : { ...counts, [parentPostId]: parentPost.replyCount }
+      );
+    }
+
+    const el = container.querySelector<HTMLElement>(
+      `[data-inline-reply-id="${replyPost.id}"]`
+    );
+    if (!el) return;
+
+    lastHandledInlineJumpNonceRef.current = nonce;
+    cancelActiveJumpWatch();
+    activeJumpTargetFloorRef.current = parentFloor;
+    jumpSettlingUntilRef.current = performance.now() + 700;
+
+    const alignInline = () => {
+      const containerRect = container.getBoundingClientRect();
+      const elRect = el.getBoundingClientRect();
+      const hasMeasuredLayout = container.clientHeight > 0 && elRect.height > 0;
+      if (!hasMeasuredLayout) {
+        el.scrollIntoView({ block: "center", behavior: "instant" as ScrollBehavior });
+        return;
+      }
+      const topPadding = Math.max(headerHeightRef.current, 56) + 16;
+      const bottomPadding = 76;
+      const elTopInContent = container.scrollTop + (elRect.top - containerRect.top);
+      const available = container.clientHeight - topPadding - bottomPadding;
+      if (elRect.height <= available) {
+        container.scrollTop = Math.max(
+          0,
+          elTopInContent - Math.max(topPadding, (container.clientHeight - elRect.height) * 0.42)
+        );
+      } else {
+        container.scrollTop = Math.max(0, elTopInContent - topPadding);
+      }
+    };
+
+    alignInline();
+    visibleFloorRef.current = parentFloor;
+    setCurrentVisibleFloor(parentFloor);
+    clearFloorFlash();
+    triggerInlineReplyFlash(detail.id, replyPost.id);
+
+    const parentEl = container.querySelector<HTMLElement>(`[data-floor="${parentFloor}"]`);
+    const observeTargets = parentEl && parentEl !== el ? [el, parentEl] : [el];
+    return attachJumpSettleWatch(container, observeTargets, alignInline, 700);
+  }, [
+    detail,
+    targetInlineReply,
+    onlyOpFilter,
+    summaryFilter,
+    attachJumpSettleWatch,
+    cancelActiveJumpWatch,
+    clearFloorFlash,
+    triggerInlineReplyFlash,
   ]);
 
   useLayoutEffect(() => {
@@ -1984,36 +2586,74 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           if (selectionQuoteRef.current) setSelectionQuote(null);
           return;
         }
-        const anchorEl =
-          sel.anchorNode instanceof HTMLElement
-            ? sel.anchorNode
-            : sel.anchorNode?.parentElement ?? null;
-        const focusEl =
-          sel.focusNode instanceof HTMLElement
-            ? sel.focusNode
-            : sel.focusNode?.parentElement ?? null;
+        const range = sel.getRangeAt(0);
+        const toElement = (node: Node | null): HTMLElement | null =>
+          node instanceof HTMLElement ? node : node?.parentElement ?? null;
+        const anchorEl = toElement(sel.anchorNode);
+        const focusEl = toElement(sel.focusNode);
+        const commonEl = toElement(range.commonAncestorContainer);
+        const anchorCooked =
+          anchorEl?.closest<HTMLElement>(".lindo-cooked[data-quote-post-id]") ?? null;
+        const focusCooked =
+          focusEl?.closest<HTMLElement>(".lindo-cooked[data-quote-post-id]") ?? null;
+        const commonCooked =
+          commonEl?.closest<HTMLElement>(".lindo-cooked[data-quote-post-id]") ?? null;
         if (
           !anchorEl ||
           !focusEl ||
+          !commonEl ||
           !container.contains(anchorEl) ||
           !container.contains(focusEl) ||
-          !anchorEl.closest(".lindo-cooked")
+          !anchorCooked ||
+          !focusCooked ||
+          !commonCooked ||
+          anchorCooked !== focusCooked ||
+          anchorCooked !== commonCooked
         ) {
           if (selectionQuoteRef.current) setSelectionQuote(null);
           return;
         }
-        const floorEl = anchorEl.closest<HTMLElement>("[data-floor]");
-        const floorNum = floorEl ? Number(floorEl.dataset.floor || 0) : 0;
-        const matchedPost = detailRef.current?.posts.find((p) => p.postNumber === floorNum);
-        if (!matchedPost) return;
+        const quotePostId = Number(anchorCooked.dataset.quotePostId || 0);
+        const quoteFloor = Number(anchorCooked.dataset.quoteFloor || 0);
+        let matchedPost: PostItemModel | undefined =
+          quotePostId > 0
+            ? detailRef.current?.posts.find((p) => p.id === quotePostId)
+            : undefined;
+        if (!matchedPost && quotePostId > 0) {
+          for (const replies of Object.values(expandedRepliesMapRef.current)) {
+            const hit = replies.find((rep) => rep.id === quotePostId);
+            if (hit) {
+              matchedPost = hit;
+              break;
+            }
+          }
+        }
+        if (!matchedPost && quoteFloor > 0) {
+          matchedPost = detailRef.current?.posts.find((p) => p.postNumber === quoteFloor);
+        }
+        if (!matchedPost) {
+          if (selectionQuoteRef.current) setSelectionQuote(null);
+          return;
+        }
 
-        const rect = sel.getRangeAt(0).getBoundingClientRect();
+        const rect = range.getBoundingClientRect();
         if (rect && rect.width > 0) {
+          const containerTop = container.getBoundingClientRect().top;
+          const minVisibleTop = containerTop + Math.max(headerHeightRef.current, 56) + 8;
+          const pillHeight = 36;
+          const preferredAbove = rect.top - pillHeight - 6;
+          const viewportHeight = typeof window !== "undefined" ? window.innerHeight : 800;
+          const viewportWidth = typeof window !== "undefined" ? window.innerWidth : 1200;
+          const y =
+            preferredAbove >= minVisibleTop
+              ? preferredAbove
+              : Math.min(viewportHeight - pillHeight - 12, Math.max(minVisibleTop, rect.bottom + 8));
+          const x = Math.max(88, Math.min(viewportWidth - 88, rect.left + rect.width / 2));
           setSelectionQuote({
             text,
             post: matchedPost,
-            x: Math.max(90, Math.min(window.innerWidth - 110, rect.left + rect.width / 2)),
-            y: Math.max(52, rect.top - 40),
+            x,
+            y,
           });
         }
       }, 75);
@@ -2047,49 +2687,151 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   ) => {
     if (!detail || isFilterSwitching) return;
     const sequence = ++jumpSequence.current;
+    cancelActiveJumpWatch();
     gapAnchor.current = null;
+    pendingScrollRef.current = null;
     setPendingScroll(null);
     if (clearReturn) {
       setReturnFloor(null);
     } else if (returnFromFloor && returnFromFloor > 0 && returnFromFloor !== floorNum) {
       setReturnFloor(returnFromFloor);
     }
-    // Stream entries are post IDs in reading order. A floor number is never an index.
-    const tailId = mode === "last" && (onlyOpFilter || summaryFilter || detail.streamIds.length >= postCount)
-      ? detail.streamIds.at(-1) : undefined;
+    // Stream entries are post IDs in reading order (may be shorter than postsCount due to whispers/deletions).
+    const tailId = mode === "last" && detail.streamIds.length > 0
+      ? detail.streamIds.at(-1)
+      : undefined;
     const knownFloor = tailId == null ? floorNum : detail.posts.find(p => p.id === tailId)?.postNumber;
     const root = scrollContainerRef.current;
     const row = knownFloor == null ? null : root?.querySelector<HTMLElement>(`[data-floor="${knownFloor}"]`);
     if (root && row && knownFloor != null) {
+      activeJumpTargetFloorRef.current = knownFloor;
+      jumpSettlingUntilRef.current = performance.now() + 700;
       const distance = row.getBoundingClientRect().top - root.getBoundingClientRect().top - headerHeightRef.current;
-      row.scrollIntoView({ block: "start", behavior: Math.abs(distance) > root.clientHeight ? "instant" : "smooth" });
+      const isFar = Math.abs(distance) > root.clientHeight;
+      const behavior: ScrollBehavior = isFar ? ("instant" as ScrollBehavior) : "smooth";
+      alignFloorElement(root, row, { mode, behavior });
+      if (isFar) {
+        attachJumpSettleWatch(
+          root,
+          [row],
+          () => alignFloorElement(root, row, { mode, behavior: "instant" as ScrollBehavior }),
+          650
+        );
+      }
+      visibleFloorRef.current = knownFloor;
+      setCurrentVisibleFloor(knownFloor);
+      if (floorBadgeTextRef.current) {
+        const clamped = Math.min(Math.max(1, knownFloor), lastFloor);
+        floorBadgeTextRef.current.textContent = `${clamped} / ${lastFloor} 楼`;
+      }
       triggerFloorFlash(detail.id, knownFloor);
       return;
     }
     const unavailable = onlyOpFilter || summaryFilter ? "该楼层不在当前筛选范围内" : `#${floorNum} 楼暂不可见`;
+    activeJumpTargetFloorRef.current = knownFloor ?? floorNum;
+    jumpSettlingUntilRef.current = performance.now() + 900;
     try {
-      const posts = tailId != null
-        ? await fetchPostsByIds(detail.id, detail.streamIds.slice(-20), knownAuthorBadges,
-            Math.max(detail.lastReadPostNumber ?? 0, confirmedReadFloor) || null)
-        : (await fetchTopicDetail(detail.id, {
-            targetPostNumber: floorNum, trackVisit: false,
+      let fetchedDetail: TopicDetailModel | null = null;
+      let posts: PostItemModel[];
+      if (tailId != null) {
+        posts = await fetchPostsByIds(
+          detail.id,
+          detail.streamIds.slice(-20),
+          knownAuthorBadges,
+          Math.max(detail.lastReadPostNumber ?? 0, confirmedReadFloor) || null
+        );
+        if (posts.length === 0) {
+          fetchedDetail = await fetchTopicDetail(detail.id, {
+            targetPostNumber: floorNum,
+            trackVisit: false,
             onlyOpUsername: onlyOpFilter ? resolvedTopicOp.username : null,
             filterSummary: summaryFilter,
-          })).posts;
+          });
+          posts = fetchedDetail.posts;
+        }
+      } else {
+        try {
+          fetchedDetail = await fetchTopicDetail(detail.id, {
+            targetPostNumber: floorNum,
+            trackVisit: false,
+            onlyOpUsername: onlyOpFilter ? resolvedTopicOp.username : null,
+            filterSummary: summaryFilter,
+          });
+          posts = fetchedDetail.posts;
+        } catch (err) {
+          if (
+            (mode === "last" || mode === "nearest") &&
+            err instanceof SiteError &&
+            (err.status === 404 || err.status === 410) &&
+            detail.streamIds.length > 0
+          ) {
+            posts = await fetchPostsByIds(
+              detail.id,
+              detail.streamIds.slice(-20),
+              knownAuthorBadges,
+              Math.max(detail.lastReadPostNumber ?? 0, confirmedReadFloor) || null
+            );
+          } else {
+            throw err;
+          }
+        }
+      }
       if (sequence !== jumpSequence.current) return;
-      const filteredIds = (onlyOpFilter || summaryFilter) && detail.streamIds.length ? new Set(detail.streamIds) : null;
+      const effectiveStreamIds =
+        fetchedDetail && fetchedDetail.streamIds.length >= detail.streamIds.length
+          ? fetchedDetail.streamIds
+          : detail.streamIds;
+      const filteredIds = (onlyOpFilter || summaryFilter) && effectiveStreamIds.length
+        ? new Set(effectiveStreamIds)
+        : null;
       const candidates = posts.filter(p => !filteredIds || p.postNumber === 1 || filteredIds.has(p.id))
         .sort((a, b) => a.postNumber - b.postNumber);
-      const destination = tailId != null ? candidates.at(-1) : candidates.find(p => p.postNumber === floorNum)
-        ?? (mode === "exact" ? undefined : candidates.find(p => p.postNumber >= floorNum) ?? candidates.at(-1));
+      const destination = tailId != null
+        ? candidates.at(-1)
+        : candidates.find(p => p.postNumber === floorNum)
+          ?? (mode === "exact" ? undefined : candidates.find(p => p.postNumber >= floorNum) ?? candidates.at(-1));
       if (!destination) {
+        jumpSettlingUntilRef.current = 0;
         setToastMsg(unavailable);
         return;
       }
+      if (fetchedDetail && onUpdateDetail) {
+        const nextStreamIds =
+          fetchedDetail.streamIds.length >= detail.streamIds.length
+            ? fetchedDetail.streamIds
+            : detail.streamIds;
+        const nextPostsCount = Math.max(detail.postsCount, fetchedDetail.postsCount);
+        const nextHighest = Math.max(
+          detail.highestPostNumber ?? 0,
+          fetchedDetail.highestPostNumber ?? 0,
+          destination.postNumber
+        );
+        if (
+          nextStreamIds !== detail.streamIds ||
+          nextPostsCount !== detail.postsCount ||
+          nextHighest !== (detail.highestPostNumber ?? 0)
+        ) {
+          onUpdateDetail((prev) =>
+            prev.id !== detail.id
+              ? prev
+              : {
+                  ...prev,
+                  streamIds:
+                    nextStreamIds.length >= prev.streamIds.length ? nextStreamIds : prev.streamIds,
+                  postsCount: Math.max(prev.postsCount, nextPostsCount),
+                  highestPostNumber: Math.max(prev.highestPostNumber ?? 0, nextHighest),
+                }
+          );
+        }
+      }
       onAppendPosts(candidates, "after");
-      setPendingScroll({ floor: destination.postNumber, sequence });
+      activeJumpTargetFloorRef.current = destination.postNumber;
+      const nextPending = { floor: destination.postNumber, sequence, mode };
+      pendingScrollRef.current = nextPending;
+      setPendingScroll(nextPending);
     } catch (e) {
       if (sequence !== jumpSequence.current) return;
+      jumpSettlingUntilRef.current = 0;
       setToastMsg(e instanceof SiteError && (e.status === 404 || e.status === 410)
         ? unavailable : e instanceof Error ? e.message : "楼层加载失败");
     }
@@ -2209,12 +2951,27 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
             </div>
           </div>
         )}
-        <div className="lindo-reader-empty">
+        <div className={`lindo-reader-empty ${hideMascot ? "lindo-reader-empty-minimal" : ""}`}>
           <div className="lindo-reader-still-life">
-            <div className="lindo-reader-pages" aria-hidden="true">
-              <span className="lindo-reader-sheet" /><span className="lindo-reader-sheet" />
-              <img src={readingMascot} alt="" draggable={false} />
-            </div>
+            {hideMascot ? (
+              <div
+                data-standard-reader-empty="1"
+                aria-hidden="true"
+                className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl"
+                style={{
+                  backgroundColor: "var(--subtle-surface)",
+                  border: "0.5px solid var(--hairline)",
+                  color: "var(--ink-secondary)",
+                }}
+              >
+                <LinDoIcons.BookOpen size={26} />
+              </div>
+            ) : (
+              <div className="lindo-reader-pages" aria-hidden="true">
+                <span className="lindo-reader-sheet" /><span className="lindo-reader-sheet" />
+                <img src={readingMascot} alt="" draggable={false} />
+              </div>
+            )}
             <p>{emptyPlaceholderText}</p>
           </div>
         </div>
@@ -2231,9 +2988,35 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   const archived = detail?.archived ?? summary.archived;
   const closed = detail?.closed ?? summary.closed;
   const isReplyLocked = (archived || closed) && !(currentUser?.admin || currentUser?.moderator);
+  const effectiveTopicTags = detail?.tags?.length ? detail.tags : summary.tags;
+  const isLotteryTopic = isLotteryTopicTags(effectiveTopicTags);
+  const topicReplyCost = Math.max(0, detail?.replyCost ?? 0);
+  const viewerParticipated = hasViewerParticipatedInTopic(detail, currentUser);
+  const showLotteryQuickReplyPill = !isReplyLocked && (isLotteryTopic || topicReplyCost > 0);
+  const lotteryQuickReplyBadge = viewerParticipated
+    ? topicReplyCost > 0
+      ? `✓ 已参与 · -${topicReplyCost} 点`
+      : "✓ 已参与"
+    : topicReplyCost > 0
+      ? `回复参与 (-${topicReplyCost} 点)`
+      : "回复参与抽奖";
   const replyLabel = isReplyLocked
-    ? (archived ? "话题已归档，无法回复" : "话题已关闭回复")
-    : (isAuthorized ? "回复话题" : "登录后回复话题");
+    ? archived
+      ? "话题已归档，无法回复"
+      : "话题已关闭回复"
+    : showLotteryQuickReplyPill
+      ? !isAuthorized
+        ? topicReplyCost > 0
+          ? `登录后回复参与 (-${topicReplyCost} 点)`
+          : "登录后回复参与抽奖"
+        : viewerParticipated
+          ? topicReplyCost > 0
+            ? `已参与抽奖 · 继续回复 (-${topicReplyCost} 点)`
+            : "已参与抽奖 · 继续回复"
+          : lotteryQuickReplyBadge
+      : isAuthorized
+        ? "回复话题"
+        : "登录后回复话题";
   const catVis = resolveCategoryVisual(
     detail?.categoryName || summary.categoryName || "",
     detail?.categoryColorHex || summary.categoryColorHex
@@ -2334,7 +3117,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
             <button
               type="button"
               onClick={onToggleFeedCollapse}
-              title={feedCollapsed ? "展开左侧列表 (⌘\\)" : "收起左侧列表，居中阅读 (⌘\\)"}
+              title={feedCollapsed ? `展开左侧列表 (${modKey}→)` : `收起左侧列表，居中阅读 (${modKey}←)`}
               aria-label={feedCollapsed ? "展开左侧列表" : "收起左侧列表"}
               aria-pressed={feedCollapsed}
               className="lindo-no-drag lindo-reader-close -ml-1 flex h-8 w-8 shrink-0 items-center justify-center"
@@ -2351,7 +3134,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
             <button
               type="button"
               onClick={onGoBackHistory}
-              title={previousTopicTitle ? `返回：${previousTopicTitle} (⌘[)` : "返回上一话题 (⌘[)"}
+              title={previousTopicTitle ? `返回：${previousTopicTitle} (${modKey}[)` : `返回上一话题 (${modKey}[)`}
               className="lindo-no-drag lindo-interactive -ml-1.5 inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2.5 text-[12px] font-medium cursor-pointer"
               style={{
                 backgroundColor: "var(--subtle-surface)",
@@ -2466,7 +3249,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           <button
             type="button"
             onClick={() => setFindOpen((v) => !v)}
-            title="帖内查找 (⌘F)"
+            title={`帖内查找 (${modKey}F)`}
             aria-label="帖内查找"
             className="lindo-interactive flex h-8 w-8 items-center justify-center rounded-full"
             style={{
@@ -2509,28 +3292,64 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
 
           <button
             type="button"
-            disabled={isLoading}
+            disabled={isLoading || readerManualRefreshing}
             onClick={async () => {
-              const res = await onRefresh({
-                currentFloor: visibleFloorRef.current,
-                inPlace: true,
-              });
-              if (res && typeof res === "object") {
-                if (res.error) {
-                  setToastMsg(res.error);
-                } else if (res.addedReplies && res.addedReplies > 0) {
-                  setToastMsg(`已更新，新增 ${res.addedReplies} 条回复`);
+              if (isLoading || readerManualRefreshing) return;
+              setReaderRefreshFailed(false);
+              setReaderManualRefreshing(true);
+              try {
+                const res = await onRefresh({
+                  currentFloor: visibleFloorRef.current,
+                  inPlace: true,
+                });
+                if (res && typeof res === "object") {
+                  if (res.error) {
+                    setReaderRefreshFailed(true);
+                    setToastMsg(res.error);
+                  } else if (res.addedReplies && res.addedReplies > 0) {
+                    setToastMsg(`已更新，新增 ${res.addedReplies} 条回复`);
+                  }
                 }
+              } catch (err: any) {
+                setReaderRefreshFailed(true);
+                setToastMsg(err?.message || "刷新失败，请稍后重试");
+              } finally {
+                setReaderManualRefreshing(false);
               }
             }}
             title="刷新当前话题"
             className="lindo-interactive flex h-8 w-8 items-center justify-center rounded-full disabled:opacity-70"
             style={{
-              color: isLoading ? "var(--brand-gold)" : "var(--ink-secondary)",
+              color: isLoading || readerManualRefreshing ? "var(--brand-gold)" : "var(--ink-secondary)",
             }}
           >
-            <SmoothRefreshIcon spinning={isLoading} size={16.5} />
+            <SmoothRefreshIcon
+              spinning={isLoading || readerManualRefreshing}
+              failed={Boolean(errorMessage || readerRefreshFailed)}
+              resetKey={summary.id}
+              size={16.5}
+            />
           </button>
+
+          {onTogglePin && (
+            <button
+              type="button"
+              onClick={onTogglePin}
+              title={isPinned ? "取消固定" : "固定到侧边栏"}
+              aria-label={isPinned ? "取消固定帖子" : "固定帖子到侧边栏"}
+              aria-pressed={Boolean(isPinned)}
+              className="lindo-interactive flex h-8 w-8 items-center justify-center rounded-full"
+              style={{
+                color: isPinned ? "var(--brand-gold)" : "var(--ink-secondary)",
+              }}
+            >
+              {isPinned ? (
+                <LinDoIcons.PinFilled size={16.5} />
+              ) : (
+                <LinDoIcons.Pin size={16.5} />
+              )}
+            </button>
+          )}
 
           <button
             type="button"
@@ -2884,7 +3703,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                 setMoreMenuOpen(false);
                 onToggleFeedCollapse();
               }}
-              title={feedCollapsed ? "展开左侧列表 (⌘\\)" : "收起左侧列表，居中阅读 (⌘\\)"}
+              title={feedCollapsed ? `展开左侧列表 (${modKey}→)` : `收起左侧列表，居中阅读 (${modKey}←)`}
               className="lindo-interactive flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1"
               style={{ color: feedCollapsed ? "var(--brand-gold)" : "var(--ink-primary)" }}
             >
@@ -3095,10 +3914,55 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
               const middleGapBanner =
                 middleGapIds.length > 0 ? (
                   <LazyReaderLoad key={middleGapKey} label="中间楼层" load={async (marker, isCurrent) => {
-                    const rootTop = (scrollContainerRef.current?.getBoundingClientRect().top ?? 0) + headerHeightRef.current;
+                    const waitDeadline = performance.now() + 1200;
+                    while (
+                      (pendingScrollRef.current !== null || jumpSettlingUntilRef.current > performance.now()) &&
+                      performance.now() < waitDeadline
+                    ) {
+                      const remaining = Math.max(
+                        40,
+                        Math.min(
+                          200,
+                          jumpSettlingUntilRef.current > performance.now()
+                            ? jumpSettlingUntilRef.current - performance.now()
+                            : 80
+                        )
+                      );
+                      await new Promise((r) => setTimeout(r, remaining));
+                      if (!isCurrent()) return;
+                    }
+                    const rootNow = scrollContainerRef.current;
+                    if (rootNow && rootNow.clientHeight > 0) {
+                      const bounds = rootNow.getBoundingClientRect();
+                      const markerRect = marker.getBoundingClientRect();
+                      if (markerRect.top >= bounds.bottom + 160 || markerRect.bottom <= bounds.top - 160) {
+                        return false;
+                      }
+                    }
                     const jumpAtLoad = jumpSequence.current;
-                    const readingFromBelow = marker.getBoundingClientRect().top <= rootTop + 24;
-                    const batch = readingFromBelow ? middleGapIds.slice(-20) : middleGapIds.slice(0, 20);
+                    const computeFromBelow = () => {
+                      const root = scrollContainerRef.current;
+                      const rootRect = root?.getBoundingClientRect();
+                      const lower = root?.querySelector<HTMLElement>(`[data-floor="${post.postNumber}"]`) ?? null;
+                      const activeAnchorFloor =
+                        pendingScrollRef.current?.floor ??
+                        (jumpSettlingUntilRef.current > performance.now()
+                          ? (activeJumpTargetFloorRef.current ?? visibleFloorRef.current)
+                          : visibleFloorRef.current);
+                      return {
+                        root,
+                        lower,
+                        fromBelow: shouldAnchorMiddleGapFromBelow({
+                          markerTop: marker.getBoundingClientRect().top,
+                          rootTop: rootRect?.top ?? 0,
+                          headerHeight: headerHeightRef.current,
+                          lowerFloorNumber: post.postNumber,
+                          activeAnchorFloor,
+                        }),
+                      };
+                    };
+                    const initialPos = computeFromBelow();
+                    const batch = initialPos.fromBelow ? middleGapIds.slice(-20) : middleGapIds.slice(0, 20);
                     const loaded = await fetchPostsByIds(detail.id, batch, knownAuthorBadges,
                       Math.max(detail.lastReadPostNumber ?? 0, confirmedReadFloor) || null);
                     if (!isCurrent()) return;
@@ -3106,10 +3970,19 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                     const omitted = batch.filter(id => !returned.has(id));
                     if (omitted.length) setUnavailableGapPosts(prev => new Set([...prev, ...omitted]));
                     if (loaded.length) {
-                      const root = scrollContainerRef.current;
-                      const lower = root?.querySelector<HTMLElement>(`[data-floor="${post.postNumber}"]`);
-                      if (jumpAtLoad === jumpSequence.current && lower && root && marker.getBoundingClientRect().top <= root.getBoundingClientRect().top + headerHeightRef.current + 24) {
-                        gapAnchor.current = { topic: detail.id, floor: post.postNumber, top: lower.getBoundingClientRect().top };
+                      const afterPos = computeFromBelow();
+                      if (
+                        jumpAtLoad === jumpSequence.current &&
+                        pendingScrollRef.current === null &&
+                        afterPos.lower &&
+                        afterPos.root &&
+                        (initialPos.fromBelow || afterPos.fromBelow)
+                      ) {
+                        gapAnchor.current = {
+                          topic: detail.id,
+                          floor: post.postNumber,
+                          top: afterPos.lower.getBoundingClientRect().top,
+                        };
                       }
                       onAppendPosts(loaded, "after");
                     }
@@ -3229,10 +4102,25 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                   ));
               const localChildReplies = directChildRepliesByFloor.get(post.postNumber) ?? [];
               const includeRemoteReplies = !onlyOpFilter && !summaryFilter;
-              const effectiveReplyCount = includeRemoteReplies ? Math.max(post.replyCount, localChildReplies.length) : localChildReplies.length;
-              const repliesOpen = replyExpansion[post.id] ?? true;
-              const remoteReplies = includeRemoteReplies ? expandedRepliesMap[post.id] : undefined;
+              const forcedInlineReply =
+                includeRemoteReplies &&
+                targetInlineReply &&
+                detail &&
+                targetInlineReply.topicId === detail.id &&
+                targetInlineReply.parentPostId === post.id &&
+                targetInlineReply.nonce !== lastHandledInlineJumpNonceRef.current
+                  ? targetInlineReply.replyPost
+                  : null;
+              const repliesOpen = forcedInlineReply ? true : (replyExpansion[post.id] ?? true);
+              const remoteReplies = includeRemoteReplies
+                ? forcedInlineReply
+                  ? mergeInlineReplies(expandedRepliesMap[post.id] ?? [], [forcedInlineReply])
+                  : expandedRepliesMap[post.id]
+                : undefined;
               const inlineReplies = repliesOpen ? mergeInlineReplies(localChildReplies, remoteReplies) : [];
+              const effectiveReplyCount = includeRemoteReplies
+                ? Math.max(post.replyCount, localChildReplies.length, inlineReplies.length)
+                : Math.max(localChildReplies.length, inlineReplies.length);
               const targetReplyFloor =
                 post.replyToPostNumber && post.replyToPostNumber > 0 ? post.replyToPostNumber : null;
               const repliedPost = targetReplyFloor ? postsByFloor.get(targetReplyFloor) : undefined;
@@ -3264,16 +4152,18 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                   detail.opUsername &&
                   targetReplyUsername.toLowerCase() === detail.opUsername.toLowerCase()
               );
-              const isOwnPost = Boolean(
-                currentUser?.username &&
-                  post.username.toLowerCase() === currentUser.username.toLowerCase()
-              );
+              const isOwnPost = isPostOwnedByCurrentUser(post, currentUser);
               const myBoost = currentUser?.username
                 ? post.boosts.find(
                     (b) => b.username.toLowerCase() === currentUser.username.toLowerCase()
                   )
                 : undefined;
               const isTopicArchived = Boolean(detail?.archived ?? summary.archived);
+              const isReactionBlocked = isPostReactionBlocked({
+                post,
+                currentUser,
+                topicArchived: isTopicArchived,
+              });
               const canComposeBoost = canShowPostBoostAction({
                 isAuthorized,
                 isOwnPost,
@@ -3283,67 +4173,6 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                 canBoost: post.canBoost,
                 hasMyBoost: Boolean(myBoost),
               });
-              const boostStats =
-                canComposeBoost && activeBoostComposerPostId === post.id
-                  ? computeBoostStats(boostDraftText)
-                  : null;
-
-              const submitBoostNow = async (rawText: string) => {
-                if (!canComposeBoost) return;
-                const stats = computeBoostStats(rawText);
-                if (!stats.canSubmit || boostSubmitting) return;
-                setBoostSubmitting(true);
-                try {
-                  const boostTopicId = detail?.id ?? summary?.id;
-                  const created = await sendPostBoost(
-                    post.id,
-                    rawText.trim(),
-                    boostTopicId && boostTopicId > 0 ? { topicId: boostTopicId } : undefined
-                  );
-                  if (created) {
-                    onAppendPosts(
-                      [
-                        {
-                          ...post,
-                          boosts: [...post.boosts, created],
-                          canBoost: false,
-                          hasBoostsField: true,
-                          hasCanBoostField: true,
-                        },
-                      ],
-                      "after"
-                    );
-                  } else {
-                    onRefresh();
-                  }
-                  setBoostDraftText("");
-                  setBoostEmojiOpen(false);
-                  setActiveBoostComposerPostId(null);
-                } catch (err: any) {
-                  if (err instanceof SiteError && err.isVerification) {
-                    // User dismissed the already-presented compact security card
-                  } else {
-                    const classified = classifyBoostSubmitFailure(err);
-                    if (classified.disableCanBoost) {
-                      onAppendPosts(
-                        [
-                          {
-                            ...post,
-                            canBoost: false,
-                            hasCanBoostField: true,
-                          },
-                        ],
-                        "after"
-                      );
-                      setBoostEmojiOpen(false);
-                      setActiveBoostComposerPostId(null);
-                    }
-                    setToastMsg(classified.message);
-                  }
-                } finally {
-                  setBoostSubmitting(false);
-                }
-              };
 
               const isReplyFloor = post.postNumber > 1;
               const isLastRenderedPost = postIdx === (detail?.posts.length ?? 1) - 1;
@@ -3682,6 +4511,8 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                     stripPolls={hasPolls}
                     currentTopicId={summary.id}
                     onCookedClick={handleCookedClick}
+                    quotePostId={post.id}
+                    quoteFloor={post.postNumber}
                     className={
                       isReplyFloor
                         ? "lindo-cooked lindo-cooked-reply mt-1.5"
@@ -3823,165 +4654,20 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                     </div>
                   )}
 
-                  {/* 独立极简「小火箭 Boost」单行输入条（1:1 对齐移动端：默认仅单行清爽输入 + 左侧纯矢量表情按钮按需展开抽屉） */}
-                  {canComposeBoost && activeBoostComposerPostId === post.id && boostStats && (() => {
-                    const counterOverLimit =
-                      boostStats.exceedsLength || boostStats.exceedsEmojiLimit;
-                    const canSendNow = boostStats.canSubmit && !boostSubmitting;
-                    return (
-                      <div className="mt-2 space-y-1.5">
-                        {counterOverLimit && (
-                          <div className="px-1 text-[11.8px] font-medium" style={{ color: "#EF4444" }}>
-                            {boostStats.exceedsEmojiLimit
-                              ? `最多添加 ${boostStats.maxEmojiCount} 个表情`
-                              : `最多输入 ${boostStats.maxVisibleLength} 个字符`}
-                          </div>
-                        )}
-
-                        <div
-                          className="flex h-[38px] items-center gap-1.5 rounded-[10px] px-1.5"
-                          style={{
-                            backgroundColor: "var(--subtle-surface)",
-                            border: counterOverLimit
-                              ? "0.5px solid var(--error-border)"
-                              : "0.5px solid var(--hairline)",
-                          }}
-                        >
-                          {/* 左侧：纯矢量表情与快捷短语抽屉切换按钮 */}
-                          <button
-                            type="button"
-                            title={boostEmojiOpen ? "收起表情与快捷短语" : "选择表情或快捷短语"}
-                            onClick={() => setBoostEmojiOpen((v) => !v)}
-                            className="lindo-interactive flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-lg"
-                            style={{
-                              backgroundColor: boostEmojiOpen
-                                ? "var(--active-chip-bg)"
-                                : "transparent",
-                              color: boostEmojiOpen
-                                ? "var(--brand-gold)"
-                                : "var(--ink-secondary)",
-                            }}
-                          >
-                            <LinDoIcons.Smile size={17} />
-                          </button>
-
-                          <input
-                            type="text"
-                            autoFocus
-                            value={boostDraftText}
-                            onChange={(e) =>
-                              setBoostDraftText(e.target.value.replace(/\n/g, " "))
-                            }
-                            placeholder="说点什么…"
-                            className="flex-1 bg-transparent px-1 text-[13px] outline-none"
-                            style={{ color: "var(--ink-primary)" }}
-                            onKeyDown={(e) => {
-                              if (isImeComposingEvent(e)) return;
-                              if (e.key === "Enter") {
-                                e.preventDefault();
-                                submitBoostNow(boostDraftText);
-                              } else if (e.key === "Escape") {
-                                setBoostEmojiOpen(false);
-                                setActiveBoostComposerPostId(null);
-                              }
-                            }}
-                          />
-
-                          {/* 右侧：精简字数提示 + 纯矢量发送图标 + 关闭按钮 */}
-                          <span
-                            className="shrink-0 text-[11.8px] font-medium tabular-nums"
-                            style={{
-                              color: counterOverLimit ? "#EF4444" : "var(--ink-tertiary)",
-                            }}
-                          >
-                            {boostStats.visibleLength}/{boostStats.maxVisibleLength}
-                          </span>
-
-                          <button
-                            type="button"
-                            disabled={!canSendNow}
-                            onClick={() => submitBoostNow(boostDraftText)}
-                            title="发送短评"
-                            className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:cursor-default"
-                            style={{
-                              backgroundColor: canSendNow
-                                ? "var(--active-chip-bg)"
-                                : "transparent",
-                              color: canSendNow
-                                ? "var(--brand-gold)"
-                                : "color-mix(in srgb, var(--ink-tertiary) 45%, transparent)",
-                            }}
-                          >
-                            <LinDoIcons.Send size={15.5} />
-                          </button>
-
-                          <button
-                            type="button"
-                            title="收起短评"
-                            onClick={() => {
-                              setBoostEmojiOpen(false);
-                              setActiveBoostComposerPostId(null);
-                            }}
-                            className="lindo-interactive flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
-                            style={{ color: "var(--ink-tertiary)" }}
-                          >
-                            <LinDoIcons.Close size={13.5} />
-                          </button>
-                        </div>
-
-                        {/* 按需展开的表情与快捷短语抽屉（含搜索 + `/emojis.json` 站内自定义表情, `P1-6`） */}
-                        {boostEmojiOpen && (
-                          <div
-                            className="rounded-xl p-2.5 space-y-2"
-                            style={{
-                              backgroundColor: "var(--subtle-surface)",
-                              border: "0.5px solid var(--hairline-soft)",
-                            }}
-                          >
-                            <div className="flex flex-wrap items-center gap-1">
-                              {BOOST_QUICK_PHRASES.map((phrase) => (
-                                <button
-                                  key={phrase}
-                                  type="button"
-                                  onClick={() => setBoostDraftText(phrase)}
-                                  className="lindo-interactive rounded-full px-2.5 py-0.5 text-[11.2px] font-medium"
-                                  style={{
-                                    backgroundColor: "var(--canvas)",
-                                    border: "0.5px solid var(--hairline)",
-                                    color: "var(--ink-secondary)",
-                                  }}
-                                >
-                                  {phrase}
-                                </button>
-                              ))}
-                            </div>
-                            <SiteEmojiPicker
-                              items={siteCustomEmojis}
-                              disabled={!boostStats.canAddEmoji}
-                              onSelect={item => setBoostDraftText(prev => `${prev}:${item.name}: `)}
-                              quick={
-                                <div className="flex flex-wrap items-center gap-0.5">
-                                  {BOOST_QUICK_EMOJIS.map((em) => (
-                                    <button
-                                      key={em}
-                                      type="button"
-                                      disabled={!boostStats.canAddEmoji}
-                                      onClick={() =>
-                                        setBoostDraftText((prev) => `${prev}${em}`)
-                                      }
-                                      className="lindo-interactive flex h-7 w-7 items-center justify-center rounded-lg text-[15px] disabled:opacity-35 cursor-pointer"
-                                    >
-                                      {em}
-                                    </button>
-                                  ))}
-                                </div>
-                              }
-                            />
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })()}
+                  {/* 独立极简「小火箭 Boost」单行输入条（独立 React.memo 组件，键入零全帖重渲染） */}
+                  {canComposeBoost && activeBoostComposerPostId === post.id && (
+                    <BoostInlineComposer
+                      key={post.id}
+                      post={post}
+                      topicId={detail?.id ?? summary?.id}
+                      siteCustomEmojis={siteCustomEmojis}
+                      onEnsureSiteEmojis={ensureSiteCustomEmojis}
+                      onAppendPosts={onAppendPosts}
+                      onRefresh={onRefresh}
+                      onShowToast={setToastMsg}
+                      onClose={handleCloseBoostComposer}
+                    />
+                  )}
 
                   {/* 底部操作栏：固定基线高度（0 表态与 >=1 表态高度 0px 跳动）+ 表情胶囊 + 展开子回复 + 点赞/表情/小火箭/更多/回复 */}
                   <div
@@ -3994,12 +4680,24 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                       {post.reactions.map((r) => {
                         const mine = post.currentUserReaction === r.id;
                         const mappedEmoji = REACTION_EMOJI_MAP[r.id];
+                        const chipBusy = pendingReactionPostIds.has(post.id);
+                        const chipDisabled = isReactionBlocked || chipBusy;
                         return (
                           <button
                             key={r.id}
                             type="button"
-                            title={`:${r.id}:`}
+                            disabled={chipDisabled}
+                            aria-disabled={chipDisabled}
+                            data-post-reaction-chip={`${post.postNumber}:${r.id}`}
+                            title={
+                              isOwnPost
+                                ? "不能给自己的帖子点赞或表态"
+                                : isReactionBlocked
+                                  ? "当前帖子暂不可表态"
+                                  : `:${r.id}:`
+                            }
                             onClick={async () => {
+                              if (chipDisabled) return;
                               if (!isAuthorized) {
                                 onRequestGuestLogin(
                                   "登录后参与互动",
@@ -4009,7 +4707,11 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                               }
                               await executeToggleReaction(post.id, r.id, "操作失败");
                             }}
-                            className="box-border inline-flex h-[24px] items-center gap-1 rounded-full px-2 text-[11.2px] leading-none tabular-nums transition-colors cursor-pointer select-none"
+                            className={`box-border inline-flex h-[24px] items-center gap-1 rounded-full px-2 text-[11.2px] leading-none tabular-nums transition-colors select-none ${
+                              isReactionBlocked
+                                ? "cursor-default opacity-65"
+                                : "cursor-pointer"
+                            }`}
                             style={{
                               backgroundColor: mine
                                 ? "var(--active-chip-bg)"
@@ -4069,7 +4771,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                       const activeReactionId =
                         post.currentUserReaction || (post.liked ? "heart" : null);
                       const showReactionBar =
-                        !isOwnPost && activeReactionPickerPostId === post.id;
+                        !isReactionBlocked && activeReactionPickerPostId === post.id;
                       const isReactionBusy = pendingReactionPostIds.has(post.id);
                       const isMoreOpen = activeFloorMorePostId === post.id;
                       const btnHCls = isReplyFloor ? "h-[26px]" : "h-[28px]";
@@ -4147,16 +4849,20 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                 <>
                                   <button
                                     type="button"
-                                    disabled={isReactionBusy}
+                                    disabled={isReactionBlocked || isReactionBusy}
+                                    aria-disabled={isReactionBlocked || isReactionBusy}
+                                    data-post-like-btn={post.postNumber}
                                     title={
                                       isOwnPost
-                                        ? "自己的发言"
-                                        : isHeartActive
-                                          ? "取消赞"
-                                          : "点赞"
+                                        ? "不能给自己的帖子点赞"
+                                        : isReactionBlocked
+                                          ? "当前帖子暂不可点赞"
+                                          : isHeartActive
+                                            ? "取消赞"
+                                            : "点赞"
                                     }
                                     onClick={async () => {
-                                      if (isOwnPost || isReactionBusy) return;
+                                      if (isReactionBlocked || isReactionBusy) return;
                                       if (!isAuthorized) {
                                         onRequestGuestLogin(
                                           "登录后点赞",
@@ -4173,8 +4879,8 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                           ? "w-[26px]"
                                           : "w-[28px]"
                                     } items-center justify-center gap-1 rounded-full text-[11.5px] leading-none tabular-nums ${
-                                      isOwnPost
-                                        ? "cursor-default opacity-45"
+                                      isReactionBlocked
+                                        ? "cursor-default opacity-35"
                                         : `lindo-interactive cursor-pointer ${
                                             isReactionBusy
                                               ? "opacity-55"
@@ -4184,7 +4890,10 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                           }`
                                     }`}
                                     style={{
-                                      color: isHeartActive ? "#E11D48" : "var(--ink-tertiary)",
+                                      color:
+                                        isHeartActive && !isReactionBlocked
+                                          ? "#E11D48"
+                                          : "var(--ink-tertiary)",
                                     }}
                                   >
                                     <span className="inline-flex items-center justify-center">
@@ -4199,7 +4908,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                     )}
                                   </button>
 
-                                  {!isOwnPost && !post.isDeletedTombstone && !post.isSmallAction && (
+                                  {!isReactionBlocked && (
                                     <button
                                       type="button"
                                       disabled={isReactionBusy}
@@ -4314,11 +5023,9 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                               type="button"
                               title="发短评"
                               onClick={() => {
-                                setBoostEmojiOpen(false);
                                 setActiveBoostComposerPostId((prev) =>
                                   prev === post.id ? null : post.id
                                 );
-                                setBoostDraftText("");
                               }}
                               className={`lindo-interactive flex ${btnSqCls} items-center justify-center rounded-full ${
                                 activeBoostComposerPostId === post.id ? "" : mutedIdleCls
@@ -4660,13 +5367,13 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                   </div>
 
                   {/* 内联展开的本楼下属回复线程（左侧竖向导引线 + AvatarWithFlair + 紧凑间距） */}
-                  {repliesOpen && includeRemoteReplies && !isFilterSwitching && localChildReplies.length < post.replyCount &&
+                  {repliesOpen && includeRemoteReplies && !isFilterSwitching && inlineReplies.length < post.replyCount &&
                     fetchedReplyCounts[post.id] !== post.replyCount && (
                       <LazyReaderLoad key={`replies_${post.id}_${post.replyCount}`} label="回复" load={async (_, isCurrent) => {
                         await replyFetchQueue.enqueue(isCurrent, async () => {
                           const replies = await fetchPostReplies(post.id, detail.id, { background: true });
                           if (!isCurrent()) return;
-                          setExpandedRepliesMap(prev => ({ ...prev, [post.id]: replies }));
+                          setExpandedRepliesMap(prev => ({ ...prev, [post.id]: mergeInlineReplies(prev[post.id] ?? [], replies) }));
                           setFetchedReplyCounts(prev => ({ ...prev, [post.id]: post.replyCount }));
                         });
                       }} />
@@ -4686,10 +5393,18 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                         const repIsOp =
                           Boolean(detail.opUsername) &&
                           rep.username.toLowerCase() === detail.opUsername.toLowerCase();
+                        const isFlashedInline =
+                          flashInlineReply !== null &&
+                          flashInlineReply.topicId === detail.id &&
+                          flashInlineReply.postId === rep.id;
                         return (
                           <div
                             key={rep.id}
-                            className={rIdx > 0 ? "lindo-hairline-t pt-2.5" : ""}
+                            data-inline-reply-id={rep.id}
+                            data-inline-reply-floor={rep.postNumber}
+                            className={`${rIdx > 0 ? "lindo-hairline-t pt-2.5" : ""}${
+                              isFlashedInline ? " lindo-inline-reply-flash -mx-1.5 rounded-lg px-1.5 py-1" : ""
+                            }`}
                           >
                             <div className="flex items-start gap-2.5">
                               <button
@@ -4750,85 +5465,117 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                   stripPolls={false}
                                   currentTopicId={summary.id}
                                   onCookedClick={handleCookedClick}
+                                  quotePostId={rep.id}
+                                  quoteFloor={rep.postNumber}
                                   className="lindo-cooked lindo-cooked-reply mt-1 text-[13.5px]"
                                 />
 
                                 <div className="mt-1.5 flex items-center justify-end gap-2">
-                                  <button
-                                    type="button"
-                                    title={rep.liked ? "取消赞" : "赞"}
-                                    disabled={pendingReactionPostIds.has(rep.id)}
-                                    onClick={async () => {
-                                      if (!isAuthorized) {
-                                        onRequestGuestLogin("登录后表达喜欢", "登录后即可为回复点赞");
-                                        return;
-                                      }
-                                      if (pendingReactionPostsRef.current.has(rep.id)) return;
-                                      pendingReactionPostsRef.current.add(rep.id);
-                                      setPendingReactionPostIds((prev) => new Set(prev).add(rep.id));
-                                      const prevLiked = rep.liked;
-                                      const nextLiked = !prevLiked;
-                                      const delta = nextLiked ? 1 : -1;
-                                      setExpandedRepliesMap((prev) => ({
-                                        ...prev,
-                                        [post.id]: mergeInlineReplies(localChildReplies, prev[post.id]).map((item) =>
-                                          item.id === rep.id
-                                            ? {
-                                                ...item,
-                                                liked: nextLiked,
-                                                likeCount: Math.max(0, item.likeCount + delta),
-                                              }
-                                            : item
-                                        ),
-                                      }));
-                                      try {
-                                        const updated = await togglePostReaction(rep.id, "heart");
-                                        if (updated) {
-                                          onAppendPosts([updated], "after");
+                                  {(() => {
+                                    const repIsOwn = isPostOwnedByCurrentUser(rep, currentUser);
+                                    const repReactionBlocked = isPostReactionBlocked({
+                                      post: rep,
+                                      currentUser,
+                                      topicArchived: isTopicArchived,
+                                    });
+                                    const repDisabled =
+                                      repReactionBlocked || pendingReactionPostIds.has(rep.id);
+                                    return (
+                                      <button
+                                        type="button"
+                                        data-reply-like-btn={rep.id}
+                                        title={
+                                          repIsOwn
+                                            ? "不能给自己的回复点赞"
+                                            : repReactionBlocked
+                                              ? "当前回复暂不可点赞"
+                                              : rep.liked
+                                                ? "取消赞"
+                                                : "赞"
+                                        }
+                                        disabled={repDisabled}
+                                        aria-disabled={repDisabled}
+                                        onClick={async () => {
+                                          if (repReactionBlocked) return;
+                                          if (!isAuthorized) {
+                                            onRequestGuestLogin("登录后表达喜欢", "登录后即可为回复点赞");
+                                            return;
+                                          }
+                                          if (pendingReactionPostsRef.current.has(rep.id)) return;
+                                          pendingReactionPostsRef.current.add(rep.id);
+                                          setPendingReactionPostIds((prev) => new Set(prev).add(rep.id));
+                                          const prevLiked = rep.liked;
+                                          const nextLiked = !prevLiked;
+                                          const delta = nextLiked ? 1 : -1;
                                           setExpandedRepliesMap((prev) => ({
                                             ...prev,
                                             [post.id]: mergeInlineReplies(localChildReplies, prev[post.id]).map((item) =>
-                                              item.id === rep.id ? updated : item
+                                              item.id === rep.id
+                                                ? {
+                                                    ...item,
+                                                    liked: nextLiked,
+                                                    likeCount: Math.max(0, item.likeCount + delta),
+                                                  }
+                                                : item
                                             ),
                                           }));
-                                        }
-                                      } catch (err) {
-                                        setExpandedRepliesMap((prev) => ({
-                                          ...prev,
-                                          [post.id]: mergeInlineReplies(localChildReplies, prev[post.id]).map((item) =>
-                                            item.id === rep.id
-                                              ? {
-                                                  ...item,
-                                                  liked: prevLiked,
-                                                  likeCount: Math.max(0, item.likeCount - delta),
-                                                }
-                                              : item
-                                          ),
-                                        }));
-                                        setToastMsg(
-                                          err instanceof Error ? err.message : "操作失败，请稍后重试"
-                                        );
-                                      } finally {
-                                        pendingReactionPostsRef.current.delete(rep.id);
-                                        setPendingReactionPostIds((prev) => {
-                                          const next = new Set(prev);
-                                          next.delete(rep.id);
-                                          return next;
-                                        });
-                                      }
-                                    }}
-                                    className="lindo-interactive inline-flex h-6 items-center gap-1 rounded-full px-1.5 text-[11.5px] tabular-nums cursor-pointer"
-                                    style={{
-                                      color: rep.liked ? "#F43F5E" : "var(--ink-tertiary)",
-                                    }}
-                                  >
-                                    {rep.liked ? (
-                                      <LinDoIcons.HeartFilled size={13} />
-                                    ) : (
-                                      <LinDoIcons.Heart size={13} />
-                                    )}
-                                    {rep.likeCount > 0 && <span>{rep.likeCount}</span>}
-                                  </button>
+                                          try {
+                                            const updated = await togglePostReaction(rep.id, "heart");
+                                            if (updated) {
+                                              onAppendPosts([updated], "after");
+                                              setExpandedRepliesMap((prev) => ({
+                                                ...prev,
+                                                [post.id]: mergeInlineReplies(localChildReplies, prev[post.id]).map((item) =>
+                                                  item.id === rep.id ? updated : item
+                                                ),
+                                              }));
+                                            }
+                                          } catch (err) {
+                                            setExpandedRepliesMap((prev) => ({
+                                              ...prev,
+                                              [post.id]: mergeInlineReplies(localChildReplies, prev[post.id]).map((item) =>
+                                                item.id === rep.id
+                                                  ? {
+                                                      ...item,
+                                                      liked: prevLiked,
+                                                      likeCount: Math.max(0, item.likeCount - delta),
+                                                    }
+                                                  : item
+                                              ),
+                                            }));
+                                            setToastMsg(
+                                              err instanceof Error ? err.message : "操作失败，请稍后重试"
+                                            );
+                                          } finally {
+                                            pendingReactionPostsRef.current.delete(rep.id);
+                                            setPendingReactionPostIds((prev) => {
+                                              const next = new Set(prev);
+                                              next.delete(rep.id);
+                                              return next;
+                                            });
+                                          }
+                                        }}
+                                        className={`inline-flex h-6 items-center gap-1 rounded-full px-1.5 text-[11.5px] tabular-nums ${
+                                          repReactionBlocked
+                                            ? "cursor-default opacity-35"
+                                            : "lindo-interactive cursor-pointer"
+                                        }`}
+                                        style={{
+                                          color:
+                                            rep.liked && !repReactionBlocked
+                                              ? "#F43F5E"
+                                              : "var(--ink-tertiary)",
+                                        }}
+                                      >
+                                        {rep.liked ? (
+                                          <LinDoIcons.HeartFilled size={13} />
+                                        ) : (
+                                          <LinDoIcons.Heart size={13} />
+                                        )}
+                                        {rep.likeCount > 0 && <span>{rep.likeCount}</span>}
+                                      </button>
+                                    );
+                                  })()}
 
                                   <button
                                     type="button"
@@ -5348,55 +6095,59 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         </div>
       </div>
 
-      {/* 划词悬浮「引用并回复」胶囊 */}
-      {selectionQuote && (
-        <div
-          data-selection-quote-popover="true"
-          className="fixed z-50 -translate-x-1/2 rounded-full px-3 py-1.5 shadow-xl"
-          style={{
-            left: selectionQuote.x,
-            top: selectionQuote.y,
-            backgroundColor: "#1E222B",
-            border: "0.5px solid rgba(255,255,255,0.15)",
-          }}
-        >
-          <button
-            type="button"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              const captured = selectionQuote;
-              setSelectionQuote(null);
-              window.getSelection()?.removeAllRanges();
-              if (!isAuthorized) {
-                onRequestGuestLogin("登录后引用并回复", "登录后即可摘录帖子段落并发表见解");
-                return;
-              }
-              onOpenComposer({
-                action: "REPLY",
-                topicId: summary.id,
-                topicTitle: detail?.title || summary.title,
-                replyToPostNumber: captured.post.postNumber,
-                replyToUsername: captured.post.username,
-                replyToDisplayName: captured.post.displayName,
-                replyToAvatarTemplate: captured.post.avatarTemplate,
-                replyToAnimatedAvatar: captured.post.animatedAvatar,
-                replyToSnippet: captured.text.slice(0, 180),
-                replyQuote: `[quote="${captured.post.username}, post:${captured.post.postNumber}, topic:${summary.id}"]\n${captured.text}\n[/quote]\n`,
-              });
-            }}
-            className="flex items-center gap-1.5 text-[12px] font-medium text-white cursor-pointer"
-          >
-            <LinDoIcons.Quote size={13.5} style={{ color: "#FCD34D" }} />
-            <span>引用并回复</span>
-          </button>
-        </div>
-      )}
+      {/* 划词悬浮「引用并回复」胶囊（Portal 至 document.body 避免被 split-pane transform/backdrop 裁切） */}
+      {selectionQuote &&
+        (() => {
+          const pill = (
+            <div
+              data-selection-quote-popover="true"
+              className="fixed z-50 w-max -translate-x-1/2 whitespace-nowrap rounded-full px-3 py-1.5 shadow-xl"
+              style={{
+                left: selectionQuote.x,
+                top: selectionQuote.y,
+                backgroundColor: "#1E222B",
+                border: "0.5px solid rgba(255,255,255,0.15)",
+              }}
+            >
+              <button
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const captured = selectionQuote;
+                  setSelectionQuote(null);
+                  window.getSelection()?.removeAllRanges();
+                  if (!isAuthorized) {
+                    onRequestGuestLogin("登录后引用并回复", "登录后即可摘录帖子段落并发表见解");
+                    return;
+                  }
+                  onOpenComposer({
+                    action: "REPLY",
+                    topicId: summary.id,
+                    topicTitle: detail?.title || summary.title,
+                    replyToPostNumber: captured.post.postNumber,
+                    replyToUsername: captured.post.username,
+                    replyToDisplayName: captured.post.displayName,
+                    replyToAvatarTemplate: captured.post.avatarTemplate,
+                    replyToAnimatedAvatar: captured.post.animatedAvatar,
+                    replyToSnippet: captured.text.slice(0, 180),
+                    replyQuote: `[quote="${captured.post.username}, post:${captured.post.postNumber}, topic:${summary.id}"]\n${captured.text}\n[/quote]\n`,
+                  });
+                }}
+                className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[12px] font-medium text-white cursor-pointer"
+              >
+                <LinDoIcons.Quote size={13.5} className="shrink-0" style={{ color: "#FCD34D" }} />
+                <span className="whitespace-nowrap">引用并回复</span>
+              </button>
+            </div>
+          );
+          return typeof document !== "undefined" ? createPortal(pill, document.body) : pill;
+        })()}
 
       <div className="pointer-events-none absolute inset-x-4 bottom-3 z-20 mx-auto flex max-w-[900px] items-center justify-end gap-2">
         {liveNotice && !pauseLiveUpdates && (
           <button type="button" className="lindo-reader-glass pointer-events-auto gap-1 px-3 text-[12px] font-medium"
-            onClick={() => void jumpToFloor(liveNotice.first)}>
+            onClick={() => void jumpToFloor(liveNotice.first, undefined, false, "nearest")}>
             ↓ {liveNotice.count} 条新回复
           </button>
         )}
@@ -5533,6 +6284,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         {!hideQuickReplyBar && (
           <button
             type="button"
+            data-testid="reader-quick-reply-btn"
             disabled={isReplyLocked}
             onClick={() => {
               if (!isAuthorized) {
@@ -5551,166 +6303,207 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
             }}
             title={replyLabel}
             aria-label={replyLabel}
-            className="lindo-reader-glass aspect-square"
+            className={
+              showLotteryQuickReplyPill
+                ? "lindo-reader-glass gap-1.5 px-3 text-[12px] font-medium whitespace-nowrap"
+                : "lindo-reader-glass aspect-square"
+            }
           >
-            {isReplyLocked ? <LinDoIcons.Lock size={16} /> : <LinDoIcons.Edit size={18} />}
+            {isReplyLocked ? (
+              <LinDoIcons.Lock size={16} />
+            ) : showLotteryQuickReplyPill ? (
+              <>
+                <LinDoIcons.Edit size={15} />
+                <span>{lotteryQuickReplyBadge}</span>
+              </>
+            ) : (
+              <LinDoIcons.Edit size={18} />
+            )}
           </button>
         )}
       </div>
 
       {/* 删除回复二次确认 */}
-      {deletingPost && (
-        <ConfirmDialog
-          title={`删除 #${deletingPost.postNumber} 楼回复？`}
-          detail="删除后将无法恢复该楼层内容。"
-          confirmLabel="删除"
-          destructive
-          onCancel={() => setDeletingPost(null)}
-          onConfirm={async () => {
-            const target = deletingPost;
-            setDeletingPost(null);
-            try {
-              await deletePostFloor(target.id);
-              onRemovePost?.(target.id);
-              setToastMsg("已删除该楼层");
-            } catch (e: any) {
-              setToastMsg(e?.message || "删除失败");
-            }
-          }}
-        />
-      )}
+      {deletingPost &&
+        (() => {
+          const dialog = (
+            <ConfirmDialog
+              title={`删除 #${deletingPost.postNumber} 楼回复？`}
+              detail="删除后将无法恢复该楼层内容。"
+              confirmLabel="删除"
+              destructive
+              onCancel={() => setDeletingPost(null)}
+              onConfirm={async () => {
+                const target = deletingPost;
+                setDeletingPost(null);
+                try {
+                  await deletePostFloor(target.id);
+                  onRemovePost?.(target.id);
+                  setToastMsg("已删除该楼层");
+                } catch (e: any) {
+                  setToastMsg(e?.message || "删除失败");
+                }
+              }}
+            />
+          );
+          return typeof document !== "undefined" ? createPortal(dialog, document.body) : dialog;
+        })()}
 
       {/* 外链安全风险分级确认弹窗 */}
-      {pendingExternalLink && (
-        <ExternalLinkSafetyModal
-          assessment={pendingExternalLink}
-          onCancel={() => setPendingExternalLink(null)}
-          onConfirm={(rememberHost) => {
-            const target = pendingExternalLink;
-            setPendingExternalLink(null);
-            if (rememberHost && target.canRememberHost && target.hostname) {
-              rememberTrustedExternalHost(target.hostname);
-            }
-            openUrl(target.normalizedUrl);
-          }}
-        />
-      )}
+      {pendingExternalLink &&
+        (() => {
+          const modal = (
+            <ExternalLinkSafetyModal
+              assessment={pendingExternalLink}
+              onCancel={() => setPendingExternalLink(null)}
+              onConfirm={(rememberHost) => {
+                const target = pendingExternalLink;
+                setPendingExternalLink(null);
+                if (rememberHost && target.canRememberHost && target.hostname) {
+                  rememberTrustedExternalHost(target.hostname);
+                }
+                openUrl(target.normalizedUrl);
+              }}
+            />
+          );
+          return typeof document !== "undefined" ? createPortal(modal, document.body) : modal;
+        })()}
 
       {/* 举报楼层原因选择弹窗 */}
-      {flaggingPost && (
-        <FlagPostModal
-          post={flaggingPost}
-          onClose={() => setFlaggingPost(null)}
-          onSubmitted={() => {
-            setFlaggingPost(null);
-            setToastMsg("感谢反馈，举报已提交社区版主处理");
-          }}
-          onTriggerVerify={onTriggerVerify}
-        />
-      )}
+      {flaggingPost &&
+        (() => {
+          const modal = (
+            <FlagPostModal
+              post={flaggingPost}
+              onClose={() => setFlaggingPost(null)}
+              onSubmitted={() => {
+                setFlaggingPost(null);
+                setToastMsg("感谢反馈，举报已提交社区版主处理");
+              }}
+              onTriggerVerify={onTriggerVerify}
+            />
+          );
+          return typeof document !== "undefined" ? createPortal(modal, document.body) : modal;
+        })()}
 
       {/* 脚注内联浮层（点击正文中 [1] 脚注引用时直接展示，绝不跳 WebView） */}
-      {footnotePopover && (
-        <div
-          className="fixed inset-0 z-40 flex items-end justify-center bg-black/30 p-6 sm:items-center"
-          onMouseDown={() => setFootnotePopover(null)}
-        >
-          <div
-            className="w-[min(480px,92vw)] rounded-2xl p-4 shadow-2xl"
-            style={{
-              backgroundColor: "var(--card-surface)",
-              border: "0.5px solid var(--hairline)",
-            }}
-            onMouseDown={(e) => e.stopPropagation()}
-          >
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-[12px] font-semibold" style={{ color: "var(--ink-secondary)" }}>
-                脚注说明
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const id = footnotePopover.targetId;
-                    setFootnotePopover(null);
-                    const esc =
-                      typeof CSS !== "undefined" && typeof CSS.escape === "function"
-                        ? CSS.escape(id)
-                        : id;
-                    scrollContainerRef.current
-                      ?.querySelector<HTMLElement>(`#${esc}`)
-                      ?.scrollIntoView({ behavior: "smooth", block: "center" });
-                  }}
-                  className="text-[11.5px] font-medium hover:underline cursor-pointer"
-                  style={{ color: "var(--active-chip-text)" }}
-                >
-                  定位至文末
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFootnotePopover(null)}
-                  className="lindo-interactive flex h-6 w-6 items-center justify-center rounded-full"
-                  style={{ color: "var(--ink-tertiary)" }}
-                >
-                  <LinDoIcons.Close size={13} />
-                </button>
+      {footnotePopover &&
+        (() => {
+          const popover = (
+            <div
+              className="fixed inset-0 z-40 flex items-end justify-center bg-black/30 p-6 sm:items-center"
+              onMouseDown={() => setFootnotePopover(null)}
+            >
+              <div
+                className="w-[min(480px,92vw)] rounded-2xl p-4 shadow-2xl"
+                style={{
+                  backgroundColor: "var(--card-surface)",
+                  border: "0.5px solid var(--hairline)",
+                }}
+                onMouseDown={(e) => e.stopPropagation()}
+              >
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="text-[12px] font-semibold" style={{ color: "var(--ink-secondary)" }}>
+                    脚注说明
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const id = footnotePopover.targetId;
+                        setFootnotePopover(null);
+                        const esc =
+                          typeof CSS !== "undefined" && typeof CSS.escape === "function"
+                            ? CSS.escape(id)
+                            : id;
+                        scrollContainerRef.current
+                          ?.querySelector<HTMLElement>(`#${esc}`)
+                          ?.scrollIntoView({ behavior: "smooth", block: "center" });
+                      }}
+                      className="text-[11.5px] font-medium hover:underline cursor-pointer"
+                      style={{ color: "var(--active-chip-text)" }}
+                    >
+                      定位至文末
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFootnotePopover(null)}
+                      className="lindo-interactive flex h-6 w-6 items-center justify-center rounded-full"
+                      style={{ color: "var(--ink-tertiary)" }}
+                    >
+                      <LinDoIcons.Close size={13} />
+                    </button>
+                  </div>
+                </div>
+                <div
+                  className="lindo-cooked text-[13.5px]"
+                  onClick={handleCookedClick}
+                  dangerouslySetInnerHTML={{ __html: footnotePopover.html }}
+                />
               </div>
             </div>
-            <div
-              className="lindo-cooked text-[13.5px]"
-              onClick={handleCookedClick}
-              dangerouslySetInnerHTML={{ __html: footnotePopover.html }}
-            />
-          </div>
-        </div>
-      )}
+          );
+          return typeof document !== "undefined" ? createPortal(popover, document.body) : popover;
+        })()}
 
       {/* 帖子编辑历史弹窗 */}
-      {revisionModal && (
-        <PostRevisionsModal
-          postId={revisionModal.postId}
-          postNumber={revisionModal.postNumber}
-          onInspectUser={onInspectUser}
-          onClose={() => setRevisionModal(null)}
-        />
-      )}
+      {revisionModal &&
+        (() => {
+          const modal = (
+            <PostRevisionsModal
+              postId={revisionModal.postId}
+              postNumber={revisionModal.postNumber}
+              onInspectUser={onInspectUser}
+              onClose={() => setRevisionModal(null)}
+            />
+          );
+          return typeof document !== "undefined" ? createPortal(modal, document.body) : modal;
+        })()}
 
       {/* 点赞与表态成员弹窗 */}
-      {reactionUsersModal && (
-        <ReactionUsersModal
-          postId={reactionUsersModal.postId}
-          initialReactionId={reactionUsersModal.initialReactionId}
-          onInspectUser={onInspectUser}
-          onClose={() => setReactionUsersModal(null)}
-        />
-      )}
+      {reactionUsersModal &&
+        (() => {
+          const modal = (
+            <ReactionUsersModal
+              postId={reactionUsersModal.postId}
+              initialReactionId={reactionUsersModal.initialReactionId}
+              onInspectUser={onInspectUser}
+              onClose={() => setReactionUsersModal(null)}
+            />
+          );
+          return typeof document !== "undefined" ? createPortal(modal, document.body) : modal;
+        })()}
 
       {/* 书签备注与定时提醒弹窗 */}
-      {bookmarkModalPost && (
-        <BookmarkReminderModal
-          postId={bookmarkModalPost.id}
-          postNumber={bookmarkModalPost.postNumber}
-          existingBookmarkId={bookmarkModalPost.bookmarkId}
-          initialName={bookmarkModalPost.bookmarkName}
-          initialReminderAt={bookmarkModalPost.bookmarkReminderAt}
-          onSaved={({ id, name, reminderAt }) => {
-            onAppendPosts(
-              [
-                {
-                  ...bookmarkModalPost,
-                  bookmarked: Boolean(id),
-                  bookmarkId: id,
-                  bookmarkName: name,
-                  bookmarkReminderAt: reminderAt,
-                },
-              ],
-              "after"
-            );
-            setToastMsg(id ? (reminderAt ? "已保存书签并设置提醒" : "已保存书签") : "已移除书签");
-          }}
-          onClose={() => setBookmarkModalPost(null)}
-        />
-      )}
+      {bookmarkModalPost &&
+        (() => {
+          const modal = (
+            <BookmarkReminderModal
+              postId={bookmarkModalPost.id}
+              postNumber={bookmarkModalPost.postNumber}
+              existingBookmarkId={bookmarkModalPost.bookmarkId}
+              initialName={bookmarkModalPost.bookmarkName}
+              initialReminderAt={bookmarkModalPost.bookmarkReminderAt}
+              onSaved={({ id, name, reminderAt }) => {
+                onAppendPosts(
+                  [
+                    {
+                      ...bookmarkModalPost,
+                      bookmarked: Boolean(id),
+                      bookmarkId: id,
+                      bookmarkName: name,
+                      bookmarkReminderAt: reminderAt,
+                    },
+                  ],
+                  "after"
+                );
+                setToastMsg(id ? (reminderAt ? "已保存书签并设置提醒" : "已保存书签") : "已移除书签");
+              }}
+              onClose={() => setBookmarkModalPost(null)}
+            />
+          );
+          return typeof document !== "undefined" ? createPortal(modal, document.body) : modal;
+        })()}
 
       {/* 轻提示 Toast */}
       {toastMsg && (

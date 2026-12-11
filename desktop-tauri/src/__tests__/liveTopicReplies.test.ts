@@ -49,6 +49,7 @@ afterEach(async () => {
 });
 
 it("coalesces event bursts, keeps an earlier pagination window intact and identifies the first new reply", async () => {
+  vi.spyOn(discourseMessageBus, "topicFallbackNeeded", "get").mockReturnValue(false);
   const readPage = read().mockResolvedValueOnce([post(13, 23692), post(13, 23692), post(14, 23710)]);
   const originalPosts = detail.posts;
   await render();

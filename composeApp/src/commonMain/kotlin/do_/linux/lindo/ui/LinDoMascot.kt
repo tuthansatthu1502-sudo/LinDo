@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.liveRegion
@@ -58,6 +59,7 @@ import org.jetbrains.compose.resources.painterResource
 
 val LocalLinDoAnimations = staticCompositionLocalOf { true }
 val LocalLinDoDarkTheme = staticCompositionLocalOf { false }
+val LocalLinDoHideMascot = staticCompositionLocalOf { false }
 
 enum class LinDoMascotState(
     val asset: String,
@@ -89,6 +91,64 @@ fun LinDoMascot(
     modifier: Modifier = Modifier,
     useIconArtwork: Boolean = false
 ) {
+    if (LocalLinDoHideMascot.current) {
+        val palette = LocalPalette.current
+        val indicatorSize = size.coerceIn(16.dp, 32.dp)
+        Box(
+            modifier = modifier
+                .size(if (compact) size else size.coerceAtMost(38.dp))
+                .testTag("standard_mascot_fallback_${state.asset}"),
+            contentAlignment = Alignment.Center
+        ) {
+            when (state) {
+                LinDoMascotState.Loading, LinDoMascotState.Refreshing -> {
+                    val stroke = if (indicatorSize <= 20.dp) 2.dp else 2.4.dp
+                    if (LocalLinDoAnimations.current && animate) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(indicatorSize),
+                            strokeWidth = stroke,
+                            color = palette.brandGold,
+                            trackColor = palette.hairline
+                        )
+                    } else {
+                        CircularProgressIndicator(
+                            progress = { 0.72f },
+                            modifier = Modifier.size(indicatorSize),
+                            strokeWidth = stroke,
+                            color = palette.brandGold,
+                            trackColor = palette.hairline
+                        )
+                    }
+                }
+                LinDoMascotState.NetworkError -> Icon(
+                    imageVector = LinDoIcons.AlertTriangle,
+                    contentDescription = null,
+                    modifier = Modifier.size((indicatorSize * 0.85f).coerceAtLeast(15.dp)),
+                    tint = palette.inkSecondary
+                )
+                LinDoMascotState.Success -> Icon(
+                    imageVector = LinDoIcons.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size((indicatorSize * 0.85f).coerceAtLeast(15.dp)),
+                    tint = palette.onSuccessContainer
+                )
+                LinDoMascotState.Empty -> Icon(
+                    imageVector = LinDoIcons.Inbox,
+                    contentDescription = null,
+                    modifier = Modifier.size((indicatorSize * 0.85f).coerceAtLeast(16.dp)),
+                    tint = palette.inkTertiary
+                )
+                LinDoMascotState.End -> Box(
+                    modifier = Modifier
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(palette.inkTertiary)
+                )
+            }
+        }
+        return
+    }
+
     val isActivelyLoading = state in setOf(LinDoMascotState.Loading, LinDoMascotState.Refreshing)
     val moving = LocalLinDoAnimations.current && animate &&
         (isActivelyLoading || state == LinDoMascotState.Empty)

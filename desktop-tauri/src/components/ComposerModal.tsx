@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MentionSuggestions } from "./MentionSuggestions";
 import { ForumComposerTools } from "./ForumComposerTools";
 import { expandForumTemplate } from "../lib/composerTemplates";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { isImeComposingEvent } from "../lib/imeGuard";
+import { useImeSearchInput } from "../lib/imeSearch";
 import {
   LinDoIcons,
   resolveOfficialCategoryVisual,
@@ -33,6 +34,8 @@ import {
   fetchSiteCustomEmojis,
   fetchTopicDetail,
   getCachedTopicDetail,
+  hasViewerParticipatedInTopic,
+  isLotteryTopicTags,
   lookupUploadShortUrls,
   publishReply,
   publishTopic,
@@ -251,6 +254,1042 @@ export function buildDiscoursePollSnippet(params: {
 const MIN_TITLE_LEN = 5;
 const MIN_BODY_LEN = 5;
 const MAX_TAGS = 5;
+export const COMPOSER_PREVIEW_DEBOUNCE_MS = 240;
+export const COMPOSER_LOCAL_DRAFT_DEBOUNCE_MS = 450;
+export const COMPOSER_UPLOAD_LOOKUP_SETTLE_MS = 100;
+export const INLINE_TRIGGER_LOOKBACK_CHARS = 64;
+
+export function computeComposerPreviewDebounceMs(textLength: number): number {
+  if (textLength > 10_000) return 440;
+  if (textLength > 2_500) return 340;
+  return COMPOSER_PREVIEW_DEBOUNCE_MS;
+}
+
+const RE_WHITESPACE_CHAR = /\s/;
+const RE_MENTION_PREV_BLOCK = /[A-Za-z0-9._%+-@＠]/;
+const RE_MENTION_TERMINATOR = /[\s@＠,，。！？!?；;：:、()（）【】[\]「」『』"'<>`]/;
+const RE_EMOJI_PREV_ALLOW = /[\s(（【]/;
+const RE_EMOJI_QUERY = /^[a-z0-9_+-]{2,20}$/i;
+
+function isTrimWhitespace(ch: string, code: number): boolean {
+  if (code <= 32) return code === 32 || code === 9 || code === 10 || code === 13 || code === 11 || code === 12;
+  if (code < 160) return false;
+  return RE_WHITESPACE_CHAR.test(ch);
+}
+
+/** Zero-allocation code-point count over trimmed text (matches `Array.from(text.trim()).length`). */
+export function countTrimmedCodePoints(text: string): number {
+  let start = 0;
+  let end = text.length;
+  while (start < end && isTrimWhitespace(text[start], text.charCodeAt(start))) start += 1;
+  while (end > start && isTrimWhitespace(text[end - 1], text.charCodeAt(end - 1))) end -= 1;
+  let count = 0;
+  for (let i = start; i < end; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < end) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1;
+    }
+    count += 1;
+  }
+  return count;
+}
+
+/** O(minCount) trimmed remaining code-point check; stops scanning as soon as `minCount` is reached. */
+export function remainingTrimmedCodePoints(text: string, minCount: number): number {
+  let start = 0;
+  let end = text.length;
+  while (start < end && isTrimWhitespace(text[start], text.charCodeAt(start))) start += 1;
+  while (end > start && isTrimWhitespace(text[end - 1], text.charCodeAt(end - 1))) end -= 1;
+  if (start === end) return minCount;
+  // Fast path: every UTF-16 code point takes at most 2 code units
+  if (end - start >= minCount * 2) return 0;
+  let count = 0;
+  for (let i = start; i < end && count < minCount; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < end) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1;
+    }
+    count += 1;
+  }
+  return Math.max(0, minCount - count);
+}
+
+export type InlineTriggerMatch =
+  | { kind: "MENTION"; query: string; startIdx: number; endIdx: number }
+  | { kind: "EMOJI"; query: string; startIdx: number; endIdx: number }
+  | null;
+
+/**
+ * O(1) bounded-window trigger detector for inline `@mention` and `:emoji:` suggestions.
+ * Slices at most `INLINE_TRIGGER_LOOKBACK_CHARS` before the caret and short-circuits immediately
+ * when no trigger glyph (`@`, `＠`, `:`) exists near the cursor.
+ */
+export function detectInlineComposerTrigger(val: string, caret: number): InlineTriggerMatch {
+  const safeCaret = Math.max(0, Math.min(caret, val.length));
+  if (safeCaret === 0) return null;
+  const windowStart = Math.max(0, safeCaret - INLINE_TRIGGER_LOOKBACK_CHARS);
+  const tail = val.slice(windowStart, safeCaret);
+
+  const lastAt = Math.max(tail.lastIndexOf("@"), tail.lastIndexOf("＠"));
+  if (lastAt >= 0 && tail.length - lastAt <= 25) {
+    const boundaryOk =
+      (lastAt === 0 && windowStart === 0) ||
+      (lastAt > 0 && !RE_MENTION_PREV_BLOCK.test(tail[lastAt - 1]));
+    if (boundaryOk) {
+      const query = tail.slice(lastAt + 1);
+      if (!RE_MENTION_TERMINATOR.test(query)) {
+        return {
+          kind: "MENTION",
+          query,
+          startIdx: windowStart + lastAt,
+          endIdx: safeCaret,
+        };
+      }
+    }
+  }
+
+  const lastColon = tail.lastIndexOf(":");
+  if (lastColon >= 0) {
+    const qLen = tail.length - lastColon - 1;
+    if (qLen >= 2 && qLen <= 20) {
+      const boundaryOk =
+        (lastColon === 0 && windowStart === 0) ||
+        (lastColon > 0 && RE_EMOJI_PREV_ALLOW.test(tail[lastColon - 1]));
+      if (boundaryOk) {
+        const q = tail.slice(lastColon + 1);
+        if (RE_EMOJI_QUERY.test(q)) {
+          return {
+            kind: "EMOJI",
+            query: q.toLowerCase(),
+            startIdx: windowStart + lastColon,
+            endIdx: safeCaret,
+          };
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+const PREVIEW_NODE_SIG_SYMBOL = Symbol.for("lindo.previewNodeSig");
+
+function getStoredPreviewSignature(node: Node): string | undefined {
+  return (node as unknown as Record<symbol, string | undefined>)[PREVIEW_NODE_SIG_SYMBOL];
+}
+
+function setStoredPreviewSignature(node: Node, sig: string): void {
+  (node as unknown as Record<symbol, string | undefined>)[PREVIEW_NODE_SIG_SYMBOL] = sig;
+}
+
+export function transferPreviewNodeSignature(from: Node, to: Node): void {
+  const sig = getStoredPreviewSignature(from);
+  if (sig !== undefined) {
+    setStoredPreviewSignature(to, sig);
+  }
+}
+
+function getPreviewNodeHtmlSignature(node: Node): string {
+  if (node.nodeType === Node.ELEMENT_NODE) {
+    return (node as Element).outerHTML;
+  }
+  return `#text:${node.nodeValue ?? ""}`;
+}
+
+/**
+ * Incrementally reconciles top-level children of the `.lindo-cooked` preview root using prefix/suffix
+ * matching keyed by pre-decorated HTML signatures. Untouched paragraphs, decoded `<img>` elements,
+ * highlighted `<pre><code>` blocks, KaTeX math, and Mermaid diagrams stay mounted with zero flicker.
+ */
+export function reconcileCookedPreviewChildren(container: HTMLElement, nextHtml: string): void {
+  const tpl = document.createElement("template");
+  tpl.innerHTML = nextHtml;
+  const nextNodes = Array.from(tpl.content.childNodes);
+  const nextSigs = nextNodes.map(getPreviewNodeHtmlSignature);
+
+  const curNodes = Array.from(container.childNodes);
+  const curSigs = curNodes.map((n) => getStoredPreviewSignature(n) ?? getPreviewNodeHtmlSignature(n));
+
+  if (curNodes.length === nextNodes.length && curSigs.every((sig, i) => sig === nextSigs[i])) {
+    return;
+  }
+
+  let prefix = 0;
+  const minLen = Math.min(curNodes.length, nextNodes.length);
+  while (prefix < minLen && curSigs[prefix] === nextSigs[prefix]) {
+    prefix += 1;
+  }
+
+  let curEnd = curNodes.length - 1;
+  let nextEnd = nextNodes.length - 1;
+  while (curEnd >= prefix && nextEnd >= prefix && curSigs[curEnd] === nextSigs[nextEnd]) {
+    curEnd -= 1;
+    nextEnd -= 1;
+  }
+
+  for (let i = curEnd; i >= prefix; i -= 1) {
+    container.removeChild(curNodes[i]);
+  }
+
+  const anchor = curEnd + 1 < curNodes.length ? curNodes[curEnd + 1] : null;
+  const frag = document.createDocumentFragment();
+  for (let i = prefix; i <= nextEnd; i += 1) {
+    const node = nextNodes[i];
+    setStoredPreviewSignature(node, nextSigs[i]);
+    frag.appendChild(node);
+  }
+  container.insertBefore(frag, anchor);
+}
+
+const ComposerPreviewPane = React.memo<{
+  previewHtml: string;
+  viewMode: "SPLIT" | "PREVIEW";
+  isDrawer: boolean;
+  containerRef: React.RefObject<HTMLDivElement | null>;
+}>(function ComposerPreviewPane({ previewHtml, viewMode, isDrawer, containerRef }) {
+  const cookedRef = useRef<HTMLDivElement | null>(null);
+
+  useLayoutEffect(() => {
+    const cookedEl = cookedRef.current;
+    if (!cookedEl || !previewHtml) return;
+    reconcileCookedPreviewChildren(cookedEl, previewHtml);
+  }, [previewHtml]);
+
+  useEffect(() => {
+    if (!previewHtml) return;
+    const cleanupImgs = observeCookedForumImages(containerRef.current);
+    const cleanupRich = observeCookedRichContent(containerRef.current);
+    return () => {
+      cleanupImgs();
+      cleanupRich();
+    };
+  }, [previewHtml, containerRef]);
+
+  return (
+    <div
+      ref={containerRef}
+      onClick={(e) => {
+        const target = e.target as HTMLElement;
+        const spoiled = target.closest<HTMLElement>(".spoiled");
+        if (spoiled) {
+          spoiled.classList.toggle("revealed");
+          return;
+        }
+        if (target.closest("a")) {
+          e.preventDefault();
+        }
+      }}
+      className={`lindo-scroll h-full ${
+        viewMode === "SPLIT" ? "w-1/2" : "w-full"
+      } ${isDrawer ? "px-4 py-3 pb-10" : "px-6 py-5 pb-20"}`}
+      style={
+        viewMode === "SPLIT"
+          ? { backgroundColor: "color-mix(in srgb, var(--subtle-surface) 38%, transparent)" }
+          : undefined
+      }
+    >
+      {previewHtml ? (
+        <div ref={cookedRef} className="lindo-cooked" />
+      ) : (
+        <p className="text-[13px]" style={{ color: "var(--ink-tertiary)" }}>
+          {viewMode === "SPLIT"
+            ? "右侧将实时渲染 Markdown 预览..."
+            : "暂无内容可预览"}
+        </p>
+      )}
+    </div>
+  );
+});
+
+const COMPOSER_VIEW_MODES = [
+  { key: "SOURCE", label: "编辑", icon: LinDoIcons.Edit },
+  { key: "SPLIT", label: "分栏", icon: LinDoIcons.ColumnsSplit },
+  { key: "PREVIEW", label: "预览", icon: LinDoIcons.Eye },
+] as const;
+
+type ComposerPickerKind =
+  | "NONE"
+  | "CATEGORY"
+  | "TAG"
+  | "EMOJI"
+  | "MENTION"
+  | "LINK"
+  | "HEADING"
+  | "CODE"
+  | "CALLOUT"
+  | "TABLE"
+  | "POLL"
+  | "MORE"
+  | "FORUM_TEMPLATE"
+  | "FORUM_DATE";
+
+const ComposerHeader = React.memo<{
+  isDrawer: boolean;
+  headerTitle: string;
+  drawerSubtitle: string;
+  showDrawerAvatar: boolean;
+  effectiveReplyUsername: string;
+  effectiveAvatarTemplate: string;
+  effectiveAnimatedAvatar: string | null;
+  viewMode: "SOURCE" | "SPLIT" | "PREVIEW";
+  sheetHeightRatio: number;
+  submitting: boolean;
+  publishDisabled: boolean;
+  publishTitle: string;
+  publishAriaBusy: boolean;
+  actionLabel: string;
+  requestAction: ComposerLaunchRequest["action"];
+  onCloseClick: () => void;
+  onSelectViewMode: (mode: "SOURCE" | "SPLIT" | "PREVIEW") => void;
+  onToggleSheetExpanded: () => void;
+  onTogglePresentation?: () => void;
+  onPublishClick: () => void;
+}>(function ComposerHeader({
+  isDrawer,
+  headerTitle,
+  drawerSubtitle,
+  showDrawerAvatar,
+  effectiveReplyUsername,
+  effectiveAvatarTemplate,
+  effectiveAnimatedAvatar,
+  viewMode,
+  sheetHeightRatio,
+  submitting,
+  publishDisabled,
+  publishTitle,
+  publishAriaBusy,
+  actionLabel,
+  requestAction,
+  onCloseClick,
+  onSelectViewMode,
+  onToggleSheetExpanded,
+  onTogglePresentation,
+  onPublishClick,
+}) {
+  return (
+    <header
+      className={`flex shrink-0 items-center justify-between gap-3 ${
+        isDrawer ? "lindo-hairline-b h-[44px] px-4" : "h-[50px] px-5"
+      }`}
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        {!isDrawer && (
+          <button
+            type="button"
+            onClick={onCloseClick}
+            disabled={submitting}
+            title="关闭"
+            className="lindo-interactive flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
+            style={{ color: "var(--ink-secondary)" }}
+          >
+            <LinDoIcons.Close size={16} />
+          </button>
+        )}
+        {showDrawerAvatar && (
+          <AvatarWithFlair
+            username={effectiveReplyUsername}
+            avatarTemplate={effectiveAvatarTemplate}
+            animatedAvatar={effectiveAnimatedAvatar}
+            sizePx={18}
+            className="shrink-0"
+          />
+        )}
+        <span
+          className={`truncate font-semibold ${isDrawer ? "text-[14px]" : "text-[15px]"}`}
+          style={{ color: "var(--ink-primary)" }}
+        >
+          {headerTitle}
+        </span>
+        {isDrawer && drawerSubtitle && (
+          <span
+            className="hidden sm:inline-block max-w-[260px] truncate text-[12px]"
+            style={{ color: "var(--ink-tertiary)" }}
+          >
+            · {drawerSubtitle}
+          </span>
+        )}
+      </div>
+
+      <div className="flex shrink-0 items-center gap-1.5">
+        <div
+          className="flex items-center rounded-lg p-0.5 text-[12px]"
+          style={{
+            backgroundColor: "var(--subtle-surface)",
+            border: "0.5px solid var(--hairline)",
+          }}
+        >
+          {COMPOSER_VIEW_MODES.map((mode) => {
+            const active = viewMode === mode.key;
+            return (
+              <button
+                key={mode.key}
+                type="button"
+                onClick={() => onSelectViewMode(mode.key)}
+                title={mode.label}
+                aria-label={mode.label}
+                aria-pressed={active}
+                className="flex h-7 w-8 items-center justify-center rounded-md transition-colors cursor-pointer"
+                style={{
+                  backgroundColor: active ? "var(--card-surface)" : "transparent",
+                  color: active ? "var(--ink-primary)" : "var(--ink-tertiary)",
+                }}
+              >
+                <mode.icon size={16} aria-hidden="true" />
+              </button>
+            );
+          })}
+        </div>
+
+        {!isDrawer && (
+          <button
+            type="button"
+            onClick={onToggleSheetExpanded}
+            title={sheetHeightRatio >= 0.88 ? "恢复 3/4 屏高度" : "展开至大屏编辑"}
+            aria-label={sheetHeightRatio >= 0.88 ? "恢复 3/4 屏高度" : "展开至大屏编辑"}
+            className="lindo-interactive flex h-7 w-7 items-center justify-center rounded-full"
+            style={{ color: "var(--ink-secondary)" }}
+          >
+            {sheetHeightRatio >= 0.88 ? <LinDoIcons.Minimize size={15} /> : <LinDoIcons.Maximize size={15} />}
+          </button>
+        )}
+
+        {onTogglePresentation && (
+          <button
+            type="button"
+            onClick={onTogglePresentation}
+            title={isDrawer ? "展开为居中弹窗" : "停靠为底部半屏抽屉"}
+            className="lindo-interactive flex h-7 w-7 items-center justify-center rounded-full"
+            style={{ color: "var(--ink-secondary)" }}
+          >
+            {isDrawer ? <LinDoIcons.Maximize size={15} /> : <LinDoIcons.Minimize size={15} />}
+          </button>
+        )}
+
+        {isDrawer && (
+          <button
+            type="button"
+            onClick={onCloseClick}
+            disabled={submitting}
+            title="收起并保留草稿"
+            className="lindo-interactive flex h-7 w-7 items-center justify-center rounded-full"
+            style={{ color: "var(--ink-secondary)" }}
+          >
+            <LinDoIcons.Close size={15} />
+          </button>
+        )}
+
+        <button
+          type="button"
+          disabled={publishDisabled}
+          onClick={onPublishClick}
+          title={publishTitle}
+          aria-label={submitting ? "提交中" : actionLabel}
+          aria-busy={publishAriaBusy}
+          className="ml-0.5 flex h-8 w-8 items-center justify-center rounded-full transition-opacity hover:opacity-90 cursor-pointer disabled:opacity-45"
+          style={{
+            backgroundColor: "var(--publish-btn-bg)",
+            color: "var(--publish-btn-fg)",
+          }}
+        >
+          {submitting ? (
+            <LinDoIcons.Refresh size={16} className="motion-safe:animate-spin" aria-hidden="true" />
+          ) : requestAction === "EDIT" ? (
+            <LinDoIcons.Check size={17} aria-hidden="true" />
+          ) : (
+            <LinDoIcons.Send size={16} aria-hidden="true" />
+          )}
+        </button>
+      </div>
+    </header>
+  );
+});
+
+const ComposerReplyContext = React.memo<{
+  action: ComposerLaunchRequest["action"];
+  replyToPostNumber?: number;
+  replyToSnippet?: string;
+  effectiveTopicTitle: string;
+  effectiveReplyUsername: string;
+  effectiveReplyDisplayName?: string;
+  effectiveAvatarTemplate: string;
+  effectiveAnimatedAvatar: string | null;
+  expanded: boolean;
+  onToggleExpand: () => void;
+}>(function ComposerReplyContext({
+  action,
+  replyToPostNumber,
+  replyToSnippet,
+  effectiveTopicTitle,
+  effectiveReplyUsername,
+  effectiveReplyDisplayName,
+  effectiveAvatarTemplate,
+  effectiveAnimatedAvatar,
+  expanded,
+  onToggleExpand,
+}) {
+  const isFloorReply = action === "REPLY" && Boolean(replyToPostNumber);
+  const replyDisplay =
+    effectiveReplyDisplayName?.trim() ||
+    (effectiveReplyUsername ? `@${effectiveReplyUsername}` : "");
+  const hasTargetAvatar = Boolean(effectiveReplyUsername);
+  const quoteText = isFloorReply
+    ? (replyToSnippet || "").trim() || effectiveTopicTitle
+    : effectiveTopicTitle;
+  const canExpandQuote = quoteText.length > 68;
+
+  return (
+    <div className="lindo-hairline-b shrink-0 px-5 pb-3 pt-0.5">
+      <div
+        role={canExpandQuote ? "button" : undefined}
+        tabIndex={canExpandQuote ? 0 : undefined}
+        onClick={() => {
+          if (canExpandQuote) onToggleExpand();
+        }}
+        onKeyDown={(e) => {
+          if (canExpandQuote && (e.key === "Enter" || e.key === " ")) {
+            e.preventDefault();
+            onToggleExpand();
+          }
+        }}
+        aria-expanded={canExpandQuote ? expanded : undefined}
+        className={`relative rounded-r-lg px-3 py-2.5 transition-colors before:pointer-events-none before:absolute before:start-0 before:top-2.5 before:h-6 before:w-0.5 before:bg-[var(--brand-gold)] ${
+          canExpandQuote ? "cursor-pointer" : ""
+        }`}
+        style={{
+          backgroundColor: "var(--subtle-surface)",
+        }}
+      >
+        <div className="flex items-center justify-between gap-2 text-[12px]">
+          <div className="flex min-w-0 items-center gap-1.5">
+            {hasTargetAvatar && (
+              <AvatarWithFlair
+                username={effectiveReplyUsername}
+                avatarTemplate={effectiveAvatarTemplate}
+                animatedAvatar={effectiveAnimatedAvatar}
+                sizePx={19}
+                className="shrink-0"
+              />
+            )}
+            {isFloorReply && effectiveReplyUsername ? (
+              <>
+                <span className="shrink-0" style={{ color: "var(--ink-tertiary)" }}>
+                  回复
+                </span>
+                <span
+                  className="truncate font-semibold"
+                  style={{ color: "var(--ink-primary)" }}
+                >
+                  {replyDisplay}
+                </span>
+                <span
+                  className="shrink-0 tabular-nums"
+                  style={{ color: "var(--ink-tertiary)" }}
+                >
+                  · #{replyToPostNumber} 楼
+                </span>
+              </>
+            ) : (
+              <>
+                <span
+                  className="shrink-0 font-medium"
+                  style={{ color: "var(--ink-tertiary)" }}
+                >
+                  {action === "EDIT" ? "所属话题" : "回复话题"}
+                </span>
+                {replyDisplay && (
+                  <>
+                    <span className="shrink-0" style={{ color: "var(--ink-tertiary)" }}>
+                      ·
+                    </span>
+                    <span
+                      className="truncate font-semibold"
+                      style={{ color: "var(--ink-primary)" }}
+                    >
+                      {replyDisplay}
+                    </span>
+                  </>
+                )}
+              </>
+            )}
+          </div>
+          {canExpandQuote && (
+            <span
+              className="inline-flex shrink-0 items-center gap-0.5 text-[11px]"
+              style={{ color: "var(--ink-tertiary)" }}
+            >
+              {expanded ? <LinDoIcons.ChevronUp size={13} /> : <LinDoIcons.ChevronDown size={13} />}
+            </span>
+          )}
+        </div>
+        {quoteText && (
+          <p
+            className={`mt-1.5 ${hasTargetAvatar ? "pl-[25px]" : ""} text-[12.5px] leading-[1.52] ${
+              expanded ? "line-clamp-6" : "line-clamp-2"
+            }`}
+            style={{ color: "var(--ink-secondary)" }}
+          >
+            {quoteText}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+});
+
+const ComposerToolbar = React.memo<{
+  isDrawer: boolean;
+  isNonMac: boolean;
+  activePicker: ComposerPickerKind;
+  moreToolsOpen: boolean;
+  uploading: boolean;
+  activeUploadKind: "image" | "attachment" | null;
+  uploadProgressLabel: string;
+  showBodyError: boolean;
+  bodyErrorMsg: string | null;
+  imageInputRef: React.RefObject<HTMLInputElement | null>;
+  attachmentInputRef: React.RefObject<HTMLInputElement | null>;
+  onImageFileChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  onAttachmentFileChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  onTogglePicker: (picker: ComposerPickerKind) => void;
+  onOpenLinkPicker: () => void;
+  onInsertAroundSelection: (before: string, after?: string, placeholder?: string) => void;
+  onPrefixSelectedLines: (prefix: string, placeholder: string) => void;
+  onInsertBlockSnippet: (block: string, selectToken?: string) => void;
+  onOptimizePangu: () => void;
+  onToggleMoreTools: () => void;
+}>(function ComposerToolbar({
+  isDrawer,
+  isNonMac,
+  activePicker,
+  moreToolsOpen,
+  uploading,
+  activeUploadKind,
+  uploadProgressLabel,
+  showBodyError,
+  bodyErrorMsg,
+  imageInputRef,
+  attachmentInputRef,
+  onImageFileChange,
+  onAttachmentFileChange,
+  onTogglePicker,
+  onOpenLinkPicker,
+  onInsertAroundSelection,
+  onPrefixSelectedLines,
+  onInsertBlockSnippet,
+  onOptimizePangu,
+  onToggleMoreTools,
+}) {
+  return (
+    <div
+      className={`flex shrink-0 items-center justify-between transition-colors ${
+        isDrawer ? "px-3.5 py-1" : "px-4 py-1.5"
+      }`}
+      style={{
+        borderBottom: showBodyError
+          ? "0.5px solid var(--error-border)"
+          : "0.5px solid var(--hairline)",
+      }}
+    >
+      <div className="no-scrollbar flex items-center gap-0.5 overflow-x-auto">
+        <input
+          ref={imageInputRef}
+          type="file"
+          accept="image/*,.heic,.heif"
+          multiple
+          aria-label="选择图片文件"
+          className="hidden"
+          onChange={onImageFileChange}
+        />
+        <input
+          ref={attachmentInputRef}
+          type="file"
+          multiple
+          aria-label="选择附件文件"
+          className="hidden"
+          onChange={onAttachmentFileChange}
+        />
+        <button
+          type="button"
+          title="上传图片（仅支持图片格式，支持粘贴 / 拖拽）"
+          aria-label="上传图片"
+          onClick={() => imageInputRef.current?.click()}
+          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+          style={{
+            color:
+              uploading && activeUploadKind === "image"
+                ? "var(--brand-gold)"
+                : "var(--ink-secondary)",
+          }}
+        >
+          <LinDoIcons.Image size={17.5} />
+        </button>
+        <button
+          type="button"
+          title="上传附件（文档、压缩包、音视频等，支持拖拽）"
+          aria-label="上传附件"
+          onClick={() => attachmentInputRef.current?.click()}
+          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+          style={{
+            color:
+              uploading && activeUploadKind === "attachment"
+                ? "var(--brand-gold)"
+                : "var(--ink-secondary)",
+          }}
+        >
+          <LinDoIcons.FileUpload size={17.5} />
+        </button>
+        <button
+          type="button"
+          title="插入表情与社区热梗"
+          onClick={() => onTogglePicker("EMOJI")}
+          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+          style={{ color: activePicker === "EMOJI" ? "var(--brand-gold)" : "var(--ink-secondary)" }}
+        >
+          <LinDoIcons.Smile size={17.5} />
+        </button>
+        <button
+          type="button"
+          title="搜索并提及 @用户"
+          onClick={() => onTogglePicker("MENTION")}
+          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+          style={{
+            color: activePicker === "MENTION" ? "var(--brand-gold)" : "var(--ink-secondary)",
+          }}
+        >
+          <LinDoIcons.AtSign size={17.5} />
+        </button>
+        <button
+          type="button"
+          title={isNonMac ? "引用社区帖子或插入链接 (Ctrl+K)" : "引用社区帖子或插入链接 (⌘+K)"}
+          onClick={onOpenLinkPicker}
+          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+          style={{ color: activePicker === "LINK" ? "var(--brand-gold)" : "var(--ink-secondary)" }}
+        >
+          <LinDoIcons.Link size={17.5} />
+        </button>
+        <button
+          type="button"
+          title={isNonMac ? "粗体 (Ctrl+B)" : "粗体 (⌘+B)"}
+          onClick={() => onInsertAroundSelection("**", "**", "粗体文字")}
+          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+          style={{ color: "var(--ink-secondary)" }}
+        >
+          <LinDoIcons.Bold size={17.5} />
+        </button>
+        <button
+          type="button"
+          title={isNonMac ? "斜体 (Ctrl+I)" : "斜体 (⌘+I)"}
+          onClick={() => onInsertAroundSelection("*", "*", "斜体文字")}
+          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+          style={{ color: "var(--ink-secondary)" }}
+        >
+          <LinDoIcons.Italic size={17.5} />
+        </button>
+        <button
+          type="button"
+          title="删除线"
+          onClick={() => onInsertAroundSelection("~~", "~~", "删除文字")}
+          className="lindo-interactive flex h-9 shrink-0 items-center justify-center rounded-lg px-2 text-[12.5px] font-medium line-through"
+          style={{ color: "var(--ink-secondary)" }}
+        >
+          S
+        </button>
+        <button
+          type="button"
+          title="标题级别 (H1–H4)"
+          onClick={() => onTogglePicker("HEADING")}
+          className="lindo-interactive flex h-9 shrink-0 items-center justify-center rounded-lg px-2 text-[12px] font-semibold"
+          style={{
+            color: activePicker === "HEADING" ? "var(--brand-gold)" : "var(--ink-secondary)",
+          }}
+        >
+          H1–4
+        </button>
+        <button
+          type="button"
+          title={isNonMac ? "代码 / 16 语言代码块 (Ctrl+E)" : "代码 / 16 语言代码块 (⌘+E)"}
+          onClick={() => onTogglePicker("CODE")}
+          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+          style={{
+            color: activePicker === "CODE" ? "var(--brand-gold)" : "var(--ink-secondary)",
+          }}
+        >
+          <LinDoIcons.Code size={17.5} />
+        </button>
+        <button
+          type="button"
+          title="引用块"
+          onClick={() => onPrefixSelectedLines("> ", "引用内容")}
+          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+          style={{ color: "var(--ink-secondary)" }}
+        >
+          <LinDoIcons.Quote size={17.5} />
+        </button>
+        <button
+          type="button"
+          title="无序列表"
+          onClick={() => onPrefixSelectedLines("- ", "列表项")}
+          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+          style={{ color: "var(--ink-secondary)" }}
+        >
+          <LinDoIcons.ListBullet size={17.5} />
+        </button>
+        <button
+          type="button"
+          title="有序列表"
+          onClick={() => onPrefixSelectedLines("1. ", "步骤内容")}
+          className="lindo-interactive flex h-9 shrink-0 items-center justify-center rounded-lg px-2 text-[12px] font-medium tabular-nums"
+          style={{ color: "var(--ink-secondary)" }}
+        >
+          1.
+        </button>
+        <button
+          type="button"
+          title="任务清单"
+          onClick={() => onPrefixSelectedLines("- [ ] ", "待办事项")}
+          className="lindo-interactive flex h-9 shrink-0 items-center justify-center rounded-lg px-2 text-[12px] font-medium"
+          style={{ color: "var(--ink-secondary)" }}
+        >
+          ☑
+        </button>
+        <button
+          type="button"
+          title="插入提示卡片 (5 种 Callout)"
+          onClick={() => onTogglePicker("CALLOUT")}
+          className="lindo-interactive flex h-9 shrink-0 items-center justify-center rounded-lg px-2 text-[12px] font-medium"
+          style={{
+            color: activePicker === "CALLOUT" ? "var(--brand-gold)" : "var(--ink-secondary)",
+          }}
+        >
+          提示框
+        </button>
+        <button
+          type="button"
+          title="可视化插入表格 (行 × 列)"
+          onClick={() => onTogglePicker("TABLE")}
+          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+          style={{
+            color: activePicker === "TABLE" ? "var(--brand-gold)" : "var(--ink-secondary)",
+          }}
+        >
+          <LinDoIcons.Table size={17.5} />
+        </button>
+        <button
+          type="button"
+          title="可视化投票构造器"
+          onClick={() => onTogglePicker("POLL")}
+          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+          style={{
+            color: activePicker === "POLL" ? "var(--brand-gold)" : "var(--ink-secondary)",
+          }}
+        >
+          <LinDoIcons.BarChartPoll size={17.5} />
+        </button>
+        <button
+          type="button"
+          title="折叠详情"
+          onClick={() =>
+            onInsertBlockSnippet('[details="摘要"]\n详细内容\n[/details]', "摘要")
+          }
+          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+          style={{ color: "var(--ink-secondary)" }}
+        >
+          <LinDoIcons.ChevronDown size={16.5} />
+        </button>
+        <button
+          type="button"
+          title="剧透模糊"
+          onClick={() => onInsertAroundSelection("[spoiler]", "[/spoiler]", "剧透内容")}
+          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+          style={{ color: "var(--ink-secondary)" }}
+        >
+          <LinDoIcons.EyeOff size={17.5} />
+        </button>
+        <button
+          type="button"
+          title="盘古之白 · 自动优化中英数字空格"
+          onClick={onOptimizePangu}
+          className="lindo-interactive flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-[12px] font-medium"
+          style={{ color: "var(--ink-secondary)" }}
+        >
+          <LinDoIcons.TypeAa size={16} />
+          <span>中英空格</span>
+        </button>
+      </div>
+
+      <div className="flex shrink-0 items-center gap-2 pl-2">
+        <button
+          type="button"
+          title="更多创作工具"
+          aria-label="更多创作工具"
+          aria-expanded={moreToolsOpen}
+          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+          style={{ color: moreToolsOpen ? "var(--brand-gold)" : "var(--ink-secondary)" }}
+          onClick={onToggleMoreTools}
+        >
+          <LinDoIcons.Plus size={18} />
+        </button>
+        {uploading && (
+          <span className="text-[12px] tabular-nums" style={{ color: "var(--brand-gold)" }}>
+            {uploadProgressLabel || "正在上传..."}
+          </span>
+        )}
+        {showBodyError && (
+          <span className="text-[12px] font-medium" style={{ color: "var(--error-fg)" }}>
+            {bodyErrorMsg}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+});
+
+const ComposerMetaRow = React.memo<{
+  activeCategory: CategoryMeta | undefined;
+  catDotColor: string;
+  tags: string[];
+  showTagError: boolean;
+  tagErrorMsg: string | null;
+  onToggleCategoryPicker: () => void;
+  onRemoveTag: (tag: string) => void;
+  onToggleTagPicker: () => void;
+}>(function ComposerMetaRow({
+  activeCategory,
+  catDotColor,
+  tags,
+  showTagError,
+  tagErrorMsg,
+  onToggleCategoryPicker,
+  onRemoveTag,
+  onToggleTagPicker,
+}) {
+  const activeOffVis = useMemo(
+    () =>
+      resolveOfficialCategoryVisual(
+        activeCategory?.name || "",
+        catDotColor,
+        undefined,
+        activeCategory?.readRestricted
+      ),
+    [activeCategory?.name, catDotColor, activeCategory?.readRestricted]
+  );
+  const ActiveCatIcon = activeOffVis.Icon;
+
+  return (
+    <div className="lindo-hairline-b flex shrink-0 flex-wrap items-center gap-2.5 px-5 py-2.5">
+      <button
+        type="button"
+        onClick={onToggleCategoryPicker}
+        className="lindo-interactive flex items-center gap-1.5 rounded-md px-2 py-1 text-[13.5px] font-semibold"
+        style={{ color: "var(--ink-primary)" }}
+      >
+        <ActiveCatIcon size={13} style={{ color: activeOffVis.color }} />
+        {activeCategory?.readRestricted && (
+          <LinDoIcons.FaLock size={10.5} style={{ color: "var(--ink-secondary)" }} />
+        )}
+        <span>{activeCategory?.displayName || "选择版块"}</span>
+        <LinDoIcons.ChevronDown size={12.5} style={{ color: "var(--ink-secondary)" }} />
+      </button>
+
+      <span className="h-3.5 w-[0.5px]" style={{ backgroundColor: "var(--hairline)" }} />
+
+      {tags.map((tg) => {
+        const tVis = resolveOfficialTagVisual(tg);
+        const TagIcon = tVis ? tVis.Icon : LinDoIcons.FaTag;
+        return (
+          <button
+            key={tg}
+            type="button"
+            onClick={() => onRemoveTag(tg)}
+            className="lindo-interactive flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[12px] font-medium"
+            style={{
+              backgroundColor: "var(--tonal-pill)",
+              color: "var(--ink-primary)",
+            }}
+          >
+            <TagIcon
+              size={10.5}
+              style={{ color: tVis ? tVis.color : "var(--ink-tertiary)" }}
+            />
+            <span>{tg}</span>
+            <LinDoIcons.Close size={11} style={{ color: "var(--ink-tertiary)" }} />
+          </button>
+        );
+      })}
+
+      <button
+        type="button"
+        onClick={onToggleTagPicker}
+        className="lindo-interactive flex items-center gap-1 rounded-md px-2.5 py-1 text-[13px] font-medium"
+        style={{
+          backgroundColor: showTagError ? "var(--error-bg)" : "transparent",
+          border: showTagError ? "0.5px solid var(--error-border)" : "0.5px solid transparent",
+          color: showTagError ? "var(--error-fg)" : "var(--ink-secondary)",
+        }}
+      >
+        <LinDoIcons.Plus size={13} />
+        <span>
+          {showTagError
+            ? tagErrorMsg
+            : tags.length === 0
+              ? "选择标签"
+              : `管理标签 (${tags.length}/${MAX_TAGS})`}
+        </span>
+      </button>
+    </div>
+  );
+});
+
+const ComposerFooter = React.memo<{
+  statusText: string;
+  showDiscard: boolean;
+  discardDisabled: boolean;
+  charCount: number;
+  submitShortcutLabel: string;
+  actionLabel: string;
+  onRequestDiscard: () => void;
+}>(function ComposerFooter({
+  statusText,
+  showDiscard,
+  discardDisabled,
+  charCount,
+  submitShortcutLabel,
+  actionLabel,
+  onRequestDiscard,
+}) {
+  return (
+    <footer
+      className="flex h-[36px] shrink-0 items-center justify-between gap-3 px-6 text-[11.5px] select-none"
+      style={{
+        borderTop: "0.5px solid var(--hairline-soft)",
+        color: "var(--ink-tertiary)",
+      }}
+    >
+      <div className="flex min-w-0 items-center gap-3">
+        <span className="truncate">{statusText}</span>
+        {showDiscard && (
+          <button
+            type="button"
+            disabled={discardDisabled}
+            onClick={onRequestDiscard}
+            title="放弃草稿"
+            aria-label="放弃草稿"
+            className="lindo-interactive inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[11.5px] font-medium transition-colors hover:opacity-100 disabled:opacity-40"
+            style={{ color: "var(--ink-secondary)" }}
+          >
+            <LinDoIcons.Trash size={12.5} aria-hidden="true" />
+            <span>放弃草稿</span>
+          </button>
+        )}
+      </div>
+      <span className="shrink-0 tabular-nums">
+        {charCount} 字 · {submitShortcutLabel} {actionLabel}
+      </span>
+    </footer>
+  );
+});
 
 export const ComposerModal: React.FC<ComposerModalProps> = ({
   request,
@@ -360,22 +1399,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     return null;
   }, [request]);
 
-  const [activePicker, setActivePicker] = useState<
-    | "NONE"
-    | "CATEGORY"
-    | "TAG"
-    | "EMOJI"
-    | "MENTION"
-    | "LINK"
-    | "HEADING"
-    | "CODE"
-    | "CALLOUT"
-    | "TABLE"
-    | "POLL"
-    | "MORE"
-    | "FORUM_TEMPLATE"
-    | "FORUM_DATE"
-  >("NONE");
+  const [activePicker, setActivePicker] = useState<ComposerPickerKind>("NONE");
 
   const moreToolsOpen = activePicker === "MORE" || activePicker === "FORUM_TEMPLATE" || activePicker === "FORUM_DATE";
 
@@ -384,7 +1408,8 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
 
   // Server custom emojis & emoji picker state (`P1-6`)
   const [siteCustomEmojis, setSiteCustomEmojis] = useState<CustomEmojiItem[]>([]);
-  const [emojiSearch, setEmojiSearch] = useState("");
+  const emojiSearchInput = useImeSearchInput("");
+  const deferredEmojiSearch = useDeferredValue(emojiSearchInput.committedValue);
   const [emojiCategory, setEmojiCategory] = useState<string>("QUICK");
 
   // Interactive Table & Poll builder states (`P1-5`)
@@ -400,7 +1425,8 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   const [pollNumberMax, setPollNumberMax] = useState(10);
 
   // Tag picker state
-  const [tagQuery, setTagQuery] = useState("");
+  const tagQueryInput = useImeSearchInput("");
+  const tagQuery = tagQueryInput.committedValue;
   const [tagChoices, setTagChoices] = useState<TagChoiceResult>({ options: [] });
   const [tagsLoading, setTagsLoading] = useState(false);
   const [tagsError, setTagsError] = useState<string | null>(null);
@@ -411,7 +1437,8 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   const tagsLoadingHintShownRef = useRef(false);
 
   // @Mention picker state
-  const [mentionQuery, setMentionQuery] = useState("");
+  const mentionQueryInput = useImeSearchInput("");
+  const mentionQuery = mentionQueryInput.committedValue;
   const [mentionHits, setMentionHits] = useState<MentionUserCandidate[]>([]);
   const [mentionLoading, setMentionLoading] = useState(false);
 
@@ -420,13 +1447,15 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   const [linkUrl, setLinkUrl] = useState("");
   const [linkText, setLinkText] = useState("");
   const [linkAttemptedError, setLinkAttemptedError] = useState(false);
-  const [topicSearchQuery, setTopicSearchQuery] = useState("");
+  const topicSearchInput = useImeSearchInput("");
+  const topicSearchQuery = topicSearchInput.committedValue;
   const [topicSearchHits, setTopicSearchHits] = useState<CommunitySearchHit[]>([]);
   const [recentTopicHits, setRecentTopicHits] = useState<CommunitySearchHit[]>([]);
   const [topicSearchLoading, setTopicSearchLoading] = useState(false);
 
-  // Lottery 20-point confirmation state
+  // Lottery 20-point / reply_cost confirmation state
   const [showLotteryConfirm, setShowLotteryConfirm] = useState(false);
+  const [showReplyCostConfirm, setShowReplyCostConfirm] = useState(false);
   const [showExitConfirm, setShowExitConfirm] = useState(false);
   const [showUploadExitConfirm, setShowUploadExitConfirm] = useState(false);
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
@@ -462,8 +1491,13 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     key: draftKey, action: request.action, topicId: request.topicId ?? null, postId: request.postId ?? null,
     replyToPostNumber: request.replyToPostNumber ?? null, categoryId, title, raw, tags,
   }), [draftKey, request.action, request.topicId, request.postId, request.replyToPostNumber, categoryId, title, raw, tags]);
+  const draftContentRef = useRef(draftContent);
+  draftContentRef.current = draftContent;
+  const deferredRaw = useDeferredValue(raw);
   const [localSavedContent, setLocalSavedContent] = useState<typeof draftContent | null>(null);
   const [cloudSavedContent, setCloudSavedContent] = useState<typeof draftContent | null>(null);
+  const cloudSavedContentRef = useRef<typeof draftContent | null>(cloudSavedContent);
+  cloudSavedContentRef.current = cloudSavedContent;
   const [cloudReady, setCloudReady] = useState(false);
   const cloudSave = useRef<Promise<void>>(Promise.resolve());
   const cloudLookup = useRef<Promise<void>>(Promise.resolve());
@@ -486,6 +1520,8 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     | { kind: "EMOJI"; query: string; startIdx: number; endIdx: number; items: Array<{ code: string; label: string }>; active: number }
     | null
   >(null);
+  const inlineSuggestRef = useRef(inlineSuggest);
+  inlineSuggestRef.current = inlineSuggest;
   const mentionListId = React.useId();
   const showMentions = inlineSuggest?.kind === "MENTION";
   const restoringEdit = request.action === "EDIT" && Boolean(request.draftKeyOverride || savedDraft);
@@ -499,6 +1535,13 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const previewContainerRef = useRef<HTMLDivElement | null>(null);
+  const [previewRaw, setPreviewRaw] = useState<string>(() => savedDraft?.raw ?? request.initialRaw ?? "");
+  const previewRawRef = useRef<string>(previewRaw);
+  previewRawRef.current = previewRaw;
+  const [isBodyComposing, setIsBodyComposing] = useState(false);
+  const isBodyComposingRef = useRef(false);
+  const prevPreviewViewModeRef = useRef<"SOURCE" | "SPLIT" | "PREVIEW">(viewMode);
+  const scrollSyncRafRef = useRef<number>(0);
   const attemptedShortUrlsRef = useRef<Set<string>>(new Set());
   const rawRef = useRef<string>(raw);
   rawRef.current = raw;
@@ -518,6 +1561,8 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   const isUntouchedTemplate = isNewTopic && Boolean(lastAppliedTemplate) &&
     raw.trim() === lastAppliedTemplate.trim() && !title.trim() && tags.length === 0;
   const hasDraftContent = !isUntouchedTemplate && Boolean(raw.trim() || (isNewTopic && title.trim()));
+  const hasDraftContentRef = useRef(hasDraftContent);
+  hasDraftContentRef.current = hasDraftContent;
   const hadDraftContent = useRef(false);
 
   const writeLocal = useCallback((value: LocalDraftRecord | null) => {
@@ -530,16 +1575,47 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     void next.catch(() => { if (localWrite.current === next) localCopies.current.add(draftKey); });
     return next;
   }, [draftKey]);
+  const lastSavedLocalRef = useRef<{ snap: typeof draftContent; seq: number } | null>(null);
   const saveCurrentLocal = useCallback(async () => {
-    await writeLocal({ ...draftContent, sequence: cloudDraftSeqRef.current, updatedAt: Date.now() });
-    if (mounted.current && localCopies.current.has(draftContent.key)) setLocalSavedContent(draftContent);
-  }, [writeLocal, draftContent]);
+    const snap = draftContentRef.current;
+    const seq = cloudDraftSeqRef.current;
+    const marker = { snap, seq };
+    lastSavedLocalRef.current = marker;
+    try {
+      await writeLocal({ ...snap, sequence: seq, updatedAt: Date.now() });
+      if (mounted.current && localCopies.current.has(snap.key)) setLocalSavedContent(snap);
+    } catch (err) {
+      if (lastSavedLocalRef.current === marker) lastSavedLocalRef.current = null;
+      throw err;
+    }
+  }, [writeLocal]);
+  const flushLocalDraftOnBlur = useCallback(() => {
+    if (
+      request.action === "EDIT" ||
+      submitting ||
+      clearFailure ||
+      closingDraft.current ||
+      isBodyComposingRef.current ||
+      !editedText.current ||
+      !hasDraftContentRef.current
+    ) {
+      return;
+    }
+    const snap = draftContentRef.current;
+    const seq = cloudDraftSeqRef.current;
+    if (lastSavedLocalRef.current?.snap === snap && lastSavedLocalRef.current?.seq === seq) return;
+    void saveCurrentLocal().catch(() => {});
+  }, [request.action, submitting, clearFailure, saveCurrentLocal]);
 
   // Revoke locally created preview blob URLs when composer closes
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      if (scrollSyncRafRef.current !== 0) {
+        cancelAnimationFrame(scrollSyncRafRef.current);
+        scrollSyncRafRef.current = 0;
+      }
       for (const url of createdBlobUrlsRef.current) {
         try {
           URL.revokeObjectURL(url);
@@ -660,15 +1736,17 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     window.addEventListener("mouseup", onUp);
   };
 
-  const toggleSheetExpanded = () => {
-    const nextRatio = sheetHeightRatio >= 0.88 ? DEFAULT_SHEET_HEIGHT_RATIO : 0.93;
-    setSheetHeightRatio(nextRatio);
-    try {
-      localStorage.setItem(SHEET_HEIGHT_STORAGE_KEY, String(nextRatio));
-    } catch {
-      // ignore
-    }
-  };
+  const toggleSheetExpanded = useCallback(() => {
+    setSheetHeightRatio((prev) => {
+      const nextRatio = prev >= 0.88 ? DEFAULT_SHEET_HEIGHT_RATIO : 0.93;
+      try {
+        localStorage.setItem(SHEET_HEIGHT_STORAGE_KEY, String(nextRatio));
+      } catch {
+        // ignore
+      }
+      return nextRatio;
+    });
+  }, []);
 
   // Load raw markdown when editing a post
   useEffect(() => {
@@ -694,7 +1772,10 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   }, [needsOriginal, restoringEdit, request.postId, rawRetry]);
 
   // Apply category topic_template automatically when switching categories on a new topic if raw is blank or still equals previous template
-  const categoryTemplate = categories.find(c => c.id === categoryId)?.topicTemplate?.trim();
+  const categoryTemplate = useMemo(
+    () => categories.find((c) => c.id === categoryId)?.topicTemplate?.trim(),
+    [categories, categoryId]
+  );
   useEffect(() => {
     if (!isNewTopic || !categoryTemplate) return;
     setRaw((prev) => {
@@ -925,22 +2006,36 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cloudDraftKey, request.replyToPostNumber]);
 
-  // Persist local draft quietly on edit (preserving real server sequence!)
+  // Persist local draft quietly on edit (preserving real server sequence, paused during IME composition!)
   useEffect(() => {
     if (request.action === "EDIT" || submitting || clearFailure || closingDraft.current) return;
     if (!hasDraftContent) {
+      lastSavedLocalRef.current = null;
       if (localCopies.current.has(draftKey)) void writeLocal(null).catch(() => {});
       setLocalSavedContent(null);
       setCloudSavedContent(null);
       return;
     }
     hadDraftContent.current = true;
+    if (isBodyComposing) return;
+    if (
+      lastSavedLocalRef.current?.snap === draftContent &&
+      lastSavedLocalRef.current?.seq === cloudDraftSeqRef.current
+    ) {
+      return;
+    }
     const timer = setTimeout(() => {
-      if (closingDraft.current) return;
+      if (closingDraft.current || isBodyComposingRef.current) return;
+      if (
+        lastSavedLocalRef.current?.snap === draftContentRef.current &&
+        lastSavedLocalRef.current?.seq === cloudDraftSeqRef.current
+      ) {
+        return;
+      }
       void saveCurrentLocal().catch(() => {});
-    }, 450);
+    }, COMPOSER_LOCAL_DRAFT_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [request.action, hasDraftContent, saveCurrentLocal, writeLocal, submitting, clearFailure, cloudSequence, draftKey]);
+  }, [request.action, hasDraftContent, draftContent, isBodyComposing, saveCurrentLocal, writeLocal, submitting, clearFailure, cloudSequence, draftKey]);
 
   const buildCloudDraftPayload = useCallback(
     (snap: { raw: string; title: string; categoryId: number; tags: string[] }) =>
@@ -1110,15 +2205,15 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   );
 
   // Validation computations (displayed ONLY after submitAttempted === true)
-  const titleTrimmed = title.trim();
-  const titleRemaining = MIN_TITLE_LEN - Array.from(titleTrimmed).length;
-  const validateTitle = isNewTopic || (isEditingOp && titleTrimmed !== originalMeta.current.title.trim());
+  const titleRemaining = remainingTrimmedCodePoints(title, MIN_TITLE_LEN);
+  const titleHasNonWs = titleRemaining < MIN_TITLE_LEN;
+  const validateTitle = isNewTopic || (isEditingOp && title.trim() !== originalMeta.current.title.trim());
   const validateTags = isNewTopic || (isEditingOp && (
     categoryId !== originalMeta.current.categoryId || tags.join(",") !== originalMeta.current.tags.join(",")
   ));
   const titleErrorMsg = !validateTitle
     ? null
-    : titleTrimmed.length === 0
+    : !titleHasNonWs
       ? "请填写标题"
       : titleRemaining > 0
         ? `标题还差 ${titleRemaining} 个字`
@@ -1133,10 +2228,10 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
           ? `需选标签：${tagChoices.requiredGroup}`
           : null;
 
-  const bodyTrimmed = raw.trim();
-  const bodyRemaining = MIN_BODY_LEN - Array.from(bodyTrimmed).length;
+  const bodyRemaining = remainingTrimmedCodePoints(raw, MIN_BODY_LEN);
+  const bodyHasNonWs = bodyRemaining < MIN_BODY_LEN;
   const bodyErrorMsg =
-    request.action === "EDIT" && raw === originalEditRaw ? null : bodyTrimmed.length === 0
+    request.action === "EDIT" && raw === originalEditRaw ? null : !bodyHasNonWs
       ? request.action === "REPLY"
         ? "请填写回复"
         : "请填写正文"
@@ -1171,6 +2266,9 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     categoryId,
     tags,
   ]);
+
+  const hasChangesRef = useRef(hasChanges);
+  hasChangesRef.current = hasChanges;
 
   const finishExit = useCallback(() => {
     const after = pendingProceedRef.current;
@@ -1227,7 +2325,8 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
         finishExit();
         return;
       }
-      const snapshot = { ...draftContent };
+      const currentSnap = draftContentRef.current;
+      const snapshot = { ...currentSnap };
       const baseSeq = cloudDraftSeqRef.current;
       await saveCurrentLocal();
       // Flush pending cloud sync in the background so closing within 2.8s never desyncs cloud vs local!
@@ -1235,7 +2334,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
         cloudDraftKey &&
         request.action !== "EDIT" &&
         cloudReady &&
-        cloudSavedContent !== draftContent
+        cloudSavedContentRef.current !== currentSnap
       ) {
         const payload = buildCloudDraftPayload(snapshot);
         void cloudSave.current
@@ -1262,12 +2361,10 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     }
   }, [
     cloudDraftConflict,
-    draftContent,
     saveCurrentLocal,
     cloudDraftKey,
     request.action,
     cloudReady,
-    cloudSavedContent,
     buildCloudDraftPayload,
     finishExit,
   ]);
@@ -1285,7 +2382,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
         return;
       }
       if (request.action === "EDIT") {
-        if (hasChanges) {
+        if (hasChangesRef.current) {
           setShowExitConfirm(true);
         } else if (!loadingRawEdit && restoringEdit && editedText.current) {
           void discardAndClose();
@@ -1294,7 +2391,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
         }
         return;
       }
-      if (hasChanges) {
+      if (hasChangesRef.current) {
         // Official Discourse-style frictionless auto-save: silently persist local + flush cloud and close!
         void saveDraftAndCloseSilently();
       } else if (hadDraftContent.current || editedText.current || localCopies.current.has(draftKey)) {
@@ -1308,7 +2405,6 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
       uploading,
       blockedUploads.length,
       activePicker,
-      hasChanges,
       discardAndClose,
       saveDraftAndCloseSilently,
       finishExit,
@@ -1320,33 +2416,36 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     ]
   );
 
+  const requestCloseRef = useRef(requestClose);
+  requestCloseRef.current = requestClose;
+
   useEffect(() => {
-    if (isDrawer || showLotteryConfirm || showExitConfirm || showDiscardConfirm || showUploadExitConfirm) return;
+    if (isDrawer || showLotteryConfirm || showReplyCostConfirm || showExitConfirm || showDiscardConfirm || showUploadExitConfirm) return;
     const onWinKeyDown = (e: KeyboardEvent) => {
       if (isImeComposingEvent(e)) return;
       if (e.key === "Escape") {
         e.preventDefault();
-        if (inlineSuggest) {
+        if (inlineSuggestRef.current) {
           setInlineSuggest(null);
           return;
         }
-        requestClose();
+        requestCloseRef.current();
       }
     };
     window.addEventListener("keydown", onWinKeyDown);
     return () => window.removeEventListener("keydown", onWinKeyDown);
-  }, [isDrawer, showLotteryConfirm, showExitConfirm, showDiscardConfirm, showUploadExitConfirm, inlineSuggest, requestClose]);
+  }, [isDrawer, showLotteryConfirm, showReplyCostConfirm, showExitConfirm, showDiscardConfirm, showUploadExitConfirm]);
 
   useEffect(() => {
     if (!exitGuardRef) return;
-    const handler = (proceed: () => void) => requestClose(proceed);
+    const handler = (proceed: () => void) => requestCloseRef.current(proceed);
     exitGuardRef.current = handler;
     return () => {
       if (exitGuardRef.current === handler) {
         exitGuardRef.current = null;
       }
     };
-  }, [exitGuardRef, requestClose]);
+  }, [exitGuardRef]);
 
   const showTitleError = submitAttempted && Boolean(titleErrorMsg);
   const showTagError = submitAttempted && Boolean(tagErrorMsg);
@@ -1697,7 +2796,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     };
   }, [uploadPreparedFiles]);
 
-  const handleImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageFileChange = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = "";
     if (fileList.length === 0) return;
@@ -1708,15 +2807,15 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     if (imageFiles.length === 0) return;
     const prepared = await Promise.all(imageFiles.map((f, idx) => fileToPreparedUpload(f, idx)));
     void uploadPreparedFiles(prepared, "image");
-  };
+  }, [uploadPreparedFiles]);
 
-  const handleAttachmentFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAttachmentFileChange = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = "";
     if (fileList.length === 0) return;
     const prepared = await Promise.all(fileList.map((f, idx) => fileToPreparedUpload(f, idx)));
     void uploadPreparedFiles(prepared, "attachment");
-  };
+  }, [uploadPreparedFiles]);
 
   const handleComposerDragOver = (e: React.DragEvent) => {
     if (e.dataTransfer?.types?.includes("Files")) {
@@ -1744,11 +2843,38 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     });
   };
 
-  // Resolve any Discourse `upload://...` short URLs in markdown via official `POST /uploads/lookup-urls`
-  // so reopened drafts & cross-device cloud drafts render crisp CDN images immediately in preview!
+  // Debounce live preview input in SPLIT mode + pause completely during IME composition.
+  // Flush immediately (0ms) when switching into SPLIT/PREVIEW, clearing to empty, or hydrating initial/remote raw.
   useEffect(() => {
-    if (viewMode === "SOURCE" || !raw.includes("upload://")) return;
-    const matches = raw.match(/upload:\/\/[^\s)"'<>]+/g);
+    const prevMode = prevPreviewViewModeRef.current;
+    prevPreviewViewModeRef.current = viewMode;
+    if (viewMode === "SOURCE") return;
+
+    if (prevMode !== viewMode || !raw.trim() || !editedText.current) {
+      if (previewRawRef.current !== raw) {
+        previewRawRef.current = raw;
+        setPreviewRaw(raw);
+      }
+      return;
+    }
+
+    if (isBodyComposing) return;
+    if (previewRawRef.current === raw) return;
+
+    const delayMs = computeComposerPreviewDebounceMs(raw.length);
+    const timer = setTimeout(() => {
+      if (isBodyComposingRef.current) return;
+      previewRawRef.current = raw;
+      setPreviewRaw(raw);
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [raw, viewMode, isBodyComposing]);
+
+  // Resolve any Discourse `upload://...` short URLs in markdown via official `POST /uploads/lookup-urls`
+  // keyed to debounced `previewRaw` so typing never fires per-keystroke regex scans or partial-token lookups.
+  useEffect(() => {
+    if (viewMode === "SOURCE" || !previewRaw.includes("upload://")) return;
+    const matches = previewRaw.match(/upload:\/\/[^\s)"'<>]+/g);
     if (!matches || matches.length === 0) return;
 
     const cachedHits: Record<string, string> = {};
@@ -1768,32 +2894,149 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     if (missing.length === 0) return;
 
     let cancelled = false;
-    missing.forEach((u) => attemptedShortUrlsRef.current.add(u));
-    void lookupUploadShortUrls(missing).then((resolved) => {
-      if (cancelled || Object.keys(resolved).length === 0) return;
-      setUploadedPreviewMap((prev) => ({ ...prev, ...resolved }));
-    });
+    const runLookup = () => {
+      if (cancelled) return;
+      missing.forEach((u) => attemptedShortUrlsRef.current.add(u));
+      void lookupUploadShortUrls(missing).then((resolved) => {
+        if (cancelled || Object.keys(resolved).length === 0) return;
+        setUploadedPreviewMap((prev) => ({ ...prev, ...resolved }));
+      });
+    };
+
+    if (!editedText.current) {
+      runLookup();
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const timer = setTimeout(runLookup, COMPOSER_UPLOAD_LOOKUP_SETTLE_MS);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
-  }, [viewMode, raw, uploadedPreviewMap]);
+  }, [viewMode, previewRaw, uploadedPreviewMap]);
 
   const previewHtml = useMemo(() => {
-    if (viewMode === "SOURCE" || !raw.trim()) return "";
-    return prepareCookedHtml(renderDiscourseMarkdownPreview(raw, uploadedPreviewMap), {
+    if (viewMode === "SOURCE" || !previewRaw.trim()) return "";
+    return prepareCookedHtml(renderDiscourseMarkdownPreview(previewRaw, uploadedPreviewMap), {
       localPreviewUrls: Object.values(uploadedPreviewMap),
     });
-  }, [viewMode, raw, uploadedPreviewMap]);
+  }, [viewMode, previewRaw, uploadedPreviewMap]);
 
-  useEffect(() => {
-    if (viewMode === "SOURCE" || !previewHtml) return;
-    const cleanupImgs = observeCookedForumImages(previewContainerRef.current);
-    const cleanupRich = observeCookedRichContent(previewContainerRef.current);
-    return () => {
-      cleanupImgs();
-      cleanupRich();
-    };
-  }, [viewMode, previewHtml]);
+  const mergedInlineEmojiPool = useMemo(() => {
+    const seenCodes = new Set<string>();
+    const pool: Array<{ code: string; label: string; codeLower: string; labelLower: string }> = [];
+    for (const sc of SITE_SHORTCODE_EMOJIS) {
+      const codeLower = sc.code.toLowerCase();
+      seenCodes.add(codeLower);
+      pool.push({ code: sc.code, label: sc.label, codeLower, labelLower: sc.label.toLowerCase() });
+    }
+    for (const ce of siteCustomEmojis) {
+      const code = `:${ce.name}:`;
+      const codeLower = code.toLowerCase();
+      if (!seenCodes.has(codeLower)) {
+        seenCodes.add(codeLower);
+        const label = ce.group || ce.name;
+        pool.push({ code, label, codeLower, labelLower: label.toLowerCase() });
+      }
+    }
+    return pool;
+  }, [siteCustomEmojis]);
+
+  const customEmojiGroups = useMemo(
+    () => Array.from(new Set(siteCustomEmojis.map((e) => e.group).filter(Boolean))),
+    [siteCustomEmojis]
+  );
+
+  const normalizedEmojiQuery = deferredEmojiSearch.trim().toLowerCase();
+
+  const filteredEmojiShortcodes = useMemo(
+    () =>
+      normalizedEmojiQuery
+        ? SITE_SHORTCODE_EMOJIS.filter(
+            (sc) =>
+              sc.code.toLowerCase().includes(normalizedEmojiQuery) ||
+              sc.label.toLowerCase().includes(normalizedEmojiQuery)
+          )
+        : SITE_SHORTCODE_EMOJIS,
+    [normalizedEmojiQuery]
+  );
+
+  const filteredCustomEmojis = useMemo(
+    () =>
+      siteCustomEmojis.filter((e) => {
+        if (normalizedEmojiQuery) {
+          return (
+            e.name.toLowerCase().includes(normalizedEmojiQuery) ||
+            e.group.toLowerCase().includes(normalizedEmojiQuery)
+          );
+        }
+        if (emojiCategory === "CUSTOM_ALL") return true;
+        return e.group === emojiCategory;
+      }),
+    [siteCustomEmojis, normalizedEmojiQuery, emojiCategory]
+  );
+
+  const syncInlineSuggestForText = useCallback(
+    (val: string, caret: number) => {
+      const match = detectInlineComposerTrigger(val, caret);
+      if (match?.kind === "MENTION") {
+        const { query: q, startIdx, endIdx } = match;
+        setInlineSuggest((prev) => {
+          const sameQuery = prev?.kind === "MENTION" && prev.query === q;
+          const sameToken = prev?.kind === "MENTION" && prev.startIdx === startIdx;
+          const needle = q.trim().toLowerCase();
+          const carriedItems = sameQuery
+            ? prev.items
+            : sameToken && prev.items.length > 0
+              ? prev.items.filter(
+                  (u) =>
+                    !needle ||
+                    u.username.toLowerCase().includes(needle) ||
+                    (u.name ? u.name.toLowerCase().includes(needle) : false)
+                )
+              : filterLocalMentionCandidates(q);
+          return {
+            kind: "MENTION",
+            query: q,
+            startIdx,
+            endIdx,
+            items: carriedItems,
+            active: 0,
+            loading: sameQuery ? prev.loading : true,
+          };
+        });
+        return;
+      }
+      if (match?.kind === "EMOJI") {
+        const { query: q, startIdx, endIdx } = match;
+        const matches: Array<{ code: string; label: string }> = [];
+        for (let i = 0; i < mergedInlineEmojiPool.length; i += 1) {
+          const sc = mergedInlineEmojiPool[i];
+          if (sc.codeLower.includes(q) || sc.labelLower.includes(q)) {
+            matches.push({ code: sc.code, label: sc.label });
+            if (matches.length >= 8) break;
+          }
+        }
+        if (matches.length > 0) {
+          setInlineSuggest({
+            kind: "EMOJI",
+            query: q,
+            startIdx,
+            endIdx,
+            items: matches,
+            active: 0,
+          });
+          return;
+        }
+      }
+      if (inlineSuggestRef.current !== null) {
+        setInlineSuggest(null);
+      }
+    },
+    [filterLocalMentionCandidates, mergedInlineEmojiPool]
+  );
 
   const clearCloudDraftAfterPendingReview = useCallback(async () => {
     if (!cloudDraftKey) return;
@@ -1916,6 +3159,36 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     }
   };
 
+  const contextFloor = request.replyToPostNumber ?? request.postNumber ?? 1;
+  const [contextDetail, setContextDetail] = useState(() =>
+    request.topicId ? getCachedTopicDetail(request.topicId) : null
+  );
+  useEffect(() => {
+    const tid = request.topicId;
+    if (!tid || request.action === "NEW_TOPIC") return;
+    const cached = getCachedTopicDetail(tid);
+    if (cached?.posts.some((p) => p.postNumber === contextFloor)) {
+      setContextDetail(cached);
+      return;
+    }
+    let cancelled = false;
+    fetchTopicDetail(tid, { targetPostNumber: contextFloor, trackVisit: false })
+      .then((detail) => { if (!cancelled) setContextDetail(detail); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [request.topicId, request.action, request.replyToUsername, request.replyToAvatarTemplate, request.topicTitle, contextFloor]);
+
+  const detail = contextDetail?.id === request.topicId ? contextDetail : null;
+  const effectiveReplyCost = Math.max(0, request.replyCost ?? detail?.replyCost ?? 0);
+  const effectiveIsLotteryTopic = Boolean(
+    request.isLotteryTopic ?? isLotteryTopicTags(detail?.tags)
+  );
+  const effectiveHasParticipated = Boolean(
+    request.hasParticipated ?? hasViewerParticipatedInTopic(detail, currentUser)
+  );
+  const showReplyLotteryBanner =
+    request.action === "REPLY" && (effectiveReplyCost > 0 || effectiveIsLotteryTopic);
+
   const handleAttemptSubmit = async () => {
     if (cloudDraftConflict || submitting || uploading || blockedUploads.length > 0 || rawReadFailed || loadingRawEdit) return;
     if (validateTags && tagsLoading) {
@@ -1943,6 +3216,16 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
       !showLotteryConfirm
     ) {
       setShowLotteryConfirm(true);
+      return;
+    }
+
+    // Reply participation cost secondary confirmation (`reply_cost > 0`)
+    if (
+      request.action === "REPLY" &&
+      effectiveReplyCost > 0 &&
+      !showReplyCostConfirm
+    ) {
+      setShowReplyCostConfirm(true);
       return;
     }
 
@@ -2015,27 +3298,10 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
               : "回复"
             : "回复话题";
 
-  const contextFloor = request.replyToPostNumber ?? request.postNumber ?? 1;
-  const [contextDetail, setContextDetail] = useState(() =>
-    request.topicId ? getCachedTopicDetail(request.topicId) : null
+  const author = useMemo(
+    () => detail?.posts.find((post) => post.postNumber === contextFloor),
+    [detail?.posts, contextFloor]
   );
-  useEffect(() => {
-    const tid = request.topicId;
-    if (!tid || request.action === "NEW_TOPIC") return;
-    const cached = getCachedTopicDetail(tid);
-    if (cached?.posts.some((p) => p.postNumber === contextFloor)) {
-      setContextDetail(cached);
-      return;
-    }
-    let cancelled = false;
-    fetchTopicDetail(tid, { targetPostNumber: contextFloor, trackVisit: false })
-      .then((detail) => { if (!cancelled) setContextDetail(detail); })
-      .catch(() => {});
-    return () => { cancelled = true; };
-  }, [request.topicId, request.action, request.replyToUsername, request.replyToAvatarTemplate, request.topicTitle, contextFloor]);
-
-  const detail = contextDetail?.id === request.topicId ? contextDetail : null;
-  const author = detail?.posts.find((post) => post.postNumber === contextFloor);
   const effectiveTopicTitle = request.topicTitle || detail?.title || "";
   const effectiveReplyUsername = request.replyToUsername || author?.username || "";
   const effectiveReplyDisplayName = request.replyToDisplayName || author?.displayName;
@@ -2045,7 +3311,97 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   const actionLabel =
     request.action === "NEW_TOPIC" ? "发布" : request.action === "EDIT" ? "保存" : "发送";
 
-  const catVis = resolveCategoryVisual(activeCategory?.name || "", activeCategory?.colorHex);
+  const catVis = useMemo(
+    () => resolveCategoryVisual(activeCategory?.name || "", activeCategory?.colorHex),
+    [activeCategory?.name, activeCategory?.colorHex]
+  );
+
+  const handleAttemptSubmitRef = useRef(handleAttemptSubmit);
+  handleAttemptSubmitRef.current = handleAttemptSubmit;
+  const handleCloseClick = useCallback(() => {
+    requestCloseRef.current();
+  }, []);
+  const handlePublishClick = useCallback(() => {
+    void handleAttemptSubmitRef.current();
+  }, []);
+  const handleSelectViewMode = useCallback((mode: "SOURCE" | "SPLIT" | "PREVIEW") => {
+    if (mode !== "SOURCE") {
+      previewRawRef.current = rawRef.current;
+      setPreviewRaw(rawRef.current);
+    }
+    setViewMode(mode);
+    if (mode === "SOURCE" || mode === "SPLIT") {
+      try {
+        localStorage.setItem(COMPOSER_VIEW_MODE_STORAGE_KEY, mode);
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+  const handleToggleReplyQuoteExpanded = useCallback(() => {
+    setReplyQuoteExpanded((v) => !v);
+  }, []);
+  const handleToggleCategoryPicker = useCallback(() => {
+    setFocusedParentId(activeCategory?.parentId ?? activeCategory?.id ?? 4);
+    setActivePicker((p) => (p === "CATEGORY" ? "NONE" : "CATEGORY"));
+  }, [activeCategory?.parentId, activeCategory?.id]);
+  const handleRemoveTag = useCallback((tg: string) => {
+    setTags((prev) => prev.filter((x) => x !== tg));
+  }, []);
+  const handleToggleTagPicker = useCallback(() => {
+    setActivePicker((p) => (p === "TAG" ? "NONE" : "TAG"));
+  }, []);
+  const handleTogglePicker = useCallback((picker: ComposerPickerKind) => {
+    setActivePicker((p) => (p === picker ? "NONE" : picker));
+  }, []);
+  const handleOpenLinkPicker = useCallback(() => {
+    setActivePicker((p) => {
+      if (p === "LINK") return "NONE";
+      setLinkMode("TOPIC");
+      return "LINK";
+    });
+  }, []);
+  const handleOptimizePangu = useCallback(() => {
+    setRaw((prev) => {
+      const next = optimizePanguSpacing(prev);
+      rawRef.current = next;
+      return next;
+    });
+  }, []);
+  const handleToggleMoreTools = useCallback(() => {
+    setActivePicker((p) =>
+      p === "MORE" || p === "FORUM_TEMPLATE" || p === "FORUM_DATE" ? "NONE" : "MORE"
+    );
+  }, []);
+  const handleRequestDiscard = useCallback(() => {
+    setShowDiscardConfirm(true);
+  }, []);
+
+  const footerCharCount = useMemo(
+    () => countTrimmedCodePoints(raw.length > 2000 ? deferredRaw : raw),
+    [raw.length > 2000 ? deferredRaw : raw]
+  );
+  const footerStatusText = uploading
+    ? uploadProgressLabel || "正在上传..."
+    : cloudSavedContent === draftContent && localSavedContent === draftContent && request.action !== "EDIT"
+      ? "草稿已同步至云端与本地 · 关闭自动保留"
+      : localSavedContent === draftContent && request.action !== "EDIT"
+        ? "草稿已自动保存 · 关闭自动保留"
+        : "支持 Markdown、Callout、代码高亮、公式与粘贴/拖拽图片或附件";
+  const showDiscardButton =
+    request.action !== "EDIT" &&
+    (hasDraftContent || localCopies.current.has(draftKey) || knownCloudSequence.current !== null || Boolean(cloudDraftConflict));
+  const publishDisabled = Boolean(cloudDraftConflict) || submitting || uploading || blockedUploads.length > 0 || rawReadFailed || loadingRawEdit;
+  const publishTitle = submitting
+    ? "提交中"
+    : validateTags && tagsLoading
+      ? "正在核验版块标签规则，请稍候"
+      : actionLabel;
+  const publishAriaBusy = submitting || (validateTags && tagsLoading);
+  const showDrawerAvatar = Boolean(
+    isDrawer && effectiveReplyUsername && (request.action === "REPLY" || (request.action === "EDIT" && !isEditingOp))
+  );
+  const drawerSubtitle = isDrawer ? (request.replyToSnippet || effectiveTopicTitle || "") : "";
 
   function applyInlineChoice(index: number) {
     if (!inlineSuggest) return;
@@ -2101,361 +3457,83 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
         </div>
       )}
 
-      {/* 1. 顶部操作栏（弹窗与半屏抽屉统一清爽无红绿灯占位） */}
-      <header
-        className={`flex shrink-0 items-center justify-between gap-3 ${
-          isDrawer ? "lindo-hairline-b h-[44px] px-4" : "h-[50px] px-5"
-        }`}
-      >
-        <div className="flex min-w-0 items-center gap-2">
-          {!isDrawer && (
-            <button
-              type="button"
-              onClick={() => requestClose()}
-              disabled={submitting}
-              title="关闭"
-              className="lindo-interactive flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
-              style={{ color: "var(--ink-secondary)" }}
-            >
-              <LinDoIcons.Close size={16} />
-            </button>
-          )}
-          {isDrawer && effectiveReplyUsername && (request.action === "REPLY" || (request.action === "EDIT" && !isEditingOp)) && (
-            <AvatarWithFlair
-              username={effectiveReplyUsername}
-              avatarTemplate={effectiveAvatarTemplate}
-              animatedAvatar={effectiveAnimatedAvatar}
-              sizePx={18}
-              className="shrink-0"
-            />
-          )}
-          <span
-            className={`truncate font-semibold ${isDrawer ? "text-[14px]" : "text-[15px]"}`}
-            style={{ color: "var(--ink-primary)" }}
-          >
-            {headerTitle}
-          </span>
-          {isDrawer && (request.replyToSnippet || effectiveTopicTitle) && (
-            <span
-              className="hidden sm:inline-block max-w-[260px] truncate text-[12px]"
-              style={{ color: "var(--ink-tertiary)" }}
-            >
-              · {request.replyToSnippet || effectiveTopicTitle}
-            </span>
-          )}
-        </div>
+      {/* 1. 顶部操作栏（弹窗与半屏抽屉统一清爽无红绿灯占位 — React.memo 隔绝正文输入重绘） */}
+      <ComposerHeader
+        isDrawer={isDrawer}
+        headerTitle={headerTitle}
+        drawerSubtitle={drawerSubtitle}
+        showDrawerAvatar={showDrawerAvatar}
+        effectiveReplyUsername={effectiveReplyUsername}
+        effectiveAvatarTemplate={effectiveAvatarTemplate}
+        effectiveAnimatedAvatar={effectiveAnimatedAvatar}
+        viewMode={viewMode}
+        sheetHeightRatio={sheetHeightRatio}
+        submitting={submitting}
+        publishDisabled={publishDisabled}
+        publishTitle={publishTitle}
+        publishAriaBusy={publishAriaBusy}
+        actionLabel={actionLabel}
+        requestAction={request.action}
+        onCloseClick={handleCloseClick}
+        onSelectViewMode={handleSelectViewMode}
+        onToggleSheetExpanded={toggleSheetExpanded}
+        onTogglePresentation={onTogglePresentation}
+        onPublishClick={handlePublishClick}
+      />
 
-        <div className="flex shrink-0 items-center gap-1.5">
-          {/* 编辑 / 分栏 / 预览 切换胶囊 */}
-          <div
-            className="flex items-center rounded-lg p-0.5 text-[12px]"
-            style={{
-              backgroundColor: "var(--subtle-surface)",
-              border: "0.5px solid var(--hairline)",
-            }}
-          >
-            {(
-              [
-                { key: "SOURCE", label: "编辑", icon: LinDoIcons.Edit },
-                { key: "SPLIT", label: "分栏", icon: LinDoIcons.ColumnsSplit },
-                { key: "PREVIEW", label: "预览", icon: LinDoIcons.Eye },
-              ] as const
-            ).map((mode) => {
-              const active = viewMode === mode.key;
-              return (
-                <button
-                  key={mode.key}
-                  type="button"
-                  onClick={() => {
-                    setViewMode(mode.key);
-                    if (mode.key === "SOURCE" || mode.key === "SPLIT") {
-                      try {
-                        localStorage.setItem(COMPOSER_VIEW_MODE_STORAGE_KEY, mode.key);
-                      } catch {
-                        // ignore
-                      }
-                    }
-                  }}
-                  title={mode.label}
-                  aria-label={mode.label}
-                  aria-pressed={active}
-                  className="flex h-7 w-8 items-center justify-center rounded-md transition-colors cursor-pointer"
-                  style={{
-                    backgroundColor: active ? "var(--card-surface)" : "transparent",
-                    color: active ? "var(--ink-primary)" : "var(--ink-tertiary)",
-                  }}
-                >
-                  <mode.icon size={16} aria-hidden="true" />
-                </button>
-              );
-            })}
-          </div>
-
-          {!isDrawer && (
-            <button
-              type="button"
-              onClick={toggleSheetExpanded}
-              title={sheetHeightRatio >= 0.88 ? "恢复 3/4 屏高度" : "展开至大屏编辑"}
-              aria-label={sheetHeightRatio >= 0.88 ? "恢复 3/4 屏高度" : "展开至大屏编辑"}
-              className="lindo-interactive flex h-7 w-7 items-center justify-center rounded-full"
-              style={{ color: "var(--ink-secondary)" }}
-            >
-              {sheetHeightRatio >= 0.88 ? <LinDoIcons.Minimize size={15} /> : <LinDoIcons.Maximize size={15} />}
-            </button>
-          )}
-
-          {onTogglePresentation && (
-            <button
-              type="button"
-              onClick={onTogglePresentation}
-              title={isDrawer ? "展开为居中弹窗" : "停靠为底部半屏抽屉"}
-              className="lindo-interactive flex h-7 w-7 items-center justify-center rounded-full"
-              style={{ color: "var(--ink-secondary)" }}
-            >
-              {isDrawer ? <LinDoIcons.Maximize size={15} /> : <LinDoIcons.Minimize size={15} />}
-            </button>
-          )}
-
-          {isDrawer && (
-            <button
-              type="button"
-              onClick={() => requestClose()}
-              disabled={submitting}
-              title="收起并保留草稿"
-              className="lindo-interactive flex h-7 w-7 items-center justify-center rounded-full"
-              style={{ color: "var(--ink-secondary)" }}
-            >
-              <LinDoIcons.Close size={15} />
-            </button>
-          )}
-
-          <button
-            type="button"
-            disabled={Boolean(cloudDraftConflict) || submitting || uploading || blockedUploads.length > 0 || rawReadFailed || loadingRawEdit}
-            onClick={handleAttemptSubmit}
-            title={
-              submitting
-                ? "提交中"
-                : validateTags && tagsLoading
-                  ? "正在核验版块标签规则，请稍候"
-                  : actionLabel
-            }
-            aria-label={submitting ? "提交中" : actionLabel}
-            aria-busy={submitting || (validateTags && tagsLoading)}
-            className="ml-0.5 flex h-8 w-8 items-center justify-center rounded-full transition-opacity hover:opacity-90 cursor-pointer disabled:opacity-45"
-            style={{
-              backgroundColor: "var(--publish-btn-bg)",
-              color: "var(--publish-btn-fg)",
-            }}
-          >
-            {submitting ? (
-              <LinDoIcons.Refresh size={16} className="motion-safe:animate-spin" aria-hidden="true" />
-            ) : request.action === "EDIT" ? (
-              <LinDoIcons.Check size={17} aria-hidden="true" />
-            ) : (
-              <LinDoIcons.Send size={16} aria-hidden="true" />
-            )}
-          </button>
-        </div>
-      </header>
-
-      {/* 回复 / 编辑回复上下文条（居中弹窗下清晰展示目标作者头像、所属话题与引用摘要） */}
+      {/* 回复 / 编辑回复上下文条（React.memo 隔绝正文输入重绘） */}
       {!isDrawer &&
         (request.action === "REPLY" || (request.action === "EDIT" && !isEditingOp)) &&
-        (request.replyToPostNumber || effectiveTopicTitle) && (() => {
-          const isFloorReply = request.action === "REPLY" && Boolean(request.replyToPostNumber);
-          const replyDisplay =
-            effectiveReplyDisplayName?.trim() ||
-            (effectiveReplyUsername ? `@${effectiveReplyUsername}` : "");
-          const hasTargetAvatar = Boolean(effectiveReplyUsername);
-          const quoteText = isFloorReply
-            ? (request.replyToSnippet || "").trim() || effectiveTopicTitle
-            : effectiveTopicTitle;
-          const canExpandQuote = quoteText.length > 68;
-          return (
-            <div className="lindo-hairline-b shrink-0 px-5 pb-3 pt-0.5">
-              <div
-                role={canExpandQuote ? "button" : undefined}
-                tabIndex={canExpandQuote ? 0 : undefined}
-                onClick={() => {
-                  if (canExpandQuote) setReplyQuoteExpanded((v) => !v);
-                }}
-                onKeyDown={(e) => {
-                  if (canExpandQuote && (e.key === "Enter" || e.key === " ")) {
-                    e.preventDefault();
-                    setReplyQuoteExpanded((v) => !v);
-                  }
-                }}
-                aria-expanded={canExpandQuote ? replyQuoteExpanded : undefined}
-                className={`relative rounded-r-lg px-3 py-2.5 transition-colors before:pointer-events-none before:absolute before:start-0 before:top-2.5 before:h-6 before:w-0.5 before:bg-[var(--brand-gold)] ${
-                  canExpandQuote ? "cursor-pointer" : ""
+        (request.replyToPostNumber || effectiveTopicTitle) && (
+          <ComposerReplyContext
+            action={request.action}
+            replyToPostNumber={request.replyToPostNumber}
+            replyToSnippet={request.replyToSnippet}
+            effectiveTopicTitle={effectiveTopicTitle}
+            effectiveReplyUsername={effectiveReplyUsername}
+            effectiveReplyDisplayName={effectiveReplyDisplayName}
+            effectiveAvatarTemplate={effectiveAvatarTemplate}
+            effectiveAnimatedAvatar={effectiveAnimatedAvatar}
+            expanded={replyQuoteExpanded}
+            onToggleExpand={handleToggleReplyQuoteExpanded}
+          />
+        )}
+
+      {/* 抽奖 / 扣点回复参与提示横幅 */}
+      {showReplyLotteryBanner && (
+        <div
+          data-testid="composer-reply-lottery-banner"
+          className="lindo-hairline-b flex shrink-0 items-center gap-1.5 px-5 py-1.5 text-[12px] font-medium"
+          style={{
+            backgroundColor: "color-mix(in srgb, var(--brand-gold) 10%, var(--subtle-surface))",
+            color: "var(--ink-primary)",
+          }}
+        >
+          <span>
+            {effectiveReplyCost > 0
+              ? `🎁 回复本帖将自动消耗 ${effectiveReplyCost} 社区点数${
+                  effectiveHasParticipated ? " · 你已参与过本帖" : ""
+                }`
+              : `🎁 抽奖话题 · 回复即可参与楼层抽奖${
+                  effectiveHasParticipated ? " · ✓ 已参与" : ""
                 }`}
-                style={{
-                  backgroundColor: "var(--subtle-surface)",
-                }}
-              >
-                <div className="flex items-center justify-between gap-2 text-[12px]">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    {hasTargetAvatar && (
-                      <AvatarWithFlair
-                        username={effectiveReplyUsername}
-                        avatarTemplate={effectiveAvatarTemplate}
-                        animatedAvatar={effectiveAnimatedAvatar}
-                        sizePx={19}
-                        className="shrink-0"
-                      />
-                    )}
-                    {isFloorReply && effectiveReplyUsername ? (
-                      <>
-                        <span className="shrink-0" style={{ color: "var(--ink-tertiary)" }}>
-                          回复
-                        </span>
-                        <span
-                          className="truncate font-semibold"
-                          style={{ color: "var(--ink-primary)" }}
-                        >
-                          {replyDisplay}
-                        </span>
-                        <span
-                          className="shrink-0 tabular-nums"
-                          style={{ color: "var(--ink-tertiary)" }}
-                        >
-                          · #{request.replyToPostNumber} 楼
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <span
-                          className="shrink-0 font-medium"
-                          style={{ color: "var(--ink-tertiary)" }}
-                        >
-                          {request.action === "EDIT" ? "所属话题" : "回复话题"}
-                        </span>
-                        {replyDisplay && (
-                          <>
-                            <span className="shrink-0" style={{ color: "var(--ink-tertiary)" }}>
-                              ·
-                            </span>
-                            <span
-                              className="truncate font-semibold"
-                              style={{ color: "var(--ink-primary)" }}
-                            >
-                              {replyDisplay}
-                            </span>
-                          </>
-                        )}
-                      </>
-                    )}
-                  </div>
-                  {canExpandQuote && (
-                    <span
-                      className="inline-flex shrink-0 items-center gap-0.5 text-[11px]"
-                      style={{ color: "var(--ink-tertiary)" }}
-                    >
-                      {replyQuoteExpanded ? (
-                        <LinDoIcons.ChevronUp size={13} />
-                      ) : (
-                        <LinDoIcons.ChevronDown size={13} />
-                      )}
-                    </span>
-                  )}
-                </div>
-                {quoteText && (
-                  <p
-                    className={`mt-1.5 ${hasTargetAvatar ? "pl-[25px]" : ""} text-[12.5px] leading-[1.52] ${
-                      replyQuoteExpanded ? "line-clamp-6" : "line-clamp-2"
-                    }`}
-                    style={{ color: "var(--ink-secondary)" }}
-                  >
-                    {quoteText}
-                  </p>
-                )}
-              </div>
-            </div>
-          );
-        })()}
+          </span>
+        </div>
+      )}
 
       {/* 2. 新建/编辑话题元数据单行栏 */}
       {hasMetaControls && (
         <>
-          <div className="lindo-hairline-b flex shrink-0 flex-wrap items-center gap-2.5 px-5 py-2.5">
-            {/* 版块选择器触发（1:1 对齐移动端 ComposerSheet 官方矢量版块图标） */}
-            {(() => {
-              const activeOffVis = resolveOfficialCategoryVisual(
-                activeCategory?.name || "",
-                catVis.dotColor,
-                undefined,
-                activeCategory?.readRestricted
-              );
-              const ActiveCatIcon = activeOffVis.Icon;
-              return (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFocusedParentId(activeCategory?.parentId ?? activeCategory?.id ?? 4);
-                    setActivePicker((p) => (p === "CATEGORY" ? "NONE" : "CATEGORY"));
-                  }}
-                  className="lindo-interactive flex items-center gap-1.5 rounded-md px-2 py-1 text-[13.5px] font-semibold"
-                  style={{ color: "var(--ink-primary)" }}
-                >
-                  <ActiveCatIcon size={13} style={{ color: activeOffVis.color }} />
-                  {activeCategory?.readRestricted && (
-                    <LinDoIcons.FaLock size={10.5} style={{ color: "var(--ink-secondary)" }} />
-                  )}
-                  <span>{activeCategory?.displayName || "选择版块"}</span>
-                  <LinDoIcons.ChevronDown size={12.5} style={{ color: "var(--ink-secondary)" }} />
-                </button>
-              );
-            })()}
-
-            <span className="h-3.5 w-[0.5px]" style={{ backgroundColor: "var(--hairline)" }} />
-
-            {/* 已选标签（1:1 对齐移动端官方矢量标签图标） */}
-            {tags.map((tg) => {
-              const tVis = resolveOfficialTagVisual(tg);
-              const TagIcon = tVis ? tVis.Icon : LinDoIcons.FaTag;
-              return (
-                <button
-                  key={tg}
-                  type="button"
-                  onClick={() => setTags((prev) => prev.filter((x) => x !== tg))}
-                  className="lindo-interactive flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[12px] font-medium"
-                  style={{
-                    backgroundColor: "var(--tonal-pill)",
-                    color: "var(--ink-primary)",
-                  }}
-                >
-                  <TagIcon
-                    size={10.5}
-                    style={{ color: tVis ? tVis.color : "var(--ink-tertiary)" }}
-                  />
-                  <span>{tg}</span>
-                  <LinDoIcons.Close size={11} style={{ color: "var(--ink-tertiary)" }} />
-                </button>
-              );
-            })}
-
-            {/* 标签触发器胶囊 */}
-            <button
-              type="button"
-              onClick={() => setActivePicker((p) => (p === "TAG" ? "NONE" : "TAG"))}
-              className="lindo-interactive flex items-center gap-1 rounded-md px-2.5 py-1 text-[13px] font-medium"
-              style={{
-                backgroundColor: showTagError ? "var(--error-bg)" : "transparent",
-                border: showTagError ? "0.5px solid var(--error-border)" : "0.5px solid transparent",
-                color: showTagError ? "var(--error-fg)" : "var(--ink-secondary)",
-              }}
-            >
-              <LinDoIcons.Plus size={13} />
-              <span>
-                {showTagError
-                  ? tagErrorMsg
-                  : tags.length === 0
-                    ? "选择标签"
-                    : `管理标签 (${tags.length}/${MAX_TAGS})`}
-              </span>
-            </button>
-          </div>
+          <ComposerMetaRow
+            activeCategory={activeCategory}
+            catDotColor={catVis.dotColor}
+            tags={tags}
+            showTagError={showTagError}
+            tagErrorMsg={tagErrorMsg}
+            onToggleCategoryPicker={handleToggleCategoryPicker}
+            onRemoveTag={handleRemoveTag}
+            onToggleTagPicker={handleToggleTagPicker}
+          />
 
           {/* 展开版块 Bento 3 列选择面板（1:1 对齐 ComposerPickers.kt：官方矢量图标 + 中文正统名称 + 主版块/Lv1-Lv3 切换条） */}
           {activePicker === "CATEGORY" && (
@@ -2722,16 +3800,15 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
                 <LinDoIcons.Search size={14.5} style={{ color: "var(--ink-tertiary)" }} />
                 <input
                   type="text"
-                  value={tagQuery}
-                  onChange={(e) => setTagQuery(e.target.value)}
+                  {...tagQueryInput.inputProps}
                   placeholder="搜索标签..."
                   className="flex-1 bg-transparent text-[13px] outline-none"
                   style={{ color: "var(--ink-primary)" }}
                 />
-                {tagQuery && (
+                {tagQueryInput.inputValue && (
                   <button
                     type="button"
-                    onClick={() => setTagQuery("")}
+                    onClick={() => tagQueryInput.setDirect("")}
                     className="rounded-full p-0.5 opacity-70 hover:opacity-100 cursor-pointer"
                   >
                     <LinDoIcons.Close size={12.5} style={{ color: "var(--ink-tertiary)" }} />
@@ -2783,7 +3860,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
                           onClick={() => {
                             const newTag = cleanTagQuery.slice(0, 20);
                             setTags((prev) => [...prev, newTag]);
-                            setTagQuery("");
+                            tagQueryInput.setDirect("");
                           }}
                           className="lindo-interactive flex h-[42px] w-full items-center gap-2 px-3.5 text-left text-[13px] font-semibold"
                           style={{ color: "var(--brand-gold)" }}
@@ -2904,11 +3981,13 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
               ref={titleInputRef}
               type="text"
               value={title}
+              onBlur={flushLocalDraftOnBlur}
               onChange={(e) => { editedText.current = true; setTitle(e.target.value); }}
               onKeyDown={(e) => {
                 if (isImeComposingEvent(e)) return;
                 if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                   e.preventDefault();
+                  e.stopPropagation();
                   handleAttemptSubmit();
                 } else if (e.key === "Enter") {
                   e.preventDefault();
@@ -2930,272 +4009,30 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
         </>
       )}
 
-      {/* 4. Markdown 创作工具栏（编辑与分栏模式均可用，no-scrollbar 绝不出现黑底滚动条！） */}
+      {/* 4. Markdown 创作工具栏（React.memo 隔绝正文输入重绘，避免每键重建 22 个按钮与 SVG） */}
       {viewMode !== "PREVIEW" && (
-        <div
-          className={`flex shrink-0 items-center justify-between transition-colors ${
-            isDrawer ? "px-3.5 py-1" : "px-4 py-1.5"
-          }`}
-          style={{
-            borderBottom: showBodyError
-              ? "0.5px solid var(--error-border)"
-              : "0.5px solid var(--hairline)",
-          }}
-        >
-          <div className="no-scrollbar flex items-center gap-0.5 overflow-x-auto">
-            <input
-              ref={imageInputRef}
-              type="file"
-              accept="image/*,.heic,.heif"
-              multiple
-              aria-label="选择图片文件"
-              className="hidden"
-              onChange={handleImageFileChange}
-            />
-            <input
-              ref={attachmentInputRef}
-              type="file"
-              multiple
-              aria-label="选择附件文件"
-              className="hidden"
-              onChange={handleAttachmentFileChange}
-            />
-            <button
-              type="button"
-              title="上传图片（仅支持图片格式，支持粘贴 / 拖拽）"
-              aria-label="上传图片"
-              onClick={() => imageInputRef.current?.click()}
-              className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-              style={{
-                color:
-                  uploading && activeUploadKind === "image"
-                    ? "var(--brand-gold)"
-                    : "var(--ink-secondary)",
-              }}
-            >
-              <LinDoIcons.Image size={17.5} />
-            </button>
-            <button
-              type="button"
-              title="上传附件（文档、压缩包、音视频等，支持拖拽）"
-              aria-label="上传附件"
-              onClick={() => attachmentInputRef.current?.click()}
-              className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-              style={{
-                color:
-                  uploading && activeUploadKind === "attachment"
-                    ? "var(--brand-gold)"
-                    : "var(--ink-secondary)",
-              }}
-            >
-              <LinDoIcons.FileUpload size={17.5} />
-            </button>
-            <button
-              type="button"
-              title="插入表情与社区热梗"
-              onClick={() => setActivePicker((p) => (p === "EMOJI" ? "NONE" : "EMOJI"))}
-              className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-              style={{ color: activePicker === "EMOJI" ? "var(--brand-gold)" : "var(--ink-secondary)" }}
-            >
-              <LinDoIcons.Smile size={17.5} />
-            </button>
-            <button
-              type="button"
-              title="搜索并提及 @用户"
-              onClick={() => setActivePicker((p) => (p === "MENTION" ? "NONE" : "MENTION"))}
-              className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-              style={{
-                color: activePicker === "MENTION" ? "var(--brand-gold)" : "var(--ink-secondary)",
-              }}
-            >
-              <LinDoIcons.AtSign size={17.5} />
-            </button>
-            <button
-              type="button"
-              title={isNonMac ? "引用社区帖子或插入链接 (Ctrl+K)" : "引用社区帖子或插入链接 (⌘+K)"}
-              onClick={() => {
-                if (activePicker === "LINK") {
-                  setActivePicker("NONE");
-                } else {
-                  setLinkMode("TOPIC");
-                  setActivePicker("LINK");
-                }
-              }}
-              className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-              style={{ color: activePicker === "LINK" ? "var(--brand-gold)" : "var(--ink-secondary)" }}
-            >
-              <LinDoIcons.Link size={17.5} />
-            </button>
-            <button
-              type="button"
-              title={isNonMac ? "粗体 (Ctrl+B)" : "粗体 (⌘+B)"}
-              onClick={() => insertAroundSelection("**", "**", "粗体文字")}
-              className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-              style={{ color: "var(--ink-secondary)" }}
-            >
-              <LinDoIcons.Bold size={17.5} />
-            </button>
-            <button
-              type="button"
-              title={isNonMac ? "斜体 (Ctrl+I)" : "斜体 (⌘+I)"}
-              onClick={() => insertAroundSelection("*", "*", "斜体文字")}
-              className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-              style={{ color: "var(--ink-secondary)" }}
-            >
-              <LinDoIcons.Italic size={17.5} />
-            </button>
-            <button
-              type="button"
-              title="删除线"
-              onClick={() => insertAroundSelection("~~", "~~", "删除文字")}
-              className="lindo-interactive flex h-9 shrink-0 items-center justify-center rounded-lg px-2 text-[12.5px] font-medium line-through"
-              style={{ color: "var(--ink-secondary)" }}
-            >
-              S
-            </button>
-            <button
-              type="button"
-              title="标题级别 (H1–H4)"
-              onClick={() => setActivePicker((p) => (p === "HEADING" ? "NONE" : "HEADING"))}
-              className="lindo-interactive flex h-9 shrink-0 items-center justify-center rounded-lg px-2 text-[12px] font-semibold"
-              style={{
-                color: activePicker === "HEADING" ? "var(--brand-gold)" : "var(--ink-secondary)",
-              }}
-            >
-              H1–4
-            </button>
-            <button
-              type="button"
-              title={isNonMac ? "代码 / 16 语言代码块 (Ctrl+E)" : "代码 / 16 语言代码块 (⌘+E)"}
-              onClick={() => setActivePicker((p) => (p === "CODE" ? "NONE" : "CODE"))}
-              className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-              style={{
-                color: activePicker === "CODE" ? "var(--brand-gold)" : "var(--ink-secondary)",
-              }}
-            >
-              <LinDoIcons.Code size={17.5} />
-            </button>
-            <button
-              type="button"
-              title="引用块"
-              onClick={() => prefixSelectedLines("> ", "引用内容")}
-              className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-              style={{ color: "var(--ink-secondary)" }}
-            >
-              <LinDoIcons.Quote size={17.5} />
-            </button>
-            <button
-              type="button"
-              title="无序列表"
-              onClick={() => prefixSelectedLines("- ", "列表项")}
-              className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-              style={{ color: "var(--ink-secondary)" }}
-            >
-              <LinDoIcons.ListBullet size={17.5} />
-            </button>
-            <button
-              type="button"
-              title="有序列表"
-              onClick={() => prefixSelectedLines("1. ", "步骤内容")}
-              className="lindo-interactive flex h-9 shrink-0 items-center justify-center rounded-lg px-2 text-[12px] font-medium tabular-nums"
-              style={{ color: "var(--ink-secondary)" }}
-            >
-              1.
-            </button>
-            <button
-              type="button"
-              title="任务清单"
-              onClick={() => prefixSelectedLines("- [ ] ", "待办事项")}
-              className="lindo-interactive flex h-9 shrink-0 items-center justify-center rounded-lg px-2 text-[12px] font-medium"
-              style={{ color: "var(--ink-secondary)" }}
-            >
-              ☑
-            </button>
-            <button
-              type="button"
-              title="插入提示卡片 (5 种 Callout)"
-              onClick={() => setActivePicker((p) => (p === "CALLOUT" ? "NONE" : "CALLOUT"))}
-              className="lindo-interactive flex h-9 shrink-0 items-center justify-center rounded-lg px-2 text-[12px] font-medium"
-              style={{
-                color: activePicker === "CALLOUT" ? "var(--brand-gold)" : "var(--ink-secondary)",
-              }}
-            >
-              提示框
-            </button>
-            <button
-              type="button"
-              title="可视化插入表格 (行 × 列)"
-              onClick={() => setActivePicker((p) => (p === "TABLE" ? "NONE" : "TABLE"))}
-              className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-              style={{
-                color: activePicker === "TABLE" ? "var(--brand-gold)" : "var(--ink-secondary)",
-              }}
-            >
-              <LinDoIcons.Table size={17.5} />
-            </button>
-            <button
-              type="button"
-              title="可视化投票构造器"
-              onClick={() => setActivePicker((p) => (p === "POLL" ? "NONE" : "POLL"))}
-              className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-              style={{
-                color: activePicker === "POLL" ? "var(--brand-gold)" : "var(--ink-secondary)",
-              }}
-            >
-              <LinDoIcons.BarChartPoll size={17.5} />
-            </button>
-            <button
-              type="button"
-              title="折叠详情"
-              onClick={() =>
-                insertBlockSnippet(
-                  '[details="摘要"]\n详细内容\n[/details]',
-                  "摘要"
-                )
-              }
-              className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-              style={{ color: "var(--ink-secondary)" }}
-            >
-              <LinDoIcons.ChevronDown size={16.5} />
-            </button>
-            <button
-              type="button"
-              title="剧透模糊"
-              onClick={() => insertAroundSelection("[spoiler]", "[/spoiler]", "剧透内容")}
-              className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-              style={{ color: "var(--ink-secondary)" }}
-            >
-              <LinDoIcons.EyeOff size={17.5} />
-            </button>
-            <button
-              type="button"
-              title="盘古之白 · 自动优化中英数字空格"
-              onClick={() => setRaw((prev) => optimizePanguSpacing(prev))}
-              className="lindo-interactive flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-[12px] font-medium"
-              style={{ color: "var(--ink-secondary)" }}
-            >
-              <LinDoIcons.TypeAa size={16} />
-              <span>中英空格</span>
-            </button>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-2 pl-2">
-            <button type="button" title="更多创作工具" aria-label="更多创作工具" aria-expanded={moreToolsOpen}
-              className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-              style={{ color: moreToolsOpen ? "var(--brand-gold)" : "var(--ink-secondary)" }}
-              onClick={() => setActivePicker(moreToolsOpen ? "NONE" : "MORE")}><LinDoIcons.Plus size={18} /></button>
-            {uploading && (
-              <span className="text-[12px] tabular-nums" style={{ color: "var(--brand-gold)" }}>
-                {uploadProgressLabel || "正在上传..."}
-              </span>
-            )}
-            {showBodyError && (
-              <span className="text-[12px] font-medium" style={{ color: "var(--error-fg)" }}>
-                {bodyErrorMsg}
-              </span>
-            )}
-          </div>
-        </div>
+        <ComposerToolbar
+          isDrawer={isDrawer}
+          isNonMac={isNonMac}
+          activePicker={activePicker}
+          moreToolsOpen={moreToolsOpen}
+          uploading={uploading}
+          activeUploadKind={activeUploadKind}
+          uploadProgressLabel={uploadProgressLabel}
+          showBodyError={showBodyError}
+          bodyErrorMsg={bodyErrorMsg}
+          imageInputRef={imageInputRef}
+          attachmentInputRef={attachmentInputRef}
+          onImageFileChange={handleImageFileChange}
+          onAttachmentFileChange={handleAttachmentFileChange}
+          onTogglePicker={handleTogglePicker}
+          onOpenLinkPicker={handleOpenLinkPicker}
+          onInsertAroundSelection={insertAroundSelection}
+          onPrefixSelectedLines={prefixSelectedLines}
+          onInsertBlockSnippet={insertBlockSnippet}
+          onOptimizePangu={handleOptimizePangu}
+          onToggleMoreTools={handleToggleMoreTools}
+        />
       )}
 
       {moreToolsOpen && <ForumComposerTools key={`${contextFloor}-${activePicker}`}
@@ -3240,23 +4077,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
         }}
       />}
       {/* 表情与社区热梗快捷面板（含搜索、分组与 `/emojis.json` 站点自定义表情） */}
-      {activePicker === "EMOJI" && (() => {
-        const customGroups = Array.from(
-          new Set(siteCustomEmojis.map((e) => e.group).filter(Boolean))
-        );
-        const eq = emojiSearch.trim().toLowerCase();
-        const filteredShortcodes = eq
-          ? SITE_SHORTCODE_EMOJIS.filter(
-              (sc) => sc.code.toLowerCase().includes(eq) || sc.label.toLowerCase().includes(eq)
-            )
-          : SITE_SHORTCODE_EMOJIS;
-        const filteredCustom = siteCustomEmojis.filter((e) => {
-          if (eq) return e.name.toLowerCase().includes(eq) || e.group.toLowerCase().includes(eq);
-          if (emojiCategory === "CUSTOM_ALL") return true;
-          return e.group === emojiCategory;
-        });
-
-        return (
+      {activePicker === "EMOJI" && (
           <div
             className="lindo-hairline-b shrink-0 space-y-2 px-5 py-2.5"
             style={{ backgroundColor: "var(--subtle-surface)" }}
@@ -3272,8 +4093,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
                 <LinDoIcons.Search size={12.5} style={{ color: "var(--ink-tertiary)" }} />
                 <input
                   type="text"
-                  value={emojiSearch}
-                  onChange={(e) => setEmojiSearch(e.target.value)}
+                  {...emojiSearchInput.inputProps}
                   placeholder="搜索表情短代码..."
                   className="min-w-0 flex-1 bg-transparent text-[12px] outline-none"
                   style={{ color: "var(--ink-primary)" }}
@@ -3286,17 +4106,17 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
                   ...(siteCustomEmojis.length > 0
                     ? [
                         { key: "CUSTOM_ALL", label: `站内自定义 (${siteCustomEmojis.length})` },
-                        ...customGroups.slice(0, 6).map((g) => ({ key: g, label: g })),
+                        ...customEmojiGroups.slice(0, 6).map((g) => ({ key: g, label: g })),
                       ]
                     : []),
                 ].map((tab) => {
-                  const active = !eq && emojiCategory === tab.key;
+                  const active = !normalizedEmojiQuery && emojiCategory === tab.key;
                   return (
                     <button
                       key={tab.key}
                       type="button"
                       onClick={() => {
-                        setEmojiSearch("");
+                        emojiSearchInput.setDirect("");
                         setEmojiCategory(tab.key);
                       }}
                       className="shrink-0 rounded-full px-2.5 py-0.5 font-medium cursor-pointer"
@@ -3312,11 +4132,11 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
               </div>
             </div>
 
-            {eq ? (
+            {normalizedEmojiQuery ? (
               <div className="max-h-[140px] space-y-2 overflow-y-auto lindo-scroll">
-                {filteredCustom.length > 0 && (
+                {filteredCustomEmojis.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {filteredCustom.slice(0, 40).map((em) => (
+                    {filteredCustomEmojis.slice(0, 40).map((em) => (
                       <button
                         key={em.name}
                         type="button"
@@ -3342,9 +4162,9 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
                     ))}
                   </div>
                 )}
-                {filteredShortcodes.length > 0 && (
+                {filteredEmojiShortcodes.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {filteredShortcodes.map((sc) => (
+                    {filteredEmojiShortcodes.map((sc) => (
                       <button
                         key={sc.code}
                         type="button"
@@ -3364,7 +4184,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
                     ))}
                   </div>
                 )}
-                {filteredCustom.length === 0 && filteredShortcodes.length === 0 && (
+                {filteredCustomEmojis.length === 0 && filteredEmojiShortcodes.length === 0 && (
                   <div className="py-2 text-[12px]" style={{ color: "var(--ink-tertiary)" }}>
                     未找到匹配的表情
                   </div>
@@ -3409,7 +4229,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
               </div>
             ) : (
               <div className="max-h-[140px] flex flex-wrap items-center gap-1.5 overflow-y-auto lindo-scroll">
-                {filteredCustom.slice(0, 60).map((em) => (
+                {filteredCustomEmojis.slice(0, 60).map((em) => (
                   <button
                     key={em.name}
                     type="button"
@@ -3436,8 +4256,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
               </div>
             )}
           </div>
-        );
-      })()}
+      )}
 
       {/* H1–H4 标题选择器 (`P1-5`) */}
       {activePicker === "HEADING" && (
@@ -3830,8 +4649,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
             <input
               type="text"
               autoFocus
-              value={mentionQuery}
-              onChange={(e) => setMentionQuery(e.target.value)}
+              {...mentionQueryInput.inputProps}
               placeholder="输入用户名或昵称搜索..."
               className="flex-1 bg-transparent text-[12.8px] outline-none"
               style={{ color: "var(--ink-primary)" }}
@@ -3854,7 +4672,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
                   onClick={() => {
                     rememberRecentMentionCandidate(u);
                     insertAroundSelection(`@${u.username} `);
-                    setMentionQuery("");
+                    mentionQueryInput.setDirect("");
                     setActivePicker("NONE");
                   }}
                   className="lindo-interactive flex shrink-0 items-center gap-2 rounded-full px-2.5 py-1 text-[12px]"
@@ -3929,16 +4747,15 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
                     <input
                       type="text"
                       autoFocus
-                      value={topicSearchQuery}
-                      onChange={(e) => setTopicSearchQuery(e.target.value)}
+                      {...topicSearchInput.inputProps}
                       placeholder="搜索要引用的社区帖子（支持单字中文）..."
                       className="flex-1 bg-transparent text-[12.5px] outline-none"
                       style={{ color: "var(--ink-primary)" }}
                     />
-                    {topicSearchQuery && (
+                    {topicSearchInput.inputValue && (
                       <button
                         type="button"
-                        onClick={() => setTopicSearchQuery("")}
+                        onClick={() => topicSearchInput.setDirect("")}
                         className="rounded-full p-0.5 opacity-70 hover:opacity-100 cursor-pointer"
                       >
                         <LinDoIcons.Close size={12} style={{ color: "var(--ink-tertiary)" }} />
@@ -3975,7 +4792,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
                                 ? `https://linux.do/t/topic/${hit.topicId}/${hit.postNumber}`
                                 : `https://linux.do/t/topic/${hit.topicId}`;
                             insertAroundSelection(`[${hit.title}](${targetUrl}) `);
-                            setTopicSearchQuery("");
+                            topicSearchInput.setDirect("");
                             setActivePicker("NONE");
                           }}
                           className="lindo-interactive flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[12.5px]"
@@ -4271,10 +5088,35 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
                 aria-autocomplete="list"
                 aria-controls={showMentions ? mentionListId : undefined}
                 aria-activedescendant={showMentions && inlineSuggest.items.length > 0 ? mentionListId + "-" + inlineSuggest.active : undefined}
-                onBlur={() => setInlineSuggest(null)}
+                onBlur={() => {
+                  isBodyComposingRef.current = false;
+                  setIsBodyComposing(false);
+                  if (inlineSuggestRef.current !== null) setInlineSuggest(null);
+                  flushLocalDraftOnBlur();
+                }}
+                onCompositionStart={() => {
+                  isBodyComposingRef.current = true;
+                  setIsBodyComposing(true);
+                }}
+                onCompositionEnd={(e) => {
+                  const finalVal = e.currentTarget.value;
+                  isBodyComposingRef.current = false;
+                  setIsBodyComposing(false);
+                  editedText.current = true;
+                  clearedBodyCategory.current = finalVal.trim() ? null : categoryId;
+                  if (finalVal !== rawRef.current) {
+                    rawRef.current = finalVal;
+                    setRaw(finalVal);
+                  }
+                  syncInlineSuggestForText(finalVal, e.currentTarget.selectionStart ?? finalVal.length);
+                }}
                 onSelect={(event) => {
+                  const prev = inlineSuggestRef.current;
+                  if (!prev) return;
                   const { selectionStart, selectionEnd } = event.currentTarget;
-                  setInlineSuggest(prev => prev && (selectionStart !== prev.endIdx || selectionEnd !== prev.endIdx) ? null : prev);
+                  if (selectionStart !== prev.endIdx || selectionEnd !== prev.endIdx) {
+                    setInlineSuggest(null);
+                  }
                 }}
                 readOnly={rawReadFailed || submitting}
                 value={raw}
@@ -4287,85 +5129,25 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
                   clearedBodyCategory.current = val.trim() ? null : categoryId;
                   rawRef.current = val;
                   setRaw(val);
-                  const caret = e.target.selectionStart ?? val.length;
-                  const beforeCaret = val.slice(0, caret);
-                  const mentionMatch = beforeCaret.match(
-                    /(?:^|[^A-Za-z0-9._%+-@＠])[@＠]([^\s@＠,，。！？!?；;：:、()（）【】[\]「」『』"'<>`]{0,24})$/
-                  );
-                  if (mentionMatch) {
-                    const q = mentionMatch[1];
-                    const startIdx = caret - q.length - 1;
-                    setInlineSuggest((prev) => {
-                      const sameQuery = prev?.kind === "MENTION" && prev.query === q;
-                      const sameToken = prev?.kind === "MENTION" && prev.startIdx === startIdx;
-                      const needle = q.trim().toLowerCase();
-                      const carriedItems = sameQuery
-                        ? prev.items
-                        : sameToken && prev.items.length > 0
-                          ? prev.items.filter(
-                              (u) =>
-                                !needle ||
-                                u.username.toLowerCase().includes(needle) ||
-                                (u.name ? u.name.toLowerCase().includes(needle) : false)
-                            )
-                          : filterLocalMentionCandidates(q);
-                      return {
-                        kind: "MENTION",
-                        query: q,
-                        startIdx,
-                        endIdx: caret,
-                        items: carriedItems,
-                        active: 0,
-                        loading: sameQuery ? prev.loading : true,
-                      };
-                    });
+                  if (isBodyComposingRef.current) {
                     return;
                   }
-                  const emojiMatch = beforeCaret.match(/(?:^|[\s(（【]):([a-z0-9_+-]{2,20})$/i);
-                  if (emojiMatch) {
-                    const q = emojiMatch[1].toLowerCase();
-                    const seenCodes = new Set<string>();
-                    const mergedPool: Array<{ code: string; label: string }> = [];
-                    for (const sc of SITE_SHORTCODE_EMOJIS) {
-                      seenCodes.add(sc.code.toLowerCase());
-                      mergedPool.push(sc);
-                    }
-                    for (const ce of siteCustomEmojis) {
-                      const code = `:${ce.name}:`;
-                      if (!seenCodes.has(code.toLowerCase())) {
-                        seenCodes.add(code.toLowerCase());
-                        mergedPool.push({ code, label: ce.group || ce.name });
-                      }
-                    }
-                    const matches = mergedPool
-                      .filter(
-                        (sc) => sc.code.toLowerCase().includes(q) || sc.label.toLowerCase().includes(q)
-                      )
-                      .slice(0, 8);
-                    if (matches.length > 0) {
-                      setInlineSuggest({
-                        kind: "EMOJI",
-                        query: q,
-                        startIdx: caret - emojiMatch[1].length - 1,
-                        endIdx: caret,
-                        items: matches,
-                        active: 0,
-                      });
-                      return;
-                    }
-                  }
-                  setInlineSuggest(null);
+                  const caret = e.target.selectionStart ?? val.length;
+                  syncInlineSuggestForText(val, caret);
                 }}
-                onScroll={(e) => {
-                  if (viewMode !== "SPLIT") return;
-                  const ta = e.currentTarget;
-                  const pv = previewContainerRef.current;
-                  if (!pv) return;
-                  const taMax = ta.scrollHeight - ta.clientHeight;
-                  const pvMax = pv.scrollHeight - pv.clientHeight;
-                  if (taMax > 0 && pvMax > 0) {
-                    pv.scrollTop = (ta.scrollTop / taMax) * pvMax;
-                  }
+                onScroll={() => {
+                  if (viewMode !== "SPLIT" || scrollSyncRafRef.current !== 0) return;
+                  scrollSyncRafRef.current = requestAnimationFrame(() => {
+                    scrollSyncRafRef.current = 0;
+                    const ta = bodyTextareaRef.current;
+                    const pv = previewContainerRef.current;
+                    if (!ta || !pv) return;
+                    const taMax = ta.scrollHeight - ta.clientHeight;
+                    const pvMax = pv.scrollHeight - pv.clientHeight;
+                    if (taMax > 0 && pvMax > 0) {
+                      pv.scrollTop = (ta.scrollTop / taMax) * pvMax;
+                    }
+                  });
                 }}
                 onPaste={(e) =>
                   handleComposerTextareaPaste(e, {
@@ -4420,6 +5202,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
                   const mod = e.metaKey || e.ctrlKey;
                   if (mod && e.key === "Enter") {
                     e.preventDefault();
+                    e.stopPropagation();
                     handleAttemptSubmit();
                     return;
                   }
@@ -4427,26 +5210,31 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
                     const keyLower = e.key.toLowerCase();
                     if (e.shiftKey && keyLower === "i") {
                       e.preventDefault();
+                      e.stopPropagation();
                       if (currentUser?.canUseTemplates !== false) setActivePicker("FORUM_TEMPLATE");
                       return;
                     }
                     if (e.shiftKey && (e.code === "Period" || keyLower === "." || keyLower === ">")) {
                       e.preventDefault();
+                      e.stopPropagation();
                       setActivePicker("FORUM_DATE");
                       return;
                     }
                     if (keyLower === "b") {
                       e.preventDefault();
+                      e.stopPropagation();
                       insertAroundSelection("**", "**");
                       return;
                     }
                     if (keyLower === "i") {
                       e.preventDefault();
+                      e.stopPropagation();
                       insertAroundSelection("*", "*");
                       return;
                     }
                     if (keyLower === "k") {
                       e.preventDefault();
+                      e.stopPropagation();
                       const el = bodyTextareaRef.current;
                       const sel =
                         el && el.selectionEnd > el.selectionStart
@@ -4461,6 +5249,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
                     }
                     if (keyLower === "e") {
                       e.preventDefault();
+                      e.stopPropagation();
                       const el = bodyTextareaRef.current;
                       const sel =
                         el && el.selectionEnd > el.selectionStart
@@ -4475,6 +5264,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
                     }
                     if (e.shiftKey && keyLower === "c") {
                       e.preventDefault();
+                      e.stopPropagation();
                       insertAroundSelection("\n```\n", "\n```\n");
                       return;
                     }
@@ -4556,43 +5346,12 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
                 loading={inlineSuggest.loading} query={inlineSuggest.query} onChoose={applyInlineChoice} />
             )}
             {viewMode !== "SOURCE" && (
-              <div
-                ref={previewContainerRef}
-                onClick={(e) => {
-                  const target = e.target as HTMLElement;
-                  const spoiled = target.closest<HTMLElement>(".spoiled");
-                  if (spoiled) {
-                    spoiled.classList.toggle("revealed");
-                    return;
-                  }
-                  if (target.closest("a")) {
-                    e.preventDefault();
-                  }
-                }}
-                className={`lindo-scroll h-full ${
-                  viewMode === "SPLIT" ? "w-1/2" : "w-full"
-                } ${isDrawer ? "px-4 py-3 pb-10" : "px-6 py-5 pb-20"}`}
-                style={
-                  viewMode === "SPLIT"
-                    ? { backgroundColor: "color-mix(in srgb, var(--subtle-surface) 38%, transparent)" }
-                    : undefined
-                }
-              >
-                {previewHtml ? (
-                  <div
-                    className="lindo-cooked"
-                    dangerouslySetInnerHTML={{
-                      __html: previewHtml,
-                    }}
-                  />
-                ) : (
-                  <p className="text-[13px]" style={{ color: "var(--ink-tertiary)" }}>
-                    {viewMode === "SPLIT"
-                      ? "右侧将实时渲染 Markdown 预览..."
-                      : "暂无内容可预览"}
-                  </p>
-                )}
-              </div>
+              <ComposerPreviewPane
+                previewHtml={previewHtml}
+                viewMode={viewMode}
+                isDrawer={isDrawer}
+                containerRef={previewContainerRef}
+              />
             )}
           </>
         )}
@@ -4662,44 +5421,16 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
         </div>
       )}
 
-      {/* 底部极简状态栏（草稿自动保存状态 / 放弃草稿 / 字数 / 快捷提交提示） */}
-      <footer
-        className="flex h-[36px] shrink-0 items-center justify-between gap-3 px-6 text-[11.5px] select-none"
-        style={{
-          borderTop: "0.5px solid var(--hairline-soft)",
-          color: "var(--ink-tertiary)",
-        }}
-      >
-        <div className="flex min-w-0 items-center gap-3">
-          <span className="truncate">
-            {uploading
-              ? uploadProgressLabel || "正在上传..."
-              : cloudSavedContent === draftContent && localSavedContent === draftContent && request.action !== "EDIT"
-                ? "草稿已同步至云端与本地 · 关闭自动保留"
-                : localSavedContent === draftContent && request.action !== "EDIT"
-                  ? "草稿已自动保存 · 关闭自动保留"
-                  : "支持 Markdown、Callout、代码高亮、公式与粘贴/拖拽图片或附件"}
-          </span>
-          {request.action !== "EDIT" &&
-            (hasDraftContent || localCopies.current.has(draftKey) || knownCloudSequence.current !== null || Boolean(cloudDraftConflict)) && (
-              <button
-                type="button"
-                disabled={submitting || uploading}
-                onClick={() => setShowDiscardConfirm(true)}
-                title="放弃草稿"
-                aria-label="放弃草稿"
-                className="lindo-interactive inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[11.5px] font-medium transition-colors hover:opacity-100 disabled:opacity-40"
-                style={{ color: "var(--ink-secondary)" }}
-              >
-                <LinDoIcons.Trash size={12.5} aria-hidden="true" />
-                <span>放弃草稿</span>
-              </button>
-            )}
-        </div>
-        <span className="shrink-0 tabular-nums">
-          {Array.from(raw.trim()).length} 字 · {submitShortcutLabel} {actionLabel}
-        </span>
-      </footer>
+      {/* 底部极简状态栏（React.memo + 零分配码点计数） */}
+      <ComposerFooter
+        statusText={footerStatusText}
+        showDiscard={showDiscardButton}
+        discardDisabled={submitting || uploading}
+        charCount={footerCharCount}
+        submitShortcutLabel={submitShortcutLabel}
+        actionLabel={actionLabel}
+        onRequestDiscard={handleRequestDiscard}
+      />
 
       {/* 抽奖话题扣除 20 积分官方规则二次确认 */}
       {showLotteryConfirm && (
@@ -4711,6 +5442,20 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
           onConfirm={() => {
             setShowLotteryConfirm(false);
             executePublish();
+          }}
+        />
+      )}
+
+      {/* 回复抽奖/付费话题扣除社区点数二次确认 */}
+      {showReplyCostConfirm && (
+        <ConfirmDialog
+          title="确认参与并回复？"
+          detail={`回复本话题将自动扣除 ${effectiveReplyCost} 社区点数，回复成功即计入参与楼层。`}
+          confirmLabel="确认并回复"
+          onCancel={() => setShowReplyCostConfirm(false)}
+          onConfirm={() => {
+            setShowReplyCostConfirm(false);
+            void executePublish();
           }}
         />
       )}
@@ -4784,10 +5529,11 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     return (
       <section
         ref={drawerRef}
-        className="lindo-hairline-t relative z-30 flex shrink-0 flex-col shadow-[0_-12px_32px_rgba(0,0,0,0.34)]"
+        className="lindo-hairline-t relative z-30 flex shrink-0 flex-col shadow-[0_-10px_28px_rgba(0,0,0,0.3)]"
         style={{
           height: `${drawerHeight}px`,
           backgroundColor: "var(--card-surface)",
+          contain: "style",
         }}
       >
         {editorCore}
@@ -4797,7 +5543,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-end justify-center bg-black/48 backdrop-blur-[1.5px]"
+      className="fixed inset-0 z-40 flex items-end justify-center bg-black/52"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !submitting && !uploading) {
           requestClose();
@@ -4807,7 +5553,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
       <div
         ref={sheetRef}
         data-composer-sheet="bottom"
-        className={`relative flex w-full flex-col overflow-hidden rounded-t-2xl shadow-[0_-18px_52px_rgba(0,0,0,0.44)] ${
+        className={`relative flex w-full flex-col overflow-hidden rounded-t-2xl shadow-[0_-12px_32px_rgba(0,0,0,0.34)] ${
           isSheetResizing ? "" : "transition-[height] duration-150"
         }`}
         style={{
@@ -4816,6 +5562,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
           maxHeight: "94vh",
           backgroundColor: "var(--card-surface)",
           borderTop: "0.5px solid var(--hairline)",
+          contain: "style",
         }}
         onMouseDown={(e) => e.stopPropagation()}
       >

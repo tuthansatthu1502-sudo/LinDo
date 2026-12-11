@@ -30,8 +30,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -492,9 +494,23 @@ internal fun ComposerTagPicker(
                     tint = palette.inkTertiary
                 )
                 Spacer(modifier = Modifier.width(8.dp))
+                var queryField by remember { mutableStateOf(TextFieldValue(query, TextRange(query.length))) }
+                val syncedQueryField = if (queryField.composition != null || queryField.text == query) {
+                    queryField
+                } else {
+                    TextFieldValue(query, TextRange(query.length))
+                }
                 BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
+                    value = syncedQueryField,
+                    onValueChange = { next ->
+                        do_.linux.lindo.core.network.NetworkPolicyEngine.noteUserTyping(
+                            imeComposing = next.composition != null
+                        )
+                        val normalized = ImeInputGuard.normalizeSingleLine(next)
+                        queryField = normalized
+                        val committed = ImeInputGuard.resolveCommittedQuery(query, normalized)
+                        if (committed != query) onQueryChange(committed)
+                    },
                     enabled = enabled,
                     singleLine = true,
                     textStyle = searchStyle,
@@ -502,7 +518,7 @@ internal fun ComposerTagPicker(
                     modifier = Modifier.weight(1f),
                     decorationBox = { inner ->
                         LinDoInputDecoration(
-                            empty = query.isEmpty(),
+                            empty = syncedQueryField.text.isEmpty(),
                             placeholder = LinDoComposerCopy.SEARCH_TAGS_PLACEHOLDER.text,
                             textStyle = searchStyle,
                             placeholderColor = palette.inkSecondary,
@@ -511,12 +527,15 @@ internal fun ComposerTagPicker(
                         )
                     }
                 )
-                if (query.isNotEmpty()) {
+                if (syncedQueryField.text.isNotEmpty()) {
                     Box(
                         modifier = Modifier
                             .size(20.dp)
                             .clip(CircleShape)
-                            .clickable { onQueryChange("") },
+                            .clickable {
+                                queryField = TextFieldValue("")
+                                onQueryChange("")
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -546,20 +565,24 @@ internal fun ComposerTagPicker(
                 }
                 else -> {
                     val cleanQuery = query.trim().removePrefix("#").trim()
-                    val baseOptions = (selected.map { name ->
-                        choices.options.find { it.name.equals(name, ignoreCase = true) } ?: ComposerTagOption(name)
-                    } + choices.options).distinctBy { it.name.lowercase() }
+                    val baseOptions = remember(selected, choices.options) {
+                        (selected.map { name ->
+                            choices.options.find { it.name.equals(name, ignoreCase = true) } ?: ComposerTagOption(name)
+                        } + choices.options).distinctBy { it.name.lowercase() }
+                    }
 
-                    val filteredOptions = if (cleanQuery.isEmpty()) {
-                        baseOptions
-                    } else {
-                        baseOptions
-                            .filter { it.name.contains(cleanQuery, ignoreCase = true) }
-                            .sortedWith(
-                                compareByDescending<ComposerTagOption> { it.name.equals(cleanQuery, ignoreCase = true) }
-                                    .thenByDescending { it.name.startsWith(cleanQuery, ignoreCase = true) }
-                                    .thenByDescending { it.name in selected }
-                            )
+                    val filteredOptions = remember(baseOptions, cleanQuery, selected) {
+                        if (cleanQuery.isEmpty()) {
+                            baseOptions
+                        } else {
+                            baseOptions
+                                .filter { it.name.contains(cleanQuery, ignoreCase = true) }
+                                .sortedWith(
+                                    compareByDescending<ComposerTagOption> { it.name.equals(cleanQuery, ignoreCase = true) }
+                                        .thenByDescending { it.name.startsWith(cleanQuery, ignoreCase = true) }
+                                        .thenByDescending { it.name in selected }
+                                )
+                        }
                     }
 
                     val hasExactMatch = baseOptions.any { it.name.equals(cleanQuery, ignoreCase = true) }

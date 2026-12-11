@@ -24,6 +24,7 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
 }));
 
 import { TopicReaderPane } from "../components/TopicReaderPane";
+import { AvatarWithFlair } from "../components/SecondaryScreens";
 import { desktopScreenTrack } from "../lib/api";
 import { prepareCookedHtml } from "../lib/cooked";
 import {
@@ -37,6 +38,12 @@ import {
   observeCookedForumImages,
   rememberUploadShortUrl,
 } from "../lib/forumMedia";
+import {
+  isWindowActive,
+  observeScrollActivity,
+  setWindowFocusedState,
+} from "../lib/scrollActivity";
+import { resolveUiVisualMode, UiVisualModeProvider } from "../lib/uiVisualMode";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -482,5 +489,245 @@ describe("Desktop CPU optimization regressions", () => {
     );
     expect(echSrc).toContain("parse_proc_net_route_for_ipv4");
     expect(echSrc).not.toContain('Command::new("ip")');
+  });
+
+  it("keeps .lindo-title-holo as a static gradient (0% CPU) and stops animations under html.lindo-window-inactive", () => {
+    const css = fs.readFileSync(
+      path.resolve(__dirname, "../styles/app.css"),
+      "utf8"
+    );
+    expect(css).not.toContain("@keyframes lindo-holo-text");
+    expect(css).not.toContain("lindo-holo-text");
+
+    const holoMatch = css.match(/\.lindo-title-holo\s*\{[\s\S]*?\}/);
+    expect(holoMatch).not.toBeNull();
+    expect(holoMatch![0]).toContain("linear-gradient(");
+    expect(holoMatch![0]).toContain("background-clip: text;");
+    expect(holoMatch![0]).not.toMatch(/\banimation\s*:/);
+
+    expect(css).toMatch(/html\.lindo-window-inactive\s+\.lindo-avatar-anim[\s\S]*?display:\s*none\s*!important;/);
+    expect(css).toContain("html.lindo-window-inactive .lindo-avatar-halo");
+    expect(css).toContain("html.lindo-window-inactive .lindo-shimmer::after");
+    expect(css).toContain("html.lindo-window-inactive .lindo-cooked img.lindo-img-loading");
+    expect(css).toContain("html.lindo-window-inactive .lindo-spin-concentric");
+    expect(css).toContain("html.lindo-window-inactive .lindo-std-spinner");
+  });
+
+  it("blocks animated GIF avatar IPC & halo nodes when enableAnimations is false or lightweight mode is active", () => {
+    invokeMock.mockResolvedValue({
+      status: 200,
+      contentType: "image/gif",
+      dataBase64: "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+    });
+
+    const origIO = (globalThis as any).IntersectionObserver;
+    const observeSpy = vi.fn();
+    class StubIO {
+      observe = observeSpy;
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+      constructor(_cb: IntersectionObserverCallback) {}
+    }
+    (globalThis as any).IntersectionObserver = StubIO;
+
+    try {
+      activeContainer = document.createElement("div");
+      document.body.appendChild(activeContainer);
+      activeRoot = createRoot(activeContainer);
+
+      // 1. Standard theme with animations explicitly disabled
+      act(() => {
+        activeRoot!.render(
+          React.createElement(
+            UiVisualModeProvider,
+            { value: resolveUiVisualMode("standard", false, false) },
+            React.createElement(AvatarWithFlair, {
+              username: "neo",
+              avatarTemplate: "/user_avatar/linux.do/neo/{size}/1001.png",
+              animatedAvatar: "/user_avatar/linux.do/neo/96/1001.gif",
+              primaryGroupName: "g-merchant",
+              sizePx: 40,
+            })
+          )
+        );
+      });
+
+      expect(activeContainer.querySelectorAll(".lindo-avatar-anim")).toHaveLength(0);
+      expect(activeContainer.querySelectorAll(".lindo-avatar-halo")).toHaveLength(0);
+      expect(observeSpy).not.toHaveBeenCalled();
+      expect(
+        invokeMock.mock.calls.filter(([cmd]) => cmd === "site_fetch_media")
+      ).toHaveLength(0);
+
+      // 2. Lightweight theme overrides enableAnimations=true
+      act(() => {
+        activeRoot!.render(
+          React.createElement(
+            UiVisualModeProvider,
+            { value: resolveUiVisualMode("lightweight", false, true) },
+            React.createElement(AvatarWithFlair, {
+              username: "neo",
+              avatarTemplate: "/user_avatar/linux.do/neo/{size}/1002.png",
+              animatedAvatar: "/user_avatar/linux.do/neo/96/1002.gif",
+              primaryGroupName: "g-merchant",
+              sizePx: 40,
+            })
+          )
+        );
+      });
+
+      expect(activeContainer.querySelectorAll(".lindo-avatar-anim")).toHaveLength(0);
+      expect(activeContainer.querySelectorAll(".lindo-avatar-halo")).toHaveLength(0);
+      expect(observeSpy).not.toHaveBeenCalled();
+      expect(
+        invokeMock.mock.calls.filter(([cmd]) => cmd === "site_fetch_media")
+      ).toHaveLength(0);
+    } finally {
+      (globalThis as any).IntersectionObserver = origIO;
+    }
+  });
+
+  it("mounts animated avatars & halos only inside viewport and unmounts them on viewport exit or window blur/inactive", async () => {
+    const origIO = (globalThis as any).IntersectionObserver;
+    const origFetch = globalThis.fetch;
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+
+    let ioCallback: IntersectionObserverCallback | null = null;
+    const observedTargets = new Set<Element>();
+    class ControlledIO {
+      constructor(cb: IntersectionObserverCallback) {
+        ioCallback = cb;
+      }
+      observe(el: Element) {
+        observedTargets.add(el);
+      }
+      unobserve(el: Element) {
+        observedTargets.delete(el);
+      }
+      disconnect() {
+        observedTargets.clear();
+      }
+    }
+    (globalThis as any).IntersectionObserver = ControlledIO;
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      blob: () => Promise.resolve(new Blob(["gif"], { type: "image/gif" })),
+    }) as any;
+    URL.createObjectURL = vi.fn(() => "blob:mock-avatar-gif");
+    URL.revokeObjectURL = vi.fn();
+
+    invokeMock.mockResolvedValue({
+      status: 200,
+      contentType: "image/gif",
+      dataBase64: "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+    });
+
+    const stopScrollActivity = observeScrollActivity();
+    const triggerIntersection = (isIntersecting: boolean) => {
+      const target = activeContainer?.querySelector(".lindo-avatar-wrap");
+      expect(target).not.toBeNull();
+      expect(ioCallback).not.toBeNull();
+      act(() => {
+        ioCallback!(
+          [{ target: target!, isIntersecting } as IntersectionObserverEntry],
+          {} as IntersectionObserver
+        );
+      });
+    };
+
+    try {
+      expect(isWindowActive()).toBe(true);
+      expect(document.documentElement.classList.contains("lindo-window-inactive")).toBe(false);
+
+      activeContainer = document.createElement("div");
+      document.body.appendChild(activeContainer);
+      activeRoot = createRoot(activeContainer);
+
+      act(() => {
+        activeRoot!.render(
+          React.createElement(
+            UiVisualModeProvider,
+            { value: resolveUiVisualMode("standard", false, true) },
+            React.createElement(AvatarWithFlair, {
+              username: "neo",
+              avatarTemplate: "/user_avatar/linux.do/neo/{size}/2001.png",
+              animatedAvatar: "/user_avatar/linux.do/neo/96/2001.gif",
+              sizePx: 40,
+            })
+          )
+        );
+      });
+
+      // Offscreen initially: 0 animated fetches, 0 .lindo-avatar-anim, 0 .lindo-avatar-halo
+      expect(observedTargets.size).toBe(1);
+      expect(activeContainer.querySelectorAll(".lindo-avatar-anim")).toHaveLength(0);
+      expect(activeContainer.querySelectorAll(".lindo-avatar-halo")).toHaveLength(0);
+      expect(
+        invokeMock.mock.calls.filter(([cmd]) => cmd === "site_fetch_media")
+      ).toHaveLength(0);
+
+      // Enters viewport -> mounts halo & fetches animated GIF overlay
+      triggerIntersection(true);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(
+        invokeMock.mock.calls.filter(([cmd]) => cmd === "site_fetch_media")
+      ).toHaveLength(1);
+      expect(activeContainer.querySelectorAll(".lindo-avatar-halo")).toHaveLength(1);
+      expect(activeContainer.querySelectorAll(".lindo-avatar-anim")).toHaveLength(1);
+
+      // Window loses focus (browser blur event) -> sets html.lindo-window-inactive and unmounts animated avatar & halo
+      act(() => {
+        window.dispatchEvent(new Event("blur"));
+      });
+      expect(isWindowActive()).toBe(false);
+      expect(document.documentElement.classList.contains("lindo-window-inactive")).toBe(true);
+      expect(activeContainer.querySelectorAll(".lindo-avatar-anim")).toHaveLength(0);
+      expect(activeContainer.querySelectorAll(".lindo-avatar-halo")).toHaveLength(0);
+
+      // Window regains focus -> clears html.lindo-window-inactive and restores animated avatar from blob cache (no extra IPC)
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(isWindowActive()).toBe(true);
+      expect(document.documentElement.classList.contains("lindo-window-inactive")).toBe(false);
+      expect(activeContainer.querySelectorAll(".lindo-avatar-anim")).toHaveLength(1);
+      expect(activeContainer.querySelectorAll(".lindo-avatar-halo")).toHaveLength(1);
+      expect(
+        invokeMock.mock.calls.filter(([cmd]) => cmd === "site_fetch_media")
+      ).toHaveLength(1);
+
+      // Native Tauri focus bridge helper (setWindowFocusedState) also gates cleanly
+      act(() => {
+        setWindowFocusedState(false);
+      });
+      expect(isWindowActive()).toBe(false);
+      expect(document.documentElement.classList.contains("lindo-window-inactive")).toBe(true);
+      expect(activeContainer.querySelectorAll(".lindo-avatar-anim")).toHaveLength(0);
+      expect(activeContainer.querySelectorAll(".lindo-avatar-halo")).toHaveLength(0);
+
+      act(() => {
+        setWindowFocusedState(true);
+      });
+      expect(isWindowActive()).toBe(true);
+      expect(activeContainer.querySelectorAll(".lindo-avatar-anim")).toHaveLength(1);
+      expect(activeContainer.querySelectorAll(".lindo-avatar-halo")).toHaveLength(1);
+
+      // Scrolls out of viewport -> unmounts animated avatar & halo cleanly
+      triggerIntersection(false);
+      expect(activeContainer.querySelectorAll(".lindo-avatar-anim")).toHaveLength(0);
+      expect(activeContainer.querySelectorAll(".lindo-avatar-halo")).toHaveLength(0);
+    } finally {
+      stopScrollActivity();
+      setWindowFocusedState(true);
+      (globalThis as any).IntersectionObserver = origIO;
+      globalThis.fetch = origFetch;
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
   });
 });

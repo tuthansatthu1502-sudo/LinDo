@@ -40,6 +40,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
@@ -160,8 +161,8 @@ internal fun RichPostText(rich: RichText, palette: LinDoThemePalette,
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
     val clipboard = LocalClipboardManager.current
     var unavailableMailLink by remember { mutableStateOf<String?>(null) }
-    val annotated = remember(rich, palette, inQuote, onOpenLink, uriHandler, findQuery, onOpenFootnote) {
-        val baseAnnotated = buildAnnotatedString {
+    val baseAnnotated = remember(rich, palette, inQuote, onOpenLink, uriHandler, onOpenFootnote) {
+        buildAnnotatedString {
             for ((index, run) in rich.runs.withIndex()) {
                 val customFgColor = run.colorHex?.let { hex ->
                     LinuxDoSiteRules.parseHexColor(hex, fallback = Color.Unspecified)
@@ -202,6 +203,8 @@ internal fun RichPostText(rich: RichText, palette: LinDoThemePalette,
                 pop()
             }
         }
+    }
+    val annotated = remember(baseAnnotated, findQuery, highlightBg, highlightFg) {
         applyInTopicFindHighlight(baseAnnotated, findQuery, highlightBg, highlightFg)
     }
     val failedEmoji = remember(rich) { mutableStateMapOf<String, Boolean>() }
@@ -419,7 +422,8 @@ private fun SelectablePostText(
                             lineHeight = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color.White,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                     Box(
@@ -454,7 +458,8 @@ private fun SelectablePostText(
                             lineHeight = 15.sp,
                             fontWeight = FontWeight.Medium,
                             color = Color.White.copy(alpha = 0.92f),
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -606,7 +611,7 @@ private fun PostRichContentBody(
                 val headerLabel = node.title?.takeIf { it.isNotBlank() }
                     ?: node.username?.takeIf { it.isNotBlank() }
                     ?: if (quoteFloorNum != null) "引用" else null
-                val quoteShape = RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp)
+                val quoteShape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1039,17 +1044,24 @@ private fun PostRichContentBody(
                                     }
                                 )
                                 if (imageBadgeLabel != null) {
-                                    val badgeBg = when (specialImageLink?.kind) {
+                                    val badgeShape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(999.dp)
+                                    val badgeBg = if (palette.isLightweight) {
+                                        palette.cardSurface
+                                    } else when (specialImageLink?.kind) {
                                         ForumSpecialEmbedKind.RED_ENVELOPE -> Color(0xFFDC2626).copy(alpha = 0.92f)
                                         ForumSpecialEmbedKind.CDK -> Color(0xFFDB2777).copy(alpha = 0.90f)
                                         ForumSpecialEmbedKind.MINI_APP -> Color(0xFFD97706).copy(alpha = 0.90f)
                                         null -> Color(0xFF0F172A).copy(alpha = 0.72f)
                                     }
-                                    val badgeFg = when (specialImageLink?.kind) {
+                                    val badgeFg = if (palette.isLightweight) {
+                                        palette.inkPrimary
+                                    } else when (specialImageLink?.kind) {
                                         ForumSpecialEmbedKind.RED_ENVELOPE -> Color(0xFFFEF3C7)
                                         else -> Color.White
                                     }
-                                    val badgeBorder = when (specialImageLink?.kind) {
+                                    val badgeBorder = if (palette.isLightweight) {
+                                        palette.hairline
+                                    } else when (specialImageLink?.kind) {
                                         ForumSpecialEmbedKind.RED_ENVELOPE -> Color(0xFFFDE047).copy(alpha = 0.42f)
                                         else -> Color.White.copy(alpha = 0.18f)
                                     }
@@ -1057,9 +1069,9 @@ private fun PostRichContentBody(
                                         modifier = Modifier
                                             .align(Alignment.BottomEnd)
                                             .padding(8.dp)
-                                            .clip(RoundedCornerShape(999.dp))
+                                            .clip(badgeShape)
                                             .background(badgeBg)
-                                            .border(0.5.dp, badgeBorder, RoundedCornerShape(999.dp))
+                                            .border(0.5.dp, badgeBorder, badgeShape)
                                             .padding(horizontal = 9.dp, vertical = 3.dp)
                                     ) {
                                         Text(
@@ -1316,17 +1328,21 @@ private fun PostRichContentBody(
                         }
                     }
                 }
+                val calloutShape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(10.dp)
+                val effectiveCalloutAccent = if (palette.isLightweight) palette.inkPrimary else accentColor
+                val effectiveCalloutBg = if (palette.isLightweight) palette.feedSurface else accentColor.copy(alpha = if (palette.isDark) 0.08f else 0.06f)
+                val effectiveCalloutBorder = if (palette.isLightweight) palette.hairline else accentColor.copy(alpha = 0.35f)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(if (nodeTocStart != null && innerTocCount > 0) Modifier.bringIntoViewRequester(calloutRequester) else Modifier)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(accentColor.copy(alpha = if (palette.isDark) 0.08f else 0.06f))
-                        .border(0.5.dp, accentColor.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                        .clip(calloutShape)
+                        .background(effectiveCalloutBg)
+                        .border(0.5.dp, effectiveCalloutBorder, calloutShape)
                         .drawBehind {
-                            val barW = 3.dp.toPx()
+                            val barW = if (palette.isLightweight) 2.dp.toPx() else 3.dp.toPx()
                             drawLine(
-                                color = accentColor,
+                                color = effectiveCalloutAccent,
                                 start = Offset(barW / 2f, 0f),
                                 end = Offset(barW / 2f, size.height),
                                 strokeWidth = barW
@@ -1341,7 +1357,7 @@ private fun PostRichContentBody(
                             .then(
                                 if (node.collapsible) {
                                     Modifier
-                                        .clip(RoundedCornerShape(6.dp))
+                                        .clip(if (palette.isLightweight) RectangleShape else RoundedCornerShape(6.dp))
                                         .pointerHoverIcon(PointerIcon.Hand)
                                         .clickable { expanded = !expanded }
                                 } else Modifier
@@ -1352,7 +1368,7 @@ private fun PostRichContentBody(
                         Text(
                             text = node.title,
                             modifier = Modifier.weight(1f),
-                            color = accentColor,
+                            color = effectiveCalloutAccent,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -2398,9 +2414,11 @@ private fun ForumSpecialEmbedCard(
     palette: LinDoThemePalette,
     onOpenLink: (String) -> Unit
 ) {
-    val shape = RoundedCornerShape(12.dp)
+    val shape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(12.dp)
     val isDark = palette.isDark
-    val bgBrush = when (spec.kind) {
+    val bgBrush = if (palette.isLightweight) {
+        Brush.linearGradient(listOf(palette.feedSurface, palette.feedSurface))
+    } else when (spec.kind) {
         ForumSpecialEmbedKind.RED_ENVELOPE -> if (isDark) {
             Brush.linearGradient(listOf(Color(0x47B91C1C), Color(0x387F1D1D), Color(0x24D97706)))
         } else {
@@ -2417,17 +2435,23 @@ private fun ForumSpecialEmbedCard(
             Brush.linearGradient(listOf(Color(0xFFFFFBEB), Color(0xFFFFFFFF)))
         }
     }
-    val borderColor = when (spec.kind) {
+    val borderColor = if (palette.isLightweight) {
+        palette.hairline
+    } else when (spec.kind) {
         ForumSpecialEmbedKind.RED_ENVELOPE -> Color(0xFFEF4444).copy(alpha = if (isDark) 0.42f else 0.28f)
         ForumSpecialEmbedKind.CDK -> Color(0xFFEC4899).copy(alpha = if (isDark) 0.36f else 0.26f)
         ForumSpecialEmbedKind.MINI_APP -> Color(0xFFF59E0B).copy(alpha = if (isDark) 0.36f else 0.28f)
     }
-    val iconBg = when (spec.kind) {
+    val iconBg = if (palette.isLightweight) {
+        Brush.linearGradient(listOf(palette.subtleSurface, palette.subtleSurface))
+    } else when (spec.kind) {
         ForumSpecialEmbedKind.RED_ENVELOPE -> Brush.linearGradient(listOf(Color(0xFFDC2626), Color(0xFFB91C1C)))
         ForumSpecialEmbedKind.CDK -> Brush.linearGradient(listOf(Color(0xFFEC4899), Color(0xFFBE185D)))
         ForumSpecialEmbedKind.MINI_APP -> Brush.linearGradient(listOf(Color(0xFFF59E0B), Color(0xFFD97706)))
     }
-    val iconTint = when (spec.kind) {
+    val iconTint = if (palette.isLightweight) {
+        palette.inkPrimary
+    } else when (spec.kind) {
         ForumSpecialEmbedKind.RED_ENVELOPE -> Color(0xFFFDE68A)
         ForumSpecialEmbedKind.CDK -> Color(0xFFFDF2F8)
         ForumSpecialEmbedKind.MINI_APP -> if (isDark) Color(0xFF1C1917) else Color.White
@@ -2437,21 +2461,29 @@ private fun ForumSpecialEmbedCard(
         ForumSpecialEmbedKind.CDK -> LinDoIcons.Gift
         ForumSpecialEmbedKind.MINI_APP -> LinDoIcons.Sparkles
     }
-    val titleColor = when (spec.kind) {
+    val titleColor = if (palette.isLightweight) {
+        palette.inkPrimary
+    } else when (spec.kind) {
         ForumSpecialEmbedKind.RED_ENVELOPE -> if (isDark) Color(0xFFFEF3C7) else Color(0xFF991B1B)
         ForumSpecialEmbedKind.CDK -> if (isDark) Color(0xFFFCE7F3) else Color(0xFF9D174D)
         ForumSpecialEmbedKind.MINI_APP -> palette.inkPrimary
     }
-    val subColor = when (spec.kind) {
+    val subColor = if (palette.isLightweight) {
+        palette.inkTertiary
+    } else when (spec.kind) {
         ForumSpecialEmbedKind.RED_ENVELOPE -> if (isDark) Color(0xCCFED7AA) else Color(0xFFB45309)
         else -> palette.inkSecondary
     }
-    val ctaBg = when (spec.kind) {
+    val ctaBg = if (palette.isLightweight) {
+        palette.cardSurface
+    } else when (spec.kind) {
         ForumSpecialEmbedKind.RED_ENVELOPE -> if (isDark) Color(0xFFF59E0B) else Color(0xFFDC2626)
         ForumSpecialEmbedKind.CDK -> if (isDark) Color(0x3DEC4899) else Color(0xFFDB2777)
         ForumSpecialEmbedKind.MINI_APP -> if (isDark) Color(0x2EF59E0B) else Color(0xFFD97706)
     }
-    val ctaFg = when (spec.kind) {
+    val ctaFg = if (palette.isLightweight) {
+        palette.inkPrimary
+    } else when (spec.kind) {
         ForumSpecialEmbedKind.RED_ENVELOPE -> if (isDark) Color(0xFF1C1917) else Color(0xFFFEF3C7)
         ForumSpecialEmbedKind.CDK -> if (isDark) Color(0xFFFBCFE8) else Color.White
         ForumSpecialEmbedKind.MINI_APP -> if (isDark) palette.brandGold else Color.White
@@ -2472,11 +2504,13 @@ private fun ForumSpecialEmbedCard(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        val iconBoxShape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(10.dp)
         Box(
             modifier = Modifier
                 .size(38.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(iconBg),
+                .clip(iconBoxShape)
+                .background(iconBg)
+                .then(if (palette.isLightweight) Modifier.border(0.75.dp, palette.hairline, iconBoxShape) else Modifier),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -2506,10 +2540,12 @@ private fun ForumSpecialEmbedCard(
                 overflow = TextOverflow.Ellipsis
             )
         }
+        val ctaShape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(999.dp)
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
+                .clip(ctaShape)
                 .background(ctaBg)
+                .then(if (palette.isLightweight) Modifier.border(0.75.dp, palette.hairline, ctaShape) else Modifier)
                 .padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp)

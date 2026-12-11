@@ -41,7 +41,8 @@ export function MentionSuggestions({
     mirror.append(text);
     list.parentElement.append(mirror);
     const range = document.createRange();
-    const measure = () => {
+    let scrollRafId = 0;
+    const syncMirrorStyle = () => {
       if (!field.clientWidth || !field.clientHeight) return;
       const style = getComputedStyle(field);
       for (const key of ["font-family", "font-size", "font-weight", "font-style", "font-stretch", "font-kerning",
@@ -51,6 +52,9 @@ export function MentionSuggestions({
         mirror.style.setProperty(key, style.getPropertyValue(key));
       }
       mirror.style.width = field.clientWidth + "px";
+    };
+    const positionMenu = () => {
+      if (!field.clientWidth || !field.clientHeight) return;
       const origin = mirror.getBoundingClientRect();
       const glyph = (offset: number) => {
         range.setStart(text, offset);
@@ -75,13 +79,25 @@ export function MentionSuggestions({
       list.style.top = (field.offsetTop + field.clientTop + (up ? above - list.offsetHeight : anchor.y + anchor.height + 6)) + "px";
       list.style.visibility = "visible";
     };
+    const measure = () => {
+      syncMirrorStyle();
+      positionMenu();
+    };
+    const onScroll = () => {
+      if (scrollRafId !== 0) return;
+      scrollRafId = requestAnimationFrame(() => {
+        scrollRafId = 0;
+        positionMenu();
+      });
+    };
     measure();
     const resize = new ResizeObserver(measure);
     resize.observe(field);
-    field.addEventListener("scroll", measure, { passive: true });
+    field.addEventListener("scroll", onScroll, { passive: true });
     return () => {
+      if (scrollRafId !== 0) cancelAnimationFrame(scrollRafId);
       resize.disconnect();
-      field.removeEventListener("scroll", measure);
+      field.removeEventListener("scroll", onScroll);
       mirror.remove();
     };
   }, [editor, start, end, items, loading, query]);

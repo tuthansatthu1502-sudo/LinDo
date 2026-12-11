@@ -120,11 +120,21 @@ android {
     compileSdkMinor = 0
 
     defaultConfig {
+        val previewSuffix = providers.gradleProperty("lindoAppIdSuffix").orNull?.trim().orEmpty()
+        val previewLabel = providers.gradleProperty("lindoAppLabel").orNull?.trim().takeUnless { it.isNullOrEmpty() } ?: "Lindo"
+        val overrideCode = providers.gradleProperty("lindoVersionCode").orNull?.trim()?.toIntOrNull()
+        val overrideName = providers.gradleProperty("lindoVersionName").orNull?.trim().takeUnless { it.isNullOrEmpty() }
         applicationId = "do_.linux.lindo"
+        if (previewSuffix.isNotEmpty()) {
+            applicationIdSuffix = previewSuffix
+        }
+        manifestPlaceholders["appLabel"] = previewLabel
         minSdk = 24
         targetSdk = 36
-        versionCode = 161
-        versionName = "1.1.59"
+        versionCode = 162
+        versionName = "1.1.60"
+        overrideCode?.let { versionCode = it }
+        overrideName?.let { versionName = it }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -201,12 +211,12 @@ compose.desktop {
             modules("java.net.http", "jdk.crypto.ec")
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "Lindo"
-            packageVersion = "1.1.59"
+            packageVersion = "1.1.60"
             description = "Lindo — High-Performance Native Linux.do Client for Android, macOS, and Windows"
             vendor = "Lindo Community"
 
             macOS {
-                packageBuildVersion = "1.1.59"
+                packageBuildVersion = "1.1.60"
                 bundleID = "do.linux.lindo"
                 iconFile.set(project.file("src/desktopMain/resources/icon.icns"))
                 infoPlist {

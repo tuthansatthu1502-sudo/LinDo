@@ -2288,6 +2288,24 @@ object LinDoIcons {
             }
         }
     }
+    val Pin: ImageVector by lazy {
+        lucideIcon("Pin") {
+            addPath(
+                pathData = addPathNodes("M9 10.76 A2 2 0 0 1 7.89 12.55 L6.1 13.45 C5.42 13.79 5 14.48 5 15.24 V17 H19 V15.24 C19 14.48 18.58 13.79 17.9 13.45 L16.11 12.55 A2 2 0 0 1 15 10.76 V6 H16 A1 1 0 0 0 17 5 V4 A1 1 0 0 0 16 3 H8 A1 1 0 0 0 7 4 V5 A1 1 0 0 0 8 6 H9 Z"),
+                fill = null,
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 1.8f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+                pathFillType = PathFillType.NonZero
+            )
+            strokePath(1.85f) {
+                moveTo(12f, 17f)
+                verticalLineTo(22f)
+            }
+        }
+    }
+
     val PinFilled: ImageVector by lazy {
         lucideIcon("PinFilled") {
             addPath(

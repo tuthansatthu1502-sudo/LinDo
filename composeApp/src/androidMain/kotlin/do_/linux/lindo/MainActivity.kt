@@ -266,6 +266,10 @@ internal fun persistAndroidCommunityCustomization(
         .putBoolean("ui_remember_reading_floor", custom.rememberReadingFloor)
         .putString("ui_nav_order", custom.navOrder.joinToString(",") { it.name })
         .putString("ui_discover_section_order", DiscoverSection.serialize(custom.discoverSectionOrder))
+        .putBoolean("ui_hide_mascot", custom.hideMascot)
+        .putBoolean("ui_floating_refresh_button", custom.floatingRefreshButton)
+        .putBoolean("ui_floating_refresh_on_right", custom.floatingRefreshOnRight)
+        .putFloat("ui_floating_refresh_y_ratio", custom.floatingRefreshYRatio)
         .apply()
 }
 
@@ -276,7 +280,11 @@ internal fun restoreAndroidCommunityCustomization(prefs: SharedPreferences) {
         order = prefs.getString("ui_nav_order", null),
         autoOpenFirstTopic = prefs.getBoolean("ui_auto_open_first_topic", false),
         rememberReadingFloor = prefs.getBoolean("ui_remember_reading_floor", true),
-        discoverSectionOrder = prefs.getString("ui_discover_section_order", null)
+        discoverSectionOrder = prefs.getString("ui_discover_section_order", null),
+        hideMascot = prefs.getBoolean("ui_hide_mascot", false),
+        floatingRefreshButton = prefs.getBoolean("ui_floating_refresh_button", false),
+        floatingRefreshOnRight = prefs.getBoolean("ui_floating_refresh_on_right", true),
+        floatingRefreshYRatio = prefs.getFloat("ui_floating_refresh_y_ratio", do_.linux.lindo.ui.FLOATING_REFRESH_DEFAULT_Y_RATIO)
     )
 }
 
@@ -1405,7 +1413,9 @@ class MainActivity : ComponentActivity() {
         val generation = UserApiKeyAuthManager.sessionGeneration
         val present = hasCookieNamed(header, "_rt")
         val sameSession = profile == lastRtProfile && generation == lastRtSession
-        if (!sameSession || present != lastRtPresent || stage == "bootstrap_result") {
+        val transitioned = sameSession && present != lastRtPresent
+        val firstObservedPresent = !sameSession && present
+        if (transitioned || firstObservedPresent) {
             val attrs = if (present) runCatching {
                 if (!androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.GET_COOKIE_INFO)) return@runCatching "unavailable"
                 androidx.webkit.CookieManagerCompat.getCookieInfo(cm, "https://linux.do")
@@ -1419,8 +1429,17 @@ class MainActivity : ComponentActivity() {
                         "expires=${expires ?: "unspecified"},maxAge=${maxAge ?: "unspecified"}"
                     }.joinToString("|").ifEmpty { "unavailable" }
             }.getOrDefault("unavailable") else "none"
-            LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "RuntimeCookie",
-                "Browser observation (stage=$stage, present=$present, emptyHeader=${header.isNullOrBlank()}, previous=${if (sameSession) lastRtStage else "none"}, previousPresent=${lastRtPresent.takeIf { sameSession }}, gapMs=${if (sameSession) now - lastRtSampleMs else 0}, profile=$profile, sessionGen=$generation, webViewGen=$apiWebViewGeneration, $attrs)")
+            val obsMsg = "Browser observation (stage=$stage, present=$present, emptyHeader=${header.isNullOrBlank()}, previous=${if (sameSession) lastRtStage else "none"}, previousPresent=${lastRtPresent.takeIf { sameSession }}, gapMs=${if (sameSession) now - lastRtSampleMs else 0}, profile=$profile, sessionGen=$generation, webViewGen=$apiWebViewGeneration, $attrs)"
+            if (transitioned && !present) {
+                LinDoDiagnosticLogger.warn(DiagnosticCategory.AUTH, "RuntimeCookie", obsMsg)
+            } else {
+                LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "RuntimeCookie", obsMsg)
+            }
+        } else if (!sameSession || stage == "bootstrap_result") {
+            LinDoDiagnosticLogger.recordBreadcrumb(
+                "RuntimeCookie",
+                "stage=$stage present=$present empty=${header.isNullOrBlank()} profile=$profile"
+            )
         }
         lastRtPresent = present
         lastRtStage = stage
@@ -1901,6 +1920,13 @@ class MainActivity : ComponentActivity() {
                     .apply()
             }
         }
+        UserApiKeyAuthManager.onPersistThemeStyle = { themeStyle ->
+            runCatching {
+                prefs.edit()
+                    .putString("ui_theme_style", themeStyle)
+                    .apply()
+            }
+        }
         UserApiKeyAuthManager.onPersistWideSplit = { enabled ->
             runCatching { prefs.edit().putBoolean("ui_wide_split", enabled).apply() }
         }
@@ -1973,6 +1999,11 @@ class MainActivity : ComponentActivity() {
         do_.linux.lindo.core.site.TopicLastViewedFloorStore.onPersist = { encoded ->
             runCatching {
                 prefs.edit().putString("topic_last_viewed_floors", encoded).apply()
+            }
+        }
+        do_.linux.lindo.core.site.PinnedTopicsStore.onPersist = { encoded ->
+            runCatching {
+                prefs.edit().putString("pinned_topics", encoded).apply()
             }
         }
         UserApiKeyAuthManager.onSyncCookieToPlatform = { rawSetCookie ->
@@ -2902,6 +2933,12 @@ class MainActivity : ComponentActivity() {
                     if (request?.isForMainFrame == true &&
                         request.url?.host.equals("linux.do", ignoreCase = true)
                     ) {
+                        val normPath = LinDoDiagnosticLogger.normalizePathForTelemetry(request.url.toString())
+                        LinDoDiagnosticLogger.warn(
+                            DiagnosticCategory.NETWORK,
+                            "WebViewBridge",
+                            "apiWebView main-frame load error (code=${error?.errorCode ?: 0}, desc=${error?.description?.toString()?.take(120).orEmpty()}, path=$normPath, gen=$apiWebViewGeneration)"
+                        )
                         // 主框架网络错误会落入 chrome-error://chromewebdata/（origin === "null"）：
                         // 严禁将其标为 true 放行，否则后续所有同源 fetch() 将以 3~8ms TypeError: Failed to fetch 连续报错！
                         apiMainDocumentFailed = true
@@ -2922,6 +2959,12 @@ class MainActivity : ComponentActivity() {
                     if (do_.linux.lindo.ech.EchGatewayManager.verifyWebViewSslError(error, host)) {
                         handler?.proceed()
                     } else {
+                        val normPath = LinDoDiagnosticLogger.normalizePathForTelemetry(error?.url.orEmpty())
+                        LinDoDiagnosticLogger.error(
+                            DiagnosticCategory.NETWORK,
+                            "WebViewBridge",
+                            "apiWebView SSL error cancelled (primaryError=${error?.primaryError ?: -1}, path=$normPath, gen=$apiWebViewGeneration)"
+                        )
                         handler?.cancel()
                     }
                 }
@@ -4662,6 +4705,7 @@ class MainActivity : ComponentActivity() {
             UserApiKeyAuthManager.uiDarkTheme = prefs.getBoolean("ui_dark_theme", false)
             UserApiKeyAuthManager.uiEnableAnimations = prefs.getBoolean("ui_enable_animations", true)
             UserApiKeyAuthManager.uiThemeAccent = prefs.getString("ui_theme_accent", "WARM_ORANGE") ?: "WARM_ORANGE"
+            UserApiKeyAuthManager.uiThemeStyle = prefs.getString("ui_theme_style", "STANDARD") ?: "STANDARD"
             restoreAndroidCommunityCustomization(prefs)
             UserApiKeyAuthManager.uiCompactFeed = prefs.getBoolean("ui_compact_feed", true)
             UserApiKeyAuthManager.uiHomeSearchExpanded = prefs.getBoolean("ui_home_search_expanded", true)
@@ -4671,6 +4715,9 @@ class MainActivity : ComponentActivity() {
             LinuxDoRepository.restoreReadTopics(prefs.getString("read_topic_posts", null))
             do_.linux.lindo.core.site.TopicLastViewedFloorStore.restore(
                 prefs.getString("topic_last_viewed_floors", null)
+            )
+            do_.linux.lindo.core.site.PinnedTopicsStore.restore(
+                prefs.getString("pinned_topics", null)
             )
             prefs.edit().remove("discourse_fp_plugin_url").apply()
 
@@ -5278,6 +5325,7 @@ class MainActivity : ComponentActivity() {
             UserApiKeyAuthManager.onPersistSession = null
             UserApiKeyAuthManager.onPersistReadTopics = null
             do_.linux.lindo.core.site.TopicLastViewedFloorStore.onPersist = null
+            do_.linux.lindo.core.site.PinnedTopicsStore.onPersist = null
             UserApiKeyAuthManager.onPersistUiPrefs = null
             UserApiKeyAuthManager.onPersistThemeAndDensity = null
             RecentSearches.onPersist = null
@@ -6251,6 +6299,7 @@ internal fun AndroidWebLoginModal(
                             )
                         }
                         val modalConsoleErrorCount = java.util.concurrent.atomic.AtomicInteger(0)
+                        val seenModalConsoleErrors = java.util.Collections.synchronizedSet(HashSet<String>())
                         val modalSubresourceHttpErrCount = java.util.concurrent.atomic.AtomicInteger(0)
                         downloadListener?.let { listener -> runCatching { view.setDownloadListener(listener) } }
                         view.webChromeClient = object : WebChromeClient() {
@@ -6272,8 +6321,7 @@ internal fun AndroidWebLoginModal(
 
                             override fun onConsoleMessage(consoleMessage: android.webkit.ConsoleMessage?): Boolean {
                                 if (consoleMessage != null &&
-                                    consoleMessage.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR &&
-                                    modalConsoleErrorCount.incrementAndGet() <= 12
+                                    consoleMessage.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR
                                 ) {
                                     val srcHost = runCatching { Uri.parse(consoleMessage.sourceId().orEmpty()).host.orEmpty() }
                                         .getOrDefault("")
@@ -6283,11 +6331,17 @@ internal fun AndroidWebLoginModal(
                                             .replace('\n', ' ')
                                             .replace('\r', ' ')
                                     ).take(200)
-                                    LinDoDiagnosticLogger.warn(
-                                        if (verifying) DiagnosticCategory.NETWORK else DiagnosticCategory.AUTH,
-                                        if (verifying) "SiteVerifyConsole" else "WebLoginConsole",
-                                        "JS ERROR ($srcHost:${consoleMessage.lineNumber()}): $safeMsg"
-                                    )
+                                    val dedupeKey = "$srcHost:${consoleMessage.lineNumber()}:$safeMsg"
+                                    if (!LinDoDiagnosticLogger.isNoisyWebViewConsoleError(srcHost, safeMsg) &&
+                                        seenModalConsoleErrors.add(dedupeKey) &&
+                                        modalConsoleErrorCount.incrementAndGet() <= 12
+                                    ) {
+                                        LinDoDiagnosticLogger.warn(
+                                            if (verifying) DiagnosticCategory.NETWORK else DiagnosticCategory.AUTH,
+                                            if (verifying) "SiteVerifyConsole" else "WebLoginConsole",
+                                            "JS ERROR ($srcHost:${consoleMessage.lineNumber()}): $safeMsg"
+                                        )
+                                    }
                                 }
                                 return super.onConsoleMessage(consoleMessage)
                             }
@@ -6475,7 +6529,15 @@ internal fun AndroidWebLoginModal(
                                         reqHost.contains("google.com") ||
                                         reqHost.contains("github.com") ||
                                         reqHost.endsWith("linux.do")
-                                    if (isRelevantHost && (!verifying || !request.isForMainFrame || reqHost != "linux.do")) {
+                                    if (isRelevantHost &&
+                                        (!verifying || !request.isForMainFrame || reqHost != "linux.do") &&
+                                        !LinDoDiagnosticLogger.isBenignModalHttpError(
+                                            host = reqHost,
+                                            path = request.url.path.orEmpty(),
+                                            statusCode = response.statusCode,
+                                            isMainFrame = request.isForMainFrame
+                                        )
+                                    ) {
                                         if (modalSubresourceHttpErrCount.incrementAndGet() <= 12) {
                                             val ray = response.responseHeaders.orEmpty().entries
                                                 .firstOrNull { it.key.equals("cf-ray", true) }?.value

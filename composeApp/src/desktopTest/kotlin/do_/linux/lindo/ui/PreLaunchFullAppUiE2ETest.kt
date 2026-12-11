@@ -428,8 +428,10 @@ class PreLaunchFullAppUiE2ETest {
             setContent { LinDoApp(systemAnimationsEnabled = false) }
             waitForText("先逛逛")
             onNodeWithText("先逛逛").edtClick()
-            waitForText("选一篇帖子，开始阅读")
+            // 无打开帖子时右侧阅读区默认收起（不再展示空白「选一篇帖子」占位），点击帖子后自动展开
+            waitForContentDescription("展开阅读区")
             waitForText("Lindo 预发版全功能自动化巡检主贴")
+            assertEquals(0, onAllNodesWithText("选一篇帖子，开始阅读").edtCount())
             onNodeWithText("Lindo 预发版全功能自动化巡检主贴").edtClick()
             waitForContentDescription("登录后参与回复")
 
@@ -473,20 +475,30 @@ class PreLaunchFullAppUiE2ETest {
             waitForText("先逛逛")
             onNodeWithText("先逛逛").edtClick()
             waitForText(title)
+            // 默认收起右栏：不展示空白占位，可手动展开
+            waitForContentDescription("展开阅读区")
+            assertEquals(0, onAllNodesWithText(empty).edtCount())
+            onNodeWithContentDescription("展开阅读区").edtClick()
             waitForText(empty)
+            onNodeWithContentDescription("收起阅读区").edtClick()
+            waitForContentDescription("展开阅读区")
+            // 点击帖子自动展开，关闭最后一个帖子后右栏重新默认收起
             onNodeWithText(title).edtClick()
             waitForContentDescription("关闭当前帖子")
             onNodeWithContentDescription("关闭当前帖子").edtClick()
-            waitForText(empty)
+            waitForContentDescription("展开阅读区")
+            assertEquals(0, onAllNodesWithText(empty).edtCount())
             onEdt { CommunityCustomization.update(CommunityCustomization.preferences.copy(autoOpenFirstTopic = true)) }
             waitForContentDescription("关闭当前帖子")
             onNodeWithContentDescription("关闭当前帖子").edtClick()
-            waitForText(empty)
+            waitForContentDescription("展开阅读区")
             val before = backend.feedRequestCount.get()
             onNodeWithContentDescription("刷新列表").edtClick()
             waitUntil(timeoutMillis = 5_000L) { backend.feedRequestCount.get() > before }
             waitForText(title)
-            onNodeWithText(empty).edtAssertDisplayed()
+            // 显式关闭后刷新列表不再自动弹开首帖，右栏保持收起
+            waitForContentDescription("展开阅读区")
+            assertEquals(0, onAllNodesWithText(empty).edtCount())
             onAllNodesWithContentDescription("关闭当前帖子").assertCountEquals(0)
         } finally {
             onEdt { CommunityCustomization.update(saved) }
@@ -532,7 +544,8 @@ class PreLaunchFullAppUiE2ETest {
         // =========================================================================
         onNodeWithText("先逛逛").edtClick()
         waitForText("Lindo 预发版全功能自动化巡检主贴")
-        waitForText("选一篇帖子，开始阅读")
+        waitForContentDescription("展开阅读区")
+        assertEquals(0, onAllNodesWithText("选一篇帖子，开始阅读").edtCount())
         onNodeWithText("Lindo 预发版全功能自动化巡检主贴").edtClick()
         waitForText("欢迎参与 Lindo v0.2.31 桌面双栏全链路自动化巡检", substring = true)
         assertTrue(backend.feedRequestCount.get() >= 1, "Entering guest mode must load initial feed")

@@ -33,16 +33,40 @@ pub(crate) fn replace_and_restart(
 ) -> String {
     let staged = stage.path().join("Lindo.app");
     if let Err(error) = swap_bundles(&staged, target) {
+        crate::bridge::record_native_diag_ring(
+            "ERROR",
+            "SYSTEM",
+            "Updater",
+            "macOS 原子替换应用包失败，原版本已保留",
+            Some(&format!("target={} err={error}", target.display())),
+        );
         return format!("无法替换应用，原版本已保留：{error}");
     }
     let error = restart(); // A successful exec never returns.
     if let Err(rollback) = swap_bundles(&staged, target) {
         let backup = stage.keep().join("Lindo.app");
+        crate::bridge::record_native_diag_ring(
+            "ERROR",
+            "SYSTEM",
+            "Updater",
+            "macOS 更新启动失败且回滚旧版失败",
+            Some(&format!(
+                "exec_err={error} rollback_err={rollback} backup={}",
+                backup.display()
+            )),
+        );
         return format!(
             "启动新版失败：{error}。恢复旧版失败：{rollback}。旧版保存在 {}",
             backup.display()
         );
     }
+    crate::bridge::record_native_diag_ring(
+        "WARN",
+        "SYSTEM",
+        "Updater",
+        "macOS 新版启动失败，已自动回滚至原版本",
+        Some(&format!("exec_err={error}")),
+    );
     format!("新版未能启动，已恢复原版本：{error}")
 }
 
@@ -65,6 +89,13 @@ pub(crate) fn cleanup_previous_bundle(target: &Path) {
     }
     if fs::remove_dir_all(stage.join("Lindo.app")).is_ok() {
         let _ = fs::remove_dir(stage);
+        crate::bridge::record_native_diag_ring(
+            "INFO",
+            "SYSTEM",
+            "Updater",
+            "macOS 更新完成后已清理旧版本备份",
+            None,
+        );
     }
 }
 
@@ -74,6 +105,7 @@ mod tests {
 
     #[test]
     fn failed_restart_restores_old_bundle_at_the_installed_path() {
+        let _guard = crate::bridge::NATIVE_DIAG_RING_TEST_LOCK.lock().unwrap();
         let install = tempfile::tempdir().unwrap();
         let target = install.path().join("Lindo.app");
         let stage = staging_dir(install.path()).unwrap();
@@ -136,6 +168,7 @@ mod tests {
 
     #[test]
     fn incomplete_stage_cannot_replace_an_installed_bundle() {
+        let _guard = crate::bridge::NATIVE_DIAG_RING_TEST_LOCK.lock().unwrap();
         let install = tempfile::tempdir().unwrap();
         let target = install.path().join("Lindo.app");
         fs::create_dir(&target).unwrap();

@@ -6,6 +6,42 @@
 #include <ifaddrs.h>
 #include <arpa/inet.h>
 #include <net/if.h>
+#include <mach/mach.h>
+#include <sys/resource.h>
+
+__attribute__((visibility("default"))) int lindo_macos_process_memory(
+    uint64_t *rss_bytes,
+    uint64_t *peak_rss_bytes,
+    uint64_t *footprint_bytes
+) {
+    if (rss_bytes) *rss_bytes = 0;
+    if (peak_rss_bytes) *peak_rss_bytes = 0;
+    if (footprint_bytes) *footprint_bytes = 0;
+
+    mach_task_basic_info_data_t basic_info;
+    mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+    kern_return_t kr = task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&basic_info, &count);
+    if (kr == KERN_SUCCESS) {
+        if (rss_bytes) *rss_bytes = (uint64_t)basic_info.resident_size;
+        if (peak_rss_bytes) *peak_rss_bytes = (uint64_t)basic_info.resident_size_max;
+    }
+
+    struct rusage ru;
+    if (getrusage(RUSAGE_SELF, &ru) == 0 && ru.ru_maxrss > 0) {
+        uint64_t ru_peak = (uint64_t)ru.ru_maxrss;
+        if (peak_rss_bytes && ru_peak > *peak_rss_bytes) {
+            *peak_rss_bytes = ru_peak;
+        }
+    }
+
+    task_vm_info_data_t vm_info;
+    mach_msg_type_number_t vm_count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm_info, &vm_count) == KERN_SUCCESS) {
+        if (footprint_bytes) *footprint_bytes = (uint64_t)vm_info.phys_footprint;
+    }
+
+    return (kr == KERN_SUCCESS) ? 0 : -1;
+}
 
 extern int lindo_ech_verify_leaf_der(const uint8_t *der_ptr, size_t der_len, const char *host_utf8);
 
@@ -511,6 +547,7 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
 @property NSButton *browserAuthBtn;
 @property BOOL cancelled;
 @property BOOL processTerminated;
+@property BOOL pendingHiddenRecoveryNeutralize;
 @property NSString *navigationError;
 @property id<NSObject> activityToken;
 @property NSMutableSet<NSNumber *> *activeBridgeRequests;
@@ -519,6 +556,8 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
 - (void)endBridgeActivityForRequest:(long long)request;
 - (void)scheduleBridgeActivityIdleRelease;
 - (void)handleCfScriptEvent:(NSString *)eventName;
+- (void)parkHiddenFrame;
+- (void)neutralizeHiddenBridgeDocument:(WKWebView *)webView;
 @end
 
 @implementation LindoCfScriptHandler
@@ -583,8 +622,10 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
         [ucc addUserScript:lifecycleScript];
         config.userContentController = ucc;
 
-        // Keep `_web` unparented offscreen with a normal desktop viewport until `show:loginMode:` attaches it.
-        _web = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 1280, 800) configuration:config];
+        // Keep `_web` unparented at a real desktop viewport during initial hidden navigation so
+        // Cloudflare's invisible JS challenge never fingerprints a 1x1 viewport; `parkHiddenFrame`
+        // shrinks `_web` to 1x1 once `origin_ready` settles & neutralizes or when `hide` runs.
+        _web = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 1024, 700) configuration:config];
         if ([_web respondsToSelector:NSSelectorFromString(@"_setDrawsBackground:")]) {
             @try {
                 [_web setValue:@NO forKey:@"drawsBackground"];
@@ -610,6 +651,7 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
         _reloadEpoch = 0;
         _postChallengeNavs = 0;
         _lastPostChallengeNavAt = 0.0;
+        _pendingHiddenRecoveryNeutralize = NO;
     }
     return self;
 }
@@ -825,6 +867,7 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
 }
 
 - (void)reloadPage:(id)sender {
+    self.pendingHiddenRecoveryNeutralize = NO;
     if (!self.loginModeState && !self.showingForumConnection) {
         self.userReloading = YES;
         self.reloadEpoch += 1;
@@ -900,6 +943,13 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
     }
     [self applyMaskVisuals];
 }
+- (void)parkHiddenFrame {
+    if (_panel && _panel.isVisible) return;
+    if (_web.superview) {
+        [_web removeFromSuperview];
+    }
+    [_web setFrame:NSMakeRect(0, 0, 1, 1)];
+}
 - (void)hide {
     _maskVisibleState = NO;
     _loginModeState = NO;
@@ -914,9 +964,7 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
         if (_panel.sheetParent) [_panel.sheetParent endSheet:_panel];
         [_panel orderOut:nil];
     }
-    if (_web.superview) {
-        [_web removeFromSuperview];
-    }
+    [self parkHiddenFrame];
     [self scheduleBridgeActivityIdleRelease];
 }
 - (void)beginBridgeActivityForRequest:(long long)request {
@@ -964,6 +1012,7 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
 }
 - (void)show:(BOOL)dark loginMode:(BOOL)loginMode {
     [self beginBridgeActivityForRequest:0];
+    self.pendingHiddenRecoveryNeutralize = NO;
     self.cancelled = NO;
     self.loginModeState = loginMode;
     // Both /login and the browser's OTP confirmation need the WebView to receive clicks.
@@ -1036,15 +1085,79 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
         });
     }
 }
+- (void)neutralizeHiddenBridgeDocument:(WKWebView *)webView {
+    static NSString *const kNeutralizeJs =
+        @"(function(){"
+         "  try{"
+         "    if(location.origin!=='https://linux.do'||location.hostname!=='linux.do')return;"
+         "    var p=(location.pathname||'').toLowerCase();"
+         "    if(/^\\/(?:challenge|login|session\\/otp)(?:\\/|$)/.test(p))return;"
+         "    if(document.querySelector('#challenge-running,#challenge-stage,#challenge-form,.cf-turnstile,iframe[src^=\"https://challenges.cloudflare.com/\"]'))return;"
+         "    if(/^(Just a moment|请稍候|Attention Required!?|Security Check)(?:\\.{3}|…|\\s*\\|\\s*Cloudflare)?$/i.test((document.title||'').trim()))return;"
+         "    try{var cm=document.querySelector('meta[name=\"csrf-token\"]');var cv=cm&&cm.content||'';if(cv&&!window.__lindoIgnoreDomCsrf&&!window.__lindoCsrf){window.__lindoCsrf=cv;}}catch(_){}"
+         "    try{window.stop();}catch(_){}"
+         "    try{if(window.MessageBus&&typeof window.MessageBus.stop==='function'){window.MessageBus.stop();if(Array.isArray(window.MessageBus.callbacks))window.MessageBus.callbacks.length=0;}}catch(_){}"
+         "    try{if(typeof document.getAnimations==='function'){document.getAnimations().forEach(function(a){try{a.cancel();}catch(_){}});}}catch(_){}"
+         "    try{document.querySelectorAll('video,audio').forEach(function(m){try{if(typeof m.pause==='function')m.pause();if(m.srcObject&&typeof m.srcObject.getTracks==='function'){m.srcObject.getTracks().forEach(function(t){try{t.stop();}catch(_){}});}m.srcObject=null;m.removeAttribute('src');if(typeof m.load==='function')m.load();}catch(_){}});}catch(_){}"
+         "    try{document.querySelectorAll('style:not(#__lindo_bridge_quiet),link[rel=\"stylesheet\"],link[rel=\"preload\"],link[rel=\"modulepreload\"],img,picture,video,audio,iframe,svg,script,canvas').forEach(function(el){try{if(el.tagName==='IMG'){el.removeAttribute('src');el.removeAttribute('srcset');}else if(el.tagName==='IFRAME'){el.src='about:blank';}else if(el.tagName==='LINK'){el.disabled=true;}el.remove();}catch(_){}});}catch(_){}"
+         "    try{if(document.body){document.body.replaceChildren();document.body.removeAttribute('style');}if(document.documentElement){document.documentElement.removeAttribute('style');}}catch(_){}"
+         "    try{var h=document.head||document.documentElement;if(h){if(!document.querySelector('meta[name=\"lindo-bridge-document\"]')){var mm=document.createElement('meta');mm.setAttribute('name','lindo-bridge-document');mm.setAttribute('content','1');h.appendChild(mm);}if(!document.getElementById('__lindo_bridge_quiet')){var ss=document.createElement('style');ss.id='__lindo_bridge_quiet';ss.textContent='*{animation:none!important;transition:none!important;}';h.appendChild(ss);}}}catch(_){}"
+         "  }catch(_){}"
+         "})();";
+    [webView evaluateJavaScript:kNeutralizeJs completionHandler:nil];
+}
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)nav {
     if (_progress) [_progress stopAnimation:nil];
     if (gEventReply) {
         sendReply(gEventReply, 0, @{ @"cfVerifyEvent": @"finished" }, nil);
     }
+    if (self.pendingHiddenRecoveryNeutralize) {
+        if (_panel && _panel.isVisible) {
+            self.pendingHiddenRecoveryNeutralize = NO;
+        } else if (!self.lastMainFrameWasCfChallenge) {
+            self.pendingHiddenRecoveryNeutralize = NO;
+            NSString *host = webView.URL.host.lowercaseString ?: @"";
+            NSString *path = webView.URL.path.lowercaseString ?: @"";
+            BOOL protectedPath = [path isEqualToString:@"/challenge"] || [path hasPrefix:@"/challenge/"] ||
+                                 [path isEqualToString:@"/login"] || [path hasPrefix:@"/login/"] ||
+                                 [path isEqualToString:@"/session/otp"] || [path hasPrefix:@"/session/otp/"];
+            if ([host isEqualToString:@"linux.do"] && !protectedPath) {
+                [self parkHiddenFrame];
+                [self neutralizeHiddenBridgeDocument:webView];
+            }
+        }
+    }
 }
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
     if (_progress) [_progress stopAnimation:nil];
     self.processTerminated = YES;
+    BOOL isHidden = (!_panel || !_panel.isVisible);
+    self.pendingHiddenRecoveryNeutralize = isHidden;
+    if (gEventReply) {
+        NSString *host = webView.URL.host ?: @"";
+        NSString *path = webView.URL.path ?: @"";
+        if ([path hasPrefix:@"/session/otp/"]) {
+            path = @"/session/otp/<REDACTED>";
+        }
+        sendReply(gEventReply, 0, @{
+            @"bridgeDiag": @{
+                @"level": @"WARN",
+                @"category": @"BRIDGE",
+                @"tag": @"WebKitTerminate",
+                @"summary": @"macOS WebKit 内容进程异常终止，正在后台恢复",
+                @"detail": [NSString stringWithFormat:@"hidden=%@ host=%@ path=%@",
+                    isHidden ? @"true" : @"false", host, path]
+            }
+        }, nil);
+    }
+    if (isHidden) {
+        if (_web.superview) {
+            [_web removeFromSuperview];
+        }
+        // Keep desktop viewport during hidden `/about` recovery so an invisible CF challenge can auto-pass;
+        // `didFinishNavigation:` parks `_web` back to 1x1 once the recovered document neutralizes.
+        [_web setFrame:NSMakeRect(0, 0, 1024, 700)];
+    }
     NSURL *recoverUrl = [NSURL URLWithString:@"https://linux.do/about"];
     if (recoverUrl) {
         [webView loadRequest:[NSURLRequest requestWithURL:recoverUrl]];
@@ -1052,6 +1165,7 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
 }
 - (void)failNavigation:(NSError *)error {
     if (_progress) [_progress stopAnimation:nil];
+    self.pendingHiddenRecoveryNeutralize = NO;
     if ([error.domain isEqualToString:NSURLErrorDomain] && error.code == NSURLErrorCancelled) return;
     if ([error.domain isEqualToString:@"WebKitErrorDomain"] && error.code == 102) return;
     self.userReloading = NO;
@@ -1060,7 +1174,20 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
         [self setVerifyMask:YES dark:self.maskDarkState message:@"连接中断，请点右上角刷新重试"];
     }
     if (gEventReply) {
-        sendReply(gEventReply, 0, @{ @"cfVerifyEvent": @"failed" }, nil);
+        NSString *domain = error.domain ?: @"unknown";
+        NSString *host = _web.URL.host ?: @"";
+        BOOL visible = (_panel && _panel.isVisible);
+        sendReply(gEventReply, 0, @{
+            @"cfVerifyEvent": @"failed",
+            @"bridgeDiag": @{
+                @"level": @"WARN",
+                @"category": @"BRIDGE",
+                @"tag": @"WebKitNavFail",
+                @"summary": [NSString stringWithFormat:@"macOS WebKit 导航失败 (%@ code=%ld)", domain, (long)error.code],
+                @"detail": [NSString stringWithFormat:@"domain=%@ code=%ld host=%@ visible=%@",
+                    domain, (long)error.code, host, visible ? @"true" : @"false"]
+            }
+        }, nil);
     }
 }
 - (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)nav withError:(NSError *)error { [self failNavigation:error]; }
@@ -1809,6 +1936,9 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
         } else if ([method isEqualToString:@"hide"]) {
             [gHost hide];
             sendReply(callback, request, @{}, nil);
+        } else if ([method isEqualToString:@"parkHiddenFrame"]) {
+            [gHost parkHiddenFrame];
+            sendReply(callback, request, @{}, nil);
         } else if ([method isEqualToString:@"setVerifyMask"]) {
             BOOL visible = [p[@"visible"] boolValue];
             BOOL dark = p[@"dark"] ? [p[@"dark"] boolValue] : YES;
@@ -1846,6 +1976,7 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
                 return;
             }
             gHost.cancelled = NO;
+            gHost.pendingHiddenRecoveryNeutralize = NO;
             gHost.navigationError = nil;
             gHost.processTerminated = NO;
             gHost.challengeOriginReached = NO;
@@ -1860,6 +1991,16 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
                 gHost.loginModeState = YES;
             } else if ([url.path hasPrefix:@"/challenge"]) {
                 gHost.loginModeState = NO;
+            }
+            if (!gHost.panel || !gHost.panel.isVisible) {
+                if ([url.absoluteString isEqualToString:@"about:blank"]) {
+                    [gHost parkHiddenFrame];
+                } else {
+                    if (gHost.web.superview) {
+                        [gHost.web removeFromSuperview];
+                    }
+                    [gHost.web setFrame:NSMakeRect(0, 0, 1024, 700)];
+                }
             }
             [gHost.web loadRequest:[NSURLRequest requestWithURL:url]];
             sendReply(callback, request, @{}, nil);

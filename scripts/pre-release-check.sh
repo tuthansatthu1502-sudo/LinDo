@@ -70,6 +70,11 @@ if ! command -v cmake >/dev/null 2>&1; then
   done
 fi
 
+# Gradle needs a JDK even in non-interactive shells: default to Android Studio's bundled JBR on macOS.
+if [[ -z "${JAVA_HOME:-}" && -d "/Applications/Android Studio.app/Contents/jbr/Contents/Home" ]]; then
+  export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
+fi
+
 RESULTS=()
 FAILED=0
 
@@ -116,19 +121,20 @@ check_manifest_versions() {
   fi
 }
 
+# run_gate calls these inside `if`, which disables `set -e`: chain every step with `|| return 1`.
 check_desktop_frontend() {
-  cd "$ROOT_DIR/desktop-tauri"
-  ./node_modules/.bin/tsc --noEmit
-  ./node_modules/.bin/vite build
-  ./node_modules/.bin/vitest run --maxWorkers 2 --testTimeout 15000
+  cd "$ROOT_DIR/desktop-tauri" || return 1
+  ./node_modules/.bin/tsc --noEmit || return 1
+  ./node_modules/.bin/vite build || return 1
+  ./node_modules/.bin/vitest run --maxWorkers 2 --testTimeout 15000 || return 1
 }
 
 check_linux_webkit_scripts() {
-  cd "$ROOT_DIR"
-  bash -n scripts/test-linux-webkit.sh
-  python3 -m py_compile scripts/fixtures/linux-webkit/run.py
-  node --check scripts/fixtures/linux-webkit/journey.js
-  node --check scripts/capture-desktop-ui-screenshots.mjs
+  cd "$ROOT_DIR" || return 1
+  bash -n scripts/test-linux-webkit.sh || return 1
+  python3 -m py_compile scripts/fixtures/linux-webkit/run.py || return 1
+  node --check scripts/fixtures/linux-webkit/journey.js || return 1
+  node --check scripts/capture-desktop-ui-screenshots.mjs || return 1
 }
 
 check_desktop_rust() {
@@ -170,6 +176,7 @@ run_gate "Linux WebKitGTK harness syntax checks" check_linux_webkit_scripts
 run_gate "Desktop Rust unit tests (cargo test --locked --lib)" check_desktop_rust
 run_gate "native-ech Rust gateway tests (cargo test --locked)" check_native_ech_rust
 run_gate "Android Debug JVM unit tests (:composeApp:testDebugUnitTest)" check_android_unit
+run_gate "Android JVM 64KB & DEX D8 register truncation static check" python3 "$ROOT_DIR/scripts/verify_android_bytecode.py"
 run_gate "Compose UI E2E regressions (:composeApp:desktopTest)" check_compose_ui_e2e
 
 if [[ "$WITH_DESKTOP_SCREENSHOTS" == "true" ]]; then

@@ -516,16 +516,31 @@ object AppUpdateManager {
         }
 
         try {
+            LinDoDiagnosticLogger.info(
+                category = DiagnosticCategory.SYSTEM,
+                tag = "AppUpdate",
+                message = "Update download started (target=v${info.latestVersionName}, code=${info.latestVersionCode}, size=${info.sizeBytes}, beta=${info.isPrerelease})"
+            )
             val verifiedApk = downloadAndVerifyApkToCache(info)
             val installRes = withContext(Dispatchers.IO) {
                 installer(verifiedApk, info.sha256.trim())
             }
             installRes.onFailure { err ->
+                LinDoDiagnosticLogger.error(
+                    category = DiagnosticCategory.SYSTEM,
+                    tag = "AppUpdate",
+                    message = "Update installer launch failed (${err::class.java.simpleName}: ${err.message?.take(180).orEmpty()})"
+                )
                 runUiSafeStateWrite {
                     errorMessage = err.message ?: "无法调起系统安装器，请点击左下角前往 GitHub 下载"
                 }
             }
             if (installRes.isSuccess) {
+                LinDoDiagnosticLogger.info(
+                    category = DiagnosticCategory.SYSTEM,
+                    tag = "AppUpdate",
+                    message = "Update installer handoff succeeded (code=${info.latestVersionCode}, bytes=${verifiedApk.length()})"
+                )
                 runUiSafeStateWrite {
                     downloading = false
                     dialogVisible = false
@@ -534,6 +549,11 @@ object AppUpdateManager {
                 return
             }
         } catch (t: Throwable) {
+            LinDoDiagnosticLogger.warn(
+                category = DiagnosticCategory.SYSTEM,
+                tag = "AppUpdate",
+                message = "Update download/verify failed (${t::class.java.simpleName}: ${t.message?.take(180).orEmpty()})"
+            )
             runUiSafeStateWrite {
                 errorMessage = t.message ?: "下载更新失败，请稍后重试或前往 GitHub 下载"
             }
@@ -605,6 +625,11 @@ object AppUpdateManager {
             try {
                 val status = conn.responseCode
                 if (status !in 200..299) {
+                    LinDoDiagnosticLogger.warn(
+                        category = DiagnosticCategory.SYSTEM,
+                        tag = "AppUpdate",
+                        message = "APK download HTTP $status (code=${info.latestVersionCode})"
+                    )
                     throw IllegalStateException("下载安装包失败 (HTTP $status)")
                 }
                 val total = conn.contentLengthLong.takeIf { it > 0L } ?: info.sizeBytes
@@ -655,6 +680,11 @@ object AppUpdateManager {
 
                 val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
                 if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+                    LinDoDiagnosticLogger.error(
+                        category = DiagnosticCategory.SYSTEM,
+                        tag = "AppUpdate",
+                        message = "APK SHA-256 mismatch (code=${info.latestVersionCode}, expected=${expectedSha.take(12)}, actual=${actualSha.take(12)}, bytes=$downloaded)"
+                    )
                     runCatching { partFile.delete() }
                     throw IllegalStateException("安装包完整性校验不一致，请重试")
                 }

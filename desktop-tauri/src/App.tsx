@@ -1,4 +1,5 @@
 import { MascotIllustration } from "./components/MascotIllustration";
+import { normalizeThemeStyle, resolveUiVisualMode, UiVisualModeProvider } from "./lib/uiVisualMode";
 import { useDirectChatUnread } from "./lib/chatUnread";
 import { OpenTopicBar } from "./components/OpenTopicBar";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
@@ -18,6 +19,7 @@ import type {
   GrantedBadge,
   LocalDraftRecord,
   MainTab,
+  PinnedTopicRecord,
   PostItemModel,
   SavedAccountEntry,
   TopPeriod,
@@ -34,7 +36,10 @@ import {
   clearExpiredNoticeInRust,
   dismissChallengeLoopHint,
   downloadAndInstallUpdateInRust,
+  downloadAndOpenSiteAttachment,
   drainPendingMarkReads,
+  extractTauriErrorMessage,
+  fetchPostsByIds,
   fetchSiteCategories,
   fetchTopicDetail,
   fetchTopicFeed,
@@ -42,10 +47,16 @@ import {
   getCachedCategories,
   getCachedTopicDetail,
   getEchStatus,
+  hasViewerParticipatedInTopic,
   invalidateNotificationShortCache,
+  isLotteryTopicTags,
+  isSiteAttachmentUrl,
   logoutAccount,
   markManualRetryIntent,
+  MAX_PINNED_TOPICS,
+  normalizePinnedTopicList,
   openInAppForumPanel,
+  parseSessionUnreadCount,
   pauseAndDropPendingTimings,
   putCachedTopicDetail,
   recordConfirmedTopicFloorForNotifications,
@@ -54,6 +65,7 @@ import {
   refreshCurrentUserSession,
   removeSavedAccountInRust,
   resumeTimingsAfterVerify,
+  savePinnedTopicsInRust,
   savePreferencesToRust,
   setApiDarkTheme,
   setUnreadBadgeInRust,
@@ -77,19 +89,36 @@ import {
 import { isCompactForumPanelUrl, parseInternalTopicLink } from "./lib/cooked";
 import { applyTopicFilterResult } from "./lib/topicTransition";
 import {
+  type InlineReplyJumpTarget,
+  mergePublishedTailPosts,
+  planPostReplyUpdate,
+  resolveFallbackReplyTailFloor,
+} from "./lib/postReplyJump";
+import {
   type PendingFeedSnapshot,
   countEffectivePendingTopics,
   createEmptyPendingFeedSnapshot,
   evaluatePendingFeedPoll,
   resolvePendingFeedApply,
 } from "./lib/pendingFeedState";
-import { diagLog } from "./lib/diagnostics";
-import { measureDisplayRefresh, observeScrollActivity } from "./lib/scrollActivity";
+import { diagLog, recordBreadcrumb, setUiSettingsCollector } from "./lib/diagnostics";
+import {
+  measureDisplayRefresh,
+  observeScrollActivity,
+  setWindowFocusedState,
+} from "./lib/scrollActivity";
 import { discourseMessageBus } from "./lib/messageBus";
 import { SideRail } from "./components/SideRail";
 import { HomeFeedPane } from "./components/HomeFeedPane";
 import { TopicReaderPane } from "./components/TopicReaderPane";
 import { ComposerModal } from "./components/ComposerModal";
+import {
+  FloatingRefreshButton,
+  FLOATING_REFRESH_DEFAULT_EDGE,
+  FLOATING_REFRESH_DEFAULT_Y_RATIO,
+  clampFloatingRefreshYRatio,
+  normalizeFloatingRefreshEdge,
+} from "./components/FloatingRefreshButton";
 import {
   AuthModal,
   BadgeDetailModal,
@@ -111,6 +140,7 @@ import {
 const DEFAULT_PREFS: UserPreferences = {
   appearance: "dark",
   themeOption: "WARM_ORANGE",
+  themeStyle: "standard",
   fontScale: 1.0,
   splitFraction: 0.42,
   compactFeed: true,
@@ -118,8 +148,34 @@ const DEFAULT_PREFS: UserPreferences = {
   enableAnimations: true,
   showHomeMotto: false,
   autoOpenFirstTopic: false,
+  hideMascot: false,
+  floatingRefreshButton: false,
+  floatingRefreshEdge: FLOATING_REFRESH_DEFAULT_EDGE,
+  floatingRefreshYRatio: FLOATING_REFRESH_DEFAULT_Y_RATIO,
   echRoutingMode: "smart_auto",
 };
+
+function sanitizeSplitFraction(value: unknown): number {
+  const numeric = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(numeric)) return DEFAULT_PREFS.splitFraction;
+  return Math.min(0.75, Math.max(0.24, numeric));
+}
+
+function normalizeUserPreferences(raw?: Partial<UserPreferences> | null): UserPreferences {
+  const merged: UserPreferences = { ...DEFAULT_PREFS };
+  if (raw && typeof raw === "object") {
+    for (const [key, val] of Object.entries(raw)) {
+      if (val !== undefined && val !== null) {
+        (merged as unknown as Record<string, unknown>)[key] = val;
+      }
+    }
+  }
+  merged.splitFraction = sanitizeSplitFraction(merged.splitFraction);
+  if (!Number.isFinite(merged.fontScale) || merged.fontScale <= 0) {
+    merged.fontScale = DEFAULT_PREFS.fontScale;
+  }
+  return merged;
+}
 
 function localReplySlot(req: ComposerLaunchRequest, drafts: Record<string, LocalDraftRecord>): string {
   const floor = req.replyToPostNumber ?? 0;
@@ -157,6 +213,12 @@ export function mergePostPreservingBadges(
         : existing.badgesGranted,
   };
 }
+
+export const DESKTOP_UNREAD_POLL_INTERVAL_MS = 90_000;
+export const DESKTOP_UNREAD_FOCUS_MIN_INTERVAL_MS = 30_000;
+export const DESKTOP_UNREAD_FOCUS_DELAY_MS = 1_500;
+export const DESKTOP_UNREAD_BACKOFF_BASE_MS = 60_000;
+export const DESKTOP_UNREAD_BACKOFF_MAX_MS = 180_000;
 
 function mergeTopicDetailInPlace(
   prev: TopicDetailModel | null,
@@ -212,7 +274,25 @@ export const App: React.FC = () => {
   const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFS);
   const [readFloors, setReadFloors] = useState<Record<string, number>>({});
   const [drafts, setDrafts] = useState<Record<string, LocalDraftRecord>>({});
+  const [pinnedTopics, setPinnedTopics] = useState<PinnedTopicRecord[]>([]);
+  const pinnedTopicsRef = useRef<PinnedTopicRecord[]>([]);
+  pinnedTopicsRef.current = pinnedTopics;
+  const pinnedTopicIdSet = useMemo(
+    () => new Set(pinnedTopics.map((item) => item.topicId)),
+    [pinnedTopics]
+  );
   const [unreadCount, setUnreadCount] = useState(0);
+  const unreadCountRef = useRef(0);
+  unreadCountRef.current = unreadCount;
+  const [notifRefreshNonce, setNotifRefreshNonce] = useState(0);
+  const [discoverManualRefreshNonce, setDiscoverManualRefreshNonce] = useState(0);
+  const [discoverRefreshState, setDiscoverRefreshState] = useState({ loading: false, failed: false });
+  const [messagesManualRefreshNonce, setMessagesManualRefreshNonce] = useState(0);
+  const [messagesRefreshState, setMessagesRefreshState] = useState({ loading: false, failed: false });
+  const unreadSyncInFlightRef = useRef(false);
+  const lastUnreadSyncAtRef = useRef(0);
+  const unreadSyncConsecutiveFailuresRef = useRef(0);
+  const unreadSyncRetryAtRef = useRef(0);
   const [systemPrefersDark, setSystemPrefersDark] = useState(
     () => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? true
   );
@@ -293,6 +373,8 @@ export const App: React.FC = () => {
   const [targetFloorHighlight, setTargetFloorHighlight] = useState(false);
   const [targetFloorFocusFooter, setTargetFloorFocusFooter] = useState(false);
   const [targetJumpNonce, setTargetJumpNonce] = useState(0);
+  const [targetInlineReply, setTargetInlineReply] = useState<InlineReplyJumpTarget | null>(null);
+  const inlineReplyJumpSeqRef = useRef(0);
   const [filterSettledNonce, setFilterSettledNonce] = useState(0);
   const [onlyOpFilter, setOnlyOpFilter] = useState(false);
   const [summaryFilter, setSummaryFilter] = useState(false);
@@ -314,6 +396,7 @@ export const App: React.FC = () => {
   const [msgTargetFloorHighlight, setMsgTargetFloorHighlight] = useState(false);
   const [msgTargetFloorFocusFooter, setMsgTargetFloorFocusFooter] = useState(false);
   const [msgJumpNonce, setMsgJumpNonce] = useState(0);
+  const [msgTargetInlineReply, setMsgTargetInlineReply] = useState<InlineReplyJumpTarget | null>(null);
   const [msgFilterSettledNonce, setMsgFilterSettledNonce] = useState(0);
   const [msgOnlyOp, setMsgOnlyOp] = useState(false);
   const [msgSummaryFilter, setMsgSummaryFilter] = useState(false);
@@ -374,9 +457,37 @@ export const App: React.FC = () => {
     nonce: number;
   } | null>(null);
   const [feedCollapsed, setFeedCollapsed] = useState(false);
-  const [readerCollapsed, setReaderCollapsed] = useState(false);
+  const feedCollapsedRef = useRef(feedCollapsed);
+  feedCollapsedRef.current = feedCollapsed;
+  // Right reader pane is collapsed by default (no topic open) and tracked PER split tab so a topic
+  // opened on HOME never leaves an empty expanded placeholder on MESSAGES (and vice versa).
+  const [homeReaderCollapsed, setHomeReaderCollapsed] = useState(true);
+  const [msgReaderCollapsed, setMsgReaderCollapsed] = useState(true);
+  const homeReaderCollapsedRef = useRef(homeReaderCollapsed);
+  homeReaderCollapsedRef.current = homeReaderCollapsed;
+  const msgReaderCollapsedRef = useRef(msgReaderCollapsed);
+  msgReaderCollapsedRef.current = msgReaderCollapsed;
+  // True only when the user explicitly collapsed HOME's right pane (so `autoOpenFirstTopic` stays quiet).
+  const homeReaderManuallyCollapsedRef = useRef(false);
+  const msgReaderManuallyCollapsedRef = useRef(false);
+  const readerCollapsed = currentTab === "MESSAGES" ? msgReaderCollapsed : homeReaderCollapsed;
   const readerCollapsedRef = useRef(readerCollapsed);
   readerCollapsedRef.current = readerCollapsed;
+  const setReaderCollapsed = useCallback(
+    (next: boolean) => {
+      if (currentTab === "MESSAGES") {
+        msgReaderManuallyCollapsedRef.current = next;
+        setMsgReaderCollapsed(next);
+      } else {
+        homeReaderManuallyCollapsedRef.current = next;
+        setHomeReaderCollapsed(next);
+      }
+    },
+    [currentTab]
+  );
+  const [homeFeedScrollToTopNonce, setHomeFeedScrollToTopNonce] = useState(0);
+  const lastHomeTabClickAtRef = useRef(0);
+  const lastHomeDoubleRefreshAtRef = useRef(0);
   const [paneAnimKind, setPaneAnimKind] = useState<"feed" | "reader" | null>(null);
   const paneAnimTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const enableAnimationsRef = useRef(preferences.enableAnimations);
@@ -460,6 +571,54 @@ export const App: React.FC = () => {
     if (preferences.appearance === "dark") return true;
     return systemPrefersDark;
   }, [preferences.appearance, systemPrefersDark]);
+  const preferencesRef = useRef(preferences);
+  preferencesRef.current = preferences;
+  const isDarkRef = useRef(isDark);
+  isDarkRef.current = isDark;
+
+  useEffect(() => {
+    setUiSettingsCollector(() => {
+      const p = preferencesRef.current;
+      const split = Number.isFinite(p.splitFraction) ? p.splitFraction.toFixed(2) : "0.39";
+      return [
+        `themeStyle=${p.themeStyle || "standard"}`,
+        `darkMode=${isDarkRef.current}`,
+        `hideMascot=${Boolean(p.hideMascot)}`,
+        `enableAnimations=${p.enableAnimations !== false}`,
+        `compactFeed=${Boolean(p.compactFeed)}`,
+        `splitFraction=${split}`,
+        `readerCollapsed=${readerCollapsedRef.current}`,
+        `floatingRefreshButton=${Boolean(p.floatingRefreshButton)}`,
+        `pinnedCount=${pinnedTopicsRef.current.length}`,
+      ].join(" · ");
+    });
+    return () => setUiSettingsCollector(null);
+  }, []);
+
+  const prevTabForBreadcrumbRef = useRef<MainTab>(currentTab);
+  useEffect(() => {
+    if (prevTabForBreadcrumbRef.current !== currentTab) {
+      prevTabForBreadcrumbRef.current = currentTab;
+      recordBreadcrumb("UI", `tab=${currentTab}`);
+    }
+  }, [currentTab]);
+
+  const prevSearchOpenRef = useRef<boolean>(false);
+  useEffect(() => {
+    const isOpen = showGlobalSearch !== null;
+    if (isOpen && !prevSearchOpenRef.current) {
+      recordBreadcrumb("UI", "openSearch");
+    }
+    prevSearchOpenRef.current = isOpen;
+  }, [showGlobalSearch]);
+
+  const prevSelectedTagRef = useRef<string | null>(selectedTag);
+  useEffect(() => {
+    if (prevSelectedTagRef.current !== selectedTag) {
+      prevSelectedTagRef.current = selectedTag;
+      recordBreadcrumb("UI", selectedTag ? "filterTag(active)" : "filterTag(clear)");
+    }
+  }, [selectedTag]);
 
   const isWideLayout = windowWidth >= 860;
   const visibleTopic = isWideLayout
@@ -513,16 +672,39 @@ export const App: React.FC = () => {
     if (wasNarrow && isWideLayout && narrowShowingReader && activeSummary && currentTab !== "HOME") {
       setCurrentTab("HOME");
     }
-  }, [isWideLayout, narrowShowingReader, activeSummary, currentTab]);
+    // The reader panes default to collapsed; keep an already-open topic visible after widening the window.
+    if (wasNarrow && isWideLayout) {
+      if (activeSummary && !homeReaderManuallyCollapsedRef.current) setHomeReaderCollapsed(false);
+      if (msgSummary && !msgReaderManuallyCollapsedRef.current) setMsgReaderCollapsed(false);
+    }
+  }, [isWideLayout, narrowShowingReader, activeSummary, msgSummary, currentTab]);
+
+  const uiVisualMode = useMemo(
+    () =>
+      resolveUiVisualMode(
+        preferences.themeStyle,
+        preferences.hideMascot,
+        preferences.enableAnimations
+      ),
+    [preferences.themeStyle, preferences.hideMascot, preferences.enableAnimations]
+  );
+  const effectiveAnimations = uiVisualMode.enableAnimations;
+  enableAnimationsRef.current = effectiveAnimations;
 
   useLayoutEffect(() => {
     setApiDarkTheme(isDark);
-    applyPaletteToDocument(isDark, preferences.themeOption, preferences.fontScale);
-  }, [isDark, preferences.themeOption, preferences.fontScale]);
+    applyPaletteToDocument(
+      isDark,
+      preferences.themeOption,
+      preferences.fontScale,
+      uiVisualMode.themeStyle
+    );
+    document.documentElement.classList.toggle("lindo-hide-mascot", uiVisualMode.hideMascot);
+  }, [isDark, preferences.themeOption, preferences.fontScale, uiVisualMode.themeStyle, uiVisualMode.hideMascot]);
 
   useLayoutEffect(() => {
-    document.documentElement.classList.toggle("lindo-reduce-motion", !preferences.enableAnimations);
-  }, [preferences.enableAnimations]);
+    document.documentElement.classList.toggle("lindo-reduce-motion", !effectiveAnimations);
+  }, [effectiveAnimations]);
 
   useEffect(() => {
     const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
@@ -533,9 +715,36 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    const onResize = () => setWindowWidth(window.innerWidth);
+    let lastCommittedWidth = window.innerWidth;
+    let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+    const commitWidth = (next: number) => {
+      if (next === lastCommittedWidth) return;
+      lastCommittedWidth = next;
+      setWindowWidth(next);
+    };
+    const onResize = () => {
+      const next = window.innerWidth;
+      // Flush wide/narrow breakpoint transitions immediately; throttle continuous edge dragging
+      // so root App + Feed + Reader don't re-render on every single pixel.
+      if ((next >= 860) !== (lastCommittedWidth >= 860)) {
+        if (resizeTimer) {
+          clearTimeout(resizeTimer);
+          resizeTimer = null;
+        }
+        commitWidth(next);
+        return;
+      }
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        resizeTimer = null;
+        commitWidth(window.innerWidth);
+      }, 100);
+    };
     window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      if (resizeTimer) clearTimeout(resizeTimer);
+    };
   }, []);
 
   useEffect(() => {
@@ -566,16 +775,21 @@ export const App: React.FC = () => {
       openFloors.current.clear();
       setActiveSummary(null);
       setActiveDetail(null);
+      setTargetInlineReply(null);
       setReaderError(null);
       setReaderErrorIsChallenge429(false);
       setMsgSummary(null);
       setMsgDetail(null);
+      setMsgTargetInlineReply(null);
       setMsgReaderError(null);
       setMsgReaderErrorIsChallenge429(false);
       setPendingFeed(createEmptyPendingFeedSnapshot());
       feedLoadedOnceRef.current = false;
       setFeedCollapsed(false);
-      setReaderCollapsed(false);
+      setHomeReaderCollapsed(true);
+      setMsgReaderCollapsed(true);
+      homeReaderManuallyCollapsedRef.current = false;
+      msgReaderManuallyCollapsedRef.current = false;
       setComposerReq(null);
       dispatchVerification({ type: "verified" });
       setLastVerifiedAtMs(null);
@@ -595,9 +809,10 @@ export const App: React.FC = () => {
       setAuthStatusHint(null);
     }
     setSavedAccounts(boot.state.savedAccounts ?? []);
-    setPreferences(boot.state.preferences ?? DEFAULT_PREFS);
+    setPreferences(normalizeUserPreferences(boot.state.preferences));
     setReadFloors(boot.state.readFloors ?? {});
     setDrafts(boot.state.drafts ?? {});
+    setPinnedTopics(normalizePinnedTopicList(boot.state.pinnedTopics ?? []));
     setUnreadCount(boot.state.unreadNotifications ?? 0);
     setBootstrapped(true);
     return boot;
@@ -636,7 +851,7 @@ export const App: React.FC = () => {
 
       const started = performance.now();
       const trace = `request=${reqGen} sort=${sort} source=${opts?.reason ?? "view"}`;
-      if (opts?.reason) diagLog("INFO", "NETWORK", "HomeFeed", "开始刷新话题列表", trace);
+      if (opts?.reason) recordBreadcrumb("Feed", `refreshStart(${opts.reason}, sort=${sort})`);
       try {
         const res = await fetchTopicFeed({
           sort,
@@ -648,7 +863,12 @@ export const App: React.FC = () => {
           bypassShortCache: opts?.bypassShortCache ?? (sort === "new" || sort === "unread"),
         });
         if (reqGen !== feedGenerationRef.current) return;
-        if (opts?.reason) diagLog("INFO", "NETWORK", "HomeFeed", "话题列表刷新成功", `${trace} topics=${res.topics.length} loadMs=${Math.round(performance.now() - started)}`);
+        if (opts?.reason) {
+          recordBreadcrumb(
+            "Feed",
+            `refreshOk(${opts.reason}, topics=${res.topics.length}, ${Math.round(performance.now() - started)}ms)`
+          );
+        }
         feedLoadedOnceRef.current = true;
         setTopics(res.topics);
         setFeedPage(0);
@@ -736,6 +956,7 @@ export const App: React.FC = () => {
         enriched = { ...enriched, draftKeyOverride: localReplySlot(enriched, drafts) };
       }
       setComposerAppendQuote(req.replyQuote ? insertion : null);
+      recordBreadcrumb("UI", `openComposer(action=${enriched.action})`);
       setComposerReq(enriched);
     };
     if (prev && composerExitGuardRef.current) composerExitGuardRef.current(open);
@@ -776,9 +997,12 @@ export const App: React.FC = () => {
         focusFooter?: boolean;
       }
     ): Promise<{ addedReplies?: number; error?: string } | void> => {
-      if (!opts?.inPlace && isWideLayout && readerCollapsedRef.current) {
-        triggerPaneAnim("reader");
-        setReaderCollapsed(false);
+      if (!opts?.inPlace) {
+        homeReaderManuallyCollapsedRef.current = false;
+        if (homeReaderCollapsedRef.current) {
+          if (isWideLayout && currentTab === "HOME") triggerPaneAnim("reader");
+          setHomeReaderCollapsed(false);
+        }
       }
       if (
         !opts?.forceRefresh &&
@@ -814,6 +1038,9 @@ export const App: React.FC = () => {
           ? null
           : prev
       );
+      if (!opts?.inPlace && !opts?.forceRefresh) {
+        recordBreadcrumb("UI", `openTopic(id=${topic.id})`);
+      }
       homeReaderClosed.current = false;
       verificationBlocked.current.reader = false;
       const seq = ++topicReqSeqRef.current;
@@ -851,6 +1078,7 @@ export const App: React.FC = () => {
       const instantCached = canHitCache ? getCachedTopicDetail(topic.id) : null;
 
       if (isFilterSwitch) {
+        setTargetInlineReply(null);
         setOnlyOpFilter(nextOnlyOp);
         setSummaryFilter(nextSummary);
         setReaderError(null);
@@ -864,6 +1092,7 @@ export const App: React.FC = () => {
         setReaderFilterLoading(true);
       } else if (!isInPlace) {
         setHomeResumeTop(savedView?.scrollTop);
+        setTargetInlineReply(null);
         setActiveSummary(topic);
         setOnlyOpFilter(nextOnlyOp);
         setSummaryFilter(nextSummary);
@@ -1091,9 +1320,12 @@ export const App: React.FC = () => {
         focusFooter?: boolean;
       }
     ): Promise<{ addedReplies?: number; error?: string } | void> => {
-      if (!opts?.inPlace && isWideLayout && readerCollapsedRef.current) {
-        triggerPaneAnim("reader");
-        setReaderCollapsed(false);
+      if (!opts?.inPlace) {
+        msgReaderManuallyCollapsedRef.current = false;
+        if (msgReaderCollapsedRef.current) {
+          if (isWideLayout && currentTab === "MESSAGES") triggerPaneAnim("reader");
+          setMsgReaderCollapsed(false);
+        }
       }
       if (
         !opts?.forceRefresh &&
@@ -1129,6 +1361,9 @@ export const App: React.FC = () => {
           ? null
           : prev
       );
+      if (!opts?.inPlace && !opts?.forceRefresh) {
+        recordBreadcrumb("UI", `openMessage(id=${topic.id})`);
+      }
       verificationBlocked.current.message = false;
       const seq = ++msgReqSeqRef.current;
       const savedView = opts?.resumeTab ? tabViews.get(topic.id) : undefined;
@@ -1157,6 +1392,7 @@ export const App: React.FC = () => {
       const prevPostsCount = curMsgDetail?.postsCount ?? topic.postsCount ?? 0;
 
       if (isFilterSwitch) {
+        setMsgTargetInlineReply(null);
         setMsgOnlyOp(nextOnlyOp);
         setMsgSummaryFilter(nextSummary);
         setMsgReaderError(null);
@@ -1172,6 +1408,7 @@ export const App: React.FC = () => {
         setMsgFilterLoading(true);
       } else if (!isInPlace) {
         setMessageResumeTop(savedView?.scrollTop);
+        setMsgTargetInlineReply(null);
         setMsgSummary(topic);
         setMsgOnlyOp(nextOnlyOp);
         setMsgSummaryFilter(nextSummary);
@@ -1464,6 +1701,7 @@ export const App: React.FC = () => {
         requestGuestLogin(decision.prompt.title, decision.prompt.subtitle);
         return;
       }
+      recordBreadcrumb("UI", `filterCategory(id=${decision.categoryId ?? "all"})`);
       setSelectedCategoryId(decision.categoryId);
     },
     [categories, isAuthorized, requestGuestLogin]
@@ -1486,6 +1724,7 @@ export const App: React.FC = () => {
         requestGuestLogin(decision.prompt.title, decision.prompt.subtitle);
         return;
       }
+      recordBreadcrumb("UI", `filterCategory(id=${resolvedId})`);
       setSelectedCategoryId(resolvedId);
       setSelectedTag(null);
       setCurrentTab("HOME");
@@ -1513,12 +1752,45 @@ export const App: React.FC = () => {
     [feedCollapsed, triggerPaneAnim]
   );
 
+  const handleReactiveVerifyRef = useRef<() => void>(() => {});
+
   const handleOpenInAppUrl = useCallback(
     (url: string, opts?: { compact?: boolean }) => {
       const trimmed = url.trim();
       const internalTopic = parseInternalTopicLink(trimmed);
       if (internalTopic) {
         navigateTopicLinkInReader(internalTopic.topicId, internalTopic.postNumber);
+        return;
+      }
+      if (isSiteAttachmentUrl(trimmed)) {
+        setGlobalNotice("正在下载附件…");
+        void downloadAndOpenSiteAttachment(trimmed)
+          .then((res) => {
+            setGlobalNotice(
+              res.opened
+                ? `已保存到下载目录并打开：${res.fileName}`
+                : `已保存到下载目录并在文件夹中定位：${res.fileName}`
+            );
+          })
+          .catch((err: unknown) => {
+            if (err instanceof SiteError && err.isAuthRequired) {
+              if (!isAuthorized) {
+                requestGuestLogin(
+                  "登录后可下载社区附件",
+                  "该附件仅对已登录成员开放，登录后即可下载查看"
+                );
+              } else {
+                setGlobalNotice(err.message || "登录状态已过期，请重新登录");
+              }
+              return;
+            }
+            if (err instanceof SiteError && err.isVerification) {
+              setGlobalNotice(err.message || "下载附件需要先完成站点安全验证");
+              handleReactiveVerifyRef.current();
+              return;
+            }
+            setGlobalNotice(extractTauriErrorMessage(err, "附件下载失败，请稍后重试"));
+          });
         return;
       }
       const compact = Boolean(opts?.compact || isCompactForumPanelUrl(trimmed));
@@ -1530,7 +1802,7 @@ export const App: React.FC = () => {
         }
       });
     },
-    [navigateTopicLinkInReader, isDark]
+    [navigateTopicLinkInReader, isDark, isAuthorized, requestGuestLogin]
   );
 
   const handleDecrementUnread = useCallback(() => {
@@ -1546,6 +1818,165 @@ export const App: React.FC = () => {
     setUnreadCount(clamped);
     setUnreadBadgeInRust(clamped).catch(() => {});
   }, []);
+
+  const persistPinnedTopics = useCallback((next: PinnedTopicRecord[]) => {
+    const normalized = normalizePinnedTopicList(next);
+    pinnedTopicsRef.current = normalized;
+    setPinnedTopics(normalized);
+    savePinnedTopicsInRust(normalized).catch(() => {});
+  }, []);
+
+  const togglePinTopic = useCallback(
+    (summary: TopicSummary, detail?: TopicDetailModel | null) => {
+      if (!summary?.id || summary.id <= 0) return;
+      const current = pinnedTopicsRef.current;
+      if (current.some((item) => item.topicId === summary.id)) {
+        const next = current.filter((item) => item.topicId !== summary.id);
+        persistPinnedTopics(next);
+        setGlobalNotice("已取消固定");
+        return;
+      }
+      if (current.length >= MAX_PINNED_TOPICS) {
+        setGlobalNotice(`最多可固定 ${MAX_PINNED_TOPICS} 篇话题，请先取消部分固定`);
+        return;
+      }
+      const matchedCat =
+        categories.find((c) => c.id === (detail?.categoryId ?? summary.categoryId)) ??
+        categories.find(
+          (c) =>
+            c.name === (detail?.categoryName || summary.categoryName) ||
+            c.displayName === (detail?.categoryName || summary.categoryName)
+        );
+      const categoryName =
+        detail?.categoryName || summary.categoryName || matchedCat?.name || "";
+      const categoryColorHex =
+        detail?.categoryColorHex || summary.categoryColorHex || matchedCat?.colorHex || "";
+      const categoryRestricted = Boolean(matchedCat?.readRestricted);
+      const tags =
+        detail?.tags && detail.tags.length > 0
+          ? detail.tags
+          : summary.tags && summary.tags.length > 0
+            ? summary.tags
+            : [];
+      const firstPost = detail?.posts?.find((p) => p.postNumber === 1) ?? detail?.posts?.[0];
+      const authorUsername =
+        firstPost?.username || detail?.opUsername || summary.originalPoster?.username || "";
+      const authorAvatarTemplate =
+        firstPost?.avatarTemplate || summary.originalPoster?.avatarTemplate || "";
+      const record: PinnedTopicRecord = {
+        topicId: summary.id,
+        title: (detail?.title || summary.title || "").trim() || `话题 #${summary.id}`,
+        ...(summary.slug ? { slug: summary.slug } : {}),
+        ...(categoryName ? { categoryName } : {}),
+        ...(categoryColorHex ? { categoryColorHex } : {}),
+        ...(categoryRestricted ? { categoryRestricted: true } : {}),
+        ...(tags.length > 0 ? { tags } : {}),
+        ...(authorUsername ? { authorUsername } : {}),
+        ...(authorAvatarTemplate ? { authorAvatarTemplate } : {}),
+        pinnedAt: Date.now(),
+      };
+      persistPinnedTopics([record, ...current]);
+      setGlobalNotice("已固定到侧边栏");
+    },
+    [categories, persistPinnedTopics]
+  );
+
+  // Backfill rich metadata (avatar, category color, tags) onto already-pinned legacy entries when their detail loads
+  useEffect(() => {
+    const details = [activeDetail, msgDetail].filter((d): d is TopicDetailModel => Boolean(d?.id));
+    if (details.length === 0 || pinnedTopicsRef.current.length === 0) return;
+    let changed = false;
+    const next = pinnedTopicsRef.current.map((item) => {
+      const detail = details.find((d) => d.id === item.topicId);
+      if (!detail) return item;
+      const matchedCat =
+        categories.find((c) => c.id === detail.categoryId) ??
+        categories.find((c) => c.name === detail.categoryName || c.displayName === detail.categoryName);
+      const firstPost = detail.posts.find((p) => p.postNumber === 1) ?? detail.posts[0];
+      const nextTitle = detail.title?.trim() || item.title;
+      const nextCat = detail.categoryName || item.categoryName || matchedCat?.name || "";
+      const nextColor = detail.categoryColorHex || item.categoryColorHex || matchedCat?.colorHex || "";
+      const nextRestricted = Boolean(item.categoryRestricted || matchedCat?.readRestricted);
+      const nextTags = detail.tags && detail.tags.length > 0 ? detail.tags.slice(0, 5) : item.tags;
+      const nextAuthor = firstPost?.username || detail.opUsername || item.authorUsername || "";
+      const nextAvatar = firstPost?.avatarTemplate || item.authorAvatarTemplate || "";
+      const tagsSame =
+        (nextTags?.length ?? 0) === (item.tags?.length ?? 0) &&
+        (nextTags ?? []).every((t, i) => t === item.tags?.[i]);
+      if (
+        nextTitle === item.title &&
+        nextCat === (item.categoryName || "") &&
+        nextColor === (item.categoryColorHex || "") &&
+        nextRestricted === Boolean(item.categoryRestricted) &&
+        tagsSame &&
+        nextAuthor === (item.authorUsername || "") &&
+        nextAvatar === (item.authorAvatarTemplate || "")
+      ) {
+        return item;
+      }
+      changed = true;
+      return {
+        ...item,
+        title: nextTitle,
+        ...(nextCat ? { categoryName: nextCat } : {}),
+        ...(nextColor ? { categoryColorHex: nextColor } : {}),
+        ...(nextRestricted ? { categoryRestricted: true } : {}),
+        ...(nextTags && nextTags.length > 0 ? { tags: nextTags } : {}),
+        ...(nextAuthor ? { authorUsername: nextAuthor } : {}),
+        ...(nextAvatar ? { authorAvatarTemplate: nextAvatar } : {}),
+      };
+    });
+    if (changed) {
+      persistPinnedTopics(next);
+    }
+  }, [activeDetail, msgDetail, categories, persistPinnedTopics]);
+
+  const getPinnedDrawerAnchorRect = useCallback(() => {
+    if (typeof window === "undefined") return null;
+    const railW = platform === "macos" ? 76 : 72;
+    const vw = window.innerWidth || 1080;
+    const el = leftPaneRef.current;
+    if (el && isWideLayout && (currentTab === "HOME" || currentTab === "MESSAGES") && !feedCollapsed) {
+      const r = el.getBoundingClientRect();
+      if (r.width > 120) {
+        if (readerCollapsed && r.width > 820) {
+          const w = 820;
+          return { left: Math.round(r.left + (r.width - w) / 2), width: w };
+        }
+        return { left: Math.round(r.left), width: Math.round(r.width) };
+      }
+    }
+    const avail = Math.max(300, vw - railW);
+    if (!isWideLayout) {
+      return { left: railW, width: avail };
+    }
+    return { left: railW, width: Math.min(440, avail) };
+  }, [platform, isWideLayout, currentTab, feedCollapsed, readerCollapsed]);
+
+  const unpinTopic = useCallback(
+    (topicId: number) => {
+      const current = pinnedTopicsRef.current;
+      const next = current.filter((item) => item.topicId !== topicId);
+      if (next.length === current.length) return;
+      persistPinnedTopics(next);
+    },
+    [persistPinnedTopics]
+  );
+
+  const movePinnedTopic = useCallback(
+    (topicId: number, direction: "up" | "down") => {
+      const current = pinnedTopicsRef.current;
+      const idx = current.findIndex((item) => item.topicId === topicId);
+      if (idx < 0) return;
+      const targetIdx = direction === "up" ? idx - 1 : idx + 1;
+      if (targetIdx < 0 || targetIdx >= current.length) return;
+      const next = current.slice();
+      const [moved] = next.splice(idx, 1);
+      next.splice(targetIdx, 0, moved);
+      persistPinnedTopics(next);
+    },
+    [persistPinnedTopics]
+  );
 
   // Stable refs & callbacks so React.memo (`FeedTopicRow`, `MemoizedCookedBody`) and
   // `TopicReaderPane`'s scroll `useEffect` never tear down on unrelated `App` re-renders (e.g. `setReadFloors`).
@@ -1823,6 +2254,9 @@ export const App: React.FC = () => {
             setUpdateProgress(ev.payload);
           }
         }),
+        listen<boolean>("lindo://window-focus", (ev) => {
+          setWindowFocusedState(Boolean(ev.payload));
+        }),
       ]);
 
       if (cancelled) {
@@ -1836,8 +2270,10 @@ export const App: React.FC = () => {
         const boot = await syncFromRustStateRef.current();
         diagLog("INFO", "SYSTEM", "Bootstrap", `已读取本机会话 (authorized=${boot.isAuthorized})`);
         if (boot.isAuthorized) {
+          lastUnreadSyncAtRef.current = Date.now();
           refreshCurrentUserSession()
             .then(({ profile, unread }) => {
+              lastUnreadSyncAtRef.current = Date.now();
               if (profile) {
                 setIsAuthorized(true);
                 setCurrentUser(profile);
@@ -1867,6 +2303,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     emit("lindo://ui-activity", {
       composerOpen: Boolean(composerReq),
+      ...(composerReq ? {} : { imeComposing: false }),
       windowVisible: typeof document !== "undefined" ? !document.hidden : true,
     }).catch(() => {});
   }, [composerReq]);
@@ -1875,22 +2312,30 @@ export const App: React.FC = () => {
     let lastTypingEmitAt = 0;
     const isEditableTarget = (target: EventTarget | null): boolean => {
       const el = target as HTMLElement | null;
-      if (!el || typeof el.closest !== "function") return false;
+      if (!el) return false;
+      if (el.tagName === "TEXTAREA" || el.tagName === "INPUT" || el.isContentEditable) {
+        return true;
+      }
+      if (typeof el.closest !== "function") return false;
       return Boolean(el.closest('textarea, input, [contenteditable="true"]'));
     };
     const noteTyping = (ev: Event) => {
-      if (!isEditableTarget(ev.target)) return;
+      // Rust already knows `ui_composer_open = true` while ComposerModal is open; skip redundant per-keystroke IPC.
+      if (composerReqRef.current) return;
       const now = Date.now();
-      if (now - lastTypingEmitAt < 600) return;
+      if (now - lastTypingEmitAt < 1200) return;
+      if (!isEditableTarget(ev.target)) return;
       lastTypingEmitAt = now;
       emit("lindo://ui-activity", { typingActive: true }).catch(() => {});
     };
     const onCompStart = (ev: CompositionEvent) => {
+      if (composerReqRef.current) return;
       if (!isEditableTarget(ev.target)) return;
       lastTypingEmitAt = Date.now();
       emit("lindo://ui-activity", { imeComposing: true, typingActive: true }).catch(() => {});
     };
     const onCompEnd = (ev: CompositionEvent) => {
+      if (composerReqRef.current) return;
       if (!isEditableTarget(ev.target)) return;
       lastTypingEmitAt = Date.now();
       emit("lindo://ui-activity", { imeComposing: false, typingActive: true }).catch(() => {});
@@ -1935,15 +2380,15 @@ export const App: React.FC = () => {
 
   // Calmly auto-open first regular topic on wide screen HOME without firing cold-start visit-tracking burst
   useEffect(() => {
-    if (inMainApp && isWideLayout && !readerCollapsed && preferences.autoOpenFirstTopic === true && !homeReaderClosed.current && !activeSummary && topics.length > 0 && currentTab === "HOME") {
+    if (inMainApp && isWideLayout && !homeReaderManuallyCollapsedRef.current && preferences.autoOpenFirstTopic === true && !homeReaderClosed.current && !activeSummary && topics.length > 0 && currentTab === "HOME") {
       const first = topics.find((t) => !t.pinned) ?? topics[0];
       if (!first) return;
       const timer = setTimeout(() => {
-        if (!homeReaderClosed.current && !readerCollapsedRef.current) void openTopic(first, { trackVisit: false });
+        if (!homeReaderClosed.current && !homeReaderManuallyCollapsedRef.current) void openTopic(first, { trackVisit: false });
       }, 150);
       return () => clearTimeout(timer);
     }
-  }, [inMainApp, isWideLayout, readerCollapsed, preferences.autoOpenFirstTopic, activeSummary, topics, currentTab, openTopic]);
+  }, [inMainApp, isWideLayout, homeReaderCollapsed, preferences.autoOpenFirstTopic, activeSummary, topics, currentTab, openTopic]);
 
   const feedPollCtxRef = useRef({
     currentTab,
@@ -2020,16 +2465,86 @@ export const App: React.FC = () => {
           })
         );
       }
-      if (latestCtx.isAuthorized) {
-        const me = await refreshCurrentUserSession();
-        if (me.profile) setUnreadCount(me.unread);
-      }
+      // 未读消息角标由独立前景同步循环维护（覆盖全部 Tab、90s 稳态轮询与窗口焦点 1.5s 避让补检），此处不再重复请求 current.json
     } catch {
       // silent background check
     } finally {
       backgroundPollInFlightRef.current = false;
     }
   }, []);
+
+  const syncUnreadNotificationsSilently = useCallback(
+    async (opts?: { minIntervalMs?: number; force?: boolean }) => {
+      if (!inMainApp || !feedPollCtxRef.current.isAuthorized) return;
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (unreadSyncInFlightRef.current) return;
+      const minIntervalMs = opts?.minIntervalMs ?? DESKTOP_UNREAD_FOCUS_MIN_INTERVAL_MS;
+      const now = Date.now();
+      if (!opts?.force && unreadSyncRetryAtRef.current > now) {
+        return;
+      }
+      if (!opts?.force && lastUnreadSyncAtRef.current > 0 && now - lastUnreadSyncAtRef.current < minIntervalMs) {
+        return;
+      }
+      unreadSyncInFlightRef.current = true;
+      try {
+        const me = await refreshCurrentUserSession();
+        lastUnreadSyncAtRef.current = Date.now();
+        unreadSyncConsecutiveFailuresRef.current = 0;
+        unreadSyncRetryAtRef.current = 0;
+        if (me.profile) {
+          const prevUnread = unreadCountRef.current;
+          setUnreadCount(me.unread);
+          if (me.unread > prevUnread) {
+            invalidateNotificationShortCache();
+            setNotifRefreshNonce((n) => n + 1);
+          }
+        }
+      } catch (err) {
+        const failedAt = Date.now();
+        lastUnreadSyncAtRef.current = failedAt;
+        const failures = Math.min(unreadSyncConsecutiveFailuresRef.current + 1, 4);
+        unreadSyncConsecutiveFailuresRef.current = failures;
+        const expBackoff = Math.min(
+          DESKTOP_UNREAD_BACKOFF_MAX_MS,
+          DESKTOP_UNREAD_BACKOFF_BASE_MS * 2 ** (failures - 1)
+        );
+        const serverRetryMs = err instanceof SiteError && err.retryAfterMs > 0 ? err.retryAfterMs : 0;
+        unreadSyncRetryAtRef.current = failedAt + Math.max(expBackoff, serverRetryMs);
+      } finally {
+        unreadSyncInFlightRef.current = false;
+      }
+    },
+    [inMainApp]
+  );
+
+  // Disciplined lightweight foreground unread-notification sync across ALL tabs (90s steady cadence, paused when hidden)
+  // plus a 1.5s-deferred window focus/visibility check (30s dedupe) to avoid foreground burst collisions and 429s.
+  useEffect(() => {
+    if (!inMainApp || !isAuthorized) return;
+    unreadSyncConsecutiveFailuresRef.current = 0;
+    unreadSyncRetryAtRef.current = 0;
+    let focusDelayTimer: ReturnType<typeof setTimeout> | null = null;
+    const timer = setInterval(() => {
+      void syncUnreadNotificationsSilently({ minIntervalMs: DESKTOP_UNREAD_POLL_INTERVAL_MS - 5_000 });
+    }, DESKTOP_UNREAD_POLL_INTERVAL_MS);
+    const onForeground = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (focusDelayTimer) clearTimeout(focusDelayTimer);
+      focusDelayTimer = setTimeout(() => {
+        focusDelayTimer = null;
+        void syncUnreadNotificationsSilently({ minIntervalMs: DESKTOP_UNREAD_FOCUS_MIN_INTERVAL_MS });
+      }, DESKTOP_UNREAD_FOCUS_DELAY_MS);
+    };
+    window.addEventListener("focus", onForeground);
+    document.addEventListener("visibilitychange", onForeground);
+    return () => {
+      clearInterval(timer);
+      if (focusDelayTimer) clearTimeout(focusDelayTimer);
+      window.removeEventListener("focus", onForeground);
+      document.removeEventListener("visibilitychange", onForeground);
+    };
+  }, [inMainApp, isAuthorized, currentUser?.username, syncUnreadNotificationsSilently]);
 
   // Disciplined Discourse MessageBus live subscription for near-real-time notifications & active topic updates
   useEffect(() => {
@@ -2038,17 +2553,30 @@ export const App: React.FC = () => {
       `/notification/${currentUser.userId}`,
       (data) => {
         invalidateNotificationShortCache();
-        const nextUnread = Number(data?.unread_notifications ?? data?.all_unread_notifications_count ?? -1);
-        if (Number.isFinite(nextUnread) && nextUnread >= 0) {
+        const hasUnreadField =
+          data &&
+          typeof data === "object" &&
+          ("unread_notifications" in data ||
+            "unread_high_priority_notifications" in data ||
+            "all_unread_notifications_count" in data ||
+            "unread_private_messages" in data);
+        if (hasUnreadField) {
+          const nextUnread = parseSessionUnreadCount(data);
+          const prevUnread = unreadCountRef.current;
           setUnreadCount(nextUnread);
           setUnreadBadgeInRust(nextUnread).catch(() => {});
+          if (nextUnread > prevUnread) {
+            setNotifRefreshNonce((n) => n + 1);
+          }
+        } else {
+          void syncUnreadNotificationsSilently({ force: true });
         }
       }
     );
     return () => {
       unsubNotif();
     };
-  }, [inMainApp, isAuthorized, currentUser?.userId]);
+  }, [inMainApp, isAuthorized, currentUser?.userId, syncUnreadNotificationsSilently]);
 
   // Stable 75s background poll for `N 条新动态` capsule & unread notifications (never reset by pagination or topic clicks!)
   useEffect(() => {
@@ -2118,6 +2646,7 @@ export const App: React.FC = () => {
         return;
       }
       feedLoadedOnceRef.current = false;
+      recordBreadcrumb("UI", `filterSort(${nextSort})`);
       setCurrentSort(nextSort);
     },
     [currentSort, pendingNewCount, applyPendingNewTopicsNow, loadFeed]
@@ -2136,17 +2665,62 @@ export const App: React.FC = () => {
     triggerPaneAnim("feed");
     setReaderCollapsed(false);
     setFeedCollapsed((prev) => !prev);
-  }, [canToggleFeed, triggerPaneAnim]);
+  }, [canToggleFeed, triggerPaneAnim, setReaderCollapsed]);
   const toggleReaderCollapse = useCallback(() => {
     if (!canToggleReader) return;
     triggerPaneAnim("reader");
     setFeedCollapsed(false);
-    setReaderCollapsed((prev) => !prev);
-  }, [canToggleReader, triggerPaneAnim]);
+    setReaderCollapsed(!readerCollapsedRef.current);
+  }, [canToggleReader, triggerPaneAnim, setReaderCollapsed]);
+
+  const foldSplitDirection = useCallback(
+    (direction: "left" | "right") => {
+      if (direction === "left") {
+        if (readerCollapsedRef.current) {
+          triggerPaneAnim("reader");
+          setReaderCollapsed(false);
+        } else if (!feedCollapsedRef.current && canToggleFeed) {
+          triggerPaneAnim("feed");
+          setReaderCollapsed(false);
+          setFeedCollapsed(true);
+        }
+      } else {
+        if (feedCollapsedRef.current) {
+          triggerPaneAnim("feed");
+          setFeedCollapsed(false);
+        } else if (!readerCollapsedRef.current && canToggleReader) {
+          triggerPaneAnim("reader");
+          setFeedCollapsed(false);
+          setReaderCollapsed(true);
+        }
+      }
+    },
+    [canToggleFeed, canToggleReader, triggerPaneAnim, setReaderCollapsed]
+  );
 
   // Global keyboard shortcuts
   useEffect(() => {
     ensureGlobalImeTracking();
+    const isEditableNode = (node: EventTarget | null): boolean => {
+      if (!(node instanceof HTMLElement)) return false;
+      const tag = node.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+      if (node.isContentEditable) return true;
+      return Boolean(node.closest('input, textarea, select, [contenteditable="true"], [role="textbox"]'));
+    };
+    const hasBlockingOverlay = Boolean(
+      composerReq ||
+        showGlobalSearch ||
+        lightboxState ||
+        showAuthModal ||
+        showQrLoginModal ||
+        showLogoutConfirm ||
+        showSiteBadgesModal ||
+        inspectedUsername ||
+        inspectedBadge ||
+        guestPrompt ||
+        betaModalInfo
+    );
     const onKeyDown = (e: KeyboardEvent) => {
       if (isImeComposingEvent(e)) return;
       const mod = e.metaKey || e.ctrlKey;
@@ -2160,6 +2734,22 @@ export const App: React.FC = () => {
           e.preventDefault();
           closeUpdate();
         }
+        return;
+      }
+      if (
+        mod &&
+        !e.altKey &&
+        !e.shiftKey &&
+        (e.key === "ArrowLeft" || e.key === "ArrowRight") &&
+        inMainApp &&
+        isWideLayout &&
+        (currentTab === "HOME" || currentTab === "MESSAGES") &&
+        !hasBlockingOverlay &&
+        !isEditableNode(e.target) &&
+        !isEditableNode(document.activeElement)
+      ) {
+        e.preventDefault();
+        foldSplitDirection(e.key === "ArrowLeft" ? "left" : "right");
         return;
       }
       if (mod && (e.key === "\\" || e.key === "|") && inMainApp && isWideLayout && (currentTab === "HOME" || currentTab === "MESSAGES")) {
@@ -2183,7 +2773,7 @@ export const App: React.FC = () => {
           e.preventDefault();
           setNarrowShowingReader(false);
         }
-      } else if (mod && e.key.toLowerCase() === "k" && inMainApp) {
+      } else if (mod && e.key.toLowerCase() === "k" && inMainApp && (!hasBlockingOverlay || showGlobalSearch)) {
         e.preventDefault();
         setShowGlobalSearch((v) => !v);
       } else if (mod && e.key.toLowerCase() === "n" && inMainApp) {
@@ -2255,6 +2845,9 @@ export const App: React.FC = () => {
     showAuthModal,
     toggleFeedCollapse,
     toggleReaderCollapse,
+    foldSplitDirection,
+    composerReq,
+    betaModalInfo,
     platform,
     requestGuestLogin,
   ]);
@@ -2396,6 +2989,7 @@ export const App: React.FC = () => {
   const handleReactiveVerify = useCallback(() => {
     void handleTriggerVerify({ forceRefresh: false, source: "page" });
   }, [handleTriggerVerify]);
+  handleReactiveVerifyRef.current = handleReactiveVerify;
 
   const handleLoadMoreTopics = useCallback(async () => {
     if (loadingMoreTopics || !hasMoreTopics || feedLoading) return;
@@ -2462,8 +3056,11 @@ export const App: React.FC = () => {
       if (!preferences.autoOpenFirstTopic && next.autoOpenFirstTopic) homeReaderClosed.current = false;
       const themeChanged =
         next.appearance !== preferences.appearance ||
-        next.themeOption !== preferences.themeOption;
+        next.themeOption !== preferences.themeOption ||
+        normalizeThemeStyle(next.themeStyle) !== normalizeThemeStyle(preferences.themeStyle);
       if (themeChanged) {
+        const nextStyle = normalizeThemeStyle(next.themeStyle);
+        const allowThemeAnim = next.enableAnimations && nextStyle !== "lightweight";
         performSmoothThemeSwitch(() => {
           const nextDark =
             next.appearance === "light"
@@ -2471,9 +3068,17 @@ export const App: React.FC = () => {
               : next.appearance === "dark"
                 ? true
                 : systemPrefersDark;
-          applyPaletteToDocument(nextDark, next.themeOption, next.fontScale);
+          applyPaletteToDocument(nextDark, next.themeOption, next.fontScale, nextStyle);
+          document.documentElement.classList.toggle(
+            "lindo-hide-mascot",
+            Boolean(next.hideMascot) || nextStyle === "lightweight"
+          );
+          document.documentElement.classList.toggle(
+            "lindo-reduce-motion",
+            !(next.enableAnimations && nextStyle !== "lightweight")
+          );
           setPreferences(next);
-        }, next.enableAnimations);
+        }, allowThemeAnim);
       } else {
         setPreferences(next);
       }
@@ -2504,8 +3109,10 @@ export const App: React.FC = () => {
       const result = await downloadAndInstallUpdateInRust(updateInfo);
       update.close();
       setGlobalNotice(result === "opened_dmg" ? "安装包已打开，拖入「应用程序」即可更新" : "更新包已就绪");
-    } catch (err: any) {
-      setUpdateError(err?.message || "更新失败，请重试");
+    } catch (err: unknown) {
+      const errMsg = extractTauriErrorMessage(err, "更新失败，请重试");
+      diagLog("WARN", "SYSTEM", "DesktopUpdate", "下载或安装更新失败", errMsg);
+      setUpdateError(errMsg);
     } finally {
       setInstallingUpdate(false);
     }
@@ -2532,8 +3139,10 @@ export const App: React.FC = () => {
             ? "Beta 安装包已打开，拖入「应用程序」即可更新"
             : "Beta 更新包已就绪"
         );
-      } catch (err: any) {
-        setBetaUpdateError(err?.message || "Beta 更新失败，请重试");
+      } catch (err: unknown) {
+        const errMsg = extractTauriErrorMessage(err, "Beta 更新失败，请重试");
+        diagLog("WARN", "SYSTEM", "GitHubBetaUpdate", "下载或安装 Beta 更新失败", errMsg);
+        setBetaUpdateError(errMsg);
       } finally {
         setInstallingBetaUpdate(false);
       }
@@ -2558,9 +3167,10 @@ export const App: React.FC = () => {
       }
       setCheckingBetaUpdate(false);
       await startBetaInstall(betaInfo);
-    } catch (err: any) {
-      diagLog("WARN", "SYSTEM", "GitHubBetaUpdate", "检查 Beta 版本失败", String(err));
-      setGlobalNotice(err?.message || "检查 Beta 版本失败，请稍后重试");
+    } catch (err: unknown) {
+      const errMsg = extractTauriErrorMessage(err, "检查 Beta 版本失败，请稍后重试");
+      diagLog("WARN", "SYSTEM", "GitHubBetaUpdate", "检查 Beta 版本失败", errMsg);
+      setGlobalNotice(errMsg);
     } finally {
       setCheckingBetaUpdate(false);
     }
@@ -2577,7 +3187,7 @@ export const App: React.FC = () => {
     if (!container || !leftEl) return;
     const startX = e.clientX;
     const rect = container.getBoundingClientRect();
-    let latestFraction = preferences.splitFraction;
+    let latestFraction = sanitizeSplitFraction(preferences.splitFraction);
     let engaged = false;
     let rafId = 0;
 
@@ -2664,6 +3274,12 @@ export const App: React.FC = () => {
       } else {
         setNarrowShowingReader(false);
         setFeedCollapsed(false);
+        // No topic left on the right: collapse the empty reader pane (user can re-expand manually).
+        if (isWideLayout && (currentTab === "HOME" || currentTab === "MESSAGES")) {
+          if (!readerCollapsedRef.current) triggerPaneAnim("reader");
+          if (currentTab === "MESSAGES") setMsgReaderCollapsed(true);
+          else setHomeReaderCollapsed(true);
+        }
       }
     };
     const editor = composerReqRef.current;
@@ -2690,16 +3306,42 @@ export const App: React.FC = () => {
   const activeRightFocusFooter =
     currentTab === "MESSAGES" ? msgTargetFloorFocusFooter : targetFloorFocusFooter;
   const activeRightNonce = currentTab === "MESSAGES" ? msgJumpNonce : targetJumpNonce;
+  const activeRightInlineReply = currentTab === "MESSAGES" ? msgTargetInlineReply : targetInlineReply;
   const activeRightOnlyOp = currentTab === "MESSAGES" ? msgOnlyOp : onlyOpFilter;
 
   const renderComposerInstance = (): React.ReactNode => {
     if (!composerReq) return null;
     const draftKey = composerReq.draftKeyOverride ?? (composerReq.action === "NEW_TOPIC"
       ? "new_topic" : `edit_${composerReq.postId}`);
+    const matchingTopicDetail =
+      composerReq.topicId && activeDetailRef.current?.id === composerReq.topicId
+        ? activeDetailRef.current
+        : composerReq.topicId && msgDetailRef.current?.id === composerReq.topicId
+          ? msgDetailRef.current
+          : null;
+    const matchingTopicSummary =
+      composerReq.topicId && activeSummary?.id === composerReq.topicId
+        ? activeSummary
+        : composerReq.topicId && msgSummary?.id === composerReq.topicId
+          ? msgSummary
+          : null;
+    const enrichedComposerReq: ComposerLaunchRequest =
+      composerReq.action === "REPLY"
+        ? {
+            replyCost: Math.max(0, matchingTopicDetail?.replyCost ?? 0),
+            isLotteryTopic: isLotteryTopicTags(
+              matchingTopicDetail?.tags?.length
+                ? matchingTopicDetail.tags
+                : matchingTopicSummary?.tags
+            ),
+            hasParticipated: hasViewerParticipatedInTopic(matchingTopicDetail, currentUser),
+            ...composerReq,
+          }
+        : composerReq;
     return (
       <ComposerModal
         key={`${currentUser?.userId ?? 0}_${composerReq.action}_${composerReq.topicId || 0}_${composerReq.postId || 0}_${draftKey}`}
-        request={composerReq}
+        request={enrichedComposerReq}
         currentUser={currentUser}
         categories={categories}
         presentation="modal"
@@ -2738,37 +3380,214 @@ export const App: React.FC = () => {
           if (act === "NEW_TOPIC" && topicId) {
             loadFeed();
             openTopicById(topicId, "新发布话题", 1, true);
-          } else if (post && topicId) {
-            const update = (prev: TopicDetailModel | null) => {
-              if (prev?.id !== topicId) return prev;
-              const posts = new Map(prev.posts.map((p) => [p.id, p]));
-              const newReply = act === "REPLY" && !prev.streamIds.includes(post.id) && !posts.has(post.id);
-              posts.set(post.id, mergePostPreservingBadges(posts.get(post.id), post));
-              return {
-                ...prev,
-                postsCount: prev.postsCount + Number(newReply),
-                highestPostNumber: Math.max(prev.highestPostNumber ?? 0, post.postNumber),
-                streamIds: newReply ? [...prev.streamIds, post.id] : prev.streamIds,
-                posts: Array.from(posts.values()).sort((a, b) => a.postNumber - b.postNumber),
-              };
-            };
-            if (isWideLayout && currentTab === "MESSAGES" && msgDetail?.id === topicId) {
-              setMsgDetail(update);
-              setMessageResumeTop(undefined);
-              setMsgTargetFloor(post.postNumber);
-              setMsgJumpNonce((n) => n + 1);
-            } else if (activeDetail?.id === topicId) {
-              setActiveDetail(update);
-              setHomeResumeTop(undefined);
-              setTargetFloor(post.postNumber);
-              setTargetJumpNonce((n) => n + 1);
+            return;
+          }
+          const isMsgReader = Boolean(
+            isWideLayout && currentTab === "MESSAGES" && msgDetailRef.current?.id === topicId
+          );
+          const isHomeReader = Boolean(!isMsgReader && activeDetailRef.current?.id === topicId);
+
+          if (act === "REPLY" && topicId) {
+            const targetDet = isMsgReader ? msgDetailRef.current : activeDetailRef.current;
+            const targetSum = isMsgReader ? msgSummary : activeSummary;
+            const publishedReplyCost = Math.max(
+              0,
+              targetDet?.replyCost ?? enrichedComposerReq.replyCost ?? 0
+            );
+            const publishedIsLottery = Boolean(
+              enrichedComposerReq.isLotteryTopic ||
+                isLotteryTopicTags(targetDet?.tags) ||
+                isLotteryTopicTags(targetSum?.tags)
+            );
+            if (publishedReplyCost > 0 || publishedIsLottery) {
+              setGlobalNotice(
+                publishedReplyCost > 0
+                  ? `已回复参与（消耗 ${publishedReplyCost} 社区点数）`
+                  : "已回复参与抽奖"
+              );
             }
+            const cachedDet = getCachedTopicDetail(topicId);
+            if (cachedDet) {
+              putCachedTopicDetail({ ...cachedDet, viewerParticipated: true });
+            }
+          }
+
+          if (post && topicId && (isMsgReader || isHomeReader)) {
+            if (act === "EDIT") {
+              const editUpdate = (prev: TopicDetailModel | null) => {
+                if (prev?.id !== topicId) return prev;
+                const posts = new Map(prev.posts.map((p) => [p.id, p]));
+                posts.set(post.id, mergePostPreservingBadges(posts.get(post.id), post));
+                return {
+                  ...prev,
+                  posts: Array.from(posts.values()).sort((a, b) => a.postNumber - b.postNumber),
+                };
+              };
+              if (isMsgReader) {
+                setMsgTargetInlineReply(null);
+                setMsgDetail(editUpdate);
+                setMessageResumeTop(undefined);
+                setMsgTargetFloorFocusFooter(false);
+                setMsgTargetFloorHighlight(true);
+                setMsgTargetFloor(post.postNumber);
+                setMsgJumpNonce((n) => n + 1);
+              } else {
+                setTargetInlineReply(null);
+                setActiveDetail(editUpdate);
+                setHomeResumeTop(undefined);
+                setTargetFloorFocusFooter(false);
+                setTargetFloorHighlight(true);
+                setTargetFloor(post.postNumber);
+                setTargetJumpNonce((n) => n + 1);
+              }
+              return;
+            }
+
+            // REPLY: if ONLY_OP / SUMMARY filter is active, switch cleanly back to ALL targeting the new reply
+            const wasFiltered = isMsgReader
+              ? msgOnlyOp || msgSummaryFilter
+              : onlyOpFilter || summaryFilter;
+            if (wasFiltered) {
+              const targetSummary = isMsgReader ? msgSummary : activeSummary;
+              if (targetSummary) {
+                if (isMsgReader) {
+                  setMsgTargetInlineReply(null);
+                  void openMessageTopic(targetSummary, {
+                    floor: post.postNumber,
+                    highlightFloor: true,
+                    onlyOp: false,
+                    summary: false,
+                    forceRefresh: true,
+                  });
+                } else {
+                  setTargetInlineReply(null);
+                  void openTopic(targetSummary, {
+                    floor: post.postNumber,
+                    highlightFloor: true,
+                    onlyOp: false,
+                    summary: false,
+                    forceRefresh: true,
+                    trackVisit: false,
+                  });
+                }
+                return;
+              }
+            }
+
+            const curDetail = isMsgReader ? msgDetailRef.current : activeDetailRef.current;
+            if (!curDetail) return;
+            const plan = planPostReplyUpdate(curDetail, post, mergePostPreservingBadges);
+
+            if (plan.mode === "inline") {
+              const inlineTarget: InlineReplyJumpTarget = {
+                topicId,
+                parentPostId: plan.parentPostId,
+                parentFloor: plan.parentFloor,
+                replyPost: post,
+                nonce: ++inlineReplyJumpSeqRef.current,
+              };
+              const applyInlinePlan = (prev: TopicDetailModel | null) => {
+                if (prev?.id !== topicId) return prev;
+                const latest = planPostReplyUpdate(prev, post, mergePostPreservingBadges);
+                const next = latest.mode === "inline" ? latest.nextDetail : plan.nextDetail;
+                return { ...next, viewerParticipated: true };
+              };
+              if (isMsgReader) {
+                setMsgDetail(applyInlinePlan);
+                setMessageResumeTop(undefined);
+                setMsgTargetInlineReply(inlineTarget);
+              } else {
+                setActiveDetail(applyInlinePlan);
+                setHomeResumeTop(undefined);
+                setTargetInlineReply(inlineTarget);
+              }
+              return;
+            }
+
+            if (plan.mode === "tail_immediate") {
+              const participatedDetail = { ...plan.nextDetail, viewerParticipated: true };
+              if (isMsgReader) {
+                setMsgTargetInlineReply(null);
+                setMsgDetail(participatedDetail);
+                setMessageResumeTop(undefined);
+                setMsgTargetFloorFocusFooter(false);
+                setMsgTargetFloorHighlight(true);
+                setMsgTargetFloor(plan.targetFloor);
+                setMsgJumpNonce((n) => n + 1);
+              } else {
+                setTargetInlineReply(null);
+                setActiveDetail(participatedDetail);
+                setHomeResumeTop(undefined);
+                setTargetFloorFocusFooter(false);
+                setTargetFloorHighlight(true);
+                setTargetFloor(plan.targetFloor);
+                setTargetJumpNonce((n) => n + 1);
+              }
+              return;
+            }
+
+            // plan.mode === "tail_fetch": long paginated topic reply to topic / #1 / unloaded #K ->
+            // load the true tail window (last ~20 IDs ending with newPost) so no artificial middle gap forms!
+            void fetchPostsByIds(topicId, plan.tailFetchIds, undefined, curDetail.lastReadPostNumber)
+              .catch(() => [] as PostItemModel[])
+              .then((fetchedTail) => {
+                if (isMsgReader) {
+                  if (msgDetailRef.current?.id !== topicId) return;
+                  setMsgTargetInlineReply(null);
+                  setMsgDetail((prev) =>
+                    prev?.id === topicId
+                      ? {
+                          ...mergePublishedTailPosts(prev, fetchedTail, post, mergePostPreservingBadges),
+                          viewerParticipated: true,
+                        }
+                      : prev
+                  );
+                  setMessageResumeTop(undefined);
+                  setMsgTargetFloorFocusFooter(false);
+                  setMsgTargetFloorHighlight(true);
+                  setMsgTargetFloor(plan.targetFloor);
+                  setMsgJumpNonce((n) => n + 1);
+                } else {
+                  if (activeDetailRef.current?.id !== topicId) return;
+                  setTargetInlineReply(null);
+                  setActiveDetail((prev) =>
+                    prev?.id === topicId
+                      ? {
+                          ...mergePublishedTailPosts(prev, fetchedTail, post, mergePostPreservingBadges),
+                          viewerParticipated: true,
+                        }
+                      : prev
+                  );
+                  setHomeResumeTop(undefined);
+                  setTargetFloorFocusFooter(false);
+                  setTargetFloorHighlight(true);
+                  setTargetFloor(plan.targetFloor);
+                  setTargetJumpNonce((n) => n + 1);
+                }
+              });
           } else if (act === "EDIT" && !post) {
             return;
           } else if (isWideLayout && currentTab === "MESSAGES" && msgSummary) {
-            openMessageTopic(msgSummary, { forceRefresh: true });
+            const fallbackFloor = resolveFallbackReplyTailFloor(msgDetailRef.current, msgSummary);
+            setMsgTargetInlineReply(null);
+            void openMessageTopic(msgSummary, {
+              floor: fallbackFloor,
+              highlightFloor: true,
+              onlyOp: false,
+              summary: false,
+              forceRefresh: true,
+            });
           } else if (activeSummary) {
-            openTopic(activeSummary, { forceRefresh: true });
+            const fallbackFloor = resolveFallbackReplyTailFloor(activeDetailRef.current, activeSummary);
+            setTargetInlineReply(null);
+            void openTopic(activeSummary, {
+              floor: fallbackFloor,
+              highlightFloor: true,
+              onlyOp: false,
+              summary: false,
+              forceRefresh: true,
+              trackVisit: false,
+            });
           }
         }}
         onTriggerVerify={handleReactiveVerify}
@@ -2777,6 +3596,7 @@ export const App: React.FC = () => {
   };
 
   return (
+    <UiVisualModeProvider value={uiVisualMode}>
     <div
       className="flex h-screen w-screen overflow-hidden"
       style={{ backgroundColor: "var(--canvas)", color: "var(--ink-primary)" }}
@@ -2812,16 +3632,50 @@ export const App: React.FC = () => {
             cfAttentionNeeded={cfAttentionNeeded && !cfAttentionDismissed}
             connectionPending={connectionPending}
             verifyActive={verifyActive}
+            pinnedTopics={pinnedTopics}
+            knownTopics={topics}
+            categories={categories}
+            getPinnedDrawerAnchorRect={getPinnedDrawerAnchorRect}
+            onOpenPinnedTopic={(item) => {
+              setHomeReaderHistory([]);
+              openTopicById(item.topicId, item.title, undefined, false);
+            }}
+            onUnpinTopic={unpinTopic}
+            onMovePinnedTopic={movePinnedTopic}
             onTriggerVerify={() => { void handleTriggerVerify({ source: "sidebar" }); }}
             onSelectTab={(tab) => {
               if (tab === currentTab) {
-                setNarrowShowingReader(false);
+                if (!isWideLayout && narrowShowingReader) {
+                  setNarrowShowingReader(false);
+                  lastHomeTabClickAtRef.current = 0;
+                  return;
+                }
                 if (feedCollapsed) {
                   triggerPaneAnim("feed");
                   setFeedCollapsed(false);
                 }
+                if (tab === "HOME") {
+                  const now = Date.now();
+                  const isDoubleClick =
+                    lastHomeTabClickAtRef.current > 0 &&
+                    now - lastHomeTabClickAtRef.current <= 450 &&
+                    now - lastHomeDoubleRefreshAtRef.current >= 500;
+                  setHomeFeedScrollToTopNonce((n) => n + 1);
+                  if (isDoubleClick) {
+                    lastHomeTabClickAtRef.current = 0;
+                    lastHomeDoubleRefreshAtRef.current = now;
+                    if (pendingNewCount > 0) {
+                      applyPendingNewTopicsNow();
+                    } else {
+                      void loadFeed({ reason: "manual", bypassShortCache: true });
+                    }
+                  } else {
+                    lastHomeTabClickAtRef.current = now;
+                  }
+                }
                 return;
               }
+              lastHomeTabClickAtRef.current = 0;
               if (tab === "MESSAGES" && !msgSummary) setFeedCollapsed(false);
               if (tab === "HOME" && !activeSummary) setFeedCollapsed(false);
               if (preferences.keepOpenTopics && visibleTopic) {
@@ -2896,6 +3750,8 @@ export const App: React.FC = () => {
                 }}
                 lastVerifiedAtMs={lastVerifiedAtMs}
                 onTriggerVerify={handleReactiveVerify}
+                manualRefreshNonce={discoverManualRefreshNonce}
+                onRefreshStateChange={setDiscoverRefreshState}
               />
             ) : currentTab === "PROFILE" ? (
               <ProfileSettingsView
@@ -2927,6 +3783,18 @@ export const App: React.FC = () => {
                   setHomeReaderHistory([]);
                   openTopicById(tid, title, floor, true);
                 }}
+                onStartPm={(recipient) => {
+                  if (!isAuthorized) {
+                    requestGuestLogin("登录后发送私信", "登录 LINUX DO 账号即可私信交流");
+                    return;
+                  }
+                  setPendingPmRecipient(recipient);
+                  setNarrowShowingReader(false);
+                  setCurrentTab("MESSAGES");
+                }}
+                pinnedTopics={pinnedTopics}
+                onUnpinTopic={unpinTopic}
+                onMovePinnedTopic={movePinnedTopic}
                 onResumeComposerDraft={(req) => launchOrAppendComposer(req)}
                 onInspectUser={(uname) => setInspectedUsername(uname)}
                 onInspectBadge={(b) => setInspectedBadge(b)}
@@ -2958,8 +3826,9 @@ export const App: React.FC = () => {
               (() => {
                 const railWidthPx = platform === "macos" ? 76 : 72;
                 const workspaceWidthPx = Math.max(320, windowWidth - railWidthPx);
-                const splitFractionPct = Math.round(preferences.splitFraction * 1000) / 10;
-                const leftSplitPx = Math.max(320, Math.round(workspaceWidthPx * preferences.splitFraction));
+                const safeSplitFraction = sanitizeSplitFraction(preferences.splitFraction);
+                const splitFractionPct = Math.round(safeSplitFraction * 1000) / 10;
+                const leftSplitPx = Math.max(320, Math.round(workspaceWidthPx * safeSplitFraction));
                 const rightSplitPx = Math.max(360, workspaceWidthPx - leftSplitPx);
                 const centeredFeedMaxWidthPx = readerCollapsed ? 820 : Math.max(leftSplitPx, 820);
                 const lockLeftInnerWidth = !isDraggingSplit && (feedCollapsed || paneAnimKind === "feed");
@@ -2982,7 +3851,7 @@ export const App: React.FC = () => {
                         ? "100%"
                         : `${splitFractionPct}%`,
                     opacity: feedCollapsed ? 0 : 1,
-                    willChange: isDraggingSplit ? "auto" : "width, opacity",
+                    willChange: !isDraggingSplit && paneAnimKind !== null ? "width, opacity" : undefined,
                   }}
                 >
                   <div
@@ -2999,7 +3868,6 @@ export const App: React.FC = () => {
                         : {
                             width: "100%",
                             minWidth: isDraggingSplit ? 320 : undefined,
-                            transform: "translate3d(0, 0, 0)",
                           }
                     }
                   >
@@ -3012,6 +3880,9 @@ export const App: React.FC = () => {
                       selectedTopicId={msgSummary?.id ?? null}
                       chatUnread={chatUnread}
                       pmRefreshNonce={pmRefreshNonce}
+                      notifRefreshNonce={notifRefreshNonce}
+                      manualRefreshNonce={messagesManualRefreshNonce}
+                      onRefreshStateChange={setMessagesRefreshState}
                       initialComposeRecipient={pendingPmRecipient}
                       onConsumeInitialRecipient={() => setPendingPmRecipient(null)}
                       onOpenNotificationTopic={(tid, title, postNum, opts) => {
@@ -3046,6 +3917,7 @@ export const App: React.FC = () => {
                     />
                   ) : (
                     <HomeFeedPane
+                      scrollToTopNonce={homeFeedScrollToTopNonce}
                       showHomeMotto={preferences.showHomeMotto}
                       topics={topics}
                       categories={categories}
@@ -3174,7 +4046,7 @@ export const App: React.FC = () => {
                   } ${readerCollapsed ? "pointer-events-none" : ""}`}
                   style={{
                     opacity: readerCollapsed ? 0 : 1,
-                    willChange: isDraggingSplit ? "auto" : "opacity",
+                    willChange: !isDraggingSplit && paneAnimKind !== null ? "opacity" : undefined,
                   }}
                 >
                   <div
@@ -3191,7 +4063,6 @@ export const App: React.FC = () => {
                           }
                         : {
                             width: "100%",
-                            transform: "translate3d(0, 0, 0)",
                           }
                     }
                   >
@@ -3221,12 +4092,19 @@ export const App: React.FC = () => {
                       highlightTargetFloor={activeRightFloorHighlight}
                       focusTargetFooter={activeRightFocusFooter}
                       targetJumpNonce={activeRightNonce}
+                      targetInlineReply={activeRightInlineReply}
                       onlyOpFilter={activeRightOnlyOp}
                       summaryFilter={
                         currentTab === "MESSAGES" ? msgSummaryFilter : summaryFilter
                       }
                       isAuthorized={isAuthorized}
                       currentUser={currentUser}
+                      isPinned={Boolean(activeRightSummary && pinnedTopicIdSet.has(activeRightSummary.id))}
+                      onTogglePin={
+                        activeRightSummary
+                          ? () => togglePinTopic(activeRightSummary, activeRightDetail)
+                          : undefined
+                      }
                       confirmedReadFloor={Math.max(
                         activeRightDetail?.lastReadPostNumber ?? 0,
                         activeRightSummary ? readFloors[String(activeRightSummary.id)] ?? 0 : 0
@@ -3335,6 +4213,9 @@ export const App: React.FC = () => {
                 selectedTopicId={null}
                 chatUnread={chatUnread}
                 pmRefreshNonce={pmRefreshNonce}
+                notifRefreshNonce={notifRefreshNonce}
+                manualRefreshNonce={messagesManualRefreshNonce}
+                onRefreshStateChange={setMessagesRefreshState}
                 initialComposeRecipient={pendingPmRecipient}
                 onConsumeInitialRecipient={() => setPendingPmRecipient(null)}
                 onOpenNotificationTopic={(tid, title, postNum, opts) => {
@@ -3366,6 +4247,7 @@ export const App: React.FC = () => {
               />
             ) : (
               <HomeFeedPane
+                scrollToTopNonce={homeFeedScrollToTopNonce}
                 openTopicBar={renderOpenTopics()}
                 showHomeMotto={preferences.showHomeMotto}
                 topics={topics}
@@ -3435,10 +4317,13 @@ export const App: React.FC = () => {
                   highlightTargetFloor={targetFloorHighlight}
                   focusTargetFooter={targetFloorFocusFooter}
                   targetJumpNonce={targetJumpNonce}
+                  targetInlineReply={targetInlineReply}
                   onlyOpFilter={onlyOpFilter}
                   summaryFilter={summaryFilter}
                   isAuthorized={isAuthorized}
                   currentUser={currentUser}
+                  isPinned={Boolean(activeSummary && pinnedTopicIdSet.has(activeSummary.id))}
+                  onTogglePin={() => togglePinTopic(activeSummary, activeDetail)}
                   confirmedReadFloor={Math.max(
                     activeDetail?.lastReadPostNumber ?? 0,
                     activeSummary ? readFloors[String(activeSummary.id)] ?? 0 : 0
@@ -3495,6 +4380,120 @@ export const App: React.FC = () => {
                 />
               </div>
             )}
+            {(() => {
+              const hasFloatingRefreshBlocker = Boolean(
+                composerReq ||
+                  showGlobalSearch ||
+                  lightboxState ||
+                  showAuthModal ||
+                  showQrLoginModal ||
+                  showLogoutConfirm ||
+                  showSiteBadgesModal ||
+                  inspectedUsername ||
+                  inspectedBadge ||
+                  guestPrompt ||
+                  betaModalInfo ||
+                  verifyActive
+              );
+              if (
+                preferences.floatingRefreshButton !== true ||
+                currentTab === "PROFILE" ||
+                hasFloatingRefreshBlocker
+              ) {
+                return null;
+              }
+              const homeTargetsReader =
+                currentTab === "HOME" &&
+                Boolean(activeSummary) &&
+                ((!isWideLayout && narrowShowingReader) || (isWideLayout && feedCollapsed));
+              const messagesTargetsReader =
+                currentTab === "MESSAGES" &&
+                Boolean(msgSummary) &&
+                isWideLayout &&
+                feedCollapsed;
+
+              let targetLabel = "刷新首页列表";
+              let floatingBusy = feedLoading;
+              let floatingFailed = Boolean(feedError);
+              let floatingResetKey: string | number = `home-feed-${currentSort}-${selectedCategoryId ?? "all"}-${selectedTag ?? ""}`;
+              let handleFloatingRefresh = () => {
+                setHomeFeedScrollToTopNonce((n) => n + 1);
+                markManualRetryIntent();
+                if (pendingNewCount > 0) {
+                  applyPendingNewTopicsNow();
+                } else {
+                  void loadFeed({ reason: "manual", bypassShortCache: true });
+                }
+              };
+
+              if (homeTargetsReader && activeSummary) {
+                targetLabel = "刷新当前话题";
+                floatingBusy = readerLoading || readerFilterLoading;
+                floatingFailed = Boolean(readerError);
+                floatingResetKey = `home-reader-${activeSummary.id}`;
+                handleFloatingRefresh = () => {
+                  markManualRetryIntent();
+                  void openTopic(activeSummary, {
+                    onlyOp: onlyOpFilter,
+                    summary: summaryFilter,
+                    forceRefresh: true,
+                    inPlace: true,
+                  });
+                };
+              } else if (messagesTargetsReader && msgSummary) {
+                targetLabel = "刷新当前话题";
+                floatingBusy = msgReaderLoading || msgFilterLoading;
+                floatingFailed = Boolean(msgReaderError);
+                floatingResetKey = `msg-reader-${msgSummary.id}`;
+                handleFloatingRefresh = () => {
+                  markManualRetryIntent();
+                  void openMessageTopic(msgSummary, {
+                    onlyOp: msgOnlyOp,
+                    summary: msgSummaryFilter,
+                    forceRefresh: true,
+                    inPlace: true,
+                  });
+                };
+              } else if (currentTab === "DISCOVER") {
+                targetLabel = "刷新热门话题";
+                floatingBusy = discoverRefreshState.loading;
+                floatingFailed = discoverRefreshState.failed;
+                floatingResetKey = "discover";
+                handleFloatingRefresh = () => {
+                  markManualRetryIntent();
+                  setDiscoverManualRefreshNonce((n) => n + 1);
+                };
+              } else if (currentTab === "MESSAGES") {
+                targetLabel = "刷新消息列表";
+                floatingBusy = messagesRefreshState.loading;
+                floatingFailed = messagesRefreshState.failed;
+                floatingResetKey = "messages";
+                handleFloatingRefresh = () => {
+                  markManualRetryIntent();
+                  setMessagesManualRefreshNonce((n) => n + 1);
+                };
+              }
+
+              return (
+                <FloatingRefreshButton
+                  containerRef={splitContainerRef}
+                  edge={normalizeFloatingRefreshEdge(preferences.floatingRefreshEdge)}
+                  yRatio={clampFloatingRefreshYRatio(preferences.floatingRefreshYRatio)}
+                  refreshing={floatingBusy}
+                  failed={floatingFailed}
+                  resetKey={floatingResetKey}
+                  targetLabel={targetLabel}
+                  onRefresh={handleFloatingRefresh}
+                  onPositionChange={(nextEdge, nextYRatio) => {
+                    updatePreferences({
+                      ...preferences,
+                      floatingRefreshEdge: nextEdge,
+                      floatingRefreshYRatio: nextYRatio,
+                    });
+                  }}
+                />
+              );
+            })()}
           </div>
         </>
       )}
@@ -3641,7 +4640,10 @@ export const App: React.FC = () => {
             feedGenerationRef.current += 1;
             feedLoadedOnceRef.current = false;
             setFeedCollapsed(false);
-            setReaderCollapsed(false);
+            setHomeReaderCollapsed(true);
+            setMsgReaderCollapsed(true);
+            homeReaderManuallyCollapsedRef.current = false;
+            msgReaderManuallyCollapsedRef.current = false;
             setPendingFeed(createEmptyPendingFeedSnapshot());
             setIsGuestMode(false);
             setTopics([]);
@@ -3990,5 +4992,6 @@ export const App: React.FC = () => {
         </div>
       )}
     </div>
+    </UiVisualModeProvider>
   );
 };
