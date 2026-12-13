@@ -871,7 +871,7 @@ class MainActivity : ComponentActivity() {
                 if (decoded != null) {
                     callback(Result.success(decoded))
                 } else {
-                    callback(Result.failure(IllegalStateException("未能从图片中识别到有效二维码")))
+                    callback(Result.failure(IllegalStateException("Không nhận diện được mã QR hợp lệ trong ảnh")))
                 }
             }
         }
@@ -1115,21 +1115,21 @@ class MainActivity : ComponentActivity() {
                 false
             }
         }
-        if (!launched) return Result.failure(IllegalStateException("无法打开系统文件保存选择器"))
+        if (!launched) return Result.failure(IllegalStateException("Không thể mở trình chọn nơi lưu tệp của hệ thống"))
         val targetUri = try {
             withTimeoutOrNull(120_000L) { deferred.await() }
         } finally {
             if (pendingSafImageSaveDeferred === deferred) {
                 pendingSafImageSaveDeferred = null
             }
-        } ?: return Result.failure(IllegalStateException("已取消保存图片"))
+        } ?: return Result.failure(IllegalStateException("Đã hủy lưu ảnh"))
         return withContext(Dispatchers.IO) {
             runCatching {
                 contentResolver.openOutputStream(targetUri, "wt")?.use { out ->
                     out.write(bytes)
                     out.flush()
-                } ?: error("无法写入所选位置")
-                "已保存图片到所选位置"
+                } ?: error("Không thể ghi vào vị trí đã chọn")
+                "Đã lưu ảnh vào vị trí đã chọn"
             }
         }
     }
@@ -1303,11 +1303,11 @@ class MainActivity : ComponentActivity() {
                 if (item != null) picked += item
             }
             val notices = buildList {
-                if (truncatedCount > 0) add("单次最多选择 $maxFileCount 个文件，已略过 $truncatedCount 个")
-                if (oversizeCount > 0) add("有 $oversizeCount 个文件超过 20MB 限制已跳过")
-                if (batchLimitSkippedCount > 0) add("已达单批 36MB 内存上限，已跳过 $batchLimitSkippedCount 个文件")
-                if (oomOccurred) add("可用内存不足，已停止加载剩余图片")
-                if (failedCount > 0) add("有 $failedCount 个文件读取失败")
+                if (truncatedCount > 0) add("Mỗi lần chọn tối đa $maxFileCount tệp, đã bỏ qua $truncatedCount tệp")
+                if (oversizeCount > 0) add("Đã bỏ qua $oversizeCount tệp vượt giới hạn 20MB")
+                if (batchLimitSkippedCount > 0) add("Đã đạt giới hạn bộ nhớ 36MB mỗi lượt, đã bỏ qua $batchLimitSkippedCount tệp")
+                if (oomOccurred) add("Không đủ bộ nhớ, đã dừng tải các ảnh còn lại")
+                if (failedCount > 0) add("Không đọc được $failedCount tệp")
             }
             withContext(Dispatchers.Main) {
                 if (picked.isNotEmpty()) {
@@ -1315,12 +1315,12 @@ class MainActivity : ComponentActivity() {
                     if (notices.isNotEmpty()) {
                         android.widget.Toast.makeText(
                             this@MainActivity,
-                            notices.joinToString("；"),
+                            notices.joinToString("; "),
                             android.widget.Toast.LENGTH_LONG
                         ).show()
                     }
                 } else {
-                    val emptyMsg = notices.joinToString("；").ifBlank { "所选文件无法读取或超过 20MB 限制" }
+                    val emptyMsg = notices.joinToString("; ").ifBlank { "Không đọc được tệp đã chọn hoặc tệp vượt giới hạn 20MB" }
                     android.widget.Toast.makeText(
                         this@MainActivity,
                         emptyMsg,
@@ -1747,9 +1747,9 @@ class MainActivity : ComponentActivity() {
                     pendingApkInstall = null
                     val exported = saveApkToSystemDownloads(apkFile)
                     if (exported) {
-                        error("当前旧版测试包签名不一致，无法直接覆盖。新安装包已保存至系统「下载」目录，请先卸载旧版再安装（后续版本均可直接升级）")
+                        error("Chữ ký bản thử nghiệm cũ không khớp nên không thể cài đè. Gói cài mới đã được lưu vào thư mục «Tải xuống», hãy gỡ bản cũ rồi cài lại (các bản sau có thể nâng cấp trực tiếp)")
                     } else {
-                        error("当前旧版测试包签名不一致，请先卸载旧版后再下载安装新版本（后续版本均可直接升级）")
+                        error("Chữ ký bản thử nghiệm cũ không khớp, hãy gỡ bản cũ rồi tải và cài bản mới (các bản sau có thể nâng cấp trực tiếp)")
                     }
                 }
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
@@ -1759,7 +1759,7 @@ class MainActivity : ComponentActivity() {
                     runOnUiThread {
                         android.widget.Toast.makeText(
                             applicationContext,
-                            "请先允许安装未知应用，授权后将自动继续升级",
+                            "Hãy cho phép cài ứng dụng không rõ nguồn, sau khi cấp quyền sẽ tự tiếp tục nâng cấp",
                             android.widget.Toast.LENGTH_LONG
                         ).show()
                         val settingsIntent = Intent(
@@ -1883,7 +1883,7 @@ class MainActivity : ComponentActivity() {
             pendingQrImageCallback = onResult
             runCatching { qrImagePickerLauncher.launch("image/*") }.onFailure { err ->
                 pendingQrImageCallback = null
-                onResult(Result.failure(IllegalStateException(err.message ?: "无法打开相册")))
+                onResult(Result.failure(IllegalStateException(err.message ?: "Không thể mở thư viện ảnh")))
             }
         }
 
@@ -5859,9 +5859,9 @@ internal fun AndroidWebLoginModal(
         runCatching { view?.stopLoading() }
         val deepSupported = BrowserEnvironmentReset.isDeepResetSupported()
         pageError = if (deepSupported) {
-            "站点连续拒收验证结果，已自动重置网页环境但仍未通过。可尝试深度重置（需重启应用），或关闭后更换网络节点重试。"
+            "Trang liên tục từ chối kết quả xác minh. Đã tự đặt lại môi trường web nhưng vẫn chưa qua. Có thể thử đặt lại sâu (cần khởi động lại ứng dụng), hoặc đóng lại rồi đổi nút mạng và thử lại."
         } else {
-            "站点连续拒收验证结果，已自动重置网页环境但仍未通过。请关闭后更换网络节点或稍后再试。"
+            "Trang liên tục từ chối kết quả xác minh. Đã tự đặt lại môi trường web nhưng vẫn chưa qua. Hãy đóng lại rồi đổi nút mạng hoặc thử lại sau."
         }
         LinDoDiagnosticLogger.warn(
             DiagnosticCategory.NETWORK,
@@ -6123,7 +6123,7 @@ internal fun AndroidWebLoginModal(
                     if (err is CancellationException) throw err
                     isLoading = false
                     progress = 100
-                    pageError = "页面加载失败，请点击重新加载。"
+                    pageError = "Tải trang thất bại, hãy nhấn Tải lại."
                     LinDoDiagnosticLogger.warn(DiagnosticCategory.NETWORK, "SiteVerify",
                         "Modal verify loadUrl failed: ${err.javaClass.simpleName}", throwable = err)
                 }
@@ -6139,26 +6139,26 @@ internal fun AndroidWebLoginModal(
                     if (err is CancellationException) throw err
                     isLoading = false
                     progress = 100
-                    pageError = "页面加载失败，请点击重新加载，或点击右上角在系统浏览器中打开。"
+                    pageError = "Tải trang thất bại, hãy nhấn Tải lại hoặc nhấn góc trên bên phải để mở bằng trình duyệt hệ thống."
                     LinDoDiagnosticLogger.warn(DiagnosticCategory.SYSTEM, "WebModal", "Modal browse loadUrl failed: ${err.javaClass.simpleName}")
                 }
             }
         }
     }
 
-    val toolbarTitle = if (verifying) "安全确认" else webPageToolbarLabel(initialUrl, currentUrl.ifBlank { startUrl }, pageTitle)
+    val toolbarTitle = if (verifying) "Xác nhận bảo mật" else webPageToolbarLabel(initialUrl, currentUrl.ifBlank { startUrl }, pageTitle)
     val deepResetSupported = BrowserEnvironmentReset.isDeepResetSupported()
     val effectiveErrorMessage = when {
         circuitBroken && confirmingDeepReset ->
-            "确认深度重置网页环境并重启 Lindo？\n将切换全新的浏览器数据目录；linux.do 登录状态会保留，connect、credit 等子站可能需要重新登录。"
+            "Xác nhận đặt lại sâu môi trường web và khởi động lại Lindo?\nỨng dụng sẽ chuyển sang thư mục dữ liệu trình duyệt mới; trạng thái đăng nhập linux.do được giữ, các trang con như connect, credit có thể cần đăng nhập lại."
         else -> pageError
     }
     val effectiveErrorPrimaryLabel = when {
         noChallengePrompted -> "Quay lại trang trước"
-        circuitBroken && confirmingDeepReset -> "确认并重启"
-        circuitBroken && deepResetSupported -> "深度重置（需重启）"
-        circuitBroken -> "关闭"
-        else -> "重新加载"
+        circuitBroken && confirmingDeepReset -> "Xác nhận và khởi động lại"
+        circuitBroken && deepResetSupported -> "Đặt lại sâu (cần khởi động lại)"
+        circuitBroken -> "Đóng"
+        else -> "Tải lại"
     }
     val effectiveErrorPrimaryAction: (() -> Unit)? = when {
         noChallengePrompted -> ::closePage
@@ -6173,7 +6173,7 @@ internal fun AndroidWebLoginModal(
                     }
                     if (!triggered) {
                         confirmingDeepReset = false
-                        pageError = "当前无法执行深度重置，请关闭后稍后再试。"
+                        pageError = "Hiện không thể đặt lại sâu, hãy đóng lại và thử lại sau."
                     }
                 }
             }
@@ -6183,8 +6183,8 @@ internal fun AndroidWebLoginModal(
         else -> null
     }
     val effectiveErrorSecondaryLabel = when {
-        circuitBroken && confirmingDeepReset -> "返回"
-        circuitBroken && deepResetSupported -> "关闭"
+        circuitBroken && confirmingDeepReset -> "Quay lại"
+        circuitBroken && deepResetSupported -> "Đóng"
         else -> null
     }
     val effectiveErrorSecondaryAction: (() -> Unit)? = when {
@@ -6264,7 +6264,7 @@ internal fun AndroidWebLoginModal(
             (loginHint ?: loadingHint)?.let { hint ->
                 WebModalInlineBanner(
                     message = hint,
-                    actionLabel = if (canRetryLookup) "重新确认登录" else null,
+                    actionLabel = if (canRetryLookup) "Xác nhận lại đăng nhập" else null,
                     onAction = if (canRetryLookup) {
                         {
                             canRetryLookup = false
@@ -6309,9 +6309,9 @@ internal fun AndroidWebLoginModal(
                         isLoading = false
                         progress = 100
                         pageError = if (verifying) {
-                            "内置安全校验组件初始化异常，请点击重新加载。"
+                            "Thành phần kiểm tra bảo mật tích hợp khởi tạo lỗi, hãy nhấn Tải lại."
                         } else {
-                            "内置浏览器组件初始化异常，请点击右上角在系统浏览器中打开，或点击重新加载。"
+                            "Thành phần trình duyệt tích hợp khởi tạo lỗi, hãy nhấn góc trên bên phải để mở bằng trình duyệt hệ thống, hoặc nhấn Tải lại."
                         }
                     } else {
                         val createSeq = factoryCreateCount.incrementAndGet()
@@ -6816,9 +6816,9 @@ internal fun AndroidWebLoginModal(
                                 isLoading = false
                                 progress = 100
                                 pageError = if (verifying) {
-                                    "页面加载失败，请检查网络后重新加载。"
+                                    "Tải trang thất bại, hãy kiểm tra mạng rồi tải lại."
                                 } else {
-                                    "页面加载失败，请检查网络后重新加载，或点击右上角在系统浏览器中打开。"
+                                    "Tải trang thất bại, hãy kiểm tra mạng rồi tải lại, hoặc nhấn góc trên bên phải để mở bằng trình duyệt hệ thống."
                                 }
                                 LinDoDiagnosticLogger.warn(
                                     DiagnosticCategory.NETWORK,
@@ -6859,9 +6859,9 @@ internal fun AndroidWebLoginModal(
                                     isLoading = false
                                     progress = 100
                                     pageError = if (verifying) {
-                                        "页面渲染异常中断，请点击重新加载。"
+                                        "Hiển thị trang bị gián đoạn, hãy nhấn Tải lại."
                                     } else {
-                                        "页面渲染异常中断，请点击重新加载，或点击右上角在系统浏览器中打开。"
+                                        "Hiển thị trang bị gián đoạn, hãy nhấn Tải lại hoặc nhấn góc trên bên phải để mở bằng trình duyệt hệ thống."
                                     }
                                 }
                                 runCatching { releaseNativeWebView(v, rendererGone = true) }
@@ -7071,10 +7071,10 @@ internal fun AndroidWebLoginModal(
                     val state = obj.optString("state")
                     canRetryLookup = state in setOf("guest", "lookupChallenge", "denied") || (state == "error" && !obj.has("rateLimitAttempt"))
                     loginHint = when (state) {
-                        "guest" -> "站点尚未确认登录账号，完成网页登录后可重新确认。"
-                        "lookupChallenge" -> "站点要求进一步确认，请按站点页面提示操作，完成后重新确认。"
-                        "denied" -> "站点拒绝了登录状态查询，可重新确认。"
-                        "error" -> if (obj.has("rateLimitAttempt")) "站点暂时限制了登录状态查询，请稍后重试。"
+                        "guest" -> "Trang chưa xác nhận tài khoản đăng nhập. Hoàn tất đăng nhập web rồi xác nhận lại."
+                        "lookupChallenge" -> "Trang yêu cầu xác nhận thêm. Hãy làm theo hướng dẫn trên trang rồi xác nhận lại."
+                        "denied" -> "Trang từ chối truy vấn trạng thái đăng nhập, có thể xác nhận lại."
+                        "error" -> if (obj.has("rateLimitAttempt")) "Trang tạm giới hạn truy vấn trạng thái đăng nhập, hãy thử lại sau."
                             else "Chưa xác định được trạng thái đăng nhập. Bạn có thể kiểm tra lại."
                         else -> null
                     }
@@ -7084,7 +7084,7 @@ internal fun AndroidWebLoginModal(
                             val now = android.os.SystemClock.elapsedRealtime()
                             if (identityReadySince == 0L) identityReadySince = now
                             if (now - identityReadySince >= 3_000) {
-                                loginHint = "站点已识别账号，浏览器尚未保存登录会话。可在此页继续等待或关闭后重新登录。"
+                                loginHint = "Trang đã nhận diện tài khoản nhưng trình duyệt chưa lưu phiên đăng nhập. Có thể tiếp tục chờ ở trang này hoặc đóng lại rồi đăng nhập lại."
                             }
                         }
                     } else identityReadySince = 0L

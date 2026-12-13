@@ -261,7 +261,7 @@ private fun AppEntry(item: SavedApp, open: (SavedApp) -> Unit, favorite: (SavedA
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             AppMark(item)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(item.title, fontSize = 15.sp, color = p.inkPrimary, fontWeight = FontWeight.Medium,
+                Text(wikiLabel(item.title), fontSize = 15.sp, color = p.inkPrimary, fontWeight = FontWeight.Medium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (subtitle != null) Text(subtitle, color = p.inkSecondary, fontSize = 12.5.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)

@@ -1,4 +1,5 @@
 package do_.linux.lindo.core.network
+import do_.linux.lindo.core.copy.platformCopy
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -10,7 +11,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.*
 
 internal enum class ForumConnectionStage(val label: String) {
-    Idle(""), Checking("正在恢复连接…"), Retry("连接未恢复 · 重试连接"), VerifyAgain("站点仍需验证")
+    Idle(""), Checking(platformCopy("正在恢复连接…", "Đang khôi phục kết nối…")), Retry(platformCopy("连接未恢复 · 重试连接", "Chưa khôi phục kết nối · Thử lại")), VerifyAgain(platformCopy("站点仍需验证", "Trang vẫn cần xác minh"))
 }
 
 internal class AndroidForumRead private constructor(val url: String, val headers: Map<String, String>, val topic: Int?) {

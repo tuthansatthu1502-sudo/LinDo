@@ -23,6 +23,7 @@ enum class UiErrorKind {
             if (clean.isEmpty()) return GENERAL
             if (clean.contains(LinDoNetworkCopy.SITE_VERIFICATION_REQUIRED.text) ||
                 clean.contains("站点验证") ||
+                clean.contains("xác minh trang", ignoreCase = true) ||
                 clean.contains("Cloudflare", ignoreCase = true)
             ) {
                 return SITE_VERIFICATION
@@ -34,6 +35,7 @@ enum class UiErrorKind {
                 clean.contains("重新登录") ||
                 clean.contains("登录已过期") ||
                 clean.contains("登录状态已过期") ||
+                clean.containsAnyIgnoreCase(VI_LOGIN_REQUIRED_KEYWORDS) ||
                 clean.contains("not_logged_in", ignoreCase = true)
             if (explicitLoginRequired) {
                 return GUEST_LOGIN_REQUIRED
@@ -44,9 +46,10 @@ enum class UiErrorKind {
                 clean.contains("无权") ||
                 clean.contains("受限") ||
                 clean.contains("私密") ||
-                clean.contains("等级")
+                clean.contains("等级") ||
+                clean.containsAnyIgnoreCase(VI_AUTH_OR_PERMISSION_KEYWORDS)
             if (authOrPerm) {
-                return if (!isAuthorized && !clean.contains("等级")) {
+                return if (!isAuthorized && !clean.contains("等级") && !clean.containsAnyIgnoreCase(VI_TRUST_LEVEL_KEYWORDS)) {
                     GUEST_LOGIN_REQUIRED
                 } else {
                     AUTH_OR_PERMISSION
@@ -59,7 +62,8 @@ enum class UiErrorKind {
                 clean.contains("不完整") ||
                 clean.contains("加载失败") ||
                 clean.contains("楼层加载失败") ||
-                clean.contains("超时")
+                clean.contains("超时") ||
+                clean.containsAnyIgnoreCase(VI_TRANSIENT_KEYWORDS)
             return if (transient) TRANSIENT_RECOVERABLE else GENERAL
         }
     }
@@ -68,7 +72,8 @@ enum class UiErrorKind {
 fun String?.isSiteVerificationError(): Boolean {
     if (this.isNullOrBlank()) return false
     return this.contains(LinDoNetworkCopy.SITE_VERIFICATION_REQUIRED.text) ||
-        this.contains("站点验证")
+        this.contains("站点验证") ||
+        this.contains("xác minh trang", ignoreCase = true)
 }
 
 /**
@@ -100,8 +105,25 @@ fun String?.isAuthOrPermissionError(): Boolean {
         this.contains("登录") ||
         this.contains("等级") ||
         this.contains("受限") ||
-        this.contains("私密")
+        this.contains("私密") ||
+        this.containsAnyIgnoreCase(VI_AUTH_OR_PERMISSION_KEYWORDS)
 }
+
+// Android shows Vietnamese error copy; keep these in sync with the Chinese keywords above.
+// Rate-limit wording ("quá thường xuyên") is deliberately absent so 429 errors never look transient.
+private val VI_LOGIN_REQUIRED_KEYWORDS = listOf(
+    "yêu cầu đăng nhập", "cần đăng nhập", "vui lòng đăng nhập", "hãy đăng nhập", "đăng nhập lại"
+)
+private val VI_TRUST_LEVEL_KEYWORDS = listOf("mức độ tin cậy", "cấp độ tin cậy")
+private val VI_AUTH_OR_PERMISSION_KEYWORDS = listOf(
+    "đăng nhập", "không có quyền", "chưa có quyền", "quyền truy cập", "bị hạn chế", "phần hạn chế"
+) + VI_TRUST_LEVEL_KEYWORDS
+private val VI_TRANSIENT_KEYWORDS = listOf(
+    "mạng", "kết nối", "tạm thời không khả dụng", "không đầy đủ", "tải thất bại", "không tải được", "quá thời gian"
+)
+
+private fun String.containsAnyIgnoreCase(keywords: List<String>): Boolean =
+    keywords.any { contains(it, ignoreCase = true) }
 
 /**
  * Discourse 信任等级枚举（取代 `when (trustLevel) { 0 -> ... 4 -> ... }`）
@@ -392,10 +414,10 @@ enum class TopicNotificationLevel(
     val shortTitle: String,
     val detailHint: String
 ) {
-    WATCHING(3, LinDoReaderCopy.SUBSCRIPTION_WATCHING, "关注 (Watching)", "每次有新回复都发送通知，并计入未读"),
-    TRACKING(2, LinDoReaderCopy.SUBSCRIPTION_TRACKING, "追踪 (Tracking)", "显示新回复计数，仅在被 @提及 或回复时通知"),
-    REGULAR(1, LinDoReaderCopy.SUBSCRIPTION_DEFAULT, "常规 (Normal)", "仅在被 @提及 或直接回复时接收通知"),
-    MUTED(0, LinDoReaderCopy.SUBSCRIPTION_MUTED, "静音 (Muted)", "不再接收此话题的任何通知与未读计数");
+    WATCHING(3, LinDoReaderCopy.SUBSCRIPTION_WATCHING, "关注 (Watching)", platformCopy("每次有新回复都发送通知，并计入未读", "Thông báo mỗi khi có trả lời mới và tính vào chưa đọc")),
+    TRACKING(2, LinDoReaderCopy.SUBSCRIPTION_TRACKING, "追踪 (Tracking)", platformCopy("显示新回复计数，仅在被 @提及 或回复时通知", "Hiện số trả lời mới, chỉ thông báo khi được @nhắc hoặc trả lời")),
+    REGULAR(1, LinDoReaderCopy.SUBSCRIPTION_DEFAULT, "常规 (Normal)", platformCopy("仅在被 @提及 或直接回复时接收通知", "Chỉ nhận thông báo khi được @nhắc hoặc trả lời trực tiếp")),
+    MUTED(0, LinDoReaderCopy.SUBSCRIPTION_MUTED, "静音 (Muted)", platformCopy("不再接收此话题的任何通知与未读计数", "Không nhận thông báo hay đếm chưa đọc nào từ chủ đề này"));
 
     fun nextQuickToggle(): TopicNotificationLevel = when (this) {
         REGULAR, TRACKING -> WATCHING

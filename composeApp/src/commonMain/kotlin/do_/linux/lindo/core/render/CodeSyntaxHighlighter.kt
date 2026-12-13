@@ -6,6 +6,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import do_.linux.lindo.core.copy.platformCopy
 
 /**
  * Lightweight, zero-dependency, 120Hz-safe syntax highlighter for Discourse code blocks.
@@ -87,15 +88,15 @@ object CodeSyntaxHighlighter {
         val rawLines = code.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("%%") }
         val header = rawLines.firstOrNull().orEmpty().lowercase()
         val diagramType = when {
-            header.startsWith("sequencediagram") -> "时序图 (Sequence)"
-            header.startsWith("flowchart") || header.startsWith("graph") -> "流程图 (Flowchart)"
-            header.startsWith("statediagram") -> "状态图 (State)"
-            header.startsWith("classdiagram") -> "类图 (Class)"
-            header.startsWith("erdiagram") -> "ER 关系图"
-            header.startsWith("gantt") -> "甘特图 (Gantt)"
-            header.startsWith("pie") -> "饼图 (Pie)"
-            header.startsWith("mindmap") -> "思维导图 (Mindmap)"
-            else -> "Mermaid 图表"
+            header.startsWith("sequencediagram") -> platformCopy("时序图 (Sequence)", "Sơ đồ tuần tự (Sequence)")
+            header.startsWith("flowchart") || header.startsWith("graph") -> platformCopy("流程图 (Flowchart)", "Lưu đồ (Flowchart)")
+            header.startsWith("statediagram") -> platformCopy("状态图 (State)", "Sơ đồ trạng thái (State)")
+            header.startsWith("classdiagram") -> platformCopy("类图 (Class)", "Sơ đồ lớp (Class)")
+            header.startsWith("erdiagram") -> platformCopy("ER 关系图", "Sơ đồ quan hệ ER")
+            header.startsWith("gantt") -> platformCopy("甘特图 (Gantt)", "Biểu đồ Gantt")
+            header.startsWith("pie") -> platformCopy("饼图 (Pie)", "Biểu đồ tròn (Pie)")
+            header.startsWith("mindmap") -> platformCopy("思维导图 (Mindmap)", "Sơ đồ tư duy (Mindmap)")
+            else -> platformCopy("Mermaid 图表", "Biểu đồ Mermaid")
         }
         val bodyLines = rawLines.drop(1).map { line ->
             line.replace("-->", " → ")

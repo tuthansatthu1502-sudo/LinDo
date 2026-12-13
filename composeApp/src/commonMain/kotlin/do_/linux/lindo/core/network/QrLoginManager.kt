@@ -1,4 +1,5 @@
 package do_.linux.lindo.core.network
+import do_.linux.lindo.core.copy.platformCopy
 
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
@@ -77,11 +78,11 @@ object QrLoginManager {
 
     fun parsePayload(raw: String, nowMs: Long = System.currentTimeMillis()): QrParseResult {
         val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return QrParseResult.Invalid("无效的登录二维码")
-        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return QrParseResult.Invalid("无效的登录二维码")
+        if (trimmed.isEmpty()) return QrParseResult.Invalid(platformCopy("无效的登录二维码", "Mã QR đăng nhập không hợp lệ"))
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return QrParseResult.Invalid(platformCopy("无效的登录二维码", "Mã QR đăng nhập không hợp lệ"))
         val (scheme, action) = extractSchemeAndAction(uri)
         if (scheme != "lindo" || action != "qr-login") {
-            return QrParseResult.Invalid("不是 Lindo 登录二维码")
+            return QrParseResult.Invalid(platformCopy("不是 Lindo 登录二维码", "Không phải mã QR đăng nhập Lindo"))
         }
         val params = LinkedHashMap<String, String>()
         val rawQuery = uri.rawQuery.orEmpty()
@@ -95,16 +96,16 @@ object QrLoginManager {
             }
         }
         val version = params["v"]?.trim()?.toIntOrNull()
-            ?: return QrParseResult.Invalid("无效的登录二维码")
+            ?: return QrParseResult.Invalid(platformCopy("无效的登录二维码", "Mã QR đăng nhập không hợp lệ"))
         if (version != CURRENT_VERSION) {
-            return QrParseResult.Invalid("二维码版本不受支持，请升级客户端")
+            return QrParseResult.Invalid(platformCopy("二维码版本不受支持，请升级客户端", "Phiên bản mã QR không được hỗ trợ, vui lòng nâng cấp ứng dụng"))
         }
         val apiKey = params["k"]?.trim().orEmpty()
         val otp = params["o"]?.trim().orEmpty()
         val username = params["u"]?.trim().orEmpty()
         val expMs = params["exp"]?.trim()?.ifEmpty { "0" }?.toLongOrNull()
         if (apiKey.isEmpty() || otp.isEmpty() || expMs == null || expMs < 0L) {
-            return QrParseResult.Invalid("无效的登录二维码")
+            return QrParseResult.Invalid(platformCopy("无效的登录二维码", "Mã QR đăng nhập không hợp lệ"))
         }
         val payload = QrLoginPayload(
             version = version,
@@ -114,7 +115,7 @@ object QrLoginManager {
             expiresAtEpochMs = expMs
         )
         if (payload.isExpired(nowMs)) {
-            return QrParseResult.Invalid("登录二维码已过期，请重新生成")
+            return QrParseResult.Invalid(platformCopy("登录二维码已过期，请重新生成", "Mã QR đăng nhập đã hết hạn, vui lòng tạo lại"))
         }
         return QrParseResult.Valid(payload)
     }

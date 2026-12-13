@@ -29,7 +29,7 @@ internal fun savedApp(url: String): SavedApp? {
     appServices[url]?.let { return SavedApp(url, it.first) }
     if (url.startsWith("https://wiki.linux.do/")) {
         val guide = wikiEntries.find { url == "https://wiki.linux.do/" + it.second } ?: return null
-        return SavedApp(url, guide.first)
+        return SavedApp(url, wikiLabel(guide.first))
     }
     val id = appLink.matchEntire(url)?.groupValues?.get(1) ?: return null
     return SavedApp("https://linux.do/apps/$id", id)
@@ -188,6 +188,16 @@ internal val wikiEntries = listOf(
     "社区邮箱" to "Community/LinuxDoWebMail", "社区抽奖指南" to "Community/LinuxDoLottery",
     "社区元宇宙" to "Community/LinuxDoMetaverse", "VPS" to "Encyclopedia/Cant/VPS"
 )
+internal fun wikiLabel(title: String) = when (title) {
+    "社区文化" -> platformCopy(title, "Văn hóa cộng đồng")
+    "社区守则" -> platformCopy(title, "Quy tắc cộng đồng")
+    "信任等级" -> platformCopy(title, "Cấp độ tin cậy")
+    "管理者组" -> platformCopy(title, "Nhóm quản trị")
+    "社区邮箱" -> platformCopy(title, "Hộp thư cộng đồng")
+    "社区抽奖指南" -> platformCopy(title, "Hướng dẫn rút thăm cộng đồng")
+    "社区元宇宙" -> platformCopy(title, "Vũ trụ ảo cộng đồng")
+    else -> title
+}
 
 @Composable
 private fun WikiDirectory(state: CommunityPanelState, page: CommunityPage, web: (String) -> Unit) {
@@ -196,18 +206,18 @@ private fun WikiDirectory(state: CommunityPanelState, page: CommunityPage, web: 
         modifier = Modifier.padding(16.dp).fillMaxWidth())
     val filter = query.trim()
     var library by remember { mutableStateOf(AppLibrary.load(state.owner)) }
-    val guides = wikiEntries.filter { (it.first + it.second).contains(filter, true) }
+    val guides = wikiEntries.filter { (it.first + wikiLabel(it.first) + it.second).contains(filter, true) }
     LazyColumn {
         if (guides.isEmpty()) item { AccountDetailRow(platformCopy("未找到指南", "Không tìm thấy hướng dẫn")) }
         items(guides) { (title, slug) ->
             val url = page.web + slug
-            val saved = library.find { it.url == url } ?: SavedApp(url, title, opened = false)
+            val saved = library.find { it.url == url } ?: SavedApp(url, wikiLabel(title), opened = false)
             fun update(guide: SavedApp, launch: Boolean = false) {
                 library = AppLibrary.update(state.owner, library, guide, launch)
             }
             Row(Modifier.fillMaxWidth().padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) {
-                    AccountDetailRow(title, web = true) { update(saved.copy(opened = true), launch = true); web(url) }
+                    AccountDetailRow(wikiLabel(title), web = true) { update(saved.copy(opened = true), launch = true); web(url) }
                 }
                 TextButton(onClick = { update(saved.copy(favorite = !saved.favorite)) }) {
                     Text(if (saved.favorite) platformCopy("取消收藏", "Bỏ lưu") else platformCopy("收藏", "Đã lưu"))

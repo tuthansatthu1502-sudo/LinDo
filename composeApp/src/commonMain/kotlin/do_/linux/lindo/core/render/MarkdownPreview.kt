@@ -8,6 +8,7 @@ import org.commonmark.renderer.html.HtmlRenderer
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.TextNode
+import do_.linux.lindo.core.copy.platformCopy
 
 /** CommonMark handles escaping and code literals; Discourse wrappers are added outside code. */
 object MarkdownPreview {
@@ -23,7 +24,7 @@ object MarkdownPreview {
         var source = Regex("(?m)^ {0,3}(`{3,}|~{3,})[^\\n]*\\n[\\s\\S]*?^ {0,3}\\1[\\t ]*$")
             .replace(raw) { fence ->
                 val info = fence.value.substringBefore('\n').trimStart().dropWhile { it == '`' || it == '~' }.trim()
-                val label = if ("ai" in info.split(Regex("\\s+"))) "\n\n**AI 生成**\n\n" else ""
+                val label = if ("ai" in info.split(Regex("\\s+"))) platformCopy("\n\n**AI 生成**\n\n", "\n\n**Do AI tạo**\n\n") else ""
                 label + protect(fence.value)
             }
         source = Regex("(`+)([^`]|(?!\\1)`)*?\\1").replace(source) { protect(it.value) }
@@ -72,8 +73,8 @@ object MarkdownPreview {
         val detailsRegex = Regex("""\[details(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*?)))?(\s+ai)?]((?:(?!\[details\b)[\s\S])*?)\[/details]""", RegexOption.IGNORE_CASE)
         for (depth in 0 until 8) {
             val next = detailsRegex.replace(source) {
-                val title = it.groupValues.slice(1..3).firstOrNull(String::isNotBlank) ?: "展开内容"
-                val label = if (it.groupValues[4].isNotEmpty()) " · AI 生成" else ""
+                val title = it.groupValues.slice(1..3).firstOrNull(String::isNotBlank) ?: platformCopy("展开内容", "Mở rộng nội dung")
+                val label = if (it.groupValues[4].isNotEmpty()) platformCopy(" · AI 生成", " · Do AI tạo") else ""
                 "\n<details><summary>${org.jsoup.nodes.Entities.escape(title)}$label</summary>\n\n${it.groupValues[5]}\n\n</details>\n"
             }
             if (next == source) break
@@ -111,7 +112,7 @@ object MarkdownPreview {
         }
         source = Regex("\\[poll[^\\]]*]([\\s\\S]*?)\\[/poll]", RegexOption.IGNORE_CASE).replace(source) {
             val lines = it.groupValues[1].lines().map(String::trim)
-            val title = lines.firstOrNull { line -> line.startsWith("#") }?.trimStart('#')?.trim().orEmpty().ifBlank { "投票预览" }
+            val title = lines.firstOrNull { line -> line.startsWith("#") }?.trimStart('#')?.trim().orEmpty().ifBlank { platformCopy("投票预览", "Xem trước bình chọn") }
             val options = lines.filter { line -> line.startsWith("- ") || line.startsWith("* ") }
             "\n<div class=\"poll\" data-poll-title=\"${attr(title)}\"><ul>${options.joinToString("") { opt -> "<li>${org.jsoup.nodes.Entities.escape(opt.drop(2))}</li>" }}</ul></div>\n"
         }
@@ -138,7 +139,7 @@ object MarkdownPreview {
                 else -> "note"
             }
             val foldFlag = match.groupValues[2]
-            val customTitle = match.groupValues[3].trim().ifEmpty { if (rawKind == "ai") "AI 生成" else "" }
+            val customTitle = match.groupValues[3].trim().ifEmpty { if (rawKind == "ai") platformCopy("AI 生成", "Do AI tạo") else "" }
             quote.tagName("div").addClass("markdown-alert").addClass("markdown-alert-$normalizedKind")
             if (customTitle.isNotEmpty()) {
                 quote.attr("data-callout-title", customTitle)

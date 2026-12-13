@@ -66,6 +66,11 @@ import androidx.compose.ui.unit.sp
 import do_.linux.lindo.KeystorePreferences
 import do_.linux.lindo.ui.components.LinDoIcons
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -97,7 +102,7 @@ private data class TranslationLanguage(val id: String, val label: String)
 private val translationLanguages = listOf(
     TranslationLanguage("vi", "Tiếng Việt"),
     TranslationLanguage("en", "English"),
-    TranslationLanguage("zh", "简体中文"),
+    TranslationLanguage("zh", "Tiếng Trung giản thể"),
     TranslationLanguage("ja", "日本語"),
     TranslationLanguage("ko", "한국어")
 )
@@ -332,7 +337,8 @@ internal actual fun ReaderTranslateButton(
     var error by remember { mutableStateOf<String?>(null) }
     var retryCount by remember { mutableIntStateOf(0) }
     val translatedCache = remember { mutableStateMapOf<String, String>() }
-
+    // Posts translated earlier stay translated after they scroll off screen.
+    val translatedPosts = remember(settings.provider, settings.target) { HashMap<Int, String>() }
     LaunchedEffect(
         settings.provider, settings.target, settings.openAiApiKey, settings.baseUrl, settings.model,
         pageHtml, translated, settings.autoTranslate, pauseAutoTranslation, retryCount
@@ -341,26 +347,29 @@ internal actual fun ReaderTranslateButton(
         if (!shouldTranslate) {
             translating = false
             progressText = null
+            translatedPosts.clear()
             onTranslated(emptyMap())
             return@LaunchedEffect
         }
         if (pageHtml.isEmpty()) return@LaunchedEffect
+        val configKey = settings.cacheKey()
+        fun keyOf(postId: Int, html: String) = "${settings.provider.id}:${settings.target}:$configKey:$postId:${sha256(html)}"
+        pageHtml.forEach { (postId, html) -> translatedCache[keyOf(postId, html)]?.let { translatedPosts[postId] = it } }
+        val missing = pageHtml.filter { (postId, html) -> translatedCache[keyOf(postId, html)] == null }
+        onTranslated(HashMap(translatedPosts))
+        if (missing.isEmpty()) return@LaunchedEffect
         translating = true
         error = null
-        progressText = "Đang dịch 0/${pageHtml.size}…"
+        progressText = "Đang dịch màn hình…"
         try {
-            val current = LinkedHashMap<Int, String>()
-            val configKey = settings.cacheKey()
-            pageHtml.forEachIndexed { index, (postId, html) ->
-                val cacheKey = "${settings.provider.id}:${settings.target}:$configKey:$postId:${sha256(html)}"
-                val localized = translatedCache[cacheKey] ?: translateHtml(html, settings).also {
-                    if (translatedCache.size >= 200) translatedCache.clear()
-                    translatedCache[cacheKey] = it
-                }
-                current[postId] = localized
-                progressText = "Đang dịch ${index + 1}/${pageHtml.size}…"
-                onTranslated(HashMap(current))
+            // Everything visible goes out as one batch so the screen switches language at once.
+            val localized = translateHtmlBatch(missing.map { it.second }, settings)
+            if (translatedCache.size >= 200) translatedCache.clear()
+            missing.zip(localized).forEach { (post, text) ->
+                translatedCache[keyOf(post.first, post.second)] = text
+                translatedPosts[post.first] = text
             }
+            onTranslated(HashMap(translatedPosts))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -424,6 +433,8 @@ internal actual fun FeedTranslateButton(
     var retryCount by remember { mutableIntStateOf(0) }
     val titleCache = remember { mutableStateMapOf<String, String>() }
     val excerptCache = remember { mutableStateMapOf<String, String>() }
+    val titlesOut = remember(settings.provider, settings.target) { HashMap<Int, String>() }
+    val excerptsOut = remember(settings.provider, settings.target) { HashMap<Int, String>() }
 
     LaunchedEffect(
         settings.provider, settings.target, settings.openAiApiKey, settings.baseUrl, settings.model,
@@ -433,16 +444,16 @@ internal actual fun FeedTranslateButton(
         if (!shouldTranslate) {
             translating = false
             progressText = null
+            titlesOut.clear()
+            excerptsOut.clear()
             onTranslated(emptyMap(), emptyMap())
             return@LaunchedEffect
         }
         if (topics.isEmpty()) return@LaunchedEffect
         translating = true
         error = null
-        progressText = "Đang dịch 0/${topics.size}…"
+        progressText = "Đang dịch màn hình…"
         try {
-            val titlesOut = LinkedHashMap<Int, String>()
-            val excerptsOut = LinkedHashMap<Int, String>()
             val configKey = settings.cacheKey()
             val missing = mutableListOf<Triple<Int, String, String>>()
             topics.forEach { item ->
@@ -458,11 +469,10 @@ internal actual fun FeedTranslateButton(
                     missing += item
                 }
             }
-            if (titlesOut.isNotEmpty()) {
-                onTranslated(HashMap(titlesOut), HashMap(excerptsOut))
-            }
+            onTranslated(HashMap(titlesOut), HashMap(excerptsOut))
             val batchSize = if (settings.provider == TranslationProvider.MICROSOFT) 8 else 20
-            missing.chunked(batchSize).forEach { group ->
+            val limit = Semaphore(4)
+            coroutineScope { missing.chunked(batchSize).map { group -> async { limit.withPermit {
                 val stringsToTranslate = mutableListOf<String>()
                 val targets = mutableListOf<Pair<Int, Boolean>>() // (topicId, isExcerpt)
                 group.forEach { (id, title, excerpt) ->
@@ -497,11 +507,9 @@ internal actual fun FeedTranslateButton(
                             titlesOut[id] = value
                         }
                     }
-                    onTranslated(HashMap(titlesOut), HashMap(excerptsOut))
                 }
-                val done = (titlesOut.size).coerceAtMost(topics.size)
-                progressText = "Đang dịch $done/${topics.size}…"
-            }
+            } } }.awaitAll() }
+            onTranslated(HashMap(titlesOut), HashMap(excerptsOut))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -735,13 +743,15 @@ private fun readLiveSettings(context: Context, preferences: SharedPreferences) =
     )
 }
 
-private suspend fun translateHtml(html: String, settings: LiveTranslationSettings): String = withContext(Dispatchers.Default) {
-    val body = Jsoup.parseBodyFragment(html).body()
+private suspend fun translateHtmlBatch(htmls: List<String>, settings: LiveTranslationSettings): List<String> = withContext(Dispatchers.Default) {
     val excludedTags = setOf("code", "pre", "script", "style", "textarea", "svg")
-    val nodes = body.getAllElements().flatMap { element ->
-        if (element.normalName() in excludedTags || element.parents().any { it.normalName() in excludedTags }) emptyList()
-        else element.textNodes().filter { it.text().isNotBlank() }
-    }.distinct()
+    val bodies = htmls.map { Jsoup.parseBodyFragment(it).body() }
+    val nodes = bodies.flatMap { body ->
+        body.getAllElements().flatMap { element ->
+            if (element.normalName() in excludedTags || element.parents().any { it.normalName() in excludedTags }) emptyList()
+            else element.textNodes().filter { it.text().isNotBlank() }
+        }.distinct()
+    }
     val maxCodePoints = when (settings.provider) {
         TranslationProvider.MICROSOFT -> 900
         TranslationProvider.BAIDU -> 1400
@@ -757,7 +767,6 @@ private suspend fun translateHtml(html: String, settings: LiveTranslationSetting
             segments += TranslationSegment(index, leading, part.substring(leading.length, textEnd), trailing)
         }
     }
-
     val chunks = mutableListOf<List<Int>>()
     var chunk = mutableListOf<Int>()
     var length = 0
@@ -773,19 +782,21 @@ private suspend fun translateHtml(html: String, settings: LiveTranslationSetting
         }
     }
     if (chunk.isNotEmpty()) chunks += chunk
-
-    chunks.forEach { group ->
-        val translated = translateBatch(group.map { segments[it].text }, settings)
-        if (translated.size != group.size) error("Nhà cung cấp trả về số đoạn dịch không khớp.")
-        group.zip(translated).forEach { (segmentIndex, text) -> segments[segmentIndex].translation = text }
+    val limit = Semaphore(4)
+    coroutineScope {
+        chunks.map { group ->
+            async {
+                val translated = limit.withPermit { translateBatch(group.map { segments[it].text }, settings) }
+                if (translated.size != group.size) error("Nhà cung cấp trả về số đoạn dịch không khớp.")
+                group.zip(translated).forEach { (segmentIndex, text) -> segments[segmentIndex].translation = text }
+            }
+        }.awaitAll()
     }
+    val segmentsByNode = segments.groupBy { it.postTextNode }
     nodes.forEachIndexed { index, node ->
-        node.text(
-            segments.asSequence().filter { it.postTextNode == index }
-                .joinToString("") { it.leadingSpace + it.translation + it.trailingSpace }
-        )
+        node.text(segmentsByNode[index].orEmpty().joinToString("") { it.leadingSpace + it.translation + it.trailingSpace })
     }
-    body.html()
+    bodies.map { it.html() }
 }
 
 private suspend fun translateBatch(texts: List<String>, settings: LiveTranslationSettings): List<String> = withContext(Dispatchers.IO) {

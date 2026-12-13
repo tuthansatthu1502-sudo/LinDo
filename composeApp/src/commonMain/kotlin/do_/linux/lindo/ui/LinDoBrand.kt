@@ -291,7 +291,7 @@ internal fun LinDoWelcomeScreen(
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                "扫码 / 口令",
+                                platformCopy("扫码 / 口令", "Quét mã / Nhập mã"),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1

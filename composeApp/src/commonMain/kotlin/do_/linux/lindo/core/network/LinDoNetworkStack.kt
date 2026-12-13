@@ -6413,11 +6413,11 @@ object LinuxDoRepository {
         LinDoDiagnosticLogger.info(DiagnosticCategory.NETWORK, "PostSubmit",
             "Submission returned (id=$submissionId, status=${response?.first ?: 0}, preSendFailure=${preSendFailureTag ?: "none"}, elapsedMs=${(System.nanoTime() - started) / 1_000_000L})")
         val finalResponse = response ?: if (preSendFailureTag == "reply_session_sync_timeout") {
-            throw ApiMutationException("本地登录会话仍在同步，回复尚未发送，草稿已保留")
+            throw ApiMutationException(platformCopy("本地登录会话仍在同步，回复尚未发送，草稿已保留", "Phiên đăng nhập trên máy vẫn đang đồng bộ, trả lời chưa được gửi, bản nháp đã được giữ"))
         } else if (preSendFailureTag == "silent_blocked_during_verify") {
-            throw ApiMutationException("正在进行站点验证，内容尚未发送，草稿已保留")
+            throw ApiMutationException(platformCopy("正在进行站点验证，内容尚未发送，草稿已保留", "Đang xác minh trang, nội dung chưa được gửi, bản nháp đã được giữ"))
         } else if (preSendFailureTag != null) {
-            throw ApiMutationException("网络超时，内容尚未发送（草稿已保留），请直接重试")
+            throw ApiMutationException(platformCopy("网络超时，内容尚未发送（草稿已保留），请直接重试", "Mạng quá thời gian, nội dung chưa được gửi (bản nháp được giữ), hãy thử lại"))
         } else {
             throw PostSubmissionUnconfirmed()
         }
@@ -8065,10 +8065,10 @@ object LinuxDoRepository {
             lower.contains("already boosted") ||
                 lower.contains("already_boosted") ||
                 raw.contains("已经发过短评") ||
-                raw.contains("已发过短评") -> true to "你已发过短评"
+                raw.contains("已发过短评") -> true to platformCopy("你已发过短评", "Bạn đã gửi bình luận ngắn rồi")
             lower.contains("cannot boost") ||
                 lower.contains("not allowed to boost") ||
-                lower.contains("can_boost") -> true to "当前楼层暂不支持发短评"
+                lower.contains("can_boost") -> true to platformCopy("当前楼层暂不支持发短评", "Tầng này chưa hỗ trợ bình luận ngắn")
             else -> false to (raw.ifBlank { LinDoNetworkCopy.BOOST_SEND_FAILED.text })
         }
     }
@@ -11948,7 +11948,7 @@ object LinuxDoRepository {
     suspend fun createCrossDeviceQrLoginUri(): Result<Pair<String, QrLoginPayload>> = withContext(Dispatchers.IO) {
         try {
             if (!UserApiKeyAuthManager.isAuthorized()) {
-                return@withContext Result.failure(IllegalStateException("当前未登录，请先登录账号后再生成登录二维码"))
+                return@withContext Result.failure(IllegalStateException(platformCopy("当前未登录，请先登录账号后再生成登录二维码", "Bạn chưa đăng nhập, hãy đăng nhập trước khi tạo mã QR đăng nhập")))
             }
             val kpg = java.security.KeyPairGenerator.getInstance("RSA")
             kpg.initialize(2048)
@@ -11976,7 +11976,7 @@ object LinuxDoRepository {
             val root = readApiObject(res)
             val redirectUrl = root["redirect_url"]?.jsonPrimitive?.contentOrNull?.trim()
                 ?.takeIf { it.isNotEmpty() }
-                ?: return@withContext Result.failure(IllegalStateException("服务端未返回授权结果，请先确认登录状态"))
+                ?: return@withContext Result.failure(IllegalStateException(platformCopy("服务端未返回授权结果，请先确认登录状态", "Máy chủ không trả về kết quả ủy quyền, hãy kiểm tra trạng thái đăng nhập")))
             val redirectUri = java.net.URI(redirectUrl)
             val queryParams = redirectUri.rawQuery.orEmpty().split('&').mapNotNull { entry ->
                 val eq = entry.indexOf('=')
@@ -11988,22 +11988,22 @@ object LinuxDoRepository {
                 }
             }.toMap()
             val rawPayload = queryParams["payload"]?.takeIf { it.isNotBlank() }
-                ?: return@withContext Result.failure(IllegalStateException("授权响应缺少加密载荷"))
+                ?: return@withContext Result.failure(IllegalStateException(platformCopy("授权响应缺少加密载荷", "Phản hồi ủy quyền thiếu dữ liệu mã hóa")))
             val rawOtp = (queryParams["oneTimePassword"] ?: queryParams["one_time_password"])?.takeIf { it.isNotBlank() }
             val payloadJson = UserApiKeyAuthManager.decryptRsaBase64(rawPayload, kp.private)
-                ?: return@withContext Result.failure(IllegalStateException("授权载荷解密失败"))
+                ?: return@withContext Result.failure(IllegalStateException(platformCopy("授权载荷解密失败", "Giải mã dữ liệu ủy quyền thất bại")))
             val payloadObj = json.parseToJsonElement(payloadJson).jsonObject
             val returnedNonce = payloadObj["nonce"]?.jsonPrimitive?.contentOrNull.orEmpty()
             if (!java.security.MessageDigest.isEqual(returnedNonce.toByteArray(), nonce.toByteArray())) {
-                return@withContext Result.failure(IllegalStateException("授权校验随机数不匹配"))
+                return@withContext Result.failure(IllegalStateException(platformCopy("授权校验随机数不匹配", "Số ngẫu nhiên xác minh ủy quyền không khớp")))
             }
             val apiKey = payloadObj["key"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                ?: return@withContext Result.failure(IllegalStateException("授权响应缺少 API Key"))
+                ?: return@withContext Result.failure(IllegalStateException(platformCopy("授权响应缺少 API Key", "Phản hồi ủy quyền thiếu API Key")))
             val otp = if (rawOtp != null) {
                 UserApiKeyAuthManager.decryptRsaBase64(rawOtp, kp.private)?.trim()?.takeIf { it.isNotEmpty() }
             } else {
                 payloadObj["one_time_password"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-            } ?: return@withContext Result.failure(IllegalStateException("一次性登录令牌解密失败"))
+            } ?: return@withContext Result.failure(IllegalStateException(platformCopy("一次性登录令牌解密失败", "Giải mã mã đăng nhập một lần thất bại")))
             val username = UserApiKeyAuthManager.currentUser?.username
                 ?.takeIf { it.isNotBlank() && it != "linuxdo_user" }
                 .orEmpty()
@@ -12030,14 +12030,14 @@ object LinuxDoRepository {
             throw ce
         } catch (e: ApiReadException) {
             val msg = when {
-                e.kind == ApiFailureKind.Verification || e.isChallenge429 -> "需要先完成站点安全确认后才能生成登录二维码"
-                e.kind == ApiFailureKind.Authentication -> "登录状态已失效，请重新登录后再试"
-                e.kind == ApiFailureKind.RateLimited -> "操作过于频繁，请稍后再试"
-                else -> "生成二维码失败，请检查网络连接"
+                e.kind == ApiFailureKind.Verification || e.isChallenge429 -> platformCopy("需要先完成站点安全确认后才能生成登录二维码", "Cần hoàn tất xác minh bảo mật của trang trước khi tạo mã QR đăng nhập")
+                e.kind == ApiFailureKind.Authentication -> platformCopy("登录状态已失效，请重新登录后再试", "Trạng thái đăng nhập đã hết hạn, vui lòng đăng nhập lại rồi thử lại")
+                e.kind == ApiFailureKind.RateLimited -> platformCopy("操作过于频繁，请稍后再试", "Thao tác quá thường xuyên, hãy thử lại sau")
+                else -> platformCopy("生成二维码失败，请检查网络连接", "Tạo mã QR thất bại, hãy kiểm tra kết nối mạng")
             }
             Result.failure(ApiReadException(e.kind, cause = e, customMessage = msg, isChallenge429 = e.isChallenge429))
         } catch (t: Throwable) {
-            Result.failure(IllegalStateException(t.message ?: "生成二维码失败，请重试", t))
+            Result.failure(IllegalStateException(t.message ?: platformCopy("生成二维码失败，请重试", "Tạo mã QR thất bại, hãy thử lại"), t))
         }
     }
 }

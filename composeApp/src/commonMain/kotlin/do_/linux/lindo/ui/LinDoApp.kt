@@ -401,8 +401,8 @@ enum class BrandThemeOption(
 }
 
 enum class LinDoVisualStyle(val key: String, val label: String) {
-    STANDARD("STANDARD", "标准"),
-    LIGHTWEIGHT("LIGHTWEIGHT", "轻量");
+    STANDARD("STANDARD", platformCopy("标准", "Tiêu chuẩn")),
+    LIGHTWEIGHT("LIGHTWEIGHT", platformCopy("轻量", "Nhẹ"));
 
     companion object {
         fun fromKey(key: String?): LinDoVisualStyle =
@@ -1128,7 +1128,7 @@ internal fun LinearPulseLoadingFooter(
             text = when {
                 isError -> errorText
                 isLoadingMore -> LinDoCommonCopy.LOADING.text
-                isRefreshingAtEnd -> "正在检查新回复…"
+                isRefreshingAtEnd -> platformCopy("正在检查新回复…", "Đang kiểm tra trả lời mới…")
                 !hasMore -> endStatusText?.takeIf { it.isNotBlank() } ?: doneText
                 else -> LinDoCommonCopy.LOAD_MORE.text
             },
@@ -1922,17 +1922,17 @@ internal fun formatSiteVerifyStatusLabel(
     lastVerifiedAtMs: Long?,
     nowMs: Long = System.currentTimeMillis()
 ): String = when {
-    isVerifying -> "校验中…"
-    attentionNeeded -> "待验证"
+    isVerifying -> platformCopy("校验中…", "Đang xác minh…")
+    attentionNeeded -> platformCopy("待验证", "Chờ xác minh")
     lastVerifiedAtMs != null -> {
         val elapsedMs = (nowMs - lastVerifiedAtMs).coerceAtLeast(0L)
         when {
-            elapsedMs < 60_000L -> "刚刚已验证"
-            elapsedMs < 60L * 60_000L -> "${(elapsedMs / 60_000L).coerceAtLeast(1L)} 分钟前已验证"
-            else -> "刷新验证票据"
+            elapsedMs < 60_000L -> platformCopy("刚刚已验证", "Vừa xác minh")
+            elapsedMs < 60L * 60_000L -> platformCopy("${(elapsedMs / 60_000L).coerceAtLeast(1L)} 分钟前已验证", "Đã xác minh ${(elapsedMs / 60_000L).coerceAtLeast(1L)} phút trước")
+            else -> platformCopy("刷新验证票据", "Làm mới vé xác minh")
         }
     }
-    else -> "刷新验证票据"
+    else -> platformCopy("刷新验证票据", "Làm mới vé xác minh")
 }
 
 /**
@@ -2496,7 +2496,7 @@ internal fun LinDoApp(
                     LinuxDoRepository.clearChallengeCooldown()
                     LinuxDoRepository.clearLocalChallengeRateLimitCooldown()
                     PlatformSessionRecovery.verifyPillVisible = false
-                    verificationFeedbackNotice = "论坛连接已恢复"
+                    verificationFeedbackNotice = platformCopy("论坛连接已恢复", "Đã khôi phục kết nối diễn đàn")
                     siteVerificationRestoreVersion++
                 }
             } finally {
@@ -2608,7 +2608,7 @@ internal fun LinDoApp(
             if (UserApiKeyAuthManager.openAuthTabLauncher == null &&
                 UserApiKeyAuthManager.openExternalUrlLauncher == null && hasEmbeddedWebLogin) openWebPage(url)
         } catch (_: Exception) {
-            authStatusHint = "无法打开系统浏览器，请检查默认浏览器设置或使用站内登录。"
+            authStatusHint = platformCopy("无法打开系统浏览器，请检查默认浏览器设置或使用站内登录。", "Không mở được trình duyệt hệ thống. Hãy kiểm tra trình duyệt mặc định hoặc đăng nhập trong ứng dụng.")
             showAuthSheet = true
         }
     }
@@ -2641,14 +2641,14 @@ internal fun LinDoApp(
                         } else {
                             if (SavedAccounts.adding) SavedAccounts.cancelAdd()
                             authStatusHint = PlatformSessionRecovery.verificationMessage
-                                ?: "登录尚未完成，请重试。"
+                                ?: platformCopy("登录尚未完成，请重试。", "Chưa đăng nhập xong, vui lòng thử lại.")
                             showAuthSheet = true
                         }
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
                         if (SavedAccounts.adding) runCatching { SavedAccounts.cancelAdd() }
-                        authStatusHint = "暂时无法打开登录，请重试或使用系统浏览器授权。"
+                        authStatusHint = platformCopy("暂时无法打开登录，请重试或使用系统浏览器授权。", "Tạm thời không mở được trang đăng nhập. Hãy thử lại hoặc ủy quyền qua trình duyệt hệ thống.")
                         showAuthSheet = true
                     } finally {
                         primaryLoginRunning = false
@@ -2665,7 +2665,7 @@ internal fun LinDoApp(
                 if (!browser && !SavedAccounts.adding) SavedAccounts.beginAdd()
                 if (browser) triggerBrowserOneClickLogin() else triggerPrimaryLogin()
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) { authStatusHint = "暂时无法添加账号，请重试"; showAuthSheet = true }
+            catch (_: Exception) { authStatusHint = platformCopy("暂时无法添加账号，请重试", "Tạm thời không thêm được tài khoản, vui lòng thử lại"); showAuthSheet = true }
         }
     }
 
@@ -2678,10 +2678,10 @@ internal fun LinDoApp(
                 } else if (isAuthorized) {
                     addAccount()
                 } else {
-                    requestGuestLogin("重新登录 LINUX DO", "该账号需要重新登录，请选择登录方式。")
+                    requestGuestLogin(platformCopy("重新登录 LINUX DO", "Đăng nhập lại LINUX DO"), platformCopy("该账号需要重新登录，请选择登录方式。", "Tài khoản này cần đăng nhập lại, hãy chọn cách đăng nhập."))
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) { authStatusHint = "切换未完成，账号仍保存在列表中，请重试"; showAuthSheet = true }
+            catch (_: Exception) { authStatusHint = platformCopy("切换未完成，账号仍保存在列表中，请重试", "Chưa chuyển xong, tài khoản vẫn được lưu trong danh sách, vui lòng thử lại"); showAuthSheet = true }
         }
     }
 
@@ -3733,12 +3733,12 @@ internal fun LinDoApp(
                     networkRestoreVersion++
                 } else if (otpRejected) {
                     if (SavedAccounts.adding) runCatching { SavedAccounts.cancelAdd() }
-                    authStatusHint = "授权令牌无效或已过期，请重新点击浏览器授权。"
+                    authStatusHint = platformCopy("授权令牌无效或已过期，请重新点击浏览器授权。", "Mã ủy quyền không hợp lệ hoặc đã hết hạn, hãy bấm ủy quyền qua trình duyệt lại.")
                     showAuthSheet = true
                 } else if (sessionAccepted) {
                     // OTP 已被服务端接受，但会话同步未完成：绝不回放一次性 /session/otp
                     if (SavedAccounts.adding) runCatching { SavedAccounts.cancelAdd() }
-                    authStatusHint = "授权已完成，但登录状态同步未完成，请再点一次登录。"
+                    authStatusHint = platformCopy("授权已完成，但登录状态同步未完成，请再点一次登录。", "Đã ủy quyền nhưng chưa đồng bộ trạng thái đăng nhập, hãy bấm đăng nhập lần nữa.")
                     showAuthSheet = true
                 } else if (needsLoginVerification && hasEmbeddedWebLogin && !verifyAttemptedAndFailed && verifyHandler == null && !LinuxDoRepository.isRateLimitedNow()) {
                     openWebPage("https://linux.do/session/otp/$otp")
@@ -3746,9 +3746,9 @@ internal fun LinDoApp(
                 } else {
                     if (SavedAccounts.adding) runCatching { SavedAccounts.cancelAdd() }
                     authStatusHint = when {
-                        LinuxDoRepository.isRateLimitedNow() -> "站点暂时限流，请稍后重新授权。"
-                        challenged -> PlatformSessionRecovery.verificationMessage ?: "站点仍需安全确认，请稍后重新授权。"
-                        else -> "未能确认登录结果，请检查连接后重新授权。"
+                        LinuxDoRepository.isRateLimitedNow() -> platformCopy("站点暂时限流，请稍后重新授权。", "Trang đang tạm giới hạn truy cập, vui lòng ủy quyền lại sau.")
+                        challenged -> PlatformSessionRecovery.verificationMessage ?: platformCopy("站点仍需安全确认，请稍后重新授权。", "Trang vẫn cần xác minh bảo mật, vui lòng ủy quyền lại sau.")
+                        else -> platformCopy("未能确认登录结果，请检查连接后重新授权。", "Không xác nhận được kết quả đăng nhập, hãy kiểm tra kết nối rồi ủy quyền lại.")
                     }
                     showAuthSheet = true
                 }
@@ -3756,7 +3756,7 @@ internal fun LinDoApp(
                 throw cancelled
             } catch (_: Exception) {
                 if (SavedAccounts.adding) runCatching { SavedAccounts.cancelAdd() }
-                authStatusHint = "无法准备登录会话，请重新授权。"
+                authStatusHint = platformCopy("无法准备登录会话，请重新授权。", "Không chuẩn bị được phiên đăng nhập, vui lòng ủy quyền lại.")
                 showAuthSheet = true
             } finally {
                 if (windowOtp != otp) QrLoginManager.dismiss(otp)
@@ -4002,7 +4002,7 @@ internal fun LinDoApp(
         if (SavedAccounts.adding) {
             scope.launch {
                 runCatching { SavedAccounts.cancelAdd() }.onFailure {
-                    authStatusHint = "暂时无法返回原账号，可从已登录账号列表重试"
+                    authStatusHint = platformCopy("暂时无法返回原账号，可从已登录账号列表重试", "Tạm thời không quay lại được tài khoản cũ, hãy thử lại từ danh sách tài khoản đã đăng nhập")
                     showAuthSheet = true
                 }
             }
@@ -4995,7 +4995,7 @@ internal fun LinDoApp(
                                         interactionSource = reloginInteraction,
                                         indication = null
                                     ) {
-                                        requestGuestLogin("重新登录 LINUX DO", "登录已过期，请选择登录方式。")
+                                        requestGuestLogin(platformCopy("重新登录 LINUX DO", "Đăng nhập lại LINUX DO"), platformCopy("登录已过期，请选择登录方式。", "Phiên đăng nhập đã hết hạn, hãy chọn cách đăng nhập."))
                                     }
                                     .padding(horizontal = 10.dp),
                                 contentAlignment = Alignment.Center
@@ -6225,7 +6225,7 @@ internal fun LinDoApp(
                     LinDoConfirmDialog(
                         title = LinDoReaderCopy.EXTERNAL_LINK_RISKY_TITLE.text,
                         detail = reason,
-                        confirmLabel = "知道了",
+                        confirmLabel = platformCopy("知道了", "Đã hiểu"),
                         onDismiss = { blockedExternalLinkNotice = null },
                         onConfirm = { blockedExternalLinkNotice = null }
                     )
@@ -6473,7 +6473,7 @@ internal fun LinDoApp(
                             LinuxDoRepository.clearChallengeCooldown()
                             LinuxDoRepository.clearLocalChallengeRateLimitCooldown()
                             lastSiteVerifiedAtMs = System.currentTimeMillis()
-                            verificationFeedbackNotice = "安全验证已刷新"
+                            verificationFeedbackNotice = platformCopy("安全验证已刷新", "Đã làm mới xác minh bảo mật")
                             if (!hasEmbeddedWebLogin || siteVerificationRestoreVersion == versionBeforeVerify) {
                                 finishVerifyWaiters(VerificationDialogResult.Passed)
                                 siteVerificationRestoreVersion++
@@ -6581,7 +6581,7 @@ internal fun LinDoApp(
                                             do_.linux.lindo.core.network.NetworkPolicyEngine.cf429Classifier.reset()
                                             LinuxDoRepository.clearChallengeCooldown()
                                             LinuxDoRepository.clearLocalChallengeRateLimitCooldown()
-                                            verificationFeedbackNotice = "安全验证已刷新"
+                                            verificationFeedbackNotice = platformCopy("安全验证已刷新", "Đã làm mới xác minh bảo mật")
                                             finishVerifyWaiters(VerificationDialogResult.Passed)
                                             siteVerificationRestoreVersion++
                                         }
@@ -6647,7 +6647,7 @@ internal fun LinDoApp(
                         .pointerInput(Unit) {
                             awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
                         }, contentAlignment = Alignment.Center) {
-                        LinDoLoadingIndicator(label = if (SavedAccounts.busy) platformCopy("切换中", "Chuyển đổi") else "登录中")
+                        LinDoLoadingIndicator(label = if (SavedAccounts.busy) platformCopy("切换中", "Chuyển đổi") else platformCopy("登录中", "Đang đăng nhập"))
                     }
                 }
             }
@@ -6865,8 +6865,8 @@ internal const val DEFAULT_SPLIT_PANE_FRACTION = 0.42f
 internal val defaultSplitFractionForPlatform: Float get() = if (isAndroidRuntime) 0.5f else DEFAULT_SPLIT_PANE_FRACTION
 
 internal enum class WideLayoutMode(val split: Boolean, val label: String) {
-    SPLIT(true, "左右分栏"),
-    SINGLE(false, "单栏")
+    SPLIT(true, platformCopy("左右分栏", "Chia hai cột")),
+    SINGLE(false, platformCopy("单栏", "Một cột"))
 }
 internal const val MIN_SPLIT_PANE_FRACTION = 0.28f
 internal const val MAX_SPLIT_PANE_FRACTION = 0.62f
@@ -6896,7 +6896,20 @@ internal fun isTransientRecoverableLoadError(err: String?): Boolean {
 
 internal fun isRateLimitErrorMessage(err: String?): Boolean {
     val clean = err?.trim().orEmpty()
-    return clean.contains("频繁") || clean.contains("429") || clean.contains("限流")
+    return clean.contains("频繁") || clean.contains("429") || clean.contains("限流") ||
+        clean.contains("quá nhanh", ignoreCase = true) || clean.contains("quá thường xuyên", ignoreCase = true)
+}
+
+/** Keys of the list items on screen, updated only once scrolling stops. */
+@Composable
+internal fun rememberSettledVisibleKeys(state: androidx.compose.foundation.lazy.LazyListState): Set<Any> {
+    var keys by remember(state) { mutableStateOf(emptySet<Any>()) }
+    LaunchedEffect(state) {
+        androidx.compose.runtime.snapshotFlow {
+            if (state.isScrollInProgress) null else state.layoutInfo.visibleItemsInfo.mapTo(HashSet()) { it.key }
+        }.collect { if (it != null) keys = it }
+    }
+    return keys
 }
 
 internal enum class RecoverableRead { TOPIC, FEED, NEXT_PAGE }
@@ -7348,7 +7361,7 @@ internal fun DesktopSideRail(
                         ) {
                             Icon(
                                 imageVector = if (pinnedCount > 0) LinDoIcons.PinFilled else LinDoIcons.Pin,
-                                contentDescription = "固定帖子",
+                                contentDescription = platformCopy("固定帖子", "Chủ đề đã ghim"),
                                 modifier = Modifier.size(18.dp),
                                 tint = if (pinnedCount > 0) palette.brandGold else palette.inkSecondary
                             )
@@ -8320,7 +8333,7 @@ private fun HomeTopPinnedTopicsButton(onClick: () -> Unit) {
         ) {
             Icon(
                 imageVector = if (hasPinned) LinDoIcons.PinFilled else LinDoIcons.Pin,
-                contentDescription = "固定帖子",
+                contentDescription = platformCopy("固定帖子", "Chủ đề đã ghim"),
                 modifier = Modifier.size(18.dp),
                 tint = if (hasPinned) palette.brandGold else palette.inkPrimary
             )
@@ -9274,14 +9287,14 @@ internal fun CommunityHomeFeedPane(
                                         rateLimitRemainSecs >= 3600 -> {
                                             val hours = rateLimitRemainSecs / 3600
                                             val mins = (rateLimitRemainSecs % 3600) / 60
-                                            if (mins > 0) "${hours} 小时 ${mins} 分" else "${hours} 小时"
+                                            if (mins > 0) platformCopy("${hours} 小时 ${mins} 分", "${hours} giờ ${mins} phút") else platformCopy("${hours} 小时", "${hours} giờ")
                                         }
                                         rateLimitRemainSecs >= 60 -> {
                                             val mins = rateLimitRemainSecs / 60
                                             val secs = rateLimitRemainSecs % 60
-                                            if (secs > 0) "${mins} 分 ${secs} 秒" else "${mins} 分钟"
+                                            if (secs > 0) platformCopy("${mins} 分 ${secs} 秒", "${mins} phút ${secs} giây") else platformCopy("${mins} 分钟", "${mins} phút")
                                         }
-                                        else -> "${rateLimitRemainSecs} 秒"
+                                        else -> platformCopy("${rateLimitRemainSecs} 秒", "${rateLimitRemainSecs} giây")
                                     }
                                     Text(
                                         text = platformCopy("站点要求等待，${formattedWait}后可重试", "Trang yêu cầu chờ, có thể thử lại sau ${formattedWait}"),
@@ -9857,8 +9870,10 @@ internal fun CommunityHomeFeedPane(
             }
         }
         val feedShowExcerpt = currentSort == FeedSortFilter.FOLLOW && searchQuery.isBlank()
-        val feedTranslationItems = remember(topics, feedShowExcerpt) {
-            topics.map { topic ->
+        val visibleFeedKeys = rememberSettledVisibleKeys(listState)
+        val feedTranslationItems = remember(topics, feedShowExcerpt, visibleFeedKeys, pinnedTopics) {
+            val pinnedVisible = "pinned_banner_group" in visibleFeedKeys
+            topics.filter { it.id in visibleFeedKeys || (pinnedVisible && it in pinnedTopics) }.map { topic ->
                 Triple(topic.id, topic.title, if (feedShowExcerpt) topic.excerpt.orEmpty() else "")
             }
         }
@@ -11060,8 +11075,8 @@ internal fun CommunityTopicReaderPane(
         if (solutionBusyPostId != null) return
         if (!UserApiKeyAuthManager.isAuthorized()) {
             readerGuestLoginGate?.invoke(
-                "登录后采纳最佳解答",
-                "登录社区账号后即可标记或取消本话题的最佳解答"
+                platformCopy("登录后采纳最佳解答", "Đăng nhập để chọn lời giải tốt nhất"),
+                platformCopy("登录社区账号后即可标记或取消本话题的最佳解答", "Đăng nhập tài khoản cộng đồng để đánh dấu hoặc bỏ chọn lời giải tốt nhất của chủ đề này")
             ) ?: onRequestLogin()
             return
         }
@@ -11090,18 +11105,18 @@ internal fun CommunityTopicReaderPane(
                     LinuxDoRepository.unacceptPostSolution(targetPost.id)
                 }
                 if (ok) {
-                    readerActionNotice = if (accept) "已采纳 #${targetPost.postNumber} 为最佳解答" else platformCopy("已取消采纳最佳解答", "Đã bỏ chọn lời giải tốt nhất")
+                    readerActionNotice = if (accept) platformCopy("已采纳 #${targetPost.postNumber} 为最佳解答", "Đã chọn #${targetPost.postNumber} làm lời giải tốt nhất") else platformCopy("已取消采纳最佳解答", "Đã bỏ chọn lời giải tốt nhất")
                 } else {
                     onDetailUpdated(prevDetail)
                     bookmarkError = LinuxDoRepository.lastMutationErrorOr(
-                        if (accept) "采纳最佳解答失败" else platformCopy("取消采纳失败", "Không thể bỏ chọn lời giải")
+                        if (accept) platformCopy("采纳最佳解答失败", "Không thể chọn lời giải tốt nhất") else platformCopy("取消采纳失败", "Không thể bỏ chọn lời giải")
                     )
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 onDetailUpdated(prevDetail)
-                bookmarkError = error.message ?: if (accept) "采纳最佳解答失败" else platformCopy("取消采纳失败", "Không thể bỏ chọn lời giải")
+                bookmarkError = error.message ?: if (accept) platformCopy("采纳最佳解答失败", "Không thể chọn lời giải tốt nhất") else platformCopy("取消采纳失败", "Không thể bỏ chọn lời giải")
             } finally {
                 solutionBusyPostId = null
             }
@@ -11133,15 +11148,15 @@ internal fun CommunityTopicReaderPane(
                     }
                     showPmInviteDialog = false
                     pmInviteQuery = ""
-                    readerActionNotice = "已邀请 @$clean 加入私信"
+                    readerActionNotice = platformCopy("已邀请 @$clean 加入私信", "Đã mời @$clean vào tin nhắn riêng")
                     onRefresh()
                 } else {
-                    pmInviteError = LinuxDoRepository.lastMutationErrorOr("邀请用户失败，请检查用户名或权限")
+                    pmInviteError = LinuxDoRepository.lastMutationErrorOr(platformCopy("邀请用户失败，请检查用户名或权限", "Không mời được người dùng, hãy kiểm tra tên người dùng hoặc quyền"))
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                pmInviteError = error.message ?: "邀请用户失败"
+                pmInviteError = error.message ?: platformCopy("邀请用户失败", "Không mời được người dùng")
             } finally {
                 pmInviteBusy = false
             }
@@ -11353,9 +11368,9 @@ internal fun CommunityTopicReaderPane(
                     if (refreshed.loadError == null) {
                         val added = (refreshed.posts.size - currentDetail.posts.size).coerceAtLeast(0)
                         onDetailUpdated(refreshed)
-                        tailRefreshFeedback = if (added > 0) "已加载 $added 条新回复" else platformCopy("已是最新回复", "Đã đến phản hồi mới nhất")
+                        tailRefreshFeedback = if (added > 0) platformCopy("已加载 $added 条新回复", "Đã tải $added trả lời mới") else platformCopy("已是最新回复", "Đã đến phản hồi mới nhất")
                     } else {
-                        tailRefreshFeedback = "检查新回复失败，可稍后重试"
+                        tailRefreshFeedback = platformCopy("检查新回复失败，可稍后重试", "Kiểm tra trả lời mới thất bại, hãy thử lại sau")
                     }
                     return@launch
                 }
@@ -11378,14 +11393,14 @@ internal fun CommunityTopicReaderPane(
                     onDetailUpdated(mergedResult.detail)
                 }
                 tailRefreshFeedback = if (mergedResult.addedCount > 0) {
-                    "已加载 ${mergedResult.addedCount} 条新回复"
+                    platformCopy("已加载 ${mergedResult.addedCount} 条新回复", "Đã tải ${mergedResult.addedCount} trả lời mới")
                 } else {
-                    "已是最新回复"
+                    platformCopy("已是最新回复", "Đã đến trả lời mới nhất")
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Throwable) {
-                tailRefreshFeedback = "检查新回复失败，可稍后重试"
+                tailRefreshFeedback = platformCopy("检查新回复失败，可稍后重试", "Kiểm tra trả lời mới thất bại, hãy thử lại sau")
             } finally {
                 isRefreshingTail = false
             }
@@ -11841,7 +11856,7 @@ internal fun CommunityTopicReaderPane(
                     onDetailUpdated(fresh.copy(posts = mergedPosts))
                     val added = (fresh.postsCount - prevPostsCount).coerceAtLeast(0)
                     if (added > 0) {
-                        readerRefreshNotice = "已更新，新增 $added 条回复"
+                        readerRefreshNotice = platformCopy("已更新，新增 $added 条回复", "Đã cập nhật, thêm $added trả lời")
                     } else if (fromPull) {
                         readerRefreshNotice = LinDoFeedCopy.PULL_UP_TO_DATE.text
                     }
@@ -11850,7 +11865,7 @@ internal fun CommunityTopicReaderPane(
                 throw cancelled
             } catch (error: Exception) {
                 readerLastRefreshFailed = true
-                readerRefreshNotice = error.message ?: "刷新失败，请稍后重试"
+                readerRefreshNotice = error.message ?: platformCopy("刷新失败，请稍后重试", "Làm mới thất bại, vui lòng thử lại sau")
             } finally {
                 isInPlaceRefreshing = false
                 inPlaceRefreshFromPull = false
@@ -12155,18 +12170,18 @@ internal fun CommunityTopicReaderPane(
                                 scope.launch {
                                     try {
                                         if (LinuxDoRepository.archivePrivateMessage(summary.id, nextArchived)) {
-                                            readerActionNotice = if (nextArchived) "私信已归档" else platformCopy("已移回收件箱", "Đã chuyển về hộp thư đến")
+                                            readerActionNotice = if (nextArchived) platformCopy("私信已归档", "Đã lưu trữ tin nhắn riêng") else platformCopy("已移回收件箱", "Đã chuyển về hộp thư đến")
                                         } else {
                                             onDetailUpdated(prevDetail)
                                             bookmarkError = LinuxDoRepository.lastMutationErrorOr(
-                                                if (nextArchived) "归档私信失败" else platformCopy("移回收件箱失败", "Không thể chuyển về hộp thư đến")
+                                                if (nextArchived) platformCopy("归档私信失败", "Không thể lưu trữ tin nhắn riêng") else platformCopy("移回收件箱失败", "Không thể chuyển về hộp thư đến")
                                             )
                                         }
                                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                                         throw cancelled
                                     } catch (error: Exception) {
                                         onDetailUpdated(prevDetail)
-                                        bookmarkError = error.message ?: "操作失败"
+                                        bookmarkError = error.message ?: platformCopy("操作失败", "Thao tác thất bại")
                                     } finally {
                                         pmArchiveBusy = false
                                     }
@@ -12658,7 +12673,7 @@ internal fun CommunityTopicReaderPane(
                                     .clip(RoundedCornerShape(4.dp))
                                     .background(solvedTint.copy(alpha = if (palette.isDark) 0.13f else 0.10f))
                                     .pointerHoverIcon(PointerIcon.Hand)
-                                    .clickable(onClickLabel = "跳转到最佳解答 #$acceptedNum") {
+                                    .clickable(onClickLabel = platformCopy("跳转到最佳解答 #$acceptedNum", "Đến lời giải tốt nhất #$acceptedNum")) {
                                         jumpToFloor(acceptedNum)
                                     }
                                     .padding(horizontal = 6.5.dp),
@@ -12680,7 +12695,7 @@ internal fun CommunityTopicReaderPane(
                                     )
                                 }
                                 Text(
-                                    text = "已解答 · #$acceptedNum",
+                                    text = platformCopy("已解答 · #$acceptedNum", "Đã giải quyết · #$acceptedNum"),
                                     fontSize = 11.5.sp,
                                     lineHeight = 14.sp,
                                     fontWeight = FontWeight.Medium,
@@ -13010,7 +13025,7 @@ internal fun CommunityTopicReaderPane(
                                             .clip(CircleShape)
                                             .testTag("pm_remove_user_${member.username}")
                                             .pointerHoverIcon(PointerIcon.Hand)
-                                            .clickable(onClickLabel = "移除 @${member.username}") {
+                                            .clickable(onClickLabel = platformCopy("移除 @${member.username}", "Xóa @${member.username}")) {
                                                 pendingRemovePmUser = member
                                                 pmRemoveError = null
                                             },
@@ -13018,7 +13033,7 @@ internal fun CommunityTopicReaderPane(
                                     ) {
                                         Icon(
                                             imageVector = LinDoIcons.Close,
-                                            contentDescription = "移除 @${member.username}",
+                                            contentDescription = platformCopy("移除 @${member.username}", "Xóa @${member.username}"),
                                             modifier = Modifier.size(11.dp),
                                             tint = palette.inkTertiary
                                         )
@@ -13331,7 +13346,7 @@ internal fun CommunityTopicReaderPane(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "${item.categoryName} · ${item.replyCount} 回复",
+                                        text = platformCopy("${item.categoryName} · ${item.replyCount} 回复", "${item.categoryName} · ${item.replyCount} trả lời"),
                                         fontSize = 11.5.sp,
                                         color = palette.inkTertiary
                                     )
@@ -13655,7 +13670,10 @@ internal fun CommunityTopicReaderPane(
         )
     }
 
-    val translationPageHtml = remember(posts) { posts.map { it.id to it.cookedHtml } }
+    val visibleReaderKeys = rememberSettledVisibleKeys(readerListState)
+    val translationPageHtml = remember(posts, visibleReaderKeys) {
+        posts.filter { it.id in visibleReaderKeys }.map { it.id to it.cookedHtml }
+    }
     ReaderTranslateButton(
         modifier = Modifier.align(Alignment.TopStart),
         pageHtml = translationPageHtml,
@@ -13735,7 +13753,7 @@ internal fun CommunityTopicReaderPane(
                         detail?.let { cur ->
                             onDetailUpdated(cur.copy(notificationLevel = nextLevel.code))
                         }
-                        readerActionNotice = "通知级别已更新为：${nextLevel.shortTitle}"
+                        readerActionNotice = platformCopy("通知级别已更新为：${nextLevel.shortTitle}", "Đã cập nhật mức thông báo: ${nextLevel.shortTitle}")
                     } else {
                         notificationLevel = prevLevel
                         bookmarkError = LinuxDoRepository.lastMutationErrorOr(
@@ -13816,7 +13834,7 @@ internal fun CommunityTopicReaderPane(
     pendingRemovePmUser?.let { member ->
         LinDoConfirmDialog(
             title = platformCopy("移出私信参与者", "Gỡ người tham gia khỏi cuộc trò chuyện"),
-            detail = "确定将 @${member.username} 移出当前私信会话吗？",
+            detail = platformCopy("确定将 @${member.username} 移出当前私信会话吗？", "Xóa @${member.username} khỏi cuộc trò chuyện riêng này?"),
             confirmLabel = LinDoCommonCopy.REMOVE.text,
             busy = pmRemoveBusy,
             error = pmRemoveError,
@@ -13839,14 +13857,14 @@ internal fun CommunityTopicReaderPane(
                                 )
                             }
                             pendingRemovePmUser = null
-                            readerActionNotice = "已将 @${member.username} 移出私信"
+                            readerActionNotice = platformCopy("已将 @${member.username} 移出私信", "Đã xóa @${member.username} khỏi tin nhắn riêng")
                         } else {
-                            pmRemoveError = LinuxDoRepository.lastMutationErrorOr("移除参与者失败")
+                            pmRemoveError = LinuxDoRepository.lastMutationErrorOr(platformCopy("移除参与者失败", "Không xóa được người tham gia"))
                         }
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
-                        pmRemoveError = error.message ?: "移除参与者失败"
+                        pmRemoveError = error.message ?: platformCopy("移除参与者失败", "Không xóa được người tham gia")
                     } finally {
                         pmRemoveBusy = false
                     }
@@ -14370,12 +14388,12 @@ private fun TopicReaderFloatingBottomActions(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "已定位到上次查看的第 $resumedFloor 楼",
+                    text = platformCopy("已定位到上次查看的第 $resumedFloor 楼", "Đã đến tầng #$resumedFloor xem lần trước"),
                     fontSize = 12.sp,
                     color = palette.inkSecondary
                 )
                 Text(
-                    text = "回主楼",
+                    text = platformCopy("回主楼", "Về bài chính"),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.activeChipText,
@@ -14413,12 +14431,12 @@ private fun TopicReaderFloatingBottomActions(
                 ) {
                     Icon(
                         imageVector = LinDoIcons.Edit,
-                        contentDescription = "编辑主贴",
+                        contentDescription = platformCopy("编辑主贴", "Sửa bài chính"),
                         modifier = Modifier.size(15.dp),
                         tint = palette.brandGold
                     )
                     Text(
-                        text = if (loadingOpEdit) "加载…" else "编辑主贴",
+                        text = if (loadingOpEdit) platformCopy("加载…", "Đang tải…") else platformCopy("编辑主贴", "Sửa bài chính"),
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = palette.inkPrimary,
@@ -14495,7 +14513,7 @@ private fun TopicPmInviteDialog(
         containerColor = palette.cardSurface,
         title = {
             Text(
-                text = "邀请成员加入私信",
+                text = platformCopy("邀请成员加入私信", "Mời thành viên vào tin nhắn riêng"),
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
                 color = palette.inkPrimary
@@ -14509,7 +14527,7 @@ private fun TopicPmInviteDialog(
                     singleLine = true,
                     enabled = !busy,
                     placeholder = {
-                        Text("输入用户名搜索并邀请…", fontSize = 13.sp, color = palette.inkTertiary)
+                        Text(platformCopy("输入用户名搜索并邀请…", "Nhập tên người dùng để tìm và mời…"), fontSize = 13.sp, color = palette.inkTertiary)
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -14525,7 +14543,7 @@ private fun TopicPmInviteDialog(
                     Text(err, fontSize = 12.sp, color = Color(0xFFEF4444))
                 }
                 if (searching) {
-                    Text("正在搜索用户…", fontSize = 12.sp, color = palette.inkTertiary)
+                    Text(platformCopy("正在搜索用户…", "Đang tìm người dùng…"), fontSize = 12.sp, color = palette.inkTertiary)
                 } else if (candidates.isNotEmpty()) {
                     Column(
                         modifier = Modifier
@@ -14569,7 +14587,7 @@ private fun TopicPmInviteDialog(
                                     )
                                 }
                                 Text(
-                                    text = if (busy) "邀请中…" else "邀请",
+                                    text = if (busy) platformCopy("邀请中…", "Đang mời…") else platformCopy("邀请", "Mời"),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = palette.activeChipText
@@ -14579,7 +14597,7 @@ private fun TopicPmInviteDialog(
                     }
                 } else if (query.trim().removePrefix("@").isNotEmpty()) {
                     Text(
-                        text = "未找到匹配建议，可直接点击下方按钮按用户名邀请",
+                        text = platformCopy("未找到匹配建议，可直接点击下方按钮按用户名邀请", "Không có gợi ý phù hợp, bấm nút bên dưới để mời theo tên người dùng"),
                         fontSize = 11.8.sp,
                         color = palette.inkTertiary
                     )
@@ -14592,7 +14610,7 @@ private fun TopicPmInviteDialog(
                 enabled = cleanInput.isNotBlank() && !busy,
                 onClick = { onInvite(cleanInput) }
             ) {
-                Text(if (busy) "邀请中…" else "发送邀请", color = palette.activeChipText)
+                Text(if (busy) platformCopy("邀请中…", "Đang mời…") else platformCopy("发送邀请", "Gửi lời mời"), color = palette.activeChipText)
             }
         },
         dismissButton = {
@@ -14692,7 +14710,7 @@ private fun ReaderPaneCollapseHeaderButton(
     ) {
         Icon(
             imageVector = if (isReaderPaneCollapsed) LinDoIcons.PanelRightOpen else LinDoIcons.PanelRightClose,
-            contentDescription = if (isReaderPaneCollapsed) "展开阅读区" else "收起阅读区",
+            contentDescription = if (isReaderPaneCollapsed) platformCopy("展开阅读区", "Mở rộng vùng đọc") else platformCopy("收起阅读区", "Thu gọn vùng đọc"),
             modifier = Modifier.size(18.dp),
             tint = palette.inkSecondary
         )
@@ -14744,7 +14762,7 @@ private fun ReaderPinTopicButton(
     }
     TonalCircleIconButton(
         icon = if (isPinned) LinDoIcons.PinFilled else LinDoIcons.Pin,
-        contentDescription = if (isPinned) "取消固定帖子" else "固定帖子",
+        contentDescription = if (isPinned) platformCopy("取消固定帖子", "Bỏ ghim chủ đề") else platformCopy("固定帖子", "Ghim chủ đề"),
         tint = if (isPinned) palette.brandGold else palette.inkSecondary,
         modifier = Modifier.testTag("reader_pin_btn"),
         onClick = {
@@ -16015,7 +16033,7 @@ internal fun CommunityPostFloor(
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = "编辑历史 (v${post.version})",
+                                        text = platformCopy("编辑历史 (v${post.version})", "Lịch sử chỉnh sửa (v${post.version})"),
                                         fontSize = 13.5.sp,
                                         color = palette.inkPrimary
                                     )
@@ -16140,8 +16158,8 @@ internal fun CommunityPostFloor(
                                     showFloorMoreMenu = false
                                     if (!UserApiKeyAuthManager.isAuthorized()) {
                                         requestGuestLogin?.invoke(
-                                            "登录后举报违规发言",
-                                            "登录后可向社区版主反馈垃圾广告或不当内容"
+                                            platformCopy("登录后举报违规发言", "Đăng nhập để báo cáo vi phạm"),
+                                            platformCopy("登录后可向社区版主反馈垃圾广告或不当内容", "Đăng nhập để báo cho điều hành viên về quảng cáo rác hoặc nội dung không phù hợp")
                                         ) ?: onRequestLogin()
                                     } else {
                                         showFlagDialog = true
@@ -16504,7 +16522,7 @@ internal fun CommunityPostContent(
                         if (loadingReplyTarget || loadingUnloadedParent || repliedSnippet.isNotBlank()) {
                             Text(
                                 text = when {
-                                    loadingReplyTarget || loadingUnloadedParent -> "加载中…"
+                                    loadingReplyTarget || loadingUnloadedParent -> platformCopy("加载中…", "Đang tải…")
                                     else -> repliedSnippet
                                 },
                                 fontSize = 12.8.sp,
@@ -16814,7 +16832,7 @@ internal fun CommunityDiscoverScreen(
                                 .padding(2.dp),
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            listOf("daily" to "今日", "weekly" to "本周").forEach { (key, label) ->
+                            listOf("daily" to platformCopy("今日", "Hôm nay"), "weekly" to platformCopy("本周", "Tuần này")).forEach { (key, label) ->
                                 val active = hotPeriod == key
                                 Box(
                                     modifier = Modifier
@@ -16920,7 +16938,7 @@ internal fun CommunityDiscoverScreen(
                                             dotSize = 10.dp
                                         )
                                         Text(
-                                            text = "${maxOf(0, hot.postsCount - 1).coerceAtLeast(hot.replyCount)} 回复 · ${formatCompactNumber(hot.views)} 浏览",
+                                            text = platformCopy("${maxOf(0, hot.postsCount - 1).coerceAtLeast(hot.replyCount)} 回复 · ${formatCompactNumber(hot.views)} 浏览", "${maxOf(0, hot.postsCount - 1).coerceAtLeast(hot.replyCount)} trả lời · ${formatCompactNumber(hot.views)} lượt xem"),
                                             fontSize = 11.2.sp,
                                             color = palette.inkTertiary,
                                             maxLines = 1
@@ -18583,9 +18601,9 @@ internal fun CommunityProfileScreen(
                         value = if (isAuthorized) {
                             currentUser?.username?.let { "@$it" }.orEmpty()
                         } else if (SavedAccounts.accounts.isNotEmpty()) {
-                            "已保存 ${SavedAccounts.accounts.size} 个账号"
+                            platformCopy("已保存 ${SavedAccounts.accounts.size} 个账号", "Đã lưu ${SavedAccounts.accounts.size} tài khoản")
                         } else {
-                            "登录 / 切换账号"
+                            platformCopy("登录 / 切换账号", "Đăng nhập / Chuyển tài khoản")
                         },
                         showDivider = true,
                         onClick = onOpenAuthSheet
@@ -18593,7 +18611,7 @@ internal fun CommunityProfileScreen(
                     LinDoSettingRow(
                         icon = LinDoIcons.QrCode,
                         title = platformCopy("登录二维码", "Mã QR đăng nhập"),
-                        value = if (isAuthorized) "生成登录码" else platformCopy("扫码 / 口令登录", "Đăng nhập bằng mã QR hoặc mã đăng nhập"),
+                        value = if (isAuthorized) platformCopy("生成登录码", "Tạo mã đăng nhập") else platformCopy("扫码 / 口令登录", "Đăng nhập bằng mã QR hoặc mã đăng nhập"),
                         showDivider = false,
                         onClick = {
                             if (isAuthorized) onGenerateQrLogin()
@@ -18616,7 +18634,7 @@ internal fun CommunityProfileScreen(
                     }
                     ExpandableSetting(
                         LinDoIcons.Layers,
-                        "界面主题",
+                        platformCopy("界面主题", "Giao diện"),
                         themeStyle.label
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -18636,9 +18654,9 @@ internal fun CommunityProfileScreen(
                             )
                             Text(
                                 text = if (themeStyle == LinDoVisualStyle.LIGHTWEIGHT) {
-                                    "轻量主题：直角纯平、零动效、统一单色按钮，并自动隐藏全部零度娘元素"
+                                    platformCopy("轻量主题：直角纯平、零动效、统一单色按钮，并自动隐藏全部零度娘元素", "Giao diện nhẹ: góc vuông phẳng, không hiệu ứng, nút đơn sắc và tự ẩn mọi thành phần linh vật")
                                 } else {
-                                    "标准主题（默认）：保留毛玻璃质感、品牌主题色与完整社区视觉特效"
+                                    platformCopy("标准主题（默认）：保留毛玻璃质感、品牌主题色与完整社区视觉特效", "Giao diện tiêu chuẩn (mặc định): giữ hiệu ứng kính mờ, màu thương hiệu và đầy đủ hiệu ứng hình ảnh")
                                 },
                                 fontSize = 12.sp,
                                 lineHeight = 17.sp,
@@ -18649,7 +18667,7 @@ internal fun CommunityProfileScreen(
                     ExpandableSetting(
                         LinDoIcons.Palette,
                         LinDoMessagesCopy.ROW_THEME_COLOR.text,
-                        if (themeStyle == LinDoVisualStyle.LIGHTWEIGHT) "中性墨色（轻量）" else themeOption.label,
+                        if (themeStyle == LinDoVisualStyle.LIGHTWEIGHT) platformCopy("中性墨色（轻量）", "Mực trung tính (nhẹ)") else themeOption.label,
                         valueVisual = {
                             if (themeStyle == LinDoVisualStyle.LIGHTWEIGHT) {
                                 Box(
@@ -18666,7 +18684,7 @@ internal fun CommunityProfileScreen(
                             SettingsThemeChoices(themeOption, onSelectThemeOption)
                             if (themeStyle == LinDoVisualStyle.LIGHTWEIGHT) {
                                 Text(
-                                    text = "轻量主题下自动收敛为中性墨色；切回标准主题后恢复所选主题色",
+                                    text = platformCopy("轻量主题下自动收敛为中性墨色；切回标准主题后恢复所选主题色", "Giao diện nhẹ tự dùng màu mực trung tính; chuyển lại giao diện tiêu chuẩn sẽ khôi phục màu đã chọn"),
                                     fontSize = 12.sp,
                                     lineHeight = 17.sp,
                                     color = palette.inkTertiary
@@ -18734,7 +18752,7 @@ internal fun CommunityProfileScreen(
                         icon = LinDoIcons.Sparkles,
                         title = LinDoMessagesCopy.ROW_ANIMATIONS.text,
                         checked = if (palette.isLightweight) false else enableAnimations,
-                        hint = if (palette.isLightweight) "轻量主题已自动关闭" else null,
+                        hint = if (palette.isLightweight) platformCopy("轻量主题已自动关闭", "Đã tự tắt ở giao diện nhẹ") else null,
                         enabled = !palette.isLightweight
                     ) {
                         if (it != enableAnimations) onToggleAnimations()
@@ -18755,7 +18773,7 @@ internal fun CommunityProfileScreen(
                         withContext(Dispatchers.IO) { imageLoader.diskCache?.clear() }
                         imageLoader.memoryCache?.clear()
                         LinuxDoRepository.clearAllLocalCaches()
-                        cacheClearedStatus = "已清理"
+                        cacheClearedStatus = platformCopy("已清理", "Đã dọn")
                     }
                     LinDoSettingRow(
                         icon = LinDoIcons.Trash,
@@ -18816,11 +18834,11 @@ internal fun CommunityProfileScreen(
                                 val res = AppUpdateManager.checkForUpdates(openDialogWhenAvailable = true)
                                 res.onSuccess { info ->
                                     if (!info.hasUpdate) {
-                                        updateCheckFeedback = "已是最新版本"
+                                        updateCheckFeedback = platformCopy("已是最新版本", "Đã là phiên bản mới nhất")
                                     }
                                 }.onFailure {
                                     if (AppUpdateManager.latestInfo?.hasUpdate != true) {
-                                        updateCheckFeedback = "检查失败"
+                                        updateCheckFeedback = platformCopy("检查失败", "Kiểm tra thất bại")
                                     }
                                 }
                             }
@@ -18872,7 +18890,7 @@ internal fun CommunityProfileScreen(
                     }
                     LinDoSettingRow(
                         icon = LinDoIcons.Sparkles,
-                        title = "Beta 版本",
+                        title = platformCopy("Beta 版本", "Bản Beta"),
                         showDivider = betaCheckFeedback.isNullOrBlank(),
                         modifier = Modifier.testTag("profile_beta_update_row"),
                         onClick = {
@@ -18882,9 +18900,9 @@ internal fun CommunityProfileScreen(
                         },
                         trailing = {
                             val betaTrailing = when {
-                                isCheckingBeta -> "检查中..."
-                                AppUpdateManager.downloading && AppUpdateManager.betaDialogVisible -> "下载中..."
-                                else -> "抢先体验"
+                                isCheckingBeta -> platformCopy("检查中...", "Đang kiểm tra...")
+                                AppUpdateManager.downloading && AppUpdateManager.betaDialogVisible -> platformCopy("下载中...", "Đang tải xuống...")
+                                else -> platformCopy("抢先体验", "Dùng thử sớm")
                             }
                             Text(
                                 text = betaTrailing,
@@ -18916,14 +18934,14 @@ internal fun CommunityProfileScreen(
                     }
                     if (showBetaConfirmDialog) {
                         LinDoConfirmDialog(
-                            title = "体验 Beta 测试版",
+                            title = platformCopy("体验 Beta 测试版", "Dùng thử bản Beta"),
                             detail = buildString {
-                                appendLine("• Beta 版本包含尚未正式发布的新功能与问题修复，可能存在不稳定、闪退或界面调整等情况，建议按需体验。")
-                                appendLine("• Beta 版本仅支持在此手动获取，不会触发全局更新弹窗提醒。")
-                                append("• 正式版发布后，应用仍会照常推送正式版更新提示，并可直接覆盖升级回正式版，不影响现有数据。")
+                                appendLine(platformCopy("• Beta 版本包含尚未正式发布的新功能与问题修复，可能存在不稳定、闪退或界面调整等情况，建议按需体验。", "• Bản Beta có tính năng mới và bản sửa lỗi chưa phát hành chính thức, có thể không ổn định, bị thoát đột ngột hoặc thay đổi giao diện. Chỉ dùng thử khi cần."))
+                                appendLine(platformCopy("• Beta 版本仅支持在此手动获取，不会触发全局更新弹窗提醒。", "• Bản Beta chỉ tải thủ công tại đây, không hiện hộp thoại nhắc cập nhật chung."))
+                                append(platformCopy("• 正式版发布后，应用仍会照常推送正式版更新提示，并可直接覆盖升级回正式版，不影响现有数据。", "• Khi có bản chính thức, ứng dụng vẫn nhắc cập nhật như thường và có thể cài đè về bản chính thức, không ảnh hưởng dữ liệu hiện có."))
                             },
-                            dismissLabel = "取消",
-                            confirmLabel = "确定",
+                            dismissLabel = platformCopy("取消", "Hủy"),
+                            confirmLabel = platformCopy("确定", "Xác nhận"),
                             onDismiss = { showBetaConfirmDialog = false },
                             onConfirm = {
                                 showBetaConfirmDialog = false
@@ -18945,13 +18963,13 @@ internal fun CommunityProfileScreen(
                                                 info.latestVersionName.isNotBlank() &&
                                                 LinDoDiagnosticLogger.APP_VERSION_NAME.contains('-')
                                             ) {
-                                                "当前已是最新测试版"
+                                                platformCopy("当前已是最新测试版", "Đang dùng bản thử nghiệm mới nhất")
                                             } else {
-                                                "当前暂无可用的新版 Beta 测试版"
+                                                platformCopy("当前暂无可用的新版 Beta 测试版", "Hiện chưa có bản Beta mới")
                                             }
                                         }
                                     }.onFailure {
-                                        betaCheckFeedback = "检查失败，请稍后重试"
+                                        betaCheckFeedback = platformCopy("检查失败，请稍后重试", "Kiểm tra thất bại, vui lòng thử lại sau")
                                     }
                                 }
                             }
@@ -19798,7 +19816,7 @@ private fun UserApiKeyAuthSheet(
             onBack = back,
             trailingContent = {
                 if (!adding && accounts.isNotEmpty()) TextButton(onClick = { managing = !managing }) {
-                    Text(if (managing) platformCopy("完成", "Hoàn thành") else "管理", color = LocalPalette.current.inkSecondary)
+                    Text(if (managing) platformCopy("完成", "Hoàn thành") else platformCopy("管理", "Quản lý"), color = LocalPalette.current.inkSecondary)
                 }
             }
         )
@@ -19861,7 +19879,7 @@ private fun SiteVerificationSheet(
             else if (handler()) verified(versionBeforeVerify)
             else { dismiss() }
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-        catch (_: Exception) { PlatformSessionRecovery.verificationMessage = "连接未完成，请重试"; dismiss() }
+        catch (_: Exception) { PlatformSessionRecovery.verificationMessage = platformCopy("连接未完成，请重试", "Chưa kết nối xong, vui lòng thử lại"); dismiss() }
     }
 }
 
@@ -20533,7 +20551,7 @@ internal fun LinDoMarkdownWorkbench(
         insertAtCursor("\n$combinedPlaceholders\n")
         recentBatchUploads.clear()
         batchItems.forEach { (_, placeholder, safeName) ->
-            recentBatchUploads.add(placeholder to "上传中 · $safeName")
+            recentBatchUploads.add(placeholder to platformCopy("上传中 · $safeName", "Đang tải lên · $safeName"))
         }
         activeUploadCount += batchItems.size
         onUploadingChange(true)
@@ -20541,7 +20559,7 @@ internal fun LinDoMarkdownWorkbench(
         uploadStatusText = if (batchItems.size == 1) {
             LinDoComposerCopy.UPLOADING_FILE.format(batchItems.first().third)
         } else {
-            "正在并发上传 ${batchItems.size} 个文件…"
+            platformCopy("正在并发上传 ${batchItems.size} 个文件…", "Đang tải lên đồng thời ${batchItems.size} tệp…")
         }
 
         batchItems.forEach { (file, placeholder, safeName) ->
@@ -20565,14 +20583,14 @@ internal fun LinDoMarkdownWorkbench(
                         tag = "AttachmentUpload",
                         message = "Upload failed (mime=${file.mimeType.take(40)}, bytes=${file.bytes.size}, err=${uploadErrMsg?.take(140) ?: "null_result"})"
                     )
-                    if (entryIdx >= 0) recentBatchUploads[entryIdx] = placeholder to "失败 · $safeName"
+                    if (entryIdx >= 0) recentBatchUploads[entryIdx] = placeholder to platformCopy("失败 · $safeName", "Lỗi · $safeName")
                     val current = tfvState.value
                     val cleaned = current.text.replace("\n$placeholder\n", "\n").replace(placeholder, "")
                     updateTfv(current.copy(text = cleaned, selection = TextRange(cleaned.length.coerceAtMost(current.selection.min))), recordHistory = false)
                     uploadStatusIsError = true
                     uploadStatusText = uploadErrMsg?.takeIf { it.isNotBlank() } ?: LinDoComposerCopy.UPLOAD_FAILED_RETRY.text
                 } else {
-                    if (entryIdx >= 0) recentBatchUploads[entryIdx] = placeholder to "已上传 · ${result.originalFilename}"
+                    if (entryIdx >= 0) recentBatchUploads[entryIdx] = placeholder to platformCopy("已上传 · ${result.originalFilename}", "Đã tải lên · ${result.originalFilename}")
                     lastUploadedImage = result.takeIf { it.isImage }
                     val current = tfvState.value
                     val replaced = if (current.text.contains(placeholder)) {
@@ -20902,8 +20920,8 @@ internal fun LinDoMarkdownWorkbench(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 recentBatchUploads.forEach { (_, statusLabel) ->
-                    val isErr = statusLabel.startsWith("失败")
-                    val isDone = statusLabel.startsWith("已上传")
+                    val isErr = statusLabel.startsWith(platformCopy("失败", "Lỗi"))
+                    val isDone = statusLabel.startsWith(platformCopy("已上传", "Đã tải lên"))
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
@@ -21581,13 +21599,13 @@ internal fun WorkbenchDrawerContent(
                         tool(LinDoComposerCopy.PANEL_CREATE_POLL.text, LinDoIcons.BarChartPoll) { onNavigateSubPanel(WorkbenchSubPanel.POLL) }
                         tool(WorkbenchSubPanel.AI_CONTENT.title, LinDoIcons.Sparkles) { onNavigateSubPanel(WorkbenchSubPanel.AI_CONTENT) }
                         if (forumContext.firstPost) tool(LinDoComposerCopy.TOOL_AUTO_TOC.text, LinDoIcons.BookOpen) { onForumMarkup(ForumMarkup.Toc) }
-                        tool("插入滚动内容", LinDoIcons.FileText) { onForumMarkup(ForumMarkup.Scroll) }
+                        tool(platformCopy("插入滚动内容", "Chèn nội dung cuộn"), LinDoIcons.FileText) { onForumMarkup(ForumMarkup.Scroll) }
                         tool(LinDoComposerCopy.TOOL_MATH_FORMULA.text, LinDoIcons.Bolt) { onWrapSelection("\n$$\n", "\n$$\n") }
-                        tool("Mermaid 图表", LinDoIcons.KanbanBoard) { onForumMarkup(ForumMarkup.Mermaid) }
-                        tool("Graphviz 图表", LinDoIcons.KanbanBoard) { onForumMarkup(ForumMarkup.Graphviz) }
+                        tool(platformCopy("Mermaid 图表", "Biểu đồ Mermaid"), LinDoIcons.KanbanBoard) { onForumMarkup(ForumMarkup.Mermaid) }
+                        tool(platformCopy("Graphviz 图表", "Biểu đồ Graphviz"), LinDoIcons.KanbanBoard) { onForumMarkup(ForumMarkup.Graphviz) }
                         tool(WorkbenchSubPanel.CHART.title, LinDoIcons.BarChartPoll) { onNavigateSubPanel(WorkbenchSubPanel.CHART) }
                         tool(WorkbenchSubPanel.DATE_TIME.title, LinDoIcons.Calendar) { onNavigateSubPanel(WorkbenchSubPanel.DATE_TIME) }
-                        tool("添加脚注", LinDoIcons.Edit) { onForumMarkup(ForumMarkup.Footnote) }
+                        tool(platformCopy("添加脚注", "Thêm chú thích cuối"), LinDoIcons.Edit) { onForumMarkup(ForumMarkup.Footnote) }
                         tool(WorkbenchSubPanel.WRAP.title, LinDoIcons.Layers) { onNavigateSubPanel(WorkbenchSubPanel.WRAP) }
                     }
 
@@ -22886,8 +22904,8 @@ internal fun resolveRetryFilterMode(
     failedTarget ?: if (currentMode == TopicRepliesFilterMode.ONLY_OP) TopicRepliesFilterMode.ALL else TopicRepliesFilterMode.ONLY_OP
 
 internal enum class GlobalSearchScope(val label: String) {
-    ALL("综合"),
-    USERS("用户")
+    ALL(platformCopy("综合", "Tổng hợp")),
+    USERS(platformCopy("用户", "Người dùng"))
 }
 
 internal data class GlobalSearchSessionState(
@@ -23410,7 +23428,7 @@ internal fun GlobalSearchModalSheet(
                             decorationBox = { inner ->
                                 LinDoInputDecoration(
                                     query.isEmpty(),
-                                    if (searchScope == GlobalSearchScope.USERS) "输入用户名或昵称查找佬友..." else LinDoFeedCopy.SEARCH_PLACEHOLDER.text,
+                                    if (searchScope == GlobalSearchScope.USERS) platformCopy("输入用户名或昵称查找佬友...", "Nhập tên người dùng hoặc biệt danh để tìm bạn...") else LinDoFeedCopy.SEARCH_PLACEHOLDER.text,
                                     searchInputStyle,
                                     palette.inkSecondary,
                                     modifier = Modifier.fillMaxWidth(),
@@ -23505,7 +23523,7 @@ internal fun GlobalSearchModalSheet(
                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
                             Text(
-                                text = if (hasAdvFields) "更多筛选 · 已启用" else "更多筛选",
+                                text = if (hasAdvFields) platformCopy("更多筛选 · 已启用", "Thêm bộ lọc · Đang bật") else platformCopy("更多筛选", "Thêm bộ lọc"),
                                 fontSize = 11.8.sp,
                                 fontWeight = if (showAdvancedPanel || hasAdvFields) FontWeight.SemiBold else FontWeight.Normal,
                                 color = if (showAdvancedPanel || hasAdvFields) palette.activeChipText else palette.inkSecondary
@@ -23547,27 +23565,27 @@ internal fun GlobalSearchModalSheet(
                                 )
                             }
                         }
-                        AdvChip("仅搜标题", advInTitle) {
+                        AdvChip(platformCopy("仅搜标题", "Chỉ tìm tiêu đề"), advInTitle) {
                             val nextVal = !advInTitle
                             advInTitle = nextVal
                             applyDiscreteFilterOrOrderRefresh(nextInTitle = nextVal)
                         }
-                        AdvChip("已解决", advSolved) {
+                        AdvChip(platformCopy("已解决", "Đã giải quyết"), advSolved) {
                             val nextVal = !advSolved
                             advSolved = nextVal
                             applyDiscreteFilterOrOrderRefresh(nextSolved = nextVal)
                         }
-                        AdvChip("近 7 天", advRecentDays == 7) {
+                        AdvChip(platformCopy("近 7 天", "7 ngày qua"), advRecentDays == 7) {
                             val nextDays = if (advRecentDays == 7) 0 else 7
                             advRecentDays = nextDays
                             applyDiscreteFilterOrOrderRefresh(nextRecentDays = nextDays)
                         }
-                        AdvChip("近 30 天", advRecentDays == 30) {
+                        AdvChip(platformCopy("近 30 天", "30 ngày qua"), advRecentDays == 30) {
                             val nextDays = if (advRecentDays == 30) 0 else 30
                             advRecentDays = nextDays
                             applyDiscreteFilterOrOrderRefresh(nextRecentDays = nextDays)
                         }
-                        AdvChip("近一年", advRecentDays == 365) {
+                        AdvChip(platformCopy("近一年", "1 năm qua"), advRecentDays == 365) {
                             val nextDays = if (advRecentDays == 365) 0 else 365
                             advRecentDays = nextDays
                             applyDiscreteFilterOrOrderRefresh(nextRecentDays = nextDays)
@@ -23759,7 +23777,7 @@ internal fun GlobalSearchModalSheet(
                         Text(term, Modifier.weight(1f).clickable { query = term; performSearch(term) }.padding(8.dp),
                             color = palette.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         IconButton(onClick = { RecentSearches.remove(historyOwner, term) }) {
-                            Icon(LinDoIcons.Close, contentDescription = "删除搜索记录：$term", modifier = Modifier.size(16.dp), tint = palette.inkSecondary)
+                            Icon(LinDoIcons.Close, contentDescription = platformCopy("删除搜索记录：$term", "Xóa lịch sử tìm kiếm: $term"), modifier = Modifier.size(16.dp), tint = palette.inkSecondary)
                         }
                     }
                 }
@@ -23818,7 +23836,7 @@ internal fun GlobalSearchModalSheet(
                                                 .clickable { searchPostsByAuthor(u.username) }
                                                 .padding(horizontal = 8.dp, vertical = 5.dp)
                                         ) {
-                                            Text("看帖", fontSize = 11.2.sp, fontWeight = FontWeight.Medium, color = palette.activeChipText)
+                                            Text(platformCopy("看帖", "Xem bài"), fontSize = 11.2.sp, fontWeight = FontWeight.Medium, color = palette.activeChipText)
                                         }
                                     }
                                 }
@@ -23863,7 +23881,7 @@ internal fun GlobalSearchModalSheet(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "输入用户名或昵称后点击搜索，快速查看佬友主页或 TA 发布的帖子",
+                                text = platformCopy("输入用户名或昵称后点击搜索，快速查看佬友主页或 TA 发布的帖子", "Nhập tên người dùng hoặc biệt danh rồi bấm tìm để xem nhanh trang cá nhân hoặc bài viết của bạn đó"),
                                 fontSize = 13.sp,
                                 color = palette.inkTertiary
                             )
@@ -23973,7 +23991,7 @@ internal fun GlobalSearchModalSheet(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            LinDoEmptyState("未找到匹配的佬友，试试检查用户名拼写")
+                            LinDoEmptyState(platformCopy("未找到匹配的佬友，试试检查用户名拼写", "Không tìm thấy bạn phù hợp, hãy kiểm tra lại chính tả tên người dùng"))
                         }
                     }
                 } else {
@@ -24051,7 +24069,7 @@ internal fun GlobalSearchModalSheet(
                                                 .clickable { onInspectUser(u.username) }
                                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                                         ) {
-                                            Text("看主页", fontSize = 11.8.sp, color = palette.inkPrimary)
+                                            Text(platformCopy("看主页", "Xem trang"), fontSize = 11.8.sp, color = palette.inkPrimary)
                                         }
                                     }
                                     Box(
@@ -24064,7 +24082,7 @@ internal fun GlobalSearchModalSheet(
                                             .padding(horizontal = 10.dp, vertical = 5.dp)
                                     ) {
                                         Text(
-                                            text = "看他的帖子",
+                                            text = platformCopy("看他的帖子", "Xem bài viết"),
                                             fontSize = 11.8.sp,
                                             fontWeight = FontWeight.Medium,
                                             color = palette.activeChipText
@@ -25075,20 +25093,20 @@ internal fun FeedbackGuideDialog(
         onDismissRequest = onDismiss,
         containerColor = palette.cardSurface,
         shape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(20.dp),
-        title = { LinDoScaledPopupContent { LinDoDialogTitle("问题与建议反馈") } },
+        title = { LinDoScaledPopupContent { LinDoDialogTitle(platformCopy("问题与建议反馈", "Phản hồi lỗi và góp ý")) } },
         text = {
             LinDoScaledPopupContent {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "选择常用渠道查看更新说明、私信交流或提交反馈：",
+                        text = platformCopy("选择常用渠道查看更新说明、私信交流或提交反馈：", "Chọn kênh để xem ghi chú cập nhật, nhắn tin riêng hoặc gửi phản hồi:"),
                         fontSize = 13.sp,
                         lineHeight = 18.sp,
                         color = palette.inkSecondary
                     )
                     FeedbackGuideOptionRow(
                         icon = LinDoIcons.Megaphone,
-                        title = "社区主贴与更新日志",
-                        subtitle = "应用内直接打开 Lindo 官方主贴，查看说明与留言反馈",
+                        title = platformCopy("社区主贴与更新日志", "Chủ đề cộng đồng và nhật ký cập nhật"),
+                        subtitle = platformCopy("应用内直接打开 Lindo 官方主贴，查看说明与留言反馈", "Mở chủ đề chính thức của Lindo ngay trong ứng dụng để xem hướng dẫn và để lại phản hồi"),
                         testTag = "feedback_row_community_topic",
                         onClick = {
                             onDismiss()
@@ -25097,8 +25115,8 @@ internal fun FeedbackGuideDialog(
                     )
                     FeedbackGuideOptionRow(
                         icon = LinDoIcons.MessageCircle,
-                        title = "私信作者 @${AuthorFeedbackSpec.AUTHOR_USERNAME}",
-                        subtitle = "通过站内原生私信直接沟通问题与功能建议",
+                        title = platformCopy("私信作者 @${AuthorFeedbackSpec.AUTHOR_USERNAME}", "Nhắn tin riêng cho tác giả @${AuthorFeedbackSpec.AUTHOR_USERNAME}"),
+                        subtitle = platformCopy("通过站内原生私信直接沟通问题与功能建议", "Trao đổi trực tiếp về lỗi và góp ý tính năng qua tin nhắn riêng trên trang"),
                         testTag = "feedback_row_pm_author",
                         onClick = {
                             onDismiss()
@@ -25107,8 +25125,8 @@ internal fun FeedbackGuideDialog(
                     )
                     FeedbackGuideOptionRow(
                         icon = LinDoIcons.ExternalLink,
-                        title = "前往 GitHub Issues",
-                        subtitle = "提交 Bug 复现步骤、日志或开源功能建议",
+                        title = platformCopy("前往 GitHub Issues", "Mở GitHub Issues"),
+                        subtitle = platformCopy("提交 Bug 复现步骤、日志或开源功能建议", "Gửi các bước tái hiện lỗi, nhật ký hoặc góp ý tính năng"),
                         testTag = "feedback_row_github_issues",
                         onClick = {
                             onDismiss()
@@ -25124,7 +25142,7 @@ internal fun FeedbackGuideDialog(
                     onClick = onDismiss,
                     colors = ButtonDefaults.textButtonColors(contentColor = palette.inkSecondary)
                 ) {
-                    Text("关闭")
+                    Text(platformCopy("关闭", "Đóng"))
                 }
             }
         }
@@ -26202,7 +26220,7 @@ internal fun PublicUserCardSheet(
                                                     .testTag("public_user_website_link")
                                                     .clip(RoundedCornerShape(4.dp))
                                                     .pointerHoverIcon(PointerIcon.Hand)
-                                                    .clickable(onClickLabel = "打开网站 $displayWebsite") {
+                                                    .clickable(onClickLabel = platformCopy("打开网站 $displayWebsite", "Mở trang web $displayWebsite")) {
                                                         onOpenWebUrl(p.websiteUrl)
                                                     },
                                                 verticalAlignment = Alignment.CenterVertically,
@@ -26604,7 +26622,7 @@ internal fun ProfileActivityRow(
                                 tint = palette.inkSecondary
                             )
                             Text(
-                                text = "提醒 $reminderDisplay",
+                                text = platformCopy("提醒 $reminderDisplay", "Nhắc lúc $reminderDisplay"),
                                 color = palette.inkSecondary,
                                 fontSize = 11.sp,
                                 maxLines = 1
@@ -26976,7 +26994,7 @@ private fun UserReadHistorySheet(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            LinDoEmptyState(message = "未找到包含「$trimmedQuery」的阅读记录")
+                            LinDoEmptyState(message = platformCopy("未找到包含「$trimmedQuery」的阅读记录", "Không tìm thấy lịch sử đọc chứa “$trimmedQuery”"))
                         }
                     }
                 } else if (trimmedQuery.isEmpty() && items.isEmpty() && loadError == null) {
@@ -28035,9 +28053,9 @@ fun LinDoReadRegressionPreview(scene: String, cooked: String = "", onClose: () -
 }
 
 private fun appearanceLabel(value: String): String = when (value) {
-    "light" -> "浅色"
-    "dark" -> "深色"
-    else -> "跟随系统"
+    "light" -> platformCopy("浅色", "Sáng")
+    "dark" -> platformCopy("深色", "Tối")
+    else -> platformCopy("跟随系统", "Theo hệ thống")
 }
 
 @Composable

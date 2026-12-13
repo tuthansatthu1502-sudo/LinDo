@@ -10,6 +10,7 @@ import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
 import java.net.URI
+import do_.linux.lindo.core.copy.platformCopy
 
 data class InlineRun(
     val text: String,
@@ -300,6 +301,7 @@ object DiscourseAstParser {
         if (clean.equals("外部嵌入内容", ignoreCase = true) ||
             clean.equals("嵌入内容", ignoreCase = true) ||
             clean.startsWith("嵌入内容 ·") ||
+            clean.startsWith("Nội dung nhúng ·") ||
             clean.equals("iframe", ignoreCase = true) ||
             clean.equals("embed", ignoreCase = true)
         ) return ""
@@ -326,9 +328,9 @@ object DiscourseAstParser {
             return ForumSpecialEmbedSpec(
                 kind = ForumSpecialEmbedKind.RED_ENVELOPE,
                 host = host,
-                title = hint.ifBlank { "LDC 积分红包" },
-                subtitle = "点击拆开领取 · credit.linux.do",
-                ctaLabel = "领取",
+                title = hint.ifBlank { platformCopy("LDC 积分红包", "Lì xì điểm LDC") },
+                subtitle = platformCopy("点击拆开领取 · credit.linux.do", "Nhấn để mở và nhận · credit.linux.do"),
+                ctaLabel = platformCopy("领取", "Nhận"),
                 compactSheet = true
             )
         }
@@ -337,9 +339,9 @@ object DiscourseAstParser {
             return ForumSpecialEmbedSpec(
                 kind = ForumSpecialEmbedKind.CDK,
                 host = host,
-                title = hint.ifBlank { "CDK 福利分发" },
-                subtitle = "点击前往领取 · cdk.linux.do",
-                ctaLabel = "领取",
+                title = hint.ifBlank { platformCopy("CDK 福利分发", "Phát quà CDK") },
+                subtitle = platformCopy("点击前往领取 · cdk.linux.do", "Nhấn để đến nhận · cdk.linux.do"),
+                ctaLabel = platformCopy("领取", "Nhận"),
                 compactSheet = true
             )
         }
@@ -355,18 +357,18 @@ object DiscourseAstParser {
                 return ForumSpecialEmbedSpec(
                     kind = ForumSpecialEmbedKind.RED_ENVELOPE,
                     host = host,
-                    title = hint.ifBlank { "LDC 红包分发" },
-                    subtitle = "LINUX DO 微应用 · 点击拆开领取",
-                    ctaLabel = "领取",
+                    title = hint.ifBlank { platformCopy("LDC 红包分发", "Phát lì xì LDC") },
+                    subtitle = platformCopy("LINUX DO 微应用 · 点击拆开领取", "Ứng dụng mini LINUX DO · Nhấn để mở và nhận"),
+                    ctaLabel = platformCopy("领取", "Nhận"),
                     compactSheet = true
                 )
             }
             return ForumSpecialEmbedSpec(
                 kind = ForumSpecialEmbedKind.MINI_APP,
                 host = host,
-                title = hint.ifBlank { "LINUX DO 社区微应用" },
-                subtitle = "点击在浮窗中打开 · linux.do",
-                ctaLabel = "打开",
+                title = hint.ifBlank { platformCopy("LINUX DO 社区微应用", "Ứng dụng mini cộng đồng LINUX DO") },
+                subtitle = platformCopy("点击在浮窗中打开 · linux.do", "Nhấn để mở trong cửa sổ nổi · linux.do"),
+                ctaLabel = platformCopy("打开", "Mở"),
                 compactSheet = true
             )
         }
@@ -387,13 +389,13 @@ object DiscourseAstParser {
         if (mediaKind.isAudio) return LinDoReaderCopy.AST_AUDIO.text
         val host = rawUrl?.let { runCatching { URI(it).host.orEmpty().lowercase() }.getOrNull() }.orEmpty()
         return when {
-            host.contains("bilibili.com") || host.contains("b23.tv") -> "Bilibili 视频"
-            host.contains("youtube.com") || host.contains("youtu.be") -> "YouTube 视频"
-            host.contains("vimeo.com") -> "Vimeo 视频"
-            host.contains("codepen.io") -> "CodePen 演示"
-            host.contains("codesandbox.io") -> "CodeSandbox 演示"
-            host.contains("music.163.com") -> "网易云音乐"
-            host.isNotBlank() && mediaKind == MediaBlockKind.IFRAME -> "嵌入内容 · ${host.removePrefix("www.")}"
+            host.contains("bilibili.com") || host.contains("b23.tv") -> platformCopy("Bilibili 视频", "Video Bilibili")
+            host.contains("youtube.com") || host.contains("youtu.be") -> platformCopy("YouTube 视频", "Video YouTube")
+            host.contains("vimeo.com") -> platformCopy("Vimeo 视频", "Video Vimeo")
+            host.contains("codepen.io") -> platformCopy("CodePen 演示", "Bản demo CodePen")
+            host.contains("codesandbox.io") -> platformCopy("CodeSandbox 演示", "Bản demo CodeSandbox")
+            host.contains("music.163.com") -> platformCopy("网易云音乐", "NetEase Cloud Music")
+            host.isNotBlank() && mediaKind == MediaBlockKind.IFRAME -> platformCopy("嵌入内容 · ${host.removePrefix("www.")}", "Nội dung nhúng · ${host.removePrefix("www.")}")
             else -> LinDoReaderCopy.AST_VIDEO_OR_EMBED.text
         }
     }

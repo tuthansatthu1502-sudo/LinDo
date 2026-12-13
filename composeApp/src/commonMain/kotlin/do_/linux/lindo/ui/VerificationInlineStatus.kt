@@ -50,10 +50,10 @@ internal fun VerificationInlineStatus(
         Spacer(Modifier.width(7.dp))
         Text(
             text = when {
-                busy -> "安全确认中…"
-                PlatformSessionRecovery.verificationMessage == "连接未完成，请重试" -> "安全确认未完成"
-                forSubmission -> "需安全确认后发送"
-                else -> "连接需安全确认"
+                busy -> platformCopy("安全确认中…", "Đang xác nhận bảo mật…")
+                PlatformSessionRecovery.verificationMessage == "连接未完成，请重试" -> platformCopy("安全确认未完成", "Xác nhận bảo mật chưa xong")
+                forSubmission -> platformCopy("需安全确认后发送", "Cần xác nhận bảo mật trước khi gửi")
+                else -> platformCopy("连接需安全确认", "Kết nối cần xác nhận bảo mật")
             },
             modifier = Modifier
                 .weight(1f)

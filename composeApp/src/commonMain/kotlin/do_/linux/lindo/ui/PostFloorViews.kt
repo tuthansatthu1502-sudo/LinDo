@@ -182,7 +182,7 @@ internal fun PostSmallActionTimelineStrip(
                 "$localized · $bodyPlain"
             localized.isNotEmpty() -> localized
             bodyPlain.isNotEmpty() -> bodyPlain
-            else -> "系统记录"
+            else -> platformCopy("系统记录", "Bản ghi hệ thống")
         }
     }
     val actionIcon = remember(post.actionCode) {
@@ -334,8 +334,7 @@ internal fun PostDeletedTombstoneRow(
                     append(" ")
                 }
                 if (post.postNumber > 1) {
-                    append(post.postNumber)
-                    append(LinDoReaderCopy.FLOOR_SUFFIX.text)
+                    append(LinDoReaderCopy.FLOOR_LABEL.format(post.postNumber))
                 }
             },
             fontSize = 11.2.sp,
@@ -803,7 +802,7 @@ internal fun PostInlineChildRepliesSection(
                 InlineReplyResult(
                     count = post.replyCount,
                     posts = cache[post.id]?.posts.orEmpty(),
-                    error = error.message ?: "回复加载失败",
+                    error = error.message ?: platformCopy("回复加载失败", "Tải trả lời thất bại"),
                     isChallenge429 = (error as? ApiReadException)?.isChallenge429 == true
                 )
             }
@@ -1173,12 +1172,12 @@ private fun PostInlineChildReplyActions(
             }
             Icon(
                 imageVector = if (childLiked) LinDoIcons.HeartFilled else LinDoIcons.Heart,
-                contentDescription = if (childReactionBlocked) LinDoReaderCopy.CANNOT_REACT_OWN_POST.text else "点赞回复",
+                contentDescription = if (childReactionBlocked) LinDoReaderCopy.CANNOT_REACT_OWN_POST.text else platformCopy("点赞回复", "Thích trả lời"),
                 modifier = Modifier.size(13.dp),
                 tint = childLikeTint
             )
             Text(
-                text = if (displayLikes > 0) "$displayLikes" else "赞",
+                text = if (displayLikes > 0) "$displayLikes" else platformCopy("赞", "Thích"),
                 fontSize = 11.5.sp,
                 color = childLikeTint
             )
@@ -1194,11 +1193,11 @@ private fun PostInlineChildReplyActions(
         ) {
             Icon(
                 imageVector = LinDoIcons.Reply,
-                contentDescription = "回复",
+                contentDescription = platformCopy("回复", "Trả lời"),
                 modifier = Modifier.size(12.5.dp),
                 tint = palette.inkTertiary
             )
-            Text("回复", fontSize = 11.5.sp, color = palette.inkTertiary)
+            Text(platformCopy("回复", "Trả lời"), fontSize = 11.5.sp, color = palette.inkTertiary)
         }
     }
 }

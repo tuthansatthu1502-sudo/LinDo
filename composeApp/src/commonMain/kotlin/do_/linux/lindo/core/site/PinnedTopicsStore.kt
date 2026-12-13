@@ -3,6 +3,7 @@ package do_.linux.lindo.core.site
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import do_.linux.lindo.core.copy.platformCopy
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -97,7 +98,7 @@ object PinnedTopicsStore {
         for (item in raw) {
             if (item.topicId <= 0 || !seen.add(item.topicId)) continue
             val cleanTitle = sanitizeField(item.title, MAX_TITLE_LENGTH)
-                .ifBlank { "话题 #${item.topicId}" }
+                .ifBlank { platformCopy("话题 #${item.topicId}", "Chủ đề #${item.topicId}") }
             val cleanCat = sanitizeField(item.categoryName, MAX_CATEGORY_LENGTH)
             result.add(
                 PinnedTopicEntry(
@@ -163,7 +164,7 @@ object PinnedTopicsStore {
             } else {
                 val entry = PinnedTopicEntry(
                     topicId = topicId,
-                    title = sanitizeField(title, MAX_TITLE_LENGTH).ifBlank { "话题 #$topicId" },
+                    title = sanitizeField(title, MAX_TITLE_LENGTH).ifBlank { platformCopy("话题 #$topicId", "Chủ đề #$topicId") },
                     categoryName = sanitizeField(categoryName, MAX_CATEGORY_LENGTH),
                     pinnedAtMs = nowMs.coerceAtLeast(0L),
                     categoryColorHex = sanitizeField(categoryColorHex, MAX_COLOR_HEX_LENGTH),
@@ -200,7 +201,7 @@ object PinnedTopicsStore {
             val existing = entries.firstOrNull { it.topicId == topicId }
             val resolvedTitle = sanitizeField(title, MAX_TITLE_LENGTH)
                 .ifBlank { existing?.title.orEmpty() }
-                .ifBlank { "话题 #$topicId" }
+                .ifBlank { platformCopy("话题 #$topicId", "Chủ đề #$topicId") }
             val resolvedCategory = sanitizeField(categoryName, MAX_CATEGORY_LENGTH)
                 .ifBlank { existing?.categoryName.orEmpty() }
             val resolvedColor = sanitizeField(categoryColorHex, MAX_COLOR_HEX_LENGTH)

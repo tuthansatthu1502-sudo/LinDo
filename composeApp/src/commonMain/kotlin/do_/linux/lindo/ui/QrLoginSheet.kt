@@ -91,9 +91,9 @@ internal enum class QrLoginMode {
 }
 
 internal enum class QrRedeemTab(val label: String) {
-    TOKEN("口令登录"),
-    ALBUM("从相册识图"),
-    SCAN("扫码登录")
+    TOKEN(platformCopy("口令登录", "Đăng nhập bằng mã")),
+    ALBUM(platformCopy("从相册识图", "Quét ảnh từ thư viện")),
+    SCAN(platformCopy("扫码登录", "Quét mã đăng nhập"))
 }
 
 /**
@@ -211,12 +211,12 @@ internal fun QrLoginSheet(
                     redeemError = null
                     onAccepted()
                 } else {
-                    redeemError = res.exceptionOrNull()?.message ?: "未能识别有效登录二维码"
+                    redeemError = res.exceptionOrNull()?.message ?: platformCopy("未能识别有效登录二维码", "Không nhận diện được mã QR đăng nhập hợp lệ")
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (err: Throwable) {
-                redeemError = err.message ?: "登录口令处理失败，请重试"
+                redeemError = err.message ?: platformCopy("登录口令处理失败，请重试", "Xử lý mã đăng nhập thất bại, vui lòng thử lại")
             } finally {
                 redeeming = false
             }
@@ -249,8 +249,8 @@ internal fun QrLoginSheet(
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     val tabs = listOf(
-                        QrLoginMode.GENERATE to "生成登录码",
-                        QrLoginMode.REDEEM to "扫码 / 口令"
+                        QrLoginMode.GENERATE to platformCopy("生成登录码", "Tạo mã đăng nhập"),
+                        QrLoginMode.REDEEM to platformCopy("扫码 / 口令", "Quét mã / Nhập mã")
                     )
                     tabs.forEach { (tabMode, label) ->
                         val selected = mode == tabMode
@@ -408,7 +408,7 @@ internal fun QrLoginSheet(
                 if (genFailure != null) {
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        text = genFailure?.message ?: "生成二维码失败，请重试",
+                        text = genFailure?.message ?: platformCopy("生成二维码失败，请重试", "Tạo mã QR thất bại, vui lòng thử lại"),
                         color = Color(0xFFEF4444),
                         fontSize = 13.sp,
                         lineHeight = 19.sp,
@@ -451,16 +451,16 @@ internal fun QrLoginSheet(
 
                 LinDoPrimaryButton(
                     label = when {
-                        offerVerification -> "去验证"
-                        matrix == null -> "生成登录码"
-                        else -> "重新生成"
+                        offerVerification -> platformCopy("去验证", "Đi xác minh")
+                        matrix == null -> platformCopy("生成登录码", "Tạo mã đăng nhập")
+                        else -> platformCopy("重新生成", "Tạo lại")
                     },
                     onClick = {
                         if (offerVerification) openWebPage?.invoke("https://linux.do/challenge#lindo-verify")
                         else generateQr()
                     },
                     busy = generating,
-                    busyLabel = "生成中…",
+                    busyLabel = platformCopy("生成中…", "Đang tạo…"),
                     leadingIcon = if (offerVerification) LinDoIcons.ShieldCheck else LinDoIcons.QrCode,
                     modifier = Modifier.widthIn(max = 360.dp)
                 )
@@ -597,9 +597,9 @@ internal fun QrLoginSheet(
                                             } else {
                                                 if (clip.isNotEmpty()) manualText = clip
                                                 redeemError = if (clip.isEmpty()) {
-                                                    "剪贴板暂无登录口令，请手动粘贴"
+                                                    platformCopy("剪贴板暂无登录口令，请手动粘贴", "Bộ nhớ tạm chưa có mã đăng nhập, hãy dán thủ công")
                                                 } else {
-                                                    "剪贴板内容不是有效登录口令"
+                                                    platformCopy("剪贴板内容不是有效登录口令", "Nội dung bộ nhớ tạm không phải mã đăng nhập hợp lệ")
                                                 }
                                             }
                                         },
@@ -622,7 +622,7 @@ internal fun QrLoginSheet(
                                         onClick = { submitRawPayload(manualText) },
                                         enabled = manualText.isNotBlank() && !redeeming,
                                         busy = redeeming,
-                                        busyLabel = "正在登录...",
+                                        busyLabel = platformCopy("正在登录...", "Đang đăng nhập..."),
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 }
@@ -637,7 +637,7 @@ internal fun QrLoginSheet(
                                         if (res.isSuccess) {
                                             submitRawPayload(res.getOrThrow())
                                         } else {
-                                            redeemError = res.exceptionOrNull()?.message ?: "未能从图片中识别到二维码"
+                                            redeemError = res.exceptionOrNull()?.message ?: platformCopy("未能从图片中识别到二维码", "Không nhận diện được mã QR trong ảnh")
                                         }
                                     }
                                 }
@@ -711,7 +711,7 @@ internal fun QrLoginSheet(
                                     onClick = launchPicker,
                                     enabled = !redeeming && picker != null,
                                     busy = redeeming,
-                                    busyLabel = "正在登录...",
+                                    busyLabel = platformCopy("正在登录...", "Đang đăng nhập..."),
                                     leadingIcon = LinDoIcons.Image,
                                     modifier = Modifier.fillMaxWidth()
                                 )

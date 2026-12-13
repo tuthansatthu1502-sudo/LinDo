@@ -3,6 +3,7 @@ package do_.linux.lindo.core.site
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
+import do_.linux.lindo.core.copy.platformCopy
 import do_.linux.lindo.core.runUiSafeStateWrite
 import java.util.concurrent.ConcurrentHashMap
 
@@ -58,16 +59,16 @@ object LinuxDoEmojiCatalog {
      * Linux.do 官方楼层快捷表态集合（严格对齐站点 `discourse_reactions_enabled_reactions` 白名单）
      */
     val officialReactions: List<LinuxDoEmojiItem> = listOf(
-        LinuxDoEmojiItem("heart", "❤️", keywordsZh = "爱心 点赞 喜欢 心心"),
-        LinuxDoEmojiItem("+1", "👍", keywordsZh = "赞 赞同 大拇指 强"),
-        LinuxDoEmojiItem("laughing", "😆", keywordsZh = "大笑 哈哈 笑死"),
-        LinuxDoEmojiItem("open_mouth", "😮", keywordsZh = "惊讶 哇 卧槽 吃惊"),
-        LinuxDoEmojiItem("clap", "👏", keywordsZh = "鼓掌 啪啪 好棒"),
-        LinuxDoEmojiItem("confetti_ball", "🎊", keywordsZh = "庆祝 撒花 恭喜 礼花"),
-        LinuxDoEmojiItem("hugs", "🤗", keywordsZh = "抱抱 拥抱 贴贴 安慰"),
-        LinuxDoEmojiItem("distorted_face", "🫠", keywordsZh = "融化 裂开 麻了 扭曲"),
-        LinuxDoEmojiItem("tieba_087", null, keywordsZh = "贴吧 滑稽 狗头"),
-        LinuxDoEmojiItem("bili_057", null, keywordsZh = "B站 小电视 赞")
+        LinuxDoEmojiItem("heart", "❤️", keywordsZh = "爱心 点赞 喜欢 心心 tim thích yêu"),
+        LinuxDoEmojiItem("+1", "👍", keywordsZh = "赞 赞同 大拇指 强 like đồng ý ngón cái đỉnh"),
+        LinuxDoEmojiItem("laughing", "😆", keywordsZh = "大笑 哈哈 笑死 cười lớn haha"),
+        LinuxDoEmojiItem("open_mouth", "😮", keywordsZh = "惊讶 哇 卧槽 吃惊 ngạc nhiên wow sốc"),
+        LinuxDoEmojiItem("clap", "👏", keywordsZh = "鼓掌 啪啪 好棒 vỗ tay hay quá"),
+        LinuxDoEmojiItem("confetti_ball", "🎊", keywordsZh = "庆祝 撒花 恭喜 礼花 ăn mừng chúc mừng pháo hoa"),
+        LinuxDoEmojiItem("hugs", "🤗", keywordsZh = "抱抱 拥抱 贴贴 安慰 ôm an ủi"),
+        LinuxDoEmojiItem("distorted_face", "🫠", keywordsZh = "融化 裂开 麻了 扭曲 tan chảy vỡ tim tê liệt méo"),
+        LinuxDoEmojiItem("tieba_087", null, keywordsZh = "贴吧 滑稽 狗头 tieba hài hước đầu chó"),
+        LinuxDoEmojiItem("bili_057", null, keywordsZh = "B站 小电视 赞 bilibili tivi like")
     )
 
     /**
@@ -182,51 +183,51 @@ object LinuxDoEmojiCatalog {
         val key = clean.lowercase().replace('-', '_').replace(' ', '_')
         return when {
             key == "smileys_&_emotion" || key == "smileys_&_people" || key == "smileys" || clean == "笑脸" ->
-                GroupMetaSpec("笑脸", "smileys", "😀")
+                GroupMetaSpec(platformCopy("笑脸", "Mặt cười"), "smileys", "😀")
             key == "people_&_body" || key == "gestures" || clean == "人物与手势" ->
-                GroupMetaSpec("人物与手势", "people", "👋")
+                GroupMetaSpec(platformCopy("人物与手势", "Người & cử chỉ"), "people", "👋")
             key == "animals_&_nature" || key == "animals" || clean == "动物与自然" ->
-                GroupMetaSpec("动物与自然", "animals", "🐻")
+                GroupMetaSpec(platformCopy("动物与自然", "Động vật & thiên nhiên"), "animals", "🐻")
             key == "food_&_drink" || key == "food" || clean == "食物与饮品" ->
-                GroupMetaSpec("食物与饮品", "food", "🍔")
+                GroupMetaSpec(platformCopy("食物与饮品", "Đồ ăn & thức uống"), "food", "🍔")
             key == "travel_&_places" || key == "travel" || clean == "旅行与地点" ->
-                GroupMetaSpec("旅行与地点", "travel", "✈️")
+                GroupMetaSpec(platformCopy("旅行与地点", "Du lịch & địa điểm"), "travel", "✈️")
             key == "activities" || clean == "活动" ->
-                GroupMetaSpec("活动", "activities", "⚽")
+                GroupMetaSpec(platformCopy("活动", "Hoạt động"), "activities", "⚽")
             key == "objects" || key == "geek_celebration" || clean == "物品" ->
-                GroupMetaSpec("物品", "objects", "💡")
+                GroupMetaSpec(platformCopy("物品", "Đồ vật"), "objects", "💡")
             key == "symbols" || clean == "符号" ->
-                GroupMetaSpec("符号", "symbols", "🔣")
+                GroupMetaSpec(platformCopy("符号", "Ký hiệu"), "symbols", "🔣")
             key == "flags" || clean == "旗帜" ->
-                GroupMetaSpec("旗帜", "flags", "🏁")
+                GroupMetaSpec(platformCopy("旗帜", "Cờ"), "flags", "🏁")
             key.contains("feishu") || key.contains("lark") || clean.contains("飞书") ->
-                GroupMetaSpec("飞书", "feishu", null, isBrandPack = true)
+                GroupMetaSpec(platformCopy("飞书", "Feishu"), "feishu", null, isBrandPack = true)
             key.contains("bili") || clean.contains("B站", ignoreCase = true) || clean.contains("小电视") || clean.contains("哔哩哔哩") ->
-                GroupMetaSpec("B站", "bilibili", null, isBrandPack = true)
+                GroupMetaSpec(platformCopy("B站", "Bilibili"), "bilibili", null, isBrandPack = true)
             key.contains("tieba") || clean.contains("贴吧") || clean.contains("滑稽") ->
-                GroupMetaSpec("贴吧", "tieba", null, isBrandPack = true)
+                GroupMetaSpec(platformCopy("贴吧", "Tieba"), "tieba", null, isBrandPack = true)
             key == "qq" || clean.contains("小黄脸") || clean.contains("QQ", ignoreCase = true) ->
-                GroupMetaSpec("小黄脸", "qq", null, isBrandPack = true)
+                GroupMetaSpec(platformCopy("小黄脸", "QQ"), "qq", null, isBrandPack = true)
             key.contains("coolapk") || clean.contains("酷安") ->
-                GroupMetaSpec("酷安", "coolapk", null, isBrandPack = true)
+                GroupMetaSpec(platformCopy("酷安", "Coolapk"), "coolapk", null, isBrandPack = true)
             key.contains("weibo") || clean.contains("微博") ->
-                GroupMetaSpec("微博", "weibo", null, isBrandPack = true)
+                GroupMetaSpec(platformCopy("微博", "Weibo"), "weibo", null, isBrandPack = true)
             key.contains("xhs") || key.contains("xiaohongshu") || clean.contains("小红书") ->
-                GroupMetaSpec("小红书", "xhs", null, isBrandPack = true)
+                GroupMetaSpec(platformCopy("小红书", "Xiaohongshu"), "xhs", null, isBrandPack = true)
             key.contains("acfun") || clean.contains("AC娘", ignoreCase = true) ->
-                GroupMetaSpec("AC娘", "acfun", null, isBrandPack = true)
+                GroupMetaSpec(platformCopy("AC娘", "AcFun"), "acfun", null, isBrandPack = true)
             key.contains("menhera") || clean.contains("胡桃") ->
-                GroupMetaSpec("七濑胡桃", "menhera", null, isBrandPack = true)
+                GroupMetaSpec(platformCopy("七濑胡桃", "Menhera"), "menhera", null, isBrandPack = true)
             key.contains("doraemon") || clean.contains("哆啦") ->
-                GroupMetaSpec("哆啦A梦", "doraemon", null, isBrandPack = true)
+                GroupMetaSpec(platformCopy("哆啦A梦", "Doraemon"), "doraemon", null, isBrandPack = true)
             key.contains("aru") || clean.contains("阿鲁") ->
-                GroupMetaSpec("阿鲁", "aru", null, isBrandPack = true)
+                GroupMetaSpec(platformCopy("阿鲁", "Aru"), "aru", null, isBrandPack = true)
             key.contains("onion") || clean.contains("洋葱") ->
-                GroupMetaSpec("洋葱头", "onion", null, isBrandPack = true)
+                GroupMetaSpec(platformCopy("洋葱头", "Onion"), "onion", null, isBrandPack = true)
             key.contains("blob") || clean.contains("果冻") ->
-                GroupMetaSpec("果冻Blob", "blob", null, isBrandPack = true)
+                GroupMetaSpec(platformCopy("果冻Blob", "Blob"), "blob", null, isBrandPack = true)
             key == "default" || key == "ungrouped" ->
-                GroupMetaSpec("社区精选", "custom_pack", "🎭", isBrandPack = true)
+                GroupMetaSpec(platformCopy("社区精选", "Tuyển chọn cộng đồng"), "custom_pack", "🎭", isBrandPack = true)
             else ->
                 GroupMetaSpec(clean, "custom_$key", null, isBrandPack = true)
         }
@@ -288,164 +289,164 @@ object LinuxDoEmojiCatalog {
      * 内置社区热梗与常用表情组
      */
     private val communityMemeEmojis: List<LinuxDoEmojiItem> = listOf(
-        LinuxDoEmojiItem("distorted_face", "🫠", keywordsZh = "融化 裂开 麻了 扭曲"),
-        LinuxDoEmojiItem("saluting_face", "🫡", keywordsZh = "致敬 敬礼 收到"),
-        LinuxDoEmojiItem("holding_back_tears", "🥹", keywordsZh = "感动 强忍泪水 破防"),
-        LinuxDoEmojiItem("peeking_eye", "🫣", keywordsZh = "偷看 捂脸看 害羞"),
-        LinuxDoEmojiItem("face_with_diagonal_mouth", "🫤", keywordsZh = "撇嘴 无语 难评"),
-        LinuxDoEmojiItem("dotted_line_face", "🫥", keywordsZh = "隐身 消失 透明人"),
-        LinuxDoEmojiItem("shaking_face", "🫨", keywordsZh = "瞳孔地震 震惊 晃动"),
-        LinuxDoEmojiItem("clown_face", "🤡", keywordsZh = "小丑 竟是我自己"),
-        LinuxDoEmojiItem("nerd_face", "🤓", keywordsZh = "书呆子 懂王 眼镜"),
-        LinuxDoEmojiItem("face_with_monocle", "🧐", keywordsZh = "端详 细品 审视"),
-        LinuxDoEmojiItem("sunglasses", "😎", keywordsZh = "墨镜 酷 装逼 大佬"),
-        LinuxDoEmojiItem("smirk", "😏", keywordsZh = "滑稽 坏笑 邪魅 狗头"),
-        LinuxDoEmojiItem("upside_down_face", "🙃", keywordsZh = "倒脸 呵呵 微笑面对"),
-        LinuxDoEmojiItem("roll_eyes", "🙄", keywordsZh = "翻白眼 无语 呵呵"),
-        LinuxDoEmojiItem("sweat_smile", "😅", keywordsZh = "流汗黄豆 尴尬 汗"),
-        LinuxDoEmojiItem("pleading_face", "🥺", keywordsZh = "可怜 求求 委屈 球球了"),
-        LinuxDoEmojiItem("exploding_head", "🤯", keywordsZh = "头脑风暴 炸裂 脑洞"),
-        LinuxDoEmojiItem("scream", "😱", keywordsZh = "尖叫 惊恐 天呐"),
-        LinuxDoEmojiItem("rage", "😡", keywordsZh = "愤怒 气死 红温"),
-        LinuxDoEmojiItem("skull", "💀", keywordsZh = "骷髅 笑死 寄 凉了"),
-        LinuxDoEmojiItem("ghost", "👻", keywordsZh = "幽灵 鬼 溜了"),
-        LinuxDoEmojiItem("lemon", "🍋", keywordsZh = "柠檬 酸了 慕了 我酸了"),
-        LinuxDoEmojiItem("pill", "💊", keywordsZh = "药丸 吃药 要完"),
-        LinuxDoEmojiItem("dog", "🐶", keywordsZh = "狗头 保命 汪"),
-        LinuxDoEmojiItem("cat", "🐱", keywordsZh = "猫猫 喵 摸鱼"),
-        LinuxDoEmojiItem("fox_face", "🦊", keywordsZh = "狐狸 狡猾"),
-        LinuxDoEmojiItem("whale", "🐳", keywordsZh = "鲸鱼 Docker 大户"),
-        LinuxDoEmojiItem("penguin", "🐧", keywordsZh = "企鹅 Linux 腾讯"),
-        LinuxDoEmojiItem("bug", "🐛", keywordsZh = "虫子 漏洞 Bug"),
-        LinuxDoEmojiItem("unicorn", "🦄", keywordsZh = "独角兽 稀有"),
-        LinuxDoEmojiItem("trollface", "😏", keywordsZh = "滑稽 逗你玩"),
-        LinuxDoEmojiItem("poop", "💩", keywordsZh = "便便 屎山代码")
+        LinuxDoEmojiItem("distorted_face", "🫠", keywordsZh = "融化 裂开 麻了 扭曲 tan chảy vỡ tim tê liệt méo"),
+        LinuxDoEmojiItem("saluting_face", "🫡", keywordsZh = "致敬 敬礼 收到 chào kính chào đã nhận"),
+        LinuxDoEmojiItem("holding_back_tears", "🥹", keywordsZh = "感动 强忍泪水 破防 cảm động rưng rưng nước mắt"),
+        LinuxDoEmojiItem("peeking_eye", "🫣", keywordsZh = "偷看 捂脸看 害羞 nhìn trộm che mặt ngại"),
+        LinuxDoEmojiItem("face_with_diagonal_mouth", "🫤", keywordsZh = "撇嘴 无语 难评 bĩu môi cạn lời khó nói"),
+        LinuxDoEmojiItem("dotted_line_face", "🫥", keywordsZh = "隐身 消失 透明人 tàng hình biến mất vô hình"),
+        LinuxDoEmojiItem("shaking_face", "🫨", keywordsZh = "瞳孔地震 震惊 晃动 chấn động sốc rung"),
+        LinuxDoEmojiItem("clown_face", "🤡", keywordsZh = "小丑 竟是我自己 chú hề hóa ra là tôi"),
+        LinuxDoEmojiItem("nerd_face", "🤓", keywordsZh = "书呆子 懂王 眼镜 mọt sách biết tuốt kính"),
+        LinuxDoEmojiItem("face_with_monocle", "🧐", keywordsZh = "端详 细品 审视 soi xét ngẫm nghĩ"),
+        LinuxDoEmojiItem("sunglasses", "😎", keywordsZh = "墨镜 酷 装逼 大佬 kính râm ngầu cool đại ca"),
+        LinuxDoEmojiItem("smirk", "😏", keywordsZh = "滑稽 坏笑 邪魅 狗头 hài hước cười nham hiểm đầu chó"),
+        LinuxDoEmojiItem("upside_down_face", "🙃", keywordsZh = "倒脸 呵呵 微笑面对 lộn ngược ha ha cười trừ"),
+        LinuxDoEmojiItem("roll_eyes", "🙄", keywordsZh = "翻白眼 无语 呵呵 đảo mắt cạn lời"),
+        LinuxDoEmojiItem("sweat_smile", "😅", keywordsZh = "流汗黄豆 尴尬 汗 cười toát mồ hôi ngượng"),
+        LinuxDoEmojiItem("pleading_face", "🥺", keywordsZh = "可怜 求求 委屈 球球了 đáng thương năn nỉ tủi thân"),
+        LinuxDoEmojiItem("exploding_head", "🤯", keywordsZh = "头脑风暴 炸裂 脑洞 nổ não bùng nổ ý tưởng"),
+        LinuxDoEmojiItem("scream", "😱", keywordsZh = "尖叫 惊恐 天呐 hét hoảng sợ trời ơi"),
+        LinuxDoEmojiItem("rage", "😡", keywordsZh = "愤怒 气死 红温 tức giận điên tiết"),
+        LinuxDoEmojiItem("skull", "💀", keywordsZh = "骷髅 笑死 寄 凉了 đầu lâu cười chết toang"),
+        LinuxDoEmojiItem("ghost", "👻", keywordsZh = "幽灵 鬼 溜了 ma bỏ chạy"),
+        LinuxDoEmojiItem("lemon", "🍋", keywordsZh = "柠檬 酸了 慕了 我酸了 chanh ghen tị"),
+        LinuxDoEmojiItem("pill", "💊", keywordsZh = "药丸 吃药 要完 thuốc uống thuốc toang"),
+        LinuxDoEmojiItem("dog", "🐶", keywordsZh = "狗头 保命 汪 đầu chó giữ mạng gâu"),
+        LinuxDoEmojiItem("cat", "🐱", keywordsZh = "猫猫 喵 摸鱼 mèo meo lười"),
+        LinuxDoEmojiItem("fox_face", "🦊", keywordsZh = "狐狸 狡猾 cáo gian xảo"),
+        LinuxDoEmojiItem("whale", "🐳", keywordsZh = "鲸鱼 Docker 大户 cá voi Docker đại gia"),
+        LinuxDoEmojiItem("penguin", "🐧", keywordsZh = "企鹅 Linux 腾讯 chim cánh cụt Linux Tencent"),
+        LinuxDoEmojiItem("bug", "🐛", keywordsZh = "虫子 漏洞 Bug sâu lỗi Bug"),
+        LinuxDoEmojiItem("unicorn", "🦄", keywordsZh = "独角兽 稀有 kỳ lân hiếm"),
+        LinuxDoEmojiItem("trollface", "😏", keywordsZh = "滑稽 逗你玩 troll trêu"),
+        LinuxDoEmojiItem("poop", "💩", keywordsZh = "便便 屎山代码 phân code rác")
     )
 
     /**
      * 笑脸与情绪标准组
      */
     private val smileyEmojis: List<LinuxDoEmojiItem> = listOf(
-        LinuxDoEmojiItem("grinning", "😀", keywordsZh = "笑脸 开心"),
-        LinuxDoEmojiItem("smile", "😄", keywordsZh = "微笑 高兴"),
-        LinuxDoEmojiItem("grin", "😁", keywordsZh = "露齿笑 嘻嘻"),
-        LinuxDoEmojiItem("laughing", "😆", keywordsZh = "大笑 哈哈"),
-        LinuxDoEmojiItem("sweat_smile", "😅", keywordsZh = "流汗 尴尬笑"),
-        LinuxDoEmojiItem("joy", "😂", keywordsZh = "笑哭 喜极而泣"),
-        LinuxDoEmojiItem("rofl", "🤣", keywordsZh = "笑得打滚 笑死"),
-        LinuxDoEmojiItem("blush", "😊", keywordsZh = "脸红 羞涩 微笑"),
-        LinuxDoEmojiItem("innocent", "😇", keywordsZh = "天使 乖巧 无辜"),
-        LinuxDoEmojiItem("slightly_smiling_face", "🙂", keywordsZh = "呵呵 微微笑"),
-        LinuxDoEmojiItem("wink", "😉", keywordsZh = "眨眼 懂的都懂"),
-        LinuxDoEmojiItem("relieved", "😌", keywordsZh = "舒心 松一口气"),
-        LinuxDoEmojiItem("heart_eyes", "😍", keywordsZh = "花痴 喜欢 爱了"),
-        LinuxDoEmojiItem("smiling_face_with_three_hearts", "🥰", keywordsZh = "喜爱 幸福 贴贴"),
-        LinuxDoEmojiItem("kissing_heart", "😘", keywordsZh = "飞吻 么么哒"),
-        LinuxDoEmojiItem("yum", "😋", keywordsZh = "好吃 美味 馋"),
-        LinuxDoEmojiItem("stuck_out_tongue_winking_eye", "😜", keywordsZh = "吐舌 调皮 略略略"),
-        LinuxDoEmojiItem("zany_face", "🤪", keywordsZh = "滑稽 搞怪 疯了"),
-        LinuxDoEmojiItem("star_struck", "🤩", keywordsZh = "星星眼 崇拜 惊艳"),
-        LinuxDoEmojiItem("partying_face", "🥳", keywordsZh = "派对 庆祝 好耶"),
-        LinuxDoEmojiItem("smirk", "😏", keywordsZh = "得意 坏笑"),
-        LinuxDoEmojiItem("unamused", "😒", keywordsZh = "不屑 嫌弃"),
-        LinuxDoEmojiItem("disappointed", "😞", keywordsZh = "失望 难过"),
-        LinuxDoEmojiItem("pensive", "😔", keywordsZh = "叹气 忧郁"),
-        LinuxDoEmojiItem("worried", "😟", keywordsZh = "担心 忧虑"),
-        LinuxDoEmojiItem("confused", "😕", keywordsZh = "困惑 迷茫"),
-        LinuxDoEmojiItem("persevere", "😣", keywordsZh = "痛苦 煎熬"),
-        LinuxDoEmojiItem("tired_face", "😫", keywordsZh = "心累 疲惫 抓狂"),
-        LinuxDoEmojiItem("weary", "😩", keywordsZh = "太难了 叹气"),
-        LinuxDoEmojiItem("cry", "😢", keywordsZh = "流泪 哭泣 伤心"),
-        LinuxDoEmojiItem("sob", "😭", keywordsZh = "痛哭 泪崩 呜呜"),
-        LinuxDoEmojiItem("triumph", "😤", keywordsZh = "傲娇 哼 努力"),
-        LinuxDoEmojiItem("flushed", "😳", keywordsZh = "脸红 发呆 惊呆"),
-        LinuxDoEmojiItem("fearful", "😨", keywordsZh = "害怕 恐惧"),
-        LinuxDoEmojiItem("cold_sweat", "😰", keywordsZh = "冷汗 慌了"),
-        LinuxDoEmojiItem("thinking", "🤔", keywordsZh = "思考 琢磨"),
-        LinuxDoEmojiItem("shushing_face", "🤫", keywordsZh = "嘘 保密 低调"),
-        LinuxDoEmojiItem("hand_over_mouth", "🤭", keywordsZh = "捂嘴笑 偷笑"),
-        LinuxDoEmojiItem("yawning_face", "🥱", keywordsZh = "哈欠 困了 无聊"),
-        LinuxDoEmojiItem("sleeping", "😴", keywordsZh = "睡觉 晚安"),
-        LinuxDoEmojiItem("drooling_face", "🤤", keywordsZh = "流口水 馋了"),
-        LinuxDoEmojiItem("mask", "😷", keywordsZh = "口罩 生病 闭嘴"),
-        LinuxDoEmojiItem("thermometer_face", "🤒", keywordsZh = "发烧 感冒"),
-        LinuxDoEmojiItem("dizzy_face", "😵", keywordsZh = "晕 眩晕 懵了"),
-        LinuxDoEmojiItem("zipper_mouth_face", "🤐", keywordsZh = "闭嘴 封口"),
-        LinuxDoEmojiItem("woozy_face", "🥴", keywordsZh = "微醺 晕乎乎"),
-        LinuxDoEmojiItem("nauseated_face", "🤢", keywordsZh = "恶心 吐了"),
-        LinuxDoEmojiItem("vomiting_face", "🤮", keywordsZh = "呕吐 难受")
+        LinuxDoEmojiItem("grinning", "😀", keywordsZh = "笑脸 开心 mặt cười vui"),
+        LinuxDoEmojiItem("smile", "😄", keywordsZh = "微笑 高兴 mỉm cười vui vẻ"),
+        LinuxDoEmojiItem("grin", "😁", keywordsZh = "露齿笑 嘻嘻 cười nhe răng hihi"),
+        LinuxDoEmojiItem("laughing", "😆", keywordsZh = "大笑 哈哈 cười lớn haha"),
+        LinuxDoEmojiItem("sweat_smile", "😅", keywordsZh = "流汗 尴尬笑 toát mồ hôi cười ngượng"),
+        LinuxDoEmojiItem("joy", "😂", keywordsZh = "笑哭 喜极而泣 cười ra nước mắt"),
+        LinuxDoEmojiItem("rofl", "🤣", keywordsZh = "笑得打滚 笑死 cười lăn lộn cười chết"),
+        LinuxDoEmojiItem("blush", "😊", keywordsZh = "脸红 羞涩 微笑 đỏ mặt e thẹn mỉm cười"),
+        LinuxDoEmojiItem("innocent", "😇", keywordsZh = "天使 乖巧 无辜 thiên thần ngoan vô tội"),
+        LinuxDoEmojiItem("slightly_smiling_face", "🙂", keywordsZh = "呵呵 微微笑 ha ha cười nhẹ"),
+        LinuxDoEmojiItem("wink", "😉", keywordsZh = "眨眼 懂的都懂 nháy mắt hiểu ý"),
+        LinuxDoEmojiItem("relieved", "😌", keywordsZh = "舒心 松一口气 nhẹ nhõm thở phào"),
+        LinuxDoEmojiItem("heart_eyes", "😍", keywordsZh = "花痴 喜欢 爱了 mắt tim thích yêu"),
+        LinuxDoEmojiItem("smiling_face_with_three_hearts", "🥰", keywordsZh = "喜爱 幸福 贴贴 yêu thương hạnh phúc"),
+        LinuxDoEmojiItem("kissing_heart", "😘", keywordsZh = "飞吻 么么哒 hôn gió chụt"),
+        LinuxDoEmojiItem("yum", "😋", keywordsZh = "好吃 美味 馋 ngon thèm"),
+        LinuxDoEmojiItem("stuck_out_tongue_winking_eye", "😜", keywordsZh = "吐舌 调皮 略略略 lè lưỡi tinh nghịch"),
+        LinuxDoEmojiItem("zany_face", "🤪", keywordsZh = "滑稽 搞怪 疯了 điên khùng nhây"),
+        LinuxDoEmojiItem("star_struck", "🤩", keywordsZh = "星星眼 崇拜 惊艳 mắt sao ngưỡng mộ choáng ngợp"),
+        LinuxDoEmojiItem("partying_face", "🥳", keywordsZh = "派对 庆祝 好耶 tiệc ăn mừng tuyệt"),
+        LinuxDoEmojiItem("smirk", "😏", keywordsZh = "得意 坏笑 đắc ý cười nham hiểm"),
+        LinuxDoEmojiItem("unamused", "😒", keywordsZh = "不屑 嫌弃 khinh chê"),
+        LinuxDoEmojiItem("disappointed", "😞", keywordsZh = "失望 难过 thất vọng buồn"),
+        LinuxDoEmojiItem("pensive", "😔", keywordsZh = "叹气 忧郁 thở dài u sầu"),
+        LinuxDoEmojiItem("worried", "😟", keywordsZh = "担心 忧虑 lo lắng"),
+        LinuxDoEmojiItem("confused", "😕", keywordsZh = "困惑 迷茫 bối rối hoang mang"),
+        LinuxDoEmojiItem("persevere", "😣", keywordsZh = "痛苦 煎熬 đau khổ khổ sở"),
+        LinuxDoEmojiItem("tired_face", "😫", keywordsZh = "心累 疲惫 抓狂 mệt mỏi kiệt sức"),
+        LinuxDoEmojiItem("weary", "😩", keywordsZh = "太难了 叹气 khó quá thở dài"),
+        LinuxDoEmojiItem("cry", "😢", keywordsZh = "流泪 哭泣 伤心 rơi nước mắt khóc buồn"),
+        LinuxDoEmojiItem("sob", "😭", keywordsZh = "痛哭 泪崩 呜呜 khóc to nức nở hu hu"),
+        LinuxDoEmojiItem("triumph", "😤", keywordsZh = "傲娇 哼 努力 kiêu hừ cố gắng"),
+        LinuxDoEmojiItem("flushed", "😳", keywordsZh = "脸红 发呆 惊呆 đỏ mặt ngẩn người sững sờ"),
+        LinuxDoEmojiItem("fearful", "😨", keywordsZh = "害怕 恐惧 sợ hãi"),
+        LinuxDoEmojiItem("cold_sweat", "😰", keywordsZh = "冷汗 慌了 đổ mồ hôi lạnh hoảng"),
+        LinuxDoEmojiItem("thinking", "🤔", keywordsZh = "思考 琢磨 suy nghĩ ngẫm"),
+        LinuxDoEmojiItem("shushing_face", "🤫", keywordsZh = "嘘 保密 低调 suỵt bí mật"),
+        LinuxDoEmojiItem("hand_over_mouth", "🤭", keywordsZh = "捂嘴笑 偷笑 che miệng cười khúc khích"),
+        LinuxDoEmojiItem("yawning_face", "🥱", keywordsZh = "哈欠 困了 无聊 ngáp buồn ngủ chán"),
+        LinuxDoEmojiItem("sleeping", "😴", keywordsZh = "睡觉 晚安 ngủ chúc ngủ ngon"),
+        LinuxDoEmojiItem("drooling_face", "🤤", keywordsZh = "流口水 馋了 chảy nước miếng thèm"),
+        LinuxDoEmojiItem("mask", "😷", keywordsZh = "口罩 生病 闭嘴 khẩu trang ốm im lặng"),
+        LinuxDoEmojiItem("thermometer_face", "🤒", keywordsZh = "发烧 感冒 sốt cảm"),
+        LinuxDoEmojiItem("dizzy_face", "😵", keywordsZh = "晕 眩晕 懵了 chóng mặt choáng"),
+        LinuxDoEmojiItem("zipper_mouth_face", "🤐", keywordsZh = "闭嘴 封口 im miệng kéo khóa"),
+        LinuxDoEmojiItem("woozy_face", "🥴", keywordsZh = "微醺 晕乎乎 say chuếnh choáng"),
+        LinuxDoEmojiItem("nauseated_face", "🤢", keywordsZh = "恶心 吐了 buồn nôn ghê"),
+        LinuxDoEmojiItem("vomiting_face", "🤮", keywordsZh = "呕吐 难受 nôn khó chịu")
     )
 
     /**
      * 手势与互动标准组
      */
     private val gestureEmojis: List<LinuxDoEmojiItem> = listOf(
-        LinuxDoEmojiItem("+1", "👍", keywordsZh = "点赞 大拇指 牛"),
-        LinuxDoEmojiItem("-1", "👎", keywordsZh = "踩 差评 反对"),
-        LinuxDoEmojiItem("clap", "👏", keywordsZh = "鼓掌 叫好"),
-        LinuxDoEmojiItem("pray", "🙏", keywordsZh = "感谢 拜托 合十"),
-        LinuxDoEmojiItem("hugs", "🤗", keywordsZh = "抱抱 拥抱"),
-        LinuxDoEmojiItem("ok_hand", "👌", keywordsZh = "OK 没问题 搞定"),
-        LinuxDoEmojiItem("v", "✌️", keywordsZh = "胜利 耶 比心"),
-        LinuxDoEmojiItem("crossed_fingers", "🤞", keywordsZh = "祈祷 祝好运"),
-        LinuxDoEmojiItem("love_you_gesture", "🤟", keywordsZh = "爱你 摇滚"),
-        LinuxDoEmojiItem("call_me_hand", "🤙", keywordsZh = "666 打电话 六"),
-        LinuxDoEmojiItem("muscle", "💪", keywordsZh = "加油 肌肉 力量 强"),
-        LinuxDoEmojiItem("wave", "👋", keywordsZh = "挥手 你好 再见"),
-        LinuxDoEmojiItem("raised_hands", "🙌", keywordsZh = "举双手 欢呼 万岁"),
-        LinuxDoEmojiItem("handshake", "🤝", keywordsZh = "握手 合作 成交"),
-        LinuxDoEmojiItem("fist", "✊", keywordsZh = "拳头 坚持 加油"),
-        LinuxDoEmojiItem("punch", "👊", keywordsZh = "出拳 碰拳 铁拳"),
-        LinuxDoEmojiItem("point_up", "☝️", keywordsZh = "楼上 第一 重点"),
-        LinuxDoEmojiItem("point_down", "👇", keywordsZh = "楼下 往下看"),
-        LinuxDoEmojiItem("point_left", "👈", keywordsZh = "左边 指"),
-        LinuxDoEmojiItem("point_right", "👉", keywordsZh = "右边 看这里"),
-        LinuxDoEmojiItem("eyes", "👀", keywordsZh = "眼睛 围观 看看"),
-        LinuxDoEmojiItem("brain", "🧠", keywordsZh = "大脑 智商 脑子"),
-        LinuxDoEmojiItem("writing_hand", "✍️", keywordsZh = "记录 记笔记 写"),
-        LinuxDoEmojiItem("selfie", "🤳", keywordsZh = "自拍 手机"),
-        LinuxDoEmojiItem("man_bowing", "🙇", keywordsZh = "鞠躬 道歉 感谢"),
-        LinuxDoEmojiItem("person_shrugging", "🤷", keywordsZh = "摊手 无奈 不知道"),
-        LinuxDoEmojiItem("person_facepalming", "🤦", keywordsZh = "捂脸 没眼看")
+        LinuxDoEmojiItem("+1", "👍", keywordsZh = "点赞 大拇指 牛 like ngón cái đỉnh"),
+        LinuxDoEmojiItem("-1", "👎", keywordsZh = "踩 差评 反对 dislike chê phản đối"),
+        LinuxDoEmojiItem("clap", "👏", keywordsZh = "鼓掌 叫好 vỗ tay hoan hô"),
+        LinuxDoEmojiItem("pray", "🙏", keywordsZh = "感谢 拜托 合十 cảm ơn nhờ chắp tay"),
+        LinuxDoEmojiItem("hugs", "🤗", keywordsZh = "抱抱 拥抱 ôm"),
+        LinuxDoEmojiItem("ok_hand", "👌", keywordsZh = "OK 没问题 搞定 OK được xong"),
+        LinuxDoEmojiItem("v", "✌️", keywordsZh = "胜利 耶 比心 chiến thắng yeah"),
+        LinuxDoEmojiItem("crossed_fingers", "🤞", keywordsZh = "祈祷 祝好运 cầu may chúc may mắn"),
+        LinuxDoEmojiItem("love_you_gesture", "🤟", keywordsZh = "爱你 摇滚 yêu bạn rock"),
+        LinuxDoEmojiItem("call_me_hand", "🤙", keywordsZh = "666 打电话 六 666 gọi điện"),
+        LinuxDoEmojiItem("muscle", "💪", keywordsZh = "加油 肌肉 力量 强 cố lên cơ bắp sức mạnh"),
+        LinuxDoEmojiItem("wave", "👋", keywordsZh = "挥手 你好 再见 vẫy tay xin chào tạm biệt"),
+        LinuxDoEmojiItem("raised_hands", "🙌", keywordsZh = "举双手 欢呼 万岁 giơ hai tay hoan hô"),
+        LinuxDoEmojiItem("handshake", "🤝", keywordsZh = "握手 合作 成交 bắt tay hợp tác chốt"),
+        LinuxDoEmojiItem("fist", "✊", keywordsZh = "拳头 坚持 加油 nắm đấm kiên trì cố lên"),
+        LinuxDoEmojiItem("punch", "👊", keywordsZh = "出拳 碰拳 铁拳 đấm cụng tay"),
+        LinuxDoEmojiItem("point_up", "☝️", keywordsZh = "楼上 第一 重点 ở trên số một trọng điểm"),
+        LinuxDoEmojiItem("point_down", "👇", keywordsZh = "楼下 往下看 ở dưới nhìn xuống"),
+        LinuxDoEmojiItem("point_left", "👈", keywordsZh = "左边 指 bên trái chỉ"),
+        LinuxDoEmojiItem("point_right", "👉", keywordsZh = "右边 看这里 bên phải nhìn đây"),
+        LinuxDoEmojiItem("eyes", "👀", keywordsZh = "眼睛 围观 看看 mắt hóng xem"),
+        LinuxDoEmojiItem("brain", "🧠", keywordsZh = "大脑 智商 脑子 não trí tuệ"),
+        LinuxDoEmojiItem("writing_hand", "✍️", keywordsZh = "记录 记笔记 写 ghi chép viết"),
+        LinuxDoEmojiItem("selfie", "🤳", keywordsZh = "自拍 手机 tự sướng điện thoại"),
+        LinuxDoEmojiItem("man_bowing", "🙇", keywordsZh = "鞠躬 道歉 感谢 cúi chào xin lỗi cảm ơn"),
+        LinuxDoEmojiItem("person_shrugging", "🤷", keywordsZh = "摊手 无奈 不知道 nhún vai bó tay không biết"),
+        LinuxDoEmojiItem("person_facepalming", "🤦", keywordsZh = "捂脸 没眼看 che mặt hết nói")
     )
 
     /**
      * 极客、技术与庆典标准组
      */
     private val geekAndCelebrationEmojis: List<LinuxDoEmojiItem> = listOf(
-        LinuxDoEmojiItem("rocket", "🚀", keywordsZh = "火箭 起飞 发布 冲"),
-        LinuxDoEmojiItem("fire", "🔥", keywordsZh = "火 热门 爆款"),
-        LinuxDoEmojiItem("tada", "🎉", keywordsZh = "礼花 庆祝 恭喜 开奖"),
-        LinuxDoEmojiItem("confetti_ball", "🎊", keywordsZh = "彩球 撒花 庆典"),
-        LinuxDoEmojiItem("sparkles", "✨", keywordsZh = "闪耀 星星 AI 灵感"),
-        LinuxDoEmojiItem("100", "💯", keywordsZh = "满分 一百分 完美"),
-        LinuxDoEmojiItem("trophy", "🏆", keywordsZh = "奖杯 冠军 第一名"),
-        LinuxDoEmojiItem("crown", "👑", keywordsZh = "皇冠 始皇 大佬"),
-        LinuxDoEmojiItem("gem", "💎", keywordsZh = "钻石 宝石 珍贵"),
-        LinuxDoEmojiItem("bulb", "💡", keywordsZh = "灯泡 灵感 想法 点子"),
-        LinuxDoEmojiItem("gear", "⚙️", keywordsZh = "齿轮 设置 配置 调优"),
-        LinuxDoEmojiItem("hammer_and_wrench", "🛠️", keywordsZh = "工具 维护 施工 开发"),
-        LinuxDoEmojiItem("shield", "🛡️", keywordsZh = "盾牌 安全 防护"),
-        LinuxDoEmojiItem("lock", "🔒", keywordsZh = "锁 加密 锁定"),
-        LinuxDoEmojiItem("key", "🔑", keywordsZh = "钥匙 密钥 Token 激活码"),
-        LinuxDoEmojiItem("computer", "💻", keywordsZh = "电脑 笔记本 写代码"),
-        LinuxDoEmojiItem("keyboard", "⌨️", keywordsZh = "键盘 码字 程序员"),
-        LinuxDoEmojiItem("mobile_phone", "📱", keywordsZh = "手机 移动端 App"),
-        LinuxDoEmojiItem("robot", "🤖", keywordsZh = "机器人 AI 智能体 Bot"),
-        LinuxDoEmojiItem("gift", "🎁", keywordsZh = "礼物 福利 抽奖 羊毛"),
-        LinuxDoEmojiItem("moneybag", "💰", keywordsZh = "钱袋 积分 发财 氪金"),
-        LinuxDoEmojiItem("chart_with_upwards_trend", "📈", keywordsZh = "上涨 暴涨 股票 遥遥领先"),
-        LinuxDoEmojiItem("chart_with_downwards_trend", "📉", keywordsZh = "下跌 暴跌 亏麻了"),
-        LinuxDoEmojiItem("coffee", "☕", keywordsZh = "咖啡 摸鱼 早安 Java"),
-        LinuxDoEmojiItem("beer", "🍺", keywordsZh = "啤酒 干杯 庆祝"),
-        LinuxDoEmojiItem("beers", "🍻", keywordsZh = "碰杯 干杯 兄弟"),
-        LinuxDoEmojiItem("popcorn", "🍿", keywordsZh = "爆米花 吃瓜 看戏 前排"),
-        LinuxDoEmojiItem("watermelon", "🍉", keywordsZh = "西瓜 吃瓜 围观"),
-        LinuxDoEmojiItem("apple", "🍎", keywordsZh = "红苹果 Apple 苹果"),
-        LinuxDoEmojiItem("green_apple", "🍏", keywordsZh = "青苹果"),
-        LinuxDoEmojiItem("warning", "⚠️", keywordsZh = "警告 注意 风险"),
-        LinuxDoEmojiItem("white_check_mark", "✅", keywordsZh = "通过 完成 对勾 已解决"),
-        LinuxDoEmojiItem("x", "❌", keywordsZh = "错误 取消 失败 叉")
+        LinuxDoEmojiItem("rocket", "🚀", keywordsZh = "火箭 起飞 发布 冲 tên lửa cất cánh phát hành xông lên"),
+        LinuxDoEmojiItem("fire", "🔥", keywordsZh = "火 热门 爆款 lửa hot nổi"),
+        LinuxDoEmojiItem("tada", "🎉", keywordsZh = "礼花 庆祝 恭喜 开奖 pháo hoa ăn mừng chúc mừng mở thưởng"),
+        LinuxDoEmojiItem("confetti_ball", "🎊", keywordsZh = "彩球 撒花 庆典 bóng màu tung hoa lễ"),
+        LinuxDoEmojiItem("sparkles", "✨", keywordsZh = "闪耀 星星 AI 灵感 lấp lánh ngôi sao AI cảm hứng"),
+        LinuxDoEmojiItem("100", "💯", keywordsZh = "满分 一百分 完美 điểm tối đa hoàn hảo"),
+        LinuxDoEmojiItem("trophy", "🏆", keywordsZh = "奖杯 冠军 第一名 cúp vô địch hạng nhất"),
+        LinuxDoEmojiItem("crown", "👑", keywordsZh = "皇冠 始皇 大佬 vương miện đại ca"),
+        LinuxDoEmojiItem("gem", "💎", keywordsZh = "钻石 宝石 珍贵 kim cương đá quý quý giá"),
+        LinuxDoEmojiItem("bulb", "💡", keywordsZh = "灯泡 灵感 想法 点子 bóng đèn cảm hứng ý tưởng"),
+        LinuxDoEmojiItem("gear", "⚙️", keywordsZh = "齿轮 设置 配置 调优 bánh răng cài đặt cấu hình tinh chỉnh"),
+        LinuxDoEmojiItem("hammer_and_wrench", "🛠️", keywordsZh = "工具 维护 施工 开发 công cụ bảo trì thi công phát triển"),
+        LinuxDoEmojiItem("shield", "🛡️", keywordsZh = "盾牌 安全 防护 khiên an toàn bảo vệ"),
+        LinuxDoEmojiItem("lock", "🔒", keywordsZh = "锁 加密 锁定 khóa mã hóa"),
+        LinuxDoEmojiItem("key", "🔑", keywordsZh = "钥匙 密钥 Token 激活码 chìa khóa khóa bí mật Token mã kích hoạt"),
+        LinuxDoEmojiItem("computer", "💻", keywordsZh = "电脑 笔记本 写代码 máy tính laptop code"),
+        LinuxDoEmojiItem("keyboard", "⌨️", keywordsZh = "键盘 码字 程序员 bàn phím gõ lập trình viên"),
+        LinuxDoEmojiItem("mobile_phone", "📱", keywordsZh = "手机 移动端 App điện thoại di động App"),
+        LinuxDoEmojiItem("robot", "🤖", keywordsZh = "机器人 AI 智能体 Bot robot AI agent Bot"),
+        LinuxDoEmojiItem("gift", "🎁", keywordsZh = "礼物 福利 抽奖 羊毛 quà phúc lợi rút thăm"),
+        LinuxDoEmojiItem("moneybag", "💰", keywordsZh = "钱袋 积分 发财 氪金 túi tiền điểm phát tài nạp"),
+        LinuxDoEmojiItem("chart_with_upwards_trend", "📈", keywordsZh = "上涨 暴涨 股票 遥遥领先 tăng giá tăng mạnh cổ phiếu dẫn đầu"),
+        LinuxDoEmojiItem("chart_with_downwards_trend", "📉", keywordsZh = "下跌 暴跌 亏麻了 giảm giá rớt mạnh lỗ"),
+        LinuxDoEmojiItem("coffee", "☕", keywordsZh = "咖啡 摸鱼 早安 Java cà phê lười chào buổi sáng Java"),
+        LinuxDoEmojiItem("beer", "🍺", keywordsZh = "啤酒 干杯 庆祝 bia cạn ly ăn mừng"),
+        LinuxDoEmojiItem("beers", "🍻", keywordsZh = "碰杯 干杯 兄弟 cụng ly anh em"),
+        LinuxDoEmojiItem("popcorn", "🍿", keywordsZh = "爆米花 吃瓜 看戏 前排 bỏng ngô hóng chuyện xem kịch hàng đầu"),
+        LinuxDoEmojiItem("watermelon", "🍉", keywordsZh = "西瓜 吃瓜 围观 dưa hấu hóng chuyện"),
+        LinuxDoEmojiItem("apple", "🍎", keywordsZh = "红苹果 Apple 苹果 táo đỏ Apple táo"),
+        LinuxDoEmojiItem("green_apple", "🍏", keywordsZh = "青苹果 táo xanh"),
+        LinuxDoEmojiItem("warning", "⚠️", keywordsZh = "警告 注意 风险 cảnh báo chú ý rủi ro"),
+        LinuxDoEmojiItem("white_check_mark", "✅", keywordsZh = "通过 完成 对勾 已解决 đạt hoàn thành dấu tích đã giải quyết"),
+        LinuxDoEmojiItem("x", "❌", keywordsZh = "错误 取消 失败 叉 lỗi hủy thất bại dấu x")
     )
 
     private val builtInShortcodeToUnicode: Map<String, String> by lazy {
@@ -550,35 +551,35 @@ object LinuxDoEmojiCatalog {
     }
 
     private val animalAndNatureEmojis: List<LinuxDoEmojiItem> = listOf(
-        LinuxDoEmojiItem("dog", "🐶", keywordsZh = "狗 汪 狗头"),
-        LinuxDoEmojiItem("cat", "🐱", keywordsZh = "猫 喵 猫猫"),
-        LinuxDoEmojiItem("fox_face", "🦊", keywordsZh = "狐狸"),
-        LinuxDoEmojiItem("bear", "🐻", keywordsZh = "熊 小熊"),
-        LinuxDoEmojiItem("panda_face", "🐼", keywordsZh = "熊猫 国宝"),
-        LinuxDoEmojiItem("tiger", "🐯", keywordsZh = "老虎"),
-        LinuxDoEmojiItem("lion", "🦁", keywordsZh = "狮子"),
-        LinuxDoEmojiItem("rabbit", "🐰", keywordsZh = "兔子 兔兔"),
-        LinuxDoEmojiItem("penguin", "🐧", keywordsZh = "企鹅 Linux"),
-        LinuxDoEmojiItem("whale", "🐳", keywordsZh = "鲸鱼 Docker"),
-        LinuxDoEmojiItem("unicorn", "🦄", keywordsZh = "独角兽"),
-        LinuxDoEmojiItem("bug", "🐛", keywordsZh = "虫子 漏洞 Bug"),
-        LinuxDoEmojiItem("seedling", "🌱", keywordsZh = "幼苗 新手 成长"),
-        LinuxDoEmojiItem("four_leaf_clover", "🍀", keywordsZh = "四叶草 幸运")
+        LinuxDoEmojiItem("dog", "🐶", keywordsZh = "狗 汪 狗头 chó gâu đầu chó"),
+        LinuxDoEmojiItem("cat", "🐱", keywordsZh = "猫 喵 猫猫 mèo meo"),
+        LinuxDoEmojiItem("fox_face", "🦊", keywordsZh = "狐狸 cáo"),
+        LinuxDoEmojiItem("bear", "🐻", keywordsZh = "熊 小熊 gấu"),
+        LinuxDoEmojiItem("panda_face", "🐼", keywordsZh = "熊猫 国宝 gấu trúc"),
+        LinuxDoEmojiItem("tiger", "🐯", keywordsZh = "老虎 hổ"),
+        LinuxDoEmojiItem("lion", "🦁", keywordsZh = "狮子 sư tử"),
+        LinuxDoEmojiItem("rabbit", "🐰", keywordsZh = "兔子 兔兔 thỏ"),
+        LinuxDoEmojiItem("penguin", "🐧", keywordsZh = "企鹅 Linux chim cánh cụt Linux"),
+        LinuxDoEmojiItem("whale", "🐳", keywordsZh = "鲸鱼 Docker cá voi Docker"),
+        LinuxDoEmojiItem("unicorn", "🦄", keywordsZh = "独角兽 kỳ lân"),
+        LinuxDoEmojiItem("bug", "🐛", keywordsZh = "虫子 漏洞 Bug sâu lỗi Bug"),
+        LinuxDoEmojiItem("seedling", "🌱", keywordsZh = "幼苗 新手 成长 mầm non người mới phát triển"),
+        LinuxDoEmojiItem("four_leaf_clover", "🍀", keywordsZh = "四叶草 幸运 cỏ bốn lá may mắn")
     )
 
     private val foodAndDrinkEmojis: List<LinuxDoEmojiItem> = listOf(
-        LinuxDoEmojiItem("coffee", "☕", keywordsZh = "咖啡 早安 Java"),
-        LinuxDoEmojiItem("beer", "🍺", keywordsZh = "啤酒 干杯"),
-        LinuxDoEmojiItem("beers", "🍻", keywordsZh = "碰杯 庆祝"),
-        LinuxDoEmojiItem("popcorn", "🍿", keywordsZh = "爆米花 吃瓜 看戏"),
-        LinuxDoEmojiItem("watermelon", "🍉", keywordsZh = "西瓜 吃瓜 围观"),
-        LinuxDoEmojiItem("lemon", "🍋", keywordsZh = "柠檬 酸了"),
-        LinuxDoEmojiItem("apple", "🍎", keywordsZh = "苹果 Apple"),
-        LinuxDoEmojiItem("hamburger", "🍔", keywordsZh = "汉堡 美食"),
-        LinuxDoEmojiItem("pizza", "🍕", keywordsZh = "披萨"),
-        LinuxDoEmojiItem("cake", "🍰", keywordsZh = "蛋糕 生日 庆祝"),
-        LinuxDoEmojiItem("tea", "🍵", keywordsZh = "茶 喝茶 养生"),
-        LinuxDoEmojiItem("pill", "💊", keywordsZh = "药丸 吃药")
+        LinuxDoEmojiItem("coffee", "☕", keywordsZh = "咖啡 早安 Java cà phê chào buổi sáng Java"),
+        LinuxDoEmojiItem("beer", "🍺", keywordsZh = "啤酒 干杯 bia cạn ly"),
+        LinuxDoEmojiItem("beers", "🍻", keywordsZh = "碰杯 庆祝 cụng ly ăn mừng"),
+        LinuxDoEmojiItem("popcorn", "🍿", keywordsZh = "爆米花 吃瓜 看戏 bỏng ngô hóng chuyện xem kịch"),
+        LinuxDoEmojiItem("watermelon", "🍉", keywordsZh = "西瓜 吃瓜 围观 dưa hấu hóng chuyện"),
+        LinuxDoEmojiItem("lemon", "🍋", keywordsZh = "柠檬 酸了 chanh ghen tị"),
+        LinuxDoEmojiItem("apple", "🍎", keywordsZh = "苹果 Apple táo Apple"),
+        LinuxDoEmojiItem("hamburger", "🍔", keywordsZh = "汉堡 美食 hamburger đồ ăn"),
+        LinuxDoEmojiItem("pizza", "🍕", keywordsZh = "披萨 pizza"),
+        LinuxDoEmojiItem("cake", "🍰", keywordsZh = "蛋糕 生日 庆祝 bánh kem sinh nhật ăn mừng"),
+        LinuxDoEmojiItem("tea", "🍵", keywordsZh = "茶 喝茶 养生 trà uống trà dưỡng sinh"),
+        LinuxDoEmojiItem("pill", "💊", keywordsZh = "药丸 吃药 thuốc uống thuốc")
     )
 
     /**
@@ -587,7 +588,7 @@ object LinuxDoEmojiCatalog {
     fun getPickerGroups(): List<LinuxDoEmojiGroup> {
         val baseFirst = LinuxDoEmojiGroup(
             id = "official_reactions",
-            labelZh = "官方表态",
+            labelZh = platformCopy("官方表态", "Biểu cảm chính thức"),
             items = activeReactions,
             iconKey = "official_reactions",
             iconUnicode = "❤️"
@@ -595,42 +596,42 @@ object LinuxDoEmojiCatalog {
         val builtInFallbacks = listOf(
             LinuxDoEmojiGroup(
                 id = "smileys",
-                labelZh = "笑脸",
+                labelZh = platformCopy("笑脸", "Mặt cười"),
                 items = smileyEmojis,
                 iconKey = "smileys",
                 iconUnicode = "😀"
             ),
             LinuxDoEmojiGroup(
                 id = "gestures",
-                labelZh = "人物与手势",
+                labelZh = platformCopy("人物与手势", "Người & cử chỉ"),
                 items = gestureEmojis,
                 iconKey = "people",
                 iconUnicode = "👋"
             ),
             LinuxDoEmojiGroup(
                 id = "animals",
-                labelZh = "动物与自然",
+                labelZh = platformCopy("动物与自然", "Động vật & thiên nhiên"),
                 items = animalAndNatureEmojis,
                 iconKey = "animals",
                 iconUnicode = "🐻"
             ),
             LinuxDoEmojiGroup(
                 id = "food",
-                labelZh = "食物与饮品",
+                labelZh = platformCopy("食物与饮品", "Đồ ăn & thức uống"),
                 items = foodAndDrinkEmojis,
                 iconKey = "food",
                 iconUnicode = "🍔"
             ),
             LinuxDoEmojiGroup(
                 id = "geek_celebration",
-                labelZh = "物品与庆典",
+                labelZh = platformCopy("物品与庆典", "Đồ vật & lễ hội"),
                 items = geekAndCelebrationEmojis,
                 iconKey = "objects",
                 iconUnicode = "💡"
             ),
             LinuxDoEmojiGroup(
                 id = "community_memes",
-                labelZh = "社区热梗",
+                labelZh = platformCopy("社区热梗", "Meme cộng đồng"),
                 items = communityMemeEmojis,
                 iconKey = "memes",
                 iconUnicode = "🫠"

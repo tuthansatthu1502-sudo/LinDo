@@ -611,7 +611,7 @@ private fun PostRichContentBody(
                 var expandingFull by remember(node) { mutableStateOf(false) }
                 val headerLabel = node.title?.takeIf { it.isNotBlank() }
                     ?: node.username?.takeIf { it.isNotBlank() }
-                    ?: if (quoteFloorNum != null) "引用" else null
+                    ?: if (quoteFloorNum != null) platformCopy("引用", "Trích dẫn") else null
                 val quoteShape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp)
                 Column(
                     modifier = Modifier
@@ -638,7 +638,7 @@ private fun PostRichContentBody(
                         ) {
                             val titleIsClickableTopic = isCrossTopic && targetLinkUrl != null
                             Text(
-                                text = headerLabel ?: "引用",
+                                text = headerLabel ?: platformCopy("引用", "Trích dẫn"),
                                 modifier = Modifier
                                     .weight(1f)
                                     .then(
@@ -689,7 +689,7 @@ private fun PostRichContentBody(
                             }
                             if (quoteFloorNum != null && canJump) {
                                 Text(
-                                    text = "#$quoteFloorNum 楼 ›",
+                                    text = platformCopy("#$quoteFloorNum 楼 ›", "Tầng #$quoteFloorNum ›"),
                                     color = palette.activeChipText,
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Medium,
@@ -994,9 +994,9 @@ private fun PostRichContentBody(
                                 null -> null
                             }
                             val imageBadgeLabel = when (specialImageLink?.kind) {
-                                ForumSpecialEmbedKind.RED_ENVELOPE -> "LDC 红包 · 点击领取 ›"
-                                ForumSpecialEmbedKind.CDK -> "CDK 福利 · 点击领取 ›"
-                                ForumSpecialEmbedKind.MINI_APP -> "社区微应用 · 点击打开 ›"
+                                ForumSpecialEmbedKind.RED_ENVELOPE -> platformCopy("LDC 红包 · 点击领取 ›", "Lì xì LDC · Nhấn để nhận ›")
+                                ForumSpecialEmbedKind.CDK -> platformCopy("CDK 福利 · 点击领取 ›", "Phúc lợi CDK · Nhấn để nhận ›")
+                                ForumSpecialEmbedKind.MINI_APP -> platformCopy("社区微应用 · 点击打开 ›", "Ứng dụng mini cộng đồng · Nhấn để mở ›")
                                 null -> if (isExternalArticleLink) {
                                     runCatching { java.net.URI(linkTarget).host.orEmpty().removePrefix("www.") }
                                         .getOrDefault("")
@@ -2313,7 +2313,7 @@ internal fun PostImageLightboxDialog(
                                 val saver = PlatformRichMediaBridge.saveImageToGallery
                                 if (saver == null) {
                                     clipboard.setText(AnnotatedString(fullUrl))
-                                    saveToast = "已复制图片链接"
+                                    saveToast = platformCopy("已复制图片链接", "Đã sao chép liên kết ảnh")
                                     return@clickable
                                 }
                                 savingImage = true
@@ -2322,8 +2322,8 @@ internal fun PostImageLightboxDialog(
                                     val res = runCatching { saver(fullUrl, suggestedName) }.getOrElse { Result.failure(it) }
                                     savingImage = false
                                     saveToast = res.fold(
-                                        onSuccess = { it.ifBlank { "已保存到相册 Pictures/LinDo" } },
-                                        onFailure = { err -> err.message?.takeIf { it.isNotBlank() } ?: "保存图片失败" }
+                                        onSuccess = { it.ifBlank { platformCopy("已保存到相册 Pictures/LinDo", "Đã lưu vào thư viện ảnh Pictures/LinDo") } },
+                                        onFailure = { err -> err.message?.takeIf { it.isNotBlank() } ?: platformCopy("保存图片失败", "Lưu ảnh thất bại") }
                                     )
                                 }
                             },
@@ -2644,7 +2644,7 @@ private fun GenericIframeEmbedCard(
         )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
-                text = label.ifBlank { "外部嵌入内容" },
+                text = label.ifBlank { platformCopy("外部嵌入内容", "Nội dung nhúng bên ngoài") },
                 color = palette.inkPrimary,
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.SemiBold,

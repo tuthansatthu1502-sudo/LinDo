@@ -53,6 +53,7 @@ import do_.linux.lindo.ui.components.SmartAvatar
 import lindo.composeapp.generated.resources.Res
 import lindo.composeapp.generated.resources.lindo_linuxdo_mark
 import org.jetbrains.compose.resources.painterResource
+import do_.linux.lindo.core.copy.platformCopy
 
 @Composable
 internal fun LinDoNotificationActions(
@@ -169,15 +170,15 @@ internal fun LinDoNotificationRow(
     val primaryHeadline = remember(effectiveItem, actor, displayActor, notificationKind) {
         when {
             effectiveItem.isGroupedReply && actor == null ->
-                "${effectiveItem.count.coerceAtLeast(2)} 个回复"
+                platformCopy("${effectiveItem.count.coerceAtLeast(2)} 个回复", "${effectiveItem.count.coerceAtLeast(2)} trả lời")
             notificationKind == DiscourseNotificationKind.GRANTED_BADGE ->
-                "获得徽章"
+                platformCopy("获得徽章", "Nhận huy hiệu")
             notificationKind == DiscourseNotificationKind.POST_APPROVED ->
                 LinDoNetworkCopy.NOTIF_POST_APPROVED.text
             actor != null && effectiveItem.count > 1 &&
                 (notificationKind == DiscourseNotificationKind.LIKED ||
                     notificationKind == DiscourseNotificationKind.LIKED_CONSOLIDATED) ->
-                "$displayActor 等 ${effectiveItem.count} 人"
+                platformCopy("$displayActor 等 ${effectiveItem.count} 人", "$displayActor và ${effectiveItem.count} người")
             actor != null -> displayActor
             else -> "LINUX DO"
         }
@@ -190,7 +191,7 @@ internal fun LinDoNotificationRow(
             notificationKind == DiscourseNotificationKind.GRANTED_BADGE -> {
                 val b = effectiveItem.badgeName.trim()
                 when {
-                    b.isNotEmpty() -> if ("徽章" in b) "授予「$b」" else "授予「$b」徽章"
+                    b.isNotEmpty() -> if ("徽章" in b) platformCopy("授予「$b」", "Được trao «$b»") else platformCopy("授予「$b」徽章", "Được trao huy hiệu «$b»")
                     title.isNotBlank() -> title
                     else -> effectiveItem.typeLabel
                 }
@@ -350,69 +351,69 @@ internal fun LinDoNotificationRow(
 internal fun resolveNotificationInlineActionLabel(item: UserNotificationItem): String {
     if (item.customActionLabel.isNotBlank()) {
         return when {
-            "采纳" in item.customActionLabel -> "采纳了回答"
-            "指派" in item.customActionLabel -> "指派了话题"
+            "采纳" in item.customActionLabel -> platformCopy("采纳了回答", "đã chấp nhận câu trả lời")
+            "指派" in item.customActionLabel -> platformCopy("指派了话题", "đã giao chủ đề")
             else -> item.customActionLabel
         }
     }
     return when (DiscourseNotificationKind.fromCode(item.notificationType)) {
-        DiscourseNotificationKind.MENTIONED -> "提及了你"
-        DiscourseNotificationKind.REPLIED -> "回复了你"
-        DiscourseNotificationKind.POSTED -> "回复了话题"
-        DiscourseNotificationKind.QUOTED -> "引用了你"
-        DiscourseNotificationKind.EDITED -> "编辑了帖子"
+        DiscourseNotificationKind.MENTIONED -> platformCopy("提及了你", "đã nhắc đến bạn")
+        DiscourseNotificationKind.REPLIED -> platformCopy("回复了你", "đã trả lời bạn")
+        DiscourseNotificationKind.POSTED -> platformCopy("回复了话题", "đã trả lời chủ đề")
+        DiscourseNotificationKind.QUOTED -> platformCopy("引用了你", "đã trích dẫn bạn")
+        DiscourseNotificationKind.EDITED -> platformCopy("编辑了帖子", "đã sửa bài viết")
         DiscourseNotificationKind.LIKED,
-        DiscourseNotificationKind.LIKED_CONSOLIDATED -> if (item.postNumber > 1) "赞了回复" else "赞了主帖"
-        DiscourseNotificationKind.PRIVATE_MESSAGE -> "发来私信"
-        DiscourseNotificationKind.INVITED_TO_PRIVATE_MESSAGE -> "私信邀请"
-        DiscourseNotificationKind.INVITEE_ACCEPTED -> "接受了邀请"
-        DiscourseNotificationKind.MOVED_POST -> "移动了帖子"
-        DiscourseNotificationKind.LINKED -> "关联了帖子"
-        DiscourseNotificationKind.GRANTED_BADGE -> "获得徽章"
-        DiscourseNotificationKind.INVITED_TO_TOPIC -> "邀请参与话题"
-        DiscourseNotificationKind.CUSTOM -> "系统通知"
+        DiscourseNotificationKind.LIKED_CONSOLIDATED -> if (item.postNumber > 1) platformCopy("赞了回复", "đã thích trả lời") else platformCopy("赞了主帖", "đã thích bài chính")
+        DiscourseNotificationKind.PRIVATE_MESSAGE -> platformCopy("发来私信", "đã gửi tin nhắn riêng")
+        DiscourseNotificationKind.INVITED_TO_PRIVATE_MESSAGE -> platformCopy("私信邀请", "mời nhắn tin riêng")
+        DiscourseNotificationKind.INVITEE_ACCEPTED -> platformCopy("接受了邀请", "đã chấp nhận lời mời")
+        DiscourseNotificationKind.MOVED_POST -> platformCopy("移动了帖子", "đã di chuyển bài viết")
+        DiscourseNotificationKind.LINKED -> platformCopy("关联了帖子", "đã liên kết bài viết")
+        DiscourseNotificationKind.GRANTED_BADGE -> platformCopy("获得徽章", "Nhận huy hiệu")
+        DiscourseNotificationKind.INVITED_TO_TOPIC -> platformCopy("邀请参与话题", "mời tham gia chủ đề")
+        DiscourseNotificationKind.CUSTOM -> platformCopy("系统通知", "thông báo hệ thống")
         DiscourseNotificationKind.GROUP_MENTIONED ->
-            if (item.groupName.isNotBlank()) "提及 @${item.groupName}" else "群组提及"
-        DiscourseNotificationKind.GROUP_MESSAGE_SUMMARY -> "群组消息"
-        DiscourseNotificationKind.WATCHING_FIRST_POST -> "关注分类新帖"
-        DiscourseNotificationKind.TOPIC_REMINDER -> "话题提醒"
-        DiscourseNotificationKind.POST_APPROVED -> "审核已通过"
-        DiscourseNotificationKind.CODE_REVIEW_COMMIT_APPROVED -> "代码审查通过"
+            if (item.groupName.isNotBlank()) platformCopy("提及 @${item.groupName}", "nhắc đến @${item.groupName}") else platformCopy("群组提及", "nhắc đến nhóm")
+        DiscourseNotificationKind.GROUP_MESSAGE_SUMMARY -> platformCopy("群组消息", "tin nhắn nhóm")
+        DiscourseNotificationKind.WATCHING_FIRST_POST -> platformCopy("关注分类新帖", "bài mới trong danh mục theo dõi")
+        DiscourseNotificationKind.TOPIC_REMINDER -> platformCopy("话题提醒", "nhắc chủ đề")
+        DiscourseNotificationKind.POST_APPROVED -> platformCopy("审核已通过", "đã được duyệt")
+        DiscourseNotificationKind.CODE_REVIEW_COMMIT_APPROVED -> platformCopy("代码审查通过", "đánh giá mã đã duyệt")
         DiscourseNotificationKind.MEMBERSHIP_REQUEST_ACCEPTED,
-        DiscourseNotificationKind.MEMBERSHIP_REQUEST_CONSOLIDATED -> "群组申请"
-        DiscourseNotificationKind.BOOKMARK_REMINDER -> "书签提醒"
-        DiscourseNotificationKind.REACTION -> "加了表情"
-        DiscourseNotificationKind.VOTES_RELEASED -> "投票已归还"
-        DiscourseNotificationKind.EVENT_REMINDER -> "活动提醒"
-        DiscourseNotificationKind.EVENT_INVITATION -> "活动邀请"
+        DiscourseNotificationKind.MEMBERSHIP_REQUEST_CONSOLIDATED -> platformCopy("群组申请", "yêu cầu vào nhóm")
+        DiscourseNotificationKind.BOOKMARK_REMINDER -> platformCopy("书签提醒", "nhắc dấu trang")
+        DiscourseNotificationKind.REACTION -> platformCopy("加了表情", "đã thả cảm xúc")
+        DiscourseNotificationKind.VOTES_RELEASED -> platformCopy("投票已归还", "phiếu bầu đã được hoàn lại")
+        DiscourseNotificationKind.EVENT_REMINDER -> platformCopy("活动提醒", "nhắc sự kiện")
+        DiscourseNotificationKind.EVENT_INVITATION -> platformCopy("活动邀请", "mời sự kiện")
         DiscourseNotificationKind.CHAT_MENTION,
-        DiscourseNotificationKind.CHAT_GROUP_MENTION -> "聊天提及"
-        DiscourseNotificationKind.CHAT_MESSAGE -> "聊天消息"
-        DiscourseNotificationKind.CHAT_INVITATION -> "聊天邀请"
-        DiscourseNotificationKind.CHAT_QUOTED -> "聊天引用"
-        DiscourseNotificationKind.ASSIGNED -> "指派了话题"
-        DiscourseNotificationKind.QUESTION_ANSWER_COMMENTED -> "评论了问答"
+        DiscourseNotificationKind.CHAT_GROUP_MENTION -> platformCopy("聊天提及", "nhắc trong trò chuyện")
+        DiscourseNotificationKind.CHAT_MESSAGE -> platformCopy("聊天消息", "tin nhắn trò chuyện")
+        DiscourseNotificationKind.CHAT_INVITATION -> platformCopy("聊天邀请", "mời trò chuyện")
+        DiscourseNotificationKind.CHAT_QUOTED -> platformCopy("聊天引用", "trích dẫn trò chuyện")
+        DiscourseNotificationKind.ASSIGNED -> platformCopy("指派了话题", "đã giao chủ đề")
+        DiscourseNotificationKind.QUESTION_ANSWER_COMMENTED -> platformCopy("评论了问答", "đã bình luận hỏi đáp")
         DiscourseNotificationKind.WATCHING_CATEGORY_OR_TAG ->
-            if (item.topicId > 0) "关注分类新帖" else "关注了你"
+            if (item.topicId > 0) platformCopy("关注分类新帖", "bài mới trong danh mục theo dõi") else platformCopy("关注了你", "đã theo dõi bạn")
         DiscourseNotificationKind.FOLLOWING_CREATED_TOPIC ->
-            if (item.topicId > 0) "发布了新话题" else "新功能通知"
+            if (item.topicId > 0) platformCopy("发布了新话题", "đã đăng chủ đề mới") else platformCopy("新功能通知", "thông báo tính năng mới")
         DiscourseNotificationKind.FOLLOWING_REPLIED ->
-            if (item.topicId > 0) "发表了新回复" else "站点提醒"
+            if (item.topicId > 0) platformCopy("发表了新回复", "đã đăng trả lời mới") else platformCopy("站点提醒", "nhắc từ trang")
         DiscourseNotificationKind.CIRCLE_REACTION ->
-            if (item.reactionIcon.isNotBlank()) "加了表情" else if (item.topicId > 0) "关联了帖子" else "圈子动态"
+            if (item.reactionIcon.isNotBlank()) platformCopy("加了表情", "đã thả cảm xúc") else if (item.topicId > 0) platformCopy("关联了帖子", "đã liên kết bài viết") else platformCopy("圈子动态", "hoạt động vòng bạn bè")
         DiscourseNotificationKind.BOOST_LEGACY ->
-            if (item.chatChannelId > 0) "关注聊天串" else "发了短评"
+            if (item.chatChannelId > 0) platformCopy("关注聊天串", "theo dõi luồng trò chuyện") else platformCopy("发了短评", "đã đăng bình luận ngắn")
         DiscourseNotificationKind.UPCOMING_CHANGE_AVAILABLE,
-        DiscourseNotificationKind.UPCOMING_CHANGE_PROMOTED -> "功能更新"
+        DiscourseNotificationKind.UPCOMING_CHANGE_PROMOTED -> platformCopy("功能更新", "cập nhật tính năng")
         DiscourseNotificationKind.BOOST,
-        DiscourseNotificationKind.PLUGIN_BOOST -> "发了短评"
-        DiscourseNotificationKind.SUGGESTED_EDIT_CREATED -> "提出修改建议"
-        DiscourseNotificationKind.SUGGESTED_EDIT_ACCEPTED -> "采纳修改建议"
-        DiscourseNotificationKind.PLUGIN_FOLLOWED -> "关注了你"
-        DiscourseNotificationKind.PLUGIN_FOLLOW_TOPIC -> "发布了新话题"
-        DiscourseNotificationKind.PLUGIN_FOLLOW_POST -> "发表了新回复"
-        DiscourseNotificationKind.PLUGIN_REACTION_EXT -> "加了表情"
-        DiscourseNotificationKind.LIVE_INVITATION -> "实时互动邀请"
+        DiscourseNotificationKind.PLUGIN_BOOST -> platformCopy("发了短评", "đã đăng bình luận ngắn")
+        DiscourseNotificationKind.SUGGESTED_EDIT_CREATED -> platformCopy("提出修改建议", "đề xuất sửa")
+        DiscourseNotificationKind.SUGGESTED_EDIT_ACCEPTED -> platformCopy("采纳修改建议", "đã chấp nhận đề xuất sửa")
+        DiscourseNotificationKind.PLUGIN_FOLLOWED -> platformCopy("关注了你", "đã theo dõi bạn")
+        DiscourseNotificationKind.PLUGIN_FOLLOW_TOPIC -> platformCopy("发布了新话题", "đã đăng chủ đề mới")
+        DiscourseNotificationKind.PLUGIN_FOLLOW_POST -> platformCopy("发表了新回复", "đã đăng trả lời mới")
+        DiscourseNotificationKind.PLUGIN_REACTION_EXT -> platformCopy("加了表情", "đã thả cảm xúc")
+        DiscourseNotificationKind.LIVE_INVITATION -> platformCopy("实时互动邀请", "mời tương tác trực tiếp")
         DiscourseNotificationKind.UNKNOWN -> ""
     }
 }

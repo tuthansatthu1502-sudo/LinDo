@@ -58,7 +58,7 @@ internal fun LindoAppUpdateNotice(info: MobileUpdateInfo, modifier: Modifier = M
             Icon(LinDoIcons.Download, null, Modifier.size(17.dp), tint = palette.activeChipText)
             Spacer(Modifier.width(8.dp))
             Text(
-                "发现新版本 v${info.latestVersionName}",
+                platformCopy("发现新版本 v${info.latestVersionName}", "Có phiên bản mới v${info.latestVersionName}"),
                 modifier = Modifier.weight(1f, fill = false).semantics { liveRegion = LiveRegionMode.Polite },
                 color = palette.inkPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold
             )
@@ -112,9 +112,9 @@ internal fun LindoAppUpdateDialog(
             Column(modifier = Modifier.padding(20.dp)) {
                 Text(
                     text = if (info.isPrerelease) {
-                        "Beta 测试版 v${info.latestVersionName}"
+                        platformCopy("Beta 测试版 v${info.latestVersionName}", "Bản thử nghiệm Beta v${info.latestVersionName}")
                     } else {
-                        "发现新版本 v${info.latestVersionName}"
+                        platformCopy("发现新版本 v${info.latestVersionName}", "Có phiên bản mới v${info.latestVersionName}")
                     },
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -125,9 +125,9 @@ internal fun LindoAppUpdateDialog(
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = buildString {
-                        append("当前 v${info.currentVersionName}")
+                        append(platformCopy("当前 v${info.currentVersionName}", "Hiện tại v${info.currentVersionName}"))
                         if (readyToInstall) {
-                            append(" · 安装包已就绪")
+                            append(platformCopy(" · 安装包已就绪", " · Gói cài đã sẵn sàng"))
                         } else if (info.sizeBytes > 0L) {
                             append(" · ${formatMb(info.sizeBytes)}")
                         }

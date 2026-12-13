@@ -109,14 +109,14 @@ internal fun associatedAccountLabel(raw: String): Pair<String, String?> {
     val provider = raw.substringBefore(" (")
     val detail = raw.substringAfter(" (", "").removeSuffix(")").takeIf { it.isNotBlank() }
     val title = when (provider.lowercase()) {
-        "google_oauth2" -> "Google 账号"
-        "google_one_tap" -> "Google 快捷登录"
+        "google_oauth2" -> platformCopy("Google 账号", "Tài khoản Google")
+        "google_one_tap" -> platformCopy("Google 快捷登录", "Đăng nhập nhanh Google")
         "github" -> "GitHub"
         "apple" -> "Apple"
         "facebook" -> "Facebook"
         "twitter", "twitter2" -> "X"
         "discord" -> "Discord"
-        else -> "其他关联账号"
+        else -> platformCopy("其他关联账号", "Tài khoản liên kết khác")
     }
     return title to detail
 }
@@ -133,26 +133,26 @@ internal fun AccountPreferencesContent(
     onOptionChange: (String, Int) -> Unit = { _, _ -> }
 ) {
     AccountSettingsColumn {
-        AccountSection("个人资料")
-        AccountDetailRow("昵称与个人资料", "${snapshot.displayName.ifBlank { snapshot.username }} · @${snapshot.username}", onClick = onEditProfile)
-        AccountDetailRow("个人头衔", snapshot.title.ifBlank { "未设置" }, onClick = onEditProfile)
-        AccountDetailRow("绑定邮箱", snapshot.email.ifBlank { "在网页查看与管理" }, web = true,
+        AccountSection(platformCopy("个人资料", "Hồ sơ"))
+        AccountDetailRow(platformCopy("昵称与个人资料", "Biệt danh và hồ sơ"), "${snapshot.displayName.ifBlank { snapshot.username }} · @${snapshot.username}", onClick = onEditProfile)
+        AccountDetailRow(platformCopy("个人头衔", "Danh hiệu cá nhân"), snapshot.title.ifBlank { platformCopy("未设置", "Chưa đặt") }, onClick = onEditProfile)
+        AccountDetailRow(platformCopy("绑定邮箱", "Email liên kết"), snapshot.email.ifBlank { platformCopy("在网页查看与管理", "Xem và quản lý trên web") }, web = true,
             onClick = { onOpenWeb("https://linux.do/my/preferences/account") })
-        AccountSection("隐私与互动")
-        AccountPrivacySwitch("隐藏公开资料与在线状态", "其他成员无法查看你的公开资料与在线状态", hidePresence, !saving) {
+        AccountSection(platformCopy("隐私与互动", "Quyền riêng tư và tương tác"))
+        AccountPrivacySwitch(platformCopy("隐藏公开资料与在线状态", "Ẩn hồ sơ công khai và trạng thái trực tuyến"), platformCopy("其他成员无法查看你的公开资料与在线状态", "Thành viên khác không thể xem hồ sơ công khai và trạng thái trực tuyến của bạn"), hidePresence, !saving) {
             onPrivacyChange(it, allowPm)
         }
-        AccountPrivacySwitch("允许站内私信", "关闭后仅管理员可向你发送私信", allowPm, !saving) {
+        AccountPrivacySwitch(platformCopy("允许站内私信", "Cho phép tin nhắn riêng"), platformCopy("关闭后仅管理员可向你发送私信", "Khi tắt, chỉ quản trị viên có thể gửi tin nhắn riêng cho bạn"), allowPm, !saving) {
             onPrivacyChange(hidePresence, it)
         }
-        AccountSection("账号安全")
-        AccountDetailRow("两步验证", when (snapshot.twoFactorEnabled) {
-            true -> "已开启"; false -> "未开启"; null -> "在网页查看与管理"
+        AccountSection(platformCopy("账号安全", "Bảo mật tài khoản"))
+        AccountDetailRow(platformCopy("两步验证", "Xác minh hai bước"), when (snapshot.twoFactorEnabled) {
+            true -> platformCopy("已开启", "Đã bật"); false -> platformCopy("未开启", "Chưa bật"); null -> platformCopy("在网页查看与管理", "Xem và quản lý trên web")
         }, web = true, onClick = { onOpenWeb("https://linux.do/my/preferences/security") })
-        AccountDetailRow("登录设备", snapshot.activeDeviceCount?.let { "$it 个登录会话" } ?: "查看设备与登录记录", web = true,
+        AccountDetailRow(platformCopy("登录设备", "Thiết bị đăng nhập"), snapshot.activeDeviceCount?.let { platformCopy("$it 个登录会话", "$it phiên đăng nhập") } ?: platformCopy("查看设备与登录记录", "Xem thiết bị và lịch sử đăng nhập"), web = true,
             onClick = { onOpenWeb("https://linux.do/my/preferences/security") })
         if (snapshot.associatedAccounts.isNotEmpty()) {
-            AccountSection("关联账号")
+            AccountSection(platformCopy("关联账号", "Tài khoản liên kết"))
             snapshot.associatedAccounts.forEach { raw ->
                 val (name, detail) = associatedAccountLabel(raw)
                 AccountDetailRow(name, detail, web = true, onClick = { onOpenWeb("https://linux.do/my/preferences/account") })
@@ -174,12 +174,12 @@ internal fun AccountPreferencesContent(
                 }
             }
         }
-        AccountSection("更多网站偏好")
-        AccountDetailRow("通知", "回复、提及与互动提醒", web = true,
+        AccountSection(platformCopy("更多网站偏好", "Tùy chọn trang khác"))
+        AccountDetailRow(platformCopy("通知", "Thông báo"), platformCopy("回复、提及与互动提醒", "Nhắc trả lời, nhắc đến và tương tác"), web = true,
             onClick = { onOpenWeb("https://linux.do/my/preferences/notifications") })
-        AccountDetailRow("邮件", "邮件通知与社区摘要", web = true,
+        AccountDetailRow(platformCopy("邮件", "Email"), platformCopy("邮件通知与社区摘要", "Thông báo email và tóm tắt cộng đồng"), web = true,
             onClick = { onOpenWeb("https://linux.do/my/preferences/emails") })
-        AccountDetailRow("全部网站设置", "分类、标签、用户屏蔽等偏好", web = true,
+        AccountDetailRow(platformCopy("全部网站设置", "Tất cả cài đặt trang"), platformCopy("分类、标签、用户屏蔽等偏好", "Danh mục, thẻ, chặn người dùng và tùy chọn khác"), web = true,
             onClick = { onOpenWeb("https://linux.do/my/preferences") })
         Spacer(Modifier.height(24.dp))
     }
@@ -202,7 +202,7 @@ internal fun AccountSessionContent(
 ) {
     var removing by remember { mutableStateOf<String?>(null) }
     removing?.let { username ->
-        LinDoConfirmDialog(title = "移除 @$username？", confirmLabel = "移除",
+        LinDoConfirmDialog(title = platformCopy("移除 @$username？", "Xóa @$username?"), confirmLabel = platformCopy("移除", "Xóa"),
             detail = platformCopy("仅移除此设备保存的账号，不会删除社区账号。", "Chỉ gỡ tài khoản đã lưu trên thiết bị này. Tài khoản cộng đồng vẫn được giữ lại."), destructive = true,
             onDismiss = { removing = null }, onConfirm = { onRemoveAccount(username); removing = null })
     }
@@ -235,13 +235,13 @@ internal fun AccountSessionContent(
         if (!status.isNullOrBlank()) Text(status, color = LocalPalette.current.inkSecondary,
             fontSize = 13.sp, lineHeight = 20.sp, modifier = Modifier.padding(16.dp))
         if (accounts.isNotEmpty()) {
-            AccountDetailRow("添加账号", onClick = onAddAccount)
+            AccountDetailRow(platformCopy("添加账号", "Thêm tài khoản"), onClick = onAddAccount)
         } else {
             AccountDetailRow(
-                if (user != null) "重新登录" else LinDoAuthCopy.IN_APP_WEB_LOGIN.text,
+                if (user != null) platformCopy("重新登录", "Đăng nhập lại") else LinDoAuthCopy.IN_APP_WEB_LOGIN.text,
                 onClick = onLogin
             )
-            AccountDetailRow("浏览器授权", onClick = onBrowserAuth)
+            AccountDetailRow(platformCopy("浏览器授权", "Ủy quyền qua trình duyệt"), onClick = onBrowserAuth)
         }
         if (user != null && onGenerateQrLogin != null) {
             AccountDetailRow(
@@ -252,7 +252,7 @@ internal fun AccountSessionContent(
         }
         if (user != null) {
             Spacer(Modifier.height(24.dp))
-            AccountDetailRow("退出登录", destructive = true, onClick = onLogout)
+            AccountDetailRow(platformCopy("退出登录", "Đăng xuất"), destructive = true, onClick = onLogout)
         }
         Spacer(Modifier.height(24.dp))
     }

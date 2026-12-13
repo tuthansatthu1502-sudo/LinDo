@@ -169,7 +169,7 @@ internal fun AndroidQrScannerPreview(
     ) { granted ->
         hasCameraPerm = granted
         if (!granted) {
-            latestOnError("未授予相机权限，可切换「从相册识图」或「口令登录」")
+            latestOnError("Chưa cấp quyền camera. Có thể chuyển sang «Quét ảnh từ thư viện» hoặc «Đăng nhập bằng mã»")
         }
     }
 
@@ -290,7 +290,7 @@ private class Camera2QrController(
                     .get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
             } ?: manager.cameraIdList.firstOrNull()
             if (cameraId == null) {
-                onFailure?.invoke("未检测到可用摄像头，可通过相册或口令登录")
+                onFailure?.invoke("Không phát hiện camera khả dụng. Hãy dùng thư viện ảnh hoặc đăng nhập bằng mã")
                 return
             }
 
@@ -354,13 +354,13 @@ private class Camera2QrController(
                                 }
 
                                 override fun onConfigureFailed(session: CameraCaptureSession) {
-                                    onFailure?.invoke("摄像头预览初始化失败，请使用相册或口令登录")
+                                    onFailure?.invoke("Không khởi tạo được bản xem trước camera. Hãy dùng thư viện ảnh hoặc đăng nhập bằng mã")
                                 }
                             },
                             handler
                         )
                     }.onFailure {
-                        onFailure?.invoke("无法开启摄像头预览")
+                        onFailure?.invoke("Không thể mở bản xem trước camera")
                     }
                 }
 
@@ -372,11 +372,11 @@ private class Camera2QrController(
                 override fun onError(camera: CameraDevice, error: Int) {
                     camera.close()
                     if (cameraDevice === camera) cameraDevice = null
-                    onFailure?.invoke("摄像头打开失败 ($error)")
+                    onFailure?.invoke("Mở camera thất bại ($error)")
                 }
             }, handler)
         }.onFailure {
-            onFailure?.invoke("未找到可用摄像头，请通过相册或口令登录")
+            onFailure?.invoke("Không tìm thấy camera khả dụng. Hãy dùng thư viện ảnh hoặc đăng nhập bằng mã")
         }
     }
 

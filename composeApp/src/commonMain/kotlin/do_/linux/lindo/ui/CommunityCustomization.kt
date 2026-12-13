@@ -53,7 +53,7 @@ import kotlin.math.roundToInt
 internal enum class NavigationItem(val tab: MainTab?) {
     HOME(MainTab.HOME), DISCOVER(MainTab.DISCOVER), PUBLISH(null), MESSAGES(MainTab.MESSAGES), PROFILE(MainTab.PROFILE);
 
-    val label: String get() = tab?.title ?: "发布"
+    val label: String get() = tab?.title ?: platformCopy("发布", "Đăng bài")
 
     companion object {
         fun restore(raw: String?): List<NavigationItem> {
@@ -64,7 +64,7 @@ internal enum class NavigationItem(val tab: MainTab?) {
 }
 
 internal enum class DiscoverSection(val key: String, val label: String) {
-    HOT_TOPICS("hot-topics", "热门话题"),
+    HOT_TOPICS("hot-topics", platformCopy("热门话题", "Chủ đề nổi bật")),
     CATEGORIES("categories", LinDoFeedCopy.SECTION_COMMUNITY_CATEGORIES.text),
     TAGS("tags", LinDoFeedCopy.SECTION_POPULAR_TAGS.text),
     ECOSYSTEM("ecosystem", LinDoFeedCopy.SECTION_OFFICIAL_ECOSYSTEM.text);
@@ -191,14 +191,14 @@ internal fun CustomizationSetting() {
             SettingsToggleRow(null, platformCopy("精简紧邻上一楼引用", "Rút gọn trích dẫn bài ngay phía trên"), prefs.compactAdjacentReplyQuote) {
                 CommunityCustomization.update(prefs.copy(compactAdjacentReplyQuote = it))
             }
-            SettingsToggleRow(null, "悬浮刷新按钮", prefs.floatingRefreshButton) {
+            SettingsToggleRow(null, platformCopy("悬浮刷新按钮", "Nút làm mới nổi"), prefs.floatingRefreshButton) {
                 CommunityCustomization.update(prefs.copy(floatingRefreshButton = it))
             }
             SettingsToggleRow(
                 icon = null,
-                title = "隐藏零度娘元素",
+                title = platformCopy("隐藏零度娘元素", "Ẩn linh vật Lindo"),
                 checked = prefs.hideMascot || palette.isLightweight,
-                hint = if (palette.isLightweight) "轻量主题已自动联动" else null,
+                hint = if (palette.isLightweight) platformCopy("轻量主题已自动联动", "Đã tự áp dụng theo giao diện nhẹ") else null,
                 enabled = !palette.isLightweight
             ) {
                 CommunityCustomization.update(prefs.copy(hideMascot = it))
@@ -214,7 +214,7 @@ internal fun CustomizationSetting() {
             ) {
                 Text(platformCopy("导航顺序", "Thứ tự điều hướng"), fontSize = 15.sp, color = palette.inkPrimary)
                 Text(
-                    if (editingOrder) "拖动排序" else prefs.navOrder.joinToString(" · ") { it.label },
+                    if (editingOrder) platformCopy("拖动排序", "Kéo để sắp xếp") else prefs.navOrder.joinToString(" · ") { it.label },
                     Modifier.weight(1f), fontSize = 13.sp, maxLines = 1, textAlign = TextAlign.End,
                     overflow = TextOverflow.Ellipsis, color = palette.inkTertiary
                 )
@@ -237,15 +237,15 @@ internal fun CustomizationSetting() {
             Row(
                 Modifier.fillMaxWidth()
                     .testTag("customization_discover_order_toggle")
-                    .semantics { stateDescription = if (editingDiscoverOrder) "已展开" else "已收起" }
+                    .semantics { stateDescription = if (editingDiscoverOrder) platformCopy("已展开", "Đã mở rộng") else platformCopy("已收起", "Đã thu gọn") }
                     .clickable(role = Role.Button) { editingDiscoverOrder = !editingDiscoverOrder }
                     .heightIn(min = 48.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("发现页板块顺序", fontSize = 15.sp, color = palette.inkPrimary)
+                Text(platformCopy("发现页板块顺序", "Thứ tự mục trang Khám phá"), fontSize = 15.sp, color = palette.inkPrimary)
                 Text(
-                    if (editingDiscoverOrder) "拖动排序" else prefs.discoverSectionOrder.joinToString(" · ") { it.label },
+                    if (editingDiscoverOrder) platformCopy("拖动排序", "Kéo để sắp xếp") else prefs.discoverSectionOrder.joinToString(" · ") { it.label },
                     Modifier.weight(1f), fontSize = 13.sp, maxLines = 1, textAlign = TextAlign.End,
                     overflow = TextOverflow.Ellipsis, color = palette.inkTertiary
                 )
@@ -367,7 +367,7 @@ private fun <T : Any> ReorderableListEditor(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(LinDoIcons.Refresh, null, Modifier.size(13.dp), tint = palette.inkSecondary)
-                    Text("恢复默认", fontSize = 12.5.sp, color = palette.inkSecondary)
+                    Text(platformCopy("恢复默认", "Khôi phục mặc định"), fontSize = 12.5.sp, color = palette.inkSecondary)
                 }
             }
         }

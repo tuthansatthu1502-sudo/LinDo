@@ -92,8 +92,8 @@ internal fun ClearCacheOptionsDialog(onDismiss: () -> Unit, onClearCache: suspen
     var error by remember { mutableStateOf<String?>(null) }
     LinDoConfirmDialog(
         title = platformCopy("清理缓存？", "Xóa bộ nhớ đệm?"),
-        confirmLabel = "清理",
-        detail = "图片与临时数据将重新加载。\n账号和草稿会保留。",
+        confirmLabel = platformCopy("清理", "Xóa"),
+        detail = platformCopy("图片与临时数据将重新加载。\n账号和草稿会保留。", "Hình ảnh và dữ liệu tạm sẽ được tải lại.\\nTài khoản và bản nháp được giữ nguyên."),
         busy = busy,
         error = error,
         onDismiss = onDismiss,
@@ -108,7 +108,7 @@ internal fun ClearCacheOptionsDialog(onDismiss: () -> Unit, onClearCache: suspen
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
-                        error = "清理未完成，请重试"
+                        error = platformCopy("清理未完成，请重试", "Chưa xóa xong, hãy thử lại")
                     } finally {
                         busy = false
                     }
@@ -143,20 +143,20 @@ private fun parseCleanDiagnosticSummary(entry: DiagnosticLogEntry): ParsedDiagno
         }
         val rawStatus = match.groupValues[3].trim()
         val status = when {
-            rawStatus == "IO_ERR(js_timeout)" -> "请求超时"
-            rawStatus == "IO_ERR(csrf_timeout)" -> "CSRF 获取超时"
-            rawStatus == "IO_ERR(csrf_net_err)" -> "CSRF 网络异常"
-            rawStatus == "IO_ERR(csrf_failed)" -> "CSRF 获取失败"
-            rawStatus == "IO_ERR(js_fetch_err)" -> "网络请求失败"
-            rawStatus == "IO_ERR(kotlin_timeout)" -> "桥接无响应超时"
-            rawStatus == "IO_ERR(rebuild_aborted)" -> "WebView 重建中断"
-            rawStatus == "IO_ERR(webview_not_ready)" || rawStatus == "IO_ERR(webview_not_ready_pre)" -> "WebView 初始化超时"
-            rawStatus == "IO_ERR(webview_null)" || rawStatus == "IO_ERR(webview_null_pre)" -> "WebView 未就绪"
-            rawStatus == "IO_ERR(kotlin_cancelled)" -> "请求已取消"
-            rawStatus == "IO_ERR(app_paused)" -> "切后台取消"
-            rawStatus == "IO_ERR(stale_after_pause)" -> "切回前台已清理超时请求"
-            rawStatus.startsWith("IO_ERR(") -> "连接中断 " + rawStatus.removePrefix("IO_ERR")
-            else -> rawStatus.replace("IO_ERR", "连接中断")
+            rawStatus == "IO_ERR(js_timeout)" -> platformCopy("请求超时", "Hết thời gian yêu cầu")
+            rawStatus == "IO_ERR(csrf_timeout)" -> platformCopy("CSRF 获取超时", "Hết thời gian lấy CSRF")
+            rawStatus == "IO_ERR(csrf_net_err)" -> platformCopy("CSRF 网络异常", "Lỗi mạng khi lấy CSRF")
+            rawStatus == "IO_ERR(csrf_failed)" -> platformCopy("CSRF 获取失败", "Lấy CSRF thất bại")
+            rawStatus == "IO_ERR(js_fetch_err)" -> platformCopy("网络请求失败", "Yêu cầu mạng thất bại")
+            rawStatus == "IO_ERR(kotlin_timeout)" -> platformCopy("桥接无响应超时", "Cầu nối không phản hồi")
+            rawStatus == "IO_ERR(rebuild_aborted)" -> platformCopy("WebView 重建中断", "WebView bị gián đoạn khi tạo lại")
+            rawStatus == "IO_ERR(webview_not_ready)" || rawStatus == "IO_ERR(webview_not_ready_pre)" -> platformCopy("WebView 初始化超时", "Hết thời gian khởi tạo WebView")
+            rawStatus == "IO_ERR(webview_null)" || rawStatus == "IO_ERR(webview_null_pre)" -> platformCopy("WebView 未就绪", "WebView chưa sẵn sàng")
+            rawStatus == "IO_ERR(kotlin_cancelled)" -> platformCopy("请求已取消", "Đã hủy yêu cầu")
+            rawStatus == "IO_ERR(app_paused)" -> platformCopy("切后台取消", "Hủy do chuyển nền")
+            rawStatus == "IO_ERR(stale_after_pause)" -> platformCopy("切回前台已清理超时请求", "Đã dọn yêu cầu quá hạn khi trở lại")
+            rawStatus.startsWith("IO_ERR(") -> platformCopy("连接中断 ", "Mất kết nối ") + rawStatus.removePrefix("IO_ERR")
+            else -> rawStatus.replace("IO_ERR", platformCopy("连接中断", "Mất kết nối"))
         }
         val flags = match.groupValues[4]
         val rawMs = match.groupValues[5].removeSuffix("ms").toLongOrNull()
@@ -166,8 +166,8 @@ private fun parseCleanDiagnosticSummary(entry: DiagnosticLogEntry): ParsedDiagno
             else -> "${rawMs}ms"
         }
         val badge = when {
-            status.contains("429") -> "限流"
-            flags.contains("challenge", ignoreCase = true) -> "CF 验证"
+            status.contains("429") -> platformCopy("限流", "Giới hạn tần suất")
+            flags.contains("challenge", ignoreCase = true) -> platformCopy("CF 验证", "Xác minh CF")
             else -> null
         }
         return ParsedDiagnosticSummary(
@@ -177,12 +177,12 @@ private fun parseCleanDiagnosticSummary(entry: DiagnosticLogEntry): ParsedDiagno
         )
     }
     val localized = when (raw) {
-        "User unlocked DebugDiagnosticsSheet via consecutive version taps" -> "连续点击版本号进入诊断面板"
-        "Session authenticated via in-app WebView" -> "网页登录会话已确认"
-        "Cloudflare verification completed" -> "站点安全验证已完成并恢复通行"
+        "User unlocked DebugDiagnosticsSheet via consecutive version taps" -> platformCopy("连续点击版本号进入诊断面板", "Mở bảng chẩn đoán bằng cách nhấn liên tục số phiên bản")
+        "Session authenticated via in-app WebView" -> platformCopy("网页登录会话已确认", "Đã xác nhận phiên đăng nhập web")
+        "Cloudflare verification completed" -> platformCopy("站点安全验证已完成并恢复通行", "Đã hoàn tất xác minh bảo mật trang và khôi phục truy cập")
         else -> raw
-            .replace("Callback accepted; OTP present=true", "系统浏览器一键授权回调成功")
-            .replace("Callback accepted; OTP present=false", "系统浏览器授权回调已接收")
+            .replace("Callback accepted; OTP present=true", platformCopy("系统浏览器一键授权回调成功", "Callback ủy quyền một chạm từ trình duyệt hệ thống thành công"))
+            .replace("Callback accepted; OTP present=false", platformCopy("系统浏览器授权回调已接收", "Đã nhận callback ủy quyền từ trình duyệt hệ thống"))
             .replace("https://linux.do/", "/")
     }
     return ParsedDiagnosticSummary(displayTitle = localized)
@@ -200,10 +200,10 @@ private fun formatCompactTimestamp(iso: String): String {
 }
 
 private fun levelLabelZh(level: DiagnosticLevel): String = when (level) {
-    DiagnosticLevel.INFO -> "正常"
-    DiagnosticLevel.WARN -> "警告"
-    DiagnosticLevel.ERROR -> "异常"
-    DiagnosticLevel.FATAL -> "崩溃"
+    DiagnosticLevel.INFO -> platformCopy("正常", "Bình thường")
+    DiagnosticLevel.WARN -> platformCopy("警告", "Cảnh báo")
+    DiagnosticLevel.ERROR -> platformCopy("异常", "Lỗi")
+    DiagnosticLevel.FATAL -> platformCopy("崩溃", "Sập")
 }
 
 private data class CollapsedDiagnosticItem(
@@ -367,7 +367,7 @@ internal fun DebugDiagnosticsSheet(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "${LinDoDiagnosticLogger.APP_VERSION_DISPLAY}  ·  ${allEntries.size} 条 ($kbText)",
+                        text = platformCopy("${LinDoDiagnosticLogger.APP_VERSION_DISPLAY}  ·  ${allEntries.size} 条 ($kbText)", "${LinDoDiagnosticLogger.APP_VERSION_DISPLAY}  ·  ${allEntries.size} mục ($kbText)"),
                         fontSize = 12.sp,
                         color = palette.inkSecondary,
                         maxLines = 1,
@@ -389,9 +389,9 @@ internal fun DebugDiagnosticsSheet(
                                 else -> palette.inkTertiary
                             },
                             label = when {
-                                guardCooling -> "保护冷却中"
-                                hasCfClearance -> "CF 凭证有效"
-                                else -> "通道就绪"
+                                guardCooling -> platformCopy("保护冷却中", "Đang tạm dừng bảo vệ")
+                                hasCfClearance -> platformCopy("CF 凭证有效", "Chứng chỉ CF hợp lệ")
+                                else -> platformCopy("通道就绪", "Kênh sẵn sàng")
                             }
                         )
                         val echSnap = do_.linux.lindo.core.network.EchRoutingPolicy.snapshot
@@ -637,7 +637,7 @@ internal fun DebugDiagnosticsSheet(
                                                                 }
                                                             }
                                                             clipboard.setText(AnnotatedString(single))
-                                                            statusBanner = "已复制该条诊断记录（已自动脱敏）"
+                                                            statusBanner = platformCopy("已复制该条诊断记录（已自动脱敏）", "Đã sao chép bản ghi chẩn đoán (đã tự ẩn thông tin nhạy cảm)")
                                                         }
                                                         .padding(horizontal = 4.dp, vertical = 1.dp)
                                                 )

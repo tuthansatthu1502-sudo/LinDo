@@ -15,18 +15,18 @@ enum class EchRoutingMode(
 ) {
     SMART_AUTO(
         prefValue = "smart_auto",
-        labelZh = "智能推荐",
-        descZh = "无代理时自动启用 ECH 免代理直连，开启代理或 VPN 时自动让行；切换实时生效，无需重启"
+        labelZh = platformCopy("智能推荐", "Đề xuất thông minh"),
+        descZh = platformCopy("无代理时自动启用 ECH 免代理直连，开启代理或 VPN 时自动让行；切换实时生效，无需重启", "Tự bật kết nối trực tiếp ECH khi không có proxy, tự nhường khi bật proxy hoặc VPN; áp dụng ngay, không cần khởi động lại")
     ),
     ECH_PRIORITY(
         prefValue = "ech_priority",
-        labelZh = "直连优先",
-        descZh = "优先通过内置 ECH + 国内 DoH 物理直连规避劣质代理弹盾，VPN 禁止绕过时自动回退；切换实时生效，无需重启"
+        labelZh = platformCopy("直连优先", "Ưu tiên kết nối trực tiếp"),
+        descZh = platformCopy("优先通过内置 ECH + 国内 DoH 物理直连规避劣质代理弹盾，VPN 禁止绕过时自动回退；切换实时生效，无需重启", "Ưu tiên kết nối trực tiếp qua ECH tích hợp + DoH nội địa để tránh proxy kém gây xác minh, tự quay lại khi VPN cấm bỏ qua; áp dụng ngay, không cần khởi động lại")
     ),
     SYSTEM_DEFAULT(
         prefValue = "system_default",
         labelZh = platformCopy("跟随系统网络", "Theo mạng hệ thống"),
-        descZh = "关闭内置 ECH 直连，完全沿用系统默认 DNS 与网络栈；切换实时生效，无需重启"
+        descZh = platformCopy("关闭内置 ECH 直连，完全沿用系统默认 DNS 与网络栈；切换实时生效，无需重启", "Tắt kết nối trực tiếp ECH tích hợp, dùng hoàn toàn DNS và ngăn xếp mạng mặc định của hệ thống; áp dụng ngay, không cần khởi động lại")
     );
 
     companion object {
@@ -272,36 +272,36 @@ object EchRoutingPolicy {
 
     fun statusSubtitle(): String {
         val snap = snapshot
-        if (!snap.supported) return "当前平台不适用"
+        if (!snap.supported) return platformCopy("当前平台不适用", "Không áp dụng cho nền tảng này")
         if (snap.lastError.isNotBlank() && !snap.active) {
-            return "网关异常：${snap.lastError.take(48)}"
+            return platformCopy("网关异常：${snap.lastError.take(48)}", "Lỗi cổng: ${snap.lastError.take(48)}")
         }
         if (snap.mode == EchRoutingMode.SYSTEM_DEFAULT) {
-            return "已关闭 · 使用系统默认网络"
+            return platformCopy("已关闭 · 使用系统默认网络", "Đã tắt · Dùng mạng mặc định của hệ thống")
         }
         if (snap.mode == EchRoutingMode.SMART_AUTO &&
             (snap.vpnActive || snap.upstreamFakeIpDetected || snap.vpnLockdownYielded) &&
             !snap.active
         ) {
-            return "检测到代理/VPN · 已自动使用代理通道（关闭代理后自动启用直连）"
+            return platformCopy("检测到代理/VPN · 已自动使用代理通道（关闭代理后自动启用直连）", "Phát hiện proxy/VPN · Đã tự dùng kênh proxy (tắt proxy sẽ tự bật kết nối trực tiếp)")
         }
         if (snap.mode == EchRoutingMode.SMART_AUTO && !snap.hasIpv4Route && !snap.active) {
             return platformCopy("当前没有 IPv4 出站路由 · 跟随系统网络", "Hiện không có tuyến IPv4 ra ngoài · Theo mạng hệ thống")
         }
         if (snap.mode == EchRoutingMode.ECH_PRIORITY && snap.vpnActive && snap.vpnLockdownYielded && !snap.active) {
-            return "当前 VPN 禁止绕过 · 已自动回退代理通道（在 VPN 分应用绕过 Lindo 可固定直连）"
+            return platformCopy("当前 VPN 禁止绕过 · 已自动回退代理通道（在 VPN 分应用绕过 Lindo 可固定直连）", "VPN hiện cấm bỏ qua · Đã tự quay lại kênh proxy (cho Lindo bỏ qua VPN theo ứng dụng để cố định kết nối trực tiếp)")
         }
         if (!snap.active) {
-            return "正在初始化 ECH 通道…"
+            return platformCopy("正在初始化 ECH 通道…", "Đang khởi tạo kênh ECH…")
         }
         val netPart = when {
             snap.bypassVpnRequested && snap.vpnActive && snap.physicalIface.isNotBlank() ->
-                "穿透 ${snap.physicalIface}"
+                platformCopy("穿透 ${snap.physicalIface}", "Xuyên qua ${snap.physicalIface}")
             snap.physicalIface.isNotBlank() -> snap.physicalIface
-            else -> "直连"
+            else -> platformCopy("直连", "Trực tiếp")
         }
-        val ipPart = if (snap.stickyIp.isNotBlank()) " · 固定边缘 ${snap.stickyIp}" else ""
-        return "已开启直连 ($netPart$ipPart)"
+        val ipPart = if (snap.stickyIp.isNotBlank()) platformCopy(" · 固定边缘 ${snap.stickyIp}", " · Edge cố định ${snap.stickyIp}") else ""
+        return platformCopy("已开启直连 ($netPart$ipPart)", "Đã bật kết nối trực tiếp ($netPart$ipPart)")
     }
 
     fun toDiagnosticLine(): String {

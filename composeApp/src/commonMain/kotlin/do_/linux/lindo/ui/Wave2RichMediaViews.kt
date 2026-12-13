@@ -316,7 +316,7 @@ internal fun buildRevisionDiffAnnotatedString(
         var addedSection = false
         if (!titleChangesHtml.isNullOrBlank()) {
             pushStyle(SpanStyle(color = baseColor.copy(alpha = 0.7f), fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp))
-            append("标题变更\n")
+            append(platformCopy("标题变更\n", "Thay đổi tiêu đề\n"))
             pop()
             appendDiffHtml(titleChangesHtml)
             addedSection = true
@@ -324,14 +324,14 @@ internal fun buildRevisionDiffAnnotatedString(
         if (!bodyChangesHtml.isNullOrBlank()) {
             if (addedSection) append("\n")
             pushStyle(SpanStyle(color = baseColor.copy(alpha = 0.7f), fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp))
-            append("正文变更\n")
+            append(platformCopy("正文变更\n", "Thay đổi nội dung\n"))
             pop()
             appendDiffHtml(bodyChangesHtml)
             addedSection = true
         }
         if (!addedSection) {
             pushStyle(SpanStyle(color = baseColor.copy(alpha = 0.7f)))
-            append("无正文变更详情")
+            append(platformCopy("无正文变更详情", "Không có chi tiết thay đổi nội dung"))
             pop()
         }
     }
@@ -367,7 +367,7 @@ internal fun extractFootnotesFromHtml(cookedHtml: String): Map<String, FootnoteD
         val body = clone.text().trim()
         if (body.isNotEmpty()) {
             val num = Regex("""(\d+)$""").find(rawId)?.groupValues?.getOrNull(1) ?: (idx + 1).toString()
-            val def = FootnoteDefinition(id = rawId, label = "脚注 [$num]", text = body)
+            val def = FootnoteDefinition(id = rawId, label = platformCopy("脚注 [$num]", "Chú thích [$num]"), text = body)
             map[rawId.lowercase()] = def
             map["fn$num"] = def
             map["fn-$num"] = def
@@ -780,7 +780,7 @@ internal fun InlineAudioPlayerBar(
             }
             Column(Modifier.weight(1f)) {
                 Text(
-                    text = label.ifBlank { "音频附件" },
+                    text = label.ifBlank { platformCopy("音频附件", "Tệp âm thanh đính kèm") },
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.inkPrimary,
@@ -791,9 +791,9 @@ internal fun InlineAudioPlayerBar(
                     text = if (playState.durationMs > 0L) {
                         "${formatMediaDurationMs(playState.positionMs)} / ${formatMediaDurationMs(playState.durationMs)}"
                     } else if (playState.isPlaying) {
-                        "正在播放…"
+                        platformCopy("正在播放…", "Đang phát…")
                     } else {
-                        "点击播放音频"
+                        platformCopy("点击播放音频", "Nhấn để phát âm thanh")
                     },
                     fontSize = 11.2.sp,
                     color = palette.inkTertiary
@@ -885,10 +885,10 @@ internal fun InlineVideoPlayerCard(
     val durationLabel = remember(previewMeta?.durationMs) { formatVideoDurationLabel(previewMeta?.durationMs) }
     val previewAspectRatio = (previewMeta?.aspectRatio ?: (16f / 9f)).coerceIn(0.85f, 2.2f)
     val footerLabel = when {
-        playingInline -> "正在内嵌播放"
-        durationLabel != null -> "视频 · $durationLabel"
+        playingInline -> platformCopy("正在内嵌播放", "Đang phát trong trang")
+        durationLabel != null -> platformCopy("视频 · $durationLabel", "Video · $durationLabel")
         label.isNotBlank() && label != LinDoReaderCopy.AST_VIDEO_OR_EMBED.text -> label
-        else -> "视频预览"
+        else -> platformCopy("视频预览", "Xem trước video")
     }
 
     BoxWithConstraints(
@@ -926,7 +926,7 @@ internal fun InlineVideoPlayerCard(
                 if (effectivePosterUrl != null) {
                     AsyncImage(
                         model = effectivePosterUrl,
-                        contentDescription = label.ifBlank { "视频封面" },
+                        contentDescription = label.ifBlank { platformCopy("视频封面", "Ảnh bìa video") },
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                         onSuccess = { posterLoaded = true },
@@ -939,7 +939,7 @@ internal fun InlineVideoPlayerCard(
                     previewMeta?.thumbnail?.let { frameBitmap ->
                         Image(
                             bitmap = frameBitmap,
-                            contentDescription = label.ifBlank { "视频首帧预览" },
+                            contentDescription = label.ifBlank { platformCopy("视频首帧预览", "Xem trước khung hình đầu") },
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
@@ -992,10 +992,10 @@ internal fun InlineVideoPlayerCard(
                     }
                     if (!hasVisualPreview) {
                         val fallbackCaption = when {
-                            loadingPreview -> "正在加载视频首帧…"
+                            loadingPreview -> platformCopy("正在加载视频首帧…", "Đang tải khung hình đầu…")
                             label.isNotBlank() && label != LinDoReaderCopy.AST_VIDEO_OR_EMBED.text -> label
-                            isDirectVideo -> "点击播放视频"
-                            else -> label.ifBlank { "视频内容" }
+                            isDirectVideo -> platformCopy("点击播放视频", "Nhấn để phát video")
+                            else -> label.ifBlank { platformCopy("视频内容", "Nội dung video") }
                         }
                         Text(
                             text = fallbackCaption,

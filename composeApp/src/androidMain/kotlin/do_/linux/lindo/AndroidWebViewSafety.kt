@@ -307,7 +307,7 @@ internal class SafeModalJsDialogPresenter(
         val shown = runCatching {
             val dlg = AlertDialog.Builder(activity)
                 .setMessage(message.orEmpty())
-                .setPositiveButton("确定") { _, _ -> settleConfirm() }
+                .setPositiveButton("OK") { _, _ -> settleConfirm() }
                 .setOnCancelListener { settleConfirm() }
                 .setOnDismissListener {
                     if (activeDialog === it) activeDialog = null
@@ -343,8 +343,8 @@ internal class SafeModalJsDialogPresenter(
         val shown = runCatching {
             val dlg = AlertDialog.Builder(activity)
                 .setMessage(message.orEmpty())
-                .setPositiveButton("确定") { _, _ -> settle(true) }
-                .setNegativeButton("取消") { _, _ -> settle(false) }
+                .setPositiveButton("OK") { _, _ -> settle(true) }
+                .setNegativeButton("Hủy") { _, _ -> settle(false) }
                 .setOnCancelListener { settle(false) }
                 .setOnDismissListener {
                     if (activeDialog === it) activeDialog = null
@@ -391,8 +391,8 @@ internal class SafeModalJsDialogPresenter(
             val dlg = AlertDialog.Builder(activity)
                 .setMessage(message.orEmpty())
                 .setView(input)
-                .setPositiveButton("确定") { _, _ -> settleConfirm(input.text?.toString().orEmpty()) }
-                .setNegativeButton("取消") { _, _ -> settleCancel() }
+                .setPositiveButton("OK") { _, _ -> settleConfirm(input.text?.toString().orEmpty()) }
+                .setNegativeButton("Hủy") { _, _ -> settleCancel() }
                 .setOnCancelListener { settleCancel() }
                 .setOnDismissListener {
                     if (activeDialog === it) activeDialog = null

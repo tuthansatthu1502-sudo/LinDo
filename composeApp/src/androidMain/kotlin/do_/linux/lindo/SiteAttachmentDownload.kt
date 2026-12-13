@@ -91,18 +91,18 @@ internal fun attachmentClient(readCookies: (String) -> String?): OkHttpClient =
 
 internal fun SiteAttachment.fetchTo(file: File, client: OkHttpClient) {
     client.newCall(Request.Builder().url(url).build()).execute().use { response ->
-        if (!response.isSuccessful) throw IOException("站点返回 HTTP ${response.code}")
-        val body = response.body ?: throw IOException("站点没有返回文件")
+        if (!response.isSuccessful) throw IOException("Trang trả về HTTP ${response.code}")
+        val body = response.body ?: throw IOException("Trang không trả về tệp")
         val type = body.contentType()?.let { "${it.type}/${it.subtype}" }
         if (type in setOf("text/html", "application/xhtml+xml") &&
             !response.header("Content-Disposition").orEmpty().substringBefore(';').trim().equals("attachment", true)) {
-            throw IOException("站点返回了网页，请在浏览器中确认下载权限")
+            throw IOException("Trang trả về một trang web, hãy xác nhận quyền tải xuống trong trình duyệt")
         }
         val source = body.source()
         val archive = name.endsWith(".zip", true) || mime.equals("application/zip", true)
         if (archive) {
             val signature = if (source.request(4)) source.peek().readInt() else 0
-            if (signature !in setOf(0x504b0304, 0x504b0506, 0x504b0708)) throw IOException("站点没有返回 ZIP 归档")
+            if (signature !in setOf(0x504b0304, 0x504b0506, 0x504b0708)) throw IOException("Trang không trả về tệp nén ZIP")
         }
         file.outputStream().use { source.inputStream().copyTo(it) }
         if (archive) ZipFile(file).use { /* A truncated ZIP can still have a valid header. */ }
@@ -117,7 +117,7 @@ private fun copyAttachmentToDocument(context: Context, staging: File, dest: Uri)
         }
     }.getOrNull() == true
     try {
-        val output = resolver.openOutputStream(dest, "wt") ?: throw IOException("无法写入所选位置")
+        val output = resolver.openOutputStream(dest, "wt") ?: throw IOException("Không thể ghi vào vị trí đã chọn")
         output.use { out -> staging.inputStream().use { it.copyTo(out) } }
     } catch (e: Exception) {
         if (wasEmpty && DocumentsContract.isDocumentUri(context, dest)) {
@@ -172,7 +172,7 @@ internal fun SiteAttachmentDownloadControl(client: () -> OkHttpClient, onSaved: 
                         runInterruptible(Dispatchers.IO) {
                             copyAttachmentToDocument(context, staging, dest)
                         }
-                        Toast.makeText(context, "已保存 ${attachment.name}", Toast.LENGTH_LONG).show()
+                        Toast.makeText(context, "Đã lưu ${attachment.name}", Toast.LENGTH_LONG).show()
                         item = null
                         message = null
                         onComplete()
@@ -182,7 +182,7 @@ internal fun SiteAttachmentDownloadControl(client: () -> OkHttpClient, onSaved: 
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    message = if (e is IOException && e.message?.startsWith("站点") == true) e.message else "Tải chưa xong. Hãy thử lại hoặc mở bằng trình duyệt."
+                    message = if (e is IOException && e.message?.startsWith("Trang ") == true) e.message else "Tải chưa xong. Hãy thử lại hoặc mở bằng trình duyệt."
                 } finally {
                     busy = false
                 }

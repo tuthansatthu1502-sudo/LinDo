@@ -75,13 +75,13 @@ internal fun AuthorFeedbackDialog(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "私信作者反馈",
+                        platformCopy("私信作者反馈", "Nhắn riêng góp ý cho tác giả"),
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.inkPrimary
                     )
                     Text(
-                        "通过 LINUX DO 站内私信直达 @${AuthorFeedbackSpec.AUTHOR_USERNAME}",
+                        platformCopy("通过 LINUX DO 站内私信直达 @${AuthorFeedbackSpec.AUTHOR_USERNAME}", "Gửi tin nhắn riêng trên LINUX DO tới @${AuthorFeedbackSpec.AUTHOR_USERNAME}"),
                         fontSize = 12.sp,
                         color = palette.inkTertiary
                     )
@@ -204,7 +204,7 @@ internal fun AuthorFeedbackDialog(
                                 onSentSuccess(result.topicId)
                                 onDismiss()
                             } else {
-                                errorMsg = result?.errorMessage ?: "发送未成功，请确认已登录并稍后重试"
+                                errorMsg = result?.errorMessage ?: platformCopy("发送未成功，请确认已登录并稍后重试", "Gửi chưa thành công, hãy kiểm tra đã đăng nhập và thử lại sau")
                             }
                         }
                     }
@@ -237,7 +237,7 @@ internal fun PostRevisionsDialog(
         if (fetched != null) {
             detail = fetched
         } else {
-            errorMsg = "无法加载该楼层编辑记录（可能无查看权限或网络异常）"
+            errorMsg = platformCopy("无法加载该楼层编辑记录（可能无查看权限或网络异常）", "Không tải được lịch sử sửa của tầng này (có thể không có quyền xem hoặc lỗi mạng)")
         }
         loading = false
     }
@@ -259,7 +259,7 @@ internal fun PostRevisionsDialog(
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = detail?.let { "编辑历史 · v${it.currentRevision} / ${it.versionCount}" } ?: "编辑历史",
+                    text = detail?.let { platformCopy("编辑历史 · v${it.currentRevision} / ${it.versionCount}", "Lịch sử sửa · v${it.currentRevision} / ${it.versionCount}") } ?: platformCopy("编辑历史", "Lịch sử sửa"),
                     modifier = Modifier.weight(1f),
                     fontSize = 15.5.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -294,7 +294,7 @@ internal fun PostRevisionsDialog(
                     }
                     if (!rev.editReason.isNullOrBlank()) {
                         Text(
-                            text = "编辑原因：${rev.editReason}",
+                            text = platformCopy("编辑原因：${rev.editReason}", "Lý do sửa: ${rev.editReason}"),
                             fontSize = 12.5.sp,
                             color = palette.activeChipText,
                             modifier = Modifier
@@ -457,7 +457,7 @@ internal fun BookmarkReminderDialog(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = if (post.bookmarkedByMe) "编辑书签提醒 (#${post.postNumber} 楼)" else "收藏并设置提醒 (#${post.postNumber} 楼)",
+                text = if (post.bookmarkedByMe) platformCopy("编辑书签提醒 (#${post.postNumber} 楼)", "Sửa nhắc nhở dấu trang (tầng #${post.postNumber})") else platformCopy("收藏并设置提醒 (#${post.postNumber} 楼)", "Lưu và đặt nhắc nhở (tầng #${post.postNumber})"),
                 fontSize = 15.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.inkPrimary
@@ -472,7 +472,7 @@ internal fun BookmarkReminderDialog(
                 modifier = Modifier.fillMaxWidth()
             )
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(0 to "不提醒", 1 to "1 小时后", 2 to "明天此时", 3 to "3 天后").forEach { (idx, label) ->
+                listOf(0 to platformCopy("不提醒", "Không nhắc"), 1 to platformCopy("1 小时后", "Sau 1 giờ"), 2 to platformCopy("明天此时", "Giờ này ngày mai"), 3 to platformCopy("3 天后", "Sau 3 ngày")).forEach { (idx, label) ->
                     val selected = reminderChoice == idx
                     Box(
                         modifier = Modifier
@@ -501,7 +501,7 @@ internal fun BookmarkReminderDialog(
                                     onSaved(null, null, null)
                                     onDismiss()
                                 } else {
-                                    errorMsg = "移除书签失败"
+                                    errorMsg = platformCopy("移除书签失败", "Xóa dấu trang thất bại")
                                 }
                             }
                         }
@@ -535,7 +535,7 @@ internal fun BookmarkReminderDialog(
                                 onSaved(savedId, note.trim().takeIf { it.isNotEmpty() }, reminderIso)
                                 onDismiss()
                             } else {
-                                errorMsg = "保存书签失败，请稍后重试"
+                                errorMsg = platformCopy("保存书签失败，请稍后重试", "Lưu dấu trang thất bại, vui lòng thử lại sau")
                             }
                         }
                     }

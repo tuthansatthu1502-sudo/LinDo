@@ -1,6 +1,7 @@
 package do_.linux.lindo.core.site
 
 import androidx.compose.ui.graphics.Color
+import do_.linux.lindo.core.copy.platformCopy
 
 /**
  * Linux.do 社区专属规则与站点定制引擎
@@ -311,7 +312,7 @@ object LinuxDoSiteRules {
                 normalizedUrl = "",
                 hostname = "",
                 canRememberHost = false,
-                riskReason = "无效的空链接"
+                riskReason = platformCopy("无效的空链接", "Liên kết trống không hợp lệ")
             )
         }
         val lower = trimmed.lowercase()
@@ -327,7 +328,7 @@ object LinuxDoSiteRules {
                 normalizedUrl = trimmed,
                 hostname = "",
                 canRememberHost = false,
-                riskReason = "已拦截不安全的脚本或本地协议链接"
+                riskReason = platformCopy("已拦截不安全的脚本或本地协议链接", "Đã chặn liên kết script hoặc giao thức cục bộ không an toàn")
             )
         }
         if (lower.startsWith("mailto:")) {
@@ -346,7 +347,7 @@ object LinuxDoSiteRules {
                 normalizedUrl = trimmed,
                 hostname = "",
                 canRememberHost = false,
-                riskReason = "链接地址格式异常，无法安全解析"
+                riskReason = platformCopy("链接地址格式异常，无法安全解析", "Địa chỉ liên kết sai định dạng, không thể phân tích an toàn")
             )
 
         val scheme = uri.scheme?.lowercase().orEmpty()
@@ -356,7 +357,7 @@ object LinuxDoSiteRules {
                 normalizedUrl = resolved,
                 hostname = uri.host?.lowercase().orEmpty(),
                 canRememberHost = false,
-                riskReason = "不支持打开非网页协议 ($scheme)"
+                riskReason = platformCopy("不支持打开非网页协议 ($scheme)", "Không hỗ trợ mở giao thức không phải web ($scheme)")
             )
         }
 
@@ -367,7 +368,7 @@ object LinuxDoSiteRules {
                 normalizedUrl = resolved,
                 hostname = "",
                 canRememberHost = false,
-                riskReason = "链接缺少有效域名"
+                riskReason = platformCopy("链接缺少有效域名", "Liên kết thiếu tên miền hợp lệ")
             )
         }
 
@@ -392,7 +393,7 @@ object LinuxDoSiteRules {
                 normalizedUrl = resolved,
                 hostname = host,
                 canRememberHost = false,
-                riskReason = "检测到疑似仿冒 LINUX DO 社区的混淆域名，已为您拦截访问"
+                riskReason = platformCopy("检测到疑似仿冒 LINUX DO 社区的混淆域名，已为您拦截访问", "Phát hiện tên miền gây nhầm lẫn nghi giả mạo cộng đồng LINUX DO, đã chặn truy cập")
             )
         }
 
@@ -406,7 +407,7 @@ object LinuxDoSiteRules {
                     normalizedUrl = resolved,
                     hostname = host,
                     canRememberHost = false,
-                    riskReason = "链接文字显示为 $shownHost，但实际指向 $host，请警惕伪装链接"
+                    riskReason = platformCopy("链接文字显示为 $shownHost，但实际指向 $host，请警惕伪装链接", "Liên kết hiển thị là $shownHost nhưng thực tế trỏ tới $host, hãy cảnh giác liên kết giả mạo")
                 )
             }
         }
@@ -417,7 +418,7 @@ object LinuxDoSiteRules {
                 normalizedUrl = resolved,
                 hostname = host,
                 canRememberHost = false,
-                riskReason = "短链接跳转服务隐藏了最终目标站点，打开前请确认发帖人可信"
+                riskReason = platformCopy("短链接跳转服务隐藏了最终目标站点，打开前请确认发帖人可信", "Dịch vụ rút gọn liên kết ẩn trang đích cuối cùng, hãy chắc chắn người đăng đáng tin trước khi mở")
             )
         }
 
@@ -427,7 +428,7 @@ object LinuxDoSiteRules {
                 normalizedUrl = resolved,
                 hostname = host,
                 canRememberHost = false,
-                riskReason = "该链接直接指向裸 IP 地址而非经过认证的域名，请注意甄别"
+                riskReason = platformCopy("该链接直接指向裸 IP 地址而非经过认证的域名，请注意甄别", "Liên kết trỏ thẳng tới địa chỉ IP thay vì tên miền đã xác thực, hãy cẩn thận")
             )
         }
 
@@ -437,7 +438,7 @@ object LinuxDoSiteRules {
                 normalizedUrl = resolved,
                 hostname = host,
                 canRememberHost = false,
-                riskReason = "检测到国际化编码域名 (Punycode)，请核对域名拼写以防同形异义字符仿冒"
+                riskReason = platformCopy("检测到国际化编码域名 (Punycode)，请核对域名拼写以防同形异义字符仿冒", "Phát hiện tên miền quốc tế hóa (Punycode), hãy kiểm tra chính tả tên miền để tránh giả mạo bằng ký tự trông giống nhau")
             )
         }
 
@@ -447,7 +448,7 @@ object LinuxDoSiteRules {
                 normalizedUrl = resolved,
                 hostname = host,
                 canRememberHost = false,
-                riskReason = "该链接使用未加密的 HTTP 协议，请勿在目标页面输入任何账号或密码"
+                riskReason = platformCopy("该链接使用未加密的 HTTP 协议，请勿在目标页面输入任何账号或密码", "Liên kết dùng giao thức HTTP không mã hóa, đừng nhập tài khoản hoặc mật khẩu trên trang đích")
             )
         }
 

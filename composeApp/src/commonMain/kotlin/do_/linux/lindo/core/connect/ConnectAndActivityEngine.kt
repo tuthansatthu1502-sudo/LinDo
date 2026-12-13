@@ -1076,7 +1076,7 @@ object ConnectStatsParser {
                 else -> rawLabel
             }
             if (normalizedLabel.isBlank() || metrics.any { it.label == normalizedLabel }) continue
-            val sub = face.selectFirst(".tl3-veto-desc")?.text()?.trim()?.ifBlank { null } ?: "过去 6 个月"
+            val sub = face.selectFirst(".tl3-veto-desc")?.text()?.trim()?.ifBlank { null } ?: platformCopy("过去 6 个月", "6 tháng qua")
             val valText = face.selectFirst(".tl3-veto-value")?.text()?.trim().orEmpty()
             val count = number(valText) ?: continue
             metrics += ConnectMetricItem(
@@ -1093,7 +1093,7 @@ object ConnectStatsParser {
         if (metrics.isNotEmpty()) {
             for (statusLabel in listOf("被禁言", "被封禁")) {
                 if (!htmlContent.contains(statusLabel) || metrics.any { it.label == statusLabel }) continue
-                val otherLabel = if (statusLabel == "被禁言") "被封禁" else platformCopy("被禁言", "Đã bị hạn chế đăng bài")
+                val otherLabel = if (statusLabel == "被禁言") "被封禁" else "被禁言"
                 val candidates = doc.allElements.filter { el ->
                     val tag = el.tagName().lowercase()
                     if (tag == "html" || tag == "body" || tag == "head" || tag == "script" || tag == "style") {
@@ -1115,7 +1115,7 @@ object ConnectStatsParser {
                     .firstOrNull()
                 if (bestCard != null) {
                     val cardText = bestCard.text().trim()
-                    val sublabel = Regex("""过去\s*\d+\s*(?:个月|月|天)""").find(cardText)?.value ?: "过去 6 个月"
+                    val sublabel = Regex("""过去\s*\d+\s*(?:个月|月|天)""").find(cardText)?.value ?: platformCopy("过去 6 个月", "6 tháng qua")
                     val withoutWindow = cardText.replace(Regex("""过去\s*\d+\s*(?:个月|月|天)"""), " ")
                     val count = Regex("""(\d+)""").find(withoutWindow)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: continue
                     val cls = bestCard.className().lowercase()
@@ -1160,7 +1160,7 @@ object ConnectStatsParser {
                             rawLabel.contains("封禁") -> "被封禁"
                             else -> rawLabel
                         }
-                        val sub = Regex("""过去\s*\d+\s*(?:个月|月|天)""").find(rawLabel)?.value ?: "过去 6 个月"
+                        val sub = Regex("""过去\s*\d+\s*(?:个月|月|天)""").find(rawLabel)?.value ?: platformCopy("过去 6 个月", "6 tháng qua")
                         metrics += ConnectMetricItem(
                             label = normalizedLabel,
                             currentValue = curVal,
@@ -1315,28 +1315,28 @@ object ConnectStatsParser {
 
         val reqMetrics = when (parsedLevel) {
             0 -> listOf(
-                reqBar("浏览话题", summary.topicsEntered, 5),
-                reqBar("已读帖子", summary.postsReadCount, 30),
-                reqBar("阅读时间", readMinutes, 10, " 分钟")
+                reqBar(platformCopy("浏览话题", "Chủ đề đã xem"), summary.topicsEntered, 5),
+                reqBar(platformCopy("已读帖子", "Bài viết đã đọc"), summary.postsReadCount, 30),
+                reqBar(platformCopy("阅读时间", "Thời gian đọc"), readMinutes, 10, platformCopy(" 分钟", " phút"))
             )
             1 -> listOf(
-                reqBar("访问天数", summary.daysVisited, 15, " 天"),
-                reqBar("送出赞", summary.likesGiven, 1),
-                reqBar("获赞", summary.likesReceived, 1),
-                reqBar("发表回复", summary.postCount, 3),
-                reqBar("浏览话题", summary.topicsEntered, 20),
-                reqBar("已读帖子", summary.postsReadCount, 100),
-                reqBar("阅读时间", readMinutes, 60, " 分钟")
+                reqBar(platformCopy("访问天数", "Số ngày truy cập"), summary.daysVisited, 15, platformCopy(" 天", " ngày")),
+                reqBar(platformCopy("送出赞", "Lượt thích đã tặng"), summary.likesGiven, 1),
+                reqBar(platformCopy("获赞", "Lượt thích nhận được"), summary.likesReceived, 1),
+                reqBar(platformCopy("发表回复", "Trả lời đã đăng"), summary.postCount, 3),
+                reqBar(platformCopy("浏览话题", "Chủ đề đã xem"), summary.topicsEntered, 20),
+                reqBar(platformCopy("已读帖子", "Bài viết đã đọc"), summary.postsReadCount, 100),
+                reqBar(platformCopy("阅读时间", "Thời gian đọc"), readMinutes, 60, platformCopy(" 分钟", " phút"))
             )
             else -> return null
         }
         val allMet = reqMetrics.all { it.isMet }
-        val sub = paragraphs.firstOrNull() ?: "当前 $parsedLevel 级，达到 2 级后解锁 100 天保级详情面板"
+        val sub = paragraphs.firstOrNull() ?: platformCopy("当前 $parsedLevel 级，达到 2 级后解锁 100 天保级详情面板", "Hiện ở cấp $parsedLevel, đạt cấp 2 để mở bảng chi tiết duy trì cấp 100 ngày")
         val footer = paragraphs.drop(1).joinToString(" ").ifBlank { null }
         return ConnectTrustLevelReport(
             title = cardTitle,
             subtitle = sub,
-            statusBadgeText = "Lv.$parsedLevel → Lv.${parsedLevel + 1} 晋升进度",
+            statusBadgeText = platformCopy("Lv.$parsedLevel → Lv.${parsedLevel + 1} 晋升进度", "Tiến độ thăng cấp Lv.$parsedLevel → Lv.${parsedLevel + 1}"),
             isQualified = allMet,
             timePeriodDays = 100,
             daysVisited = summary.daysVisited,

@@ -30,9 +30,9 @@ internal fun communityMembershipDays(createdDate: String, today: LocalDate): Lon
 @Composable
 internal fun CommunityActivitySummary(profile: UserFullProfileSummary) {
     val values = buildList {
-        communityMembershipDays(profile.createdAtText, LocalDate.now(ZoneOffset.UTC))?.let { add("加入天数" to it.toString()) }
-        profile.reportedDaysVisited?.let { add("累计访问" to it.toString()) }
-        profile.communityScore?.let { add("社区分数" to it.toString()) }
+        communityMembershipDays(profile.createdAtText, LocalDate.now(ZoneOffset.UTC))?.let { add(platformCopy("加入天数", "Số ngày tham gia") to it.toString()) }
+        profile.reportedDaysVisited?.let { add(platformCopy("累计访问", "Tổng lượt truy cập") to it.toString()) }
+        profile.communityScore?.let { add(platformCopy("社区分数", "Điểm cộng đồng") to it.toString()) }
     }
     if (values.isEmpty()) return
     val palette = LocalPalette.current
@@ -71,7 +71,7 @@ internal fun UserArchiveExportRow(username: String, onOpenMessages: () -> Unit, 
                 throw cancelled
             } catch (failure: Exception) {
                 if (generation == UserApiKeyAuthManager.sessionGeneration) {
-                    val msg = failure.message ?: "未能确认导出结果，请先查看私信"
+                    val msg = failure.message ?: platformCopy("未能确认导出结果，请先查看私信", "Chưa xác nhận được kết quả xuất, hãy xem Tin nhắn riêng trước")
                     val isQuota = msg.contains("每天只能导出一次") ||
                         msg.contains("一天只能") ||
                         msg.contains("once per day", ignoreCase = true) ||
@@ -93,9 +93,9 @@ internal fun UserArchiveExportRow(username: String, onOpenMessages: () -> Unit, 
         icon = LinDoIcons.FileText,
         title = platformCopy("导出我的数据", "Xuất dữ liệu cá nhân"),
         value = when {
-            pending -> "正在申请…"
-            requested -> "查看私信"
-            quotaReached -> "今日已申请 · 查看私信"
+            pending -> platformCopy("正在申请…", "Đang gửi yêu cầu…")
+            requested -> platformCopy("查看私信", "Xem tin nhắn riêng")
+            quotaReached -> platformCopy("今日已申请 · 查看私信", "Hôm nay đã yêu cầu · Xem tin nhắn riêng")
             else -> ""
         },
         onClick = when {
@@ -124,15 +124,15 @@ internal fun UserArchiveExportRow(username: String, onOpenMessages: () -> Unit, 
             verticalAlignment = Alignment.CenterVertically) {
             Text(message, Modifier.weight(1f), color = palette.inkSecondary, fontSize = 12.sp, lineHeight = 18.sp)
             TextButton(onClick = { if (needsVerification) onOpenWeb("https://linux.do/challenge#lindo-verify") else onOpenMessages() }) {
-                Text(if (needsVerification) platformCopy("去验证", "để xác minh") else "查看私信", color = palette.activeChipText, fontSize = 12.sp)
+                Text(if (needsVerification) platformCopy("去验证", "Đi xác minh") else platformCopy("查看私信", "Xem tin nhắn riêng"), color = palette.activeChipText, fontSize = 12.sp)
             }
         }
     }
     if (showConfirmDialog) {
         LinDoConfirmDialog(
             title = platformCopy("确认导出个人数据？", "Xuất dữ liệu cá nhân?"),
-            confirmLabel = if (pending) "正在申请…" else platformCopy("确认导出", "Xác nhận xuất"),
-            detail = "社区将在后台打包你的个人数据归档（包含发帖、互动、书签与逐日访问记录），生成完成后会通过「站内私信」发送下载链接给你。\n\n注：社区限制每 24 小时仅可申请导出 1 次。",
+            confirmLabel = if (pending) platformCopy("正在申请…", "Đang gửi yêu cầu…") else platformCopy("确认导出", "Xác nhận xuất"),
+            detail = platformCopy("社区将在后台打包你的个人数据归档（包含发帖、互动、书签与逐日访问记录），生成完成后会通过「站内私信」发送下载链接给你。\n\n注：社区限制每 24 小时仅可申请导出 1 次。", "Cộng đồng sẽ đóng gói dữ liệu cá nhân của bạn trong nền (gồm bài viết, tương tác, dấu trang và lịch sử truy cập theo ngày). Khi xong, liên kết tải sẽ được gửi qua «Tin nhắn riêng».\n\nLưu ý: mỗi 24 giờ chỉ được yêu cầu xuất 1 lần."),
             busy = pending,
             onDismiss = { if (!pending) showConfirmDialog = false },
             onConfirm = ::request

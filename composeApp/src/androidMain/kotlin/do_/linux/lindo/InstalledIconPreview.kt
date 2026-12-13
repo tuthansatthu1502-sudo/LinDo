@@ -24,15 +24,15 @@ fun InstalledIconPreview(component: ComponentName) {
             val bitmap = Bitmap.createBitmap(432, 432, Bitmap.Config.ARGB_8888)
             drawable.setBounds(0, 0, 432, 432)
             drawable.draw(Canvas(bitmap))
-            IconProbe(bitmap, "系统图标加载成功：${drawable.javaClass.simpleName}")
+            IconProbe(bitmap, "Tải biểu tượng hệ thống thành công: ${drawable.javaClass.simpleName}")
         } catch (error: Exception) {
             val reason = generateSequence(error as Throwable) { it.cause }
                 .joinToString(" / ") { "${it.javaClass.simpleName}: ${it.message}" }
-            IconProbe(null, "系统图标错误：$reason")
+            IconProbe(null, "Lỗi biểu tượng hệ thống: $reason")
         }
     }
     Column(Modifier.fillMaxSize().padding(32.dp)) {
         Text(result.message)
-        result.bitmap?.let { Image(it.asImageBitmap(), "已安装的应用图标", Modifier.size(108.dp)) }
+        result.bitmap?.let { Image(it.asImageBitmap(), "Biểu tượng ứng dụng đã cài", Modifier.size(108.dp)) }
     }
 }

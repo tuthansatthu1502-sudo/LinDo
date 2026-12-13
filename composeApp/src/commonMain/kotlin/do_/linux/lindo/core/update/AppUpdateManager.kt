@@ -264,7 +264,7 @@ object AppUpdateManager {
                         return@withContext emptyBetaResult()
                     }
                     if (status !in 200..299) {
-                        throw IllegalStateException("GitHub Release 接口响应异常 (HTTP $status)")
+                        throw IllegalStateException(platformCopy("GitHub Release 接口响应异常 (HTTP $status)", "API GitHub Release phản hồi bất thường (HTTP $status)"))
                     }
                     val releasesRaw = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
                     val selected = selectLatestBetaReleaseObject(
@@ -401,7 +401,7 @@ object AppUpdateManager {
                         )
                     }
                     if (status !in 200..299) {
-                        throw IllegalStateException("GitHub Release 接口响应异常 (HTTP $status)")
+                        throw IllegalStateException(platformCopy("GitHub Release 接口响应异常 (HTTP $status)", "API GitHub Release phản hồi bất thường (HTTP $status)"))
                     }
                     val releaseRaw = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
                     val releaseObj = json.parseToJsonElement(releaseRaw).jsonObject
@@ -499,7 +499,7 @@ object AppUpdateManager {
             return
         }
         if (info.apkUrl.isBlank()) {
-            runUiSafeStateWrite { errorMessage = "未找到可用的安装包地址" }
+            runUiSafeStateWrite { errorMessage = platformCopy("未找到可用的安装包地址", "Không tìm thấy địa chỉ bộ cài khả dụng") }
             return
         }
 
@@ -532,7 +532,7 @@ object AppUpdateManager {
                     message = "Update installer launch failed (${err::class.java.simpleName}: ${err.message?.take(180).orEmpty()})"
                 )
                 runUiSafeStateWrite {
-                    errorMessage = err.message ?: "无法调起系统安装器，请点击左下角前往 GitHub 下载"
+                    errorMessage = err.message ?: platformCopy("无法调起系统安装器，请点击左下角前往 GitHub 下载", "Không mở được trình cài đặt hệ thống. Hãy nhấn góc dưới bên trái để tải từ GitHub")
                 }
             }
             if (installRes.isSuccess) {
@@ -555,7 +555,7 @@ object AppUpdateManager {
                 message = "Update download/verify failed (${t::class.java.simpleName}: ${t.message?.take(180).orEmpty()})"
             )
             runUiSafeStateWrite {
-                errorMessage = t.message ?: "下载更新失败，请稍后重试或前往 GitHub 下载"
+                errorMessage = t.message ?: platformCopy("下载更新失败，请稍后重试或前往 GitHub 下载", "Tải bản cập nhật thất bại. Hãy thử lại sau hoặc tải từ GitHub")
             }
         } finally {
             runUiSafeStateWrite {
@@ -567,14 +567,14 @@ object AppUpdateManager {
     internal suspend fun downloadAndVerifyApkToCache(info: MobileUpdateInfo): File =
         withContext(Dispatchers.IO) {
             if (!isAllowedUpdateDownloadUrl(info.apkUrl, allowLoopbackForTest = lastEndpointWasLoopback)) {
-                error("安装包下载地址不在受信任的 GitHub Releases 域名内，已拦截下载")
+                error(platformCopy("安装包下载地址不在受信任的 GitHub Releases 域名内，已拦截下载", "Địa chỉ tải bộ cài không thuộc tên miền GitHub Releases tin cậy, đã chặn tải xuống"))
             }
             val expectedSha = info.sha256.trim()
             if (!sha256Hex.matches(expectedSha)) {
                 if (!info.isPrerelease) {
                     runUiSafeStateWrite { cachedApkReady = false }
                 }
-                error("更新包缺少有效的 SHA-256 校验值，请重新检查更新")
+                error(platformCopy("更新包缺少有效的 SHA-256 校验值，请重新检查更新", "Gói cập nhật thiếu mã SHA-256 hợp lệ. Hãy kiểm tra cập nhật lại"))
             }
             val baseDir = cacheDirProvider?.invoke()
                 ?: File(System.getProperty("java.io.tmpdir"), "lindo_updates")
@@ -630,7 +630,7 @@ object AppUpdateManager {
                         tag = "AppUpdate",
                         message = "APK download HTTP $status (code=${info.latestVersionCode})"
                     )
-                    throw IllegalStateException("下载安装包失败 (HTTP $status)")
+                    throw IllegalStateException(platformCopy("下载安装包失败 (HTTP $status)", "Tải bộ cài thất bại (HTTP $status)"))
                 }
                 val total = conn.contentLengthLong.takeIf { it > 0L } ?: info.sizeBytes
                 var downloaded = 0L
@@ -686,7 +686,7 @@ object AppUpdateManager {
                         message = "APK SHA-256 mismatch (code=${info.latestVersionCode}, expected=${expectedSha.take(12)}, actual=${actualSha.take(12)}, bytes=$downloaded)"
                     )
                     runCatching { partFile.delete() }
-                    throw IllegalStateException("安装包完整性校验不一致，请重试")
+                    throw IllegalStateException(platformCopy("安装包完整性校验不一致，请重试", "Kiểm tra toàn vẹn bộ cài không khớp. Hãy thử lại"))
                 }
 
                 if (targetFile.exists()) targetFile.delete()

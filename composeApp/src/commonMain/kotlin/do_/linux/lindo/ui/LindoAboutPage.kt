@@ -56,7 +56,7 @@ internal fun LindoAboutPage(
                         }
                         Image(
                             painterResource(if (hideMascot) Res.drawable.lindo_linuxdo_mark else Res.drawable.lindo_brand_mark),
-                            if (hideMascot) "Lindo LOGO" else "Lindo 零度娘 LOGO",
+                            if (hideMascot) "Lindo LOGO" else platformCopy("Lindo 零度娘 LOGO", "Logo Lindo và linh vật"),
                             Modifier.size(if (hideMascot) 64.dp else 76.dp),
                             colorFilter = monochromeFilter
                         )
@@ -77,7 +77,7 @@ internal fun LindoAboutPage(
                         }
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            text = "问题与建议反馈：请站内搜索 @${AuthorFeedbackSpec.AUTHOR_USERNAME} 进行私信，或在 GitHub 提交 Issue",
+                            text = platformCopy("问题与建议反馈：请站内搜索 @${AuthorFeedbackSpec.AUTHOR_USERNAME} 进行私信，或在 GitHub 提交 Issue", "Góp ý và báo lỗi: tìm @${AuthorFeedbackSpec.AUTHOR_USERNAME} trên trang để gửi tin nhắn riêng, hoặc tạo Issue trên GitHub"),
                             fontSize = 12.5.sp,
                             lineHeight = 19.sp,
                             color = palette.inkSecondary,
@@ -86,9 +86,9 @@ internal fun LindoAboutPage(
                         )
                     }
                 }
-                item { LinDoSettingRow(LinDoIcons.Globe, "项目主页", onClick = { onOpenLink(LINDO_PROJECT_URL) }) }
+                item { LinDoSettingRow(LinDoIcons.Globe, platformCopy("项目主页", "Trang dự án"), onClick = { onOpenLink(LINDO_PROJECT_URL) }) }
                 item { LinDoSettingRow(LinDoIcons.MessageCircle, "GitHub Issues", onClick = { onOpenLink("$LINDO_PROJECT_URL/issues") }) }
-                item { LinDoSettingRow(LinDoIcons.Code, "开源许可", showDivider = false, onClick = { showLicenses = true }) }
+                item { LinDoSettingRow(LinDoIcons.Code, platformCopy("开源许可", "Giấy phép mã nguồn mở"), showDivider = false, onClick = { showLicenses = true }) }
             }
         }
     }
@@ -108,7 +108,7 @@ private val componentLicenses = listOf(
     ComponentLicense("Coil", "Apache 2.0", "https://github.com/coil-kt/coil/blob/main/LICENSE.txt"),
     ComponentLicense("jsoup", "MIT", "https://github.com/jhy/jsoup/blob/master/LICENSE"),
     ComponentLicense("commonmark-java", "BSD 2-Clause", "https://github.com/commonmark/commonmark-java/blob/main/LICENSE.txt"),
-    ComponentLicense("Font Awesome Free 图标", "CC BY 4.0", "https://fontawesome.com/license/free")
+    ComponentLicense(platformCopy("Font Awesome Free 图标", "Biểu tượng Font Awesome Free"), "CC BY 4.0", "https://fontawesome.com/license/free")
 )
 
 @Composable

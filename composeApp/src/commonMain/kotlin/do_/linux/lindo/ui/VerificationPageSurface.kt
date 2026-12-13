@@ -285,7 +285,7 @@ internal fun VerificationPageSurface(
 internal fun VerificationModalScaffold(
     purpose: WebPagePurpose,
     host: String,
-    toolbarTitle: String = if (purpose == WebPagePurpose.VERIFICATION) "安全确认" else host,
+    toolbarTitle: String = if (purpose == WebPagePurpose.VERIFICATION) platformCopy("安全确认", "Xác nhận bảo mật") else host,
     progress: Int = 100,
     isLoading: Boolean = false,
     expanded: Boolean = false,
@@ -296,7 +296,7 @@ internal fun VerificationModalScaffold(
     expandPending: (() -> Unit)? = null,
     showRecoveryHint: Boolean = false,
     errorMessage: String? = null,
-    errorPrimaryLabel: String = "重新加载",
+    errorPrimaryLabel: String = platformCopy("重新加载", "Tải lại"),
     onErrorPrimaryAction: (() -> Unit)? = null,
     errorSecondaryLabel: String? = null,
     onErrorSecondaryAction: (() -> Unit)? = null,
@@ -430,7 +430,7 @@ internal fun WebModalTopBar(
     extraAction: (@Composable RowScope.() -> Unit)? = null
 ) {
     val palette = LocalPalette.current
-    val resolvedTitle = title.trim().ifBlank { if (verifying) "安全确认" else host.trim() }
+    val resolvedTitle = title.trim().ifBlank { if (verifying) platformCopy("安全确认", "Xác nhận bảo mật") else host.trim() }
     val normalizedHost = host.trim()
     if (verifying) {
         Row(
@@ -534,7 +534,7 @@ internal fun WebModalTopBar(
                 ) {
                     Icon(
                         imageVector = LinDoIcons.ArrowLeft,
-                        contentDescription = "返回上一页",
+                        contentDescription = platformCopy("返回上一页", "Quay lại trang trước"),
                         modifier = Modifier.size(17.dp),
                         tint = palette.inkPrimary
                     )
@@ -574,7 +574,7 @@ internal fun WebModalTopBar(
                 ) {
                     Icon(
                         imageVector = LinDoIcons.ExternalLink,
-                        contentDescription = "在系统浏览器中打开",
+                        contentDescription = platformCopy("在系统浏览器中打开", "Mở bằng trình duyệt hệ thống"),
                         modifier = Modifier.size(16.5.dp),
                         tint = palette.inkSecondary
                     )

@@ -1,5 +1,6 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.copy.platformCopy
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -213,7 +214,7 @@ internal fun PinnedTopicsSheet(
                             tint = palette.brandGold
                         )
                         Text(
-                            text = "固定帖子",
+                            text = platformCopy("固定帖子", "Chủ đề đã ghim"),
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.inkPrimary
@@ -240,7 +241,7 @@ internal fun PinnedTopicsSheet(
                     ) {
                         Icon(
                             imageVector = LinDoIcons.Close,
-                            contentDescription = "收起固定帖子",
+                            contentDescription = platformCopy("收起固定帖子", "Thu gọn chủ đề đã ghim"),
                             modifier = Modifier.size(18.dp),
                             tint = palette.inkSecondary
                         )
@@ -275,13 +276,13 @@ internal fun PinnedTopicsSheet(
                                 )
                             }
                             Text(
-                                text = "暂无固定帖子",
+                                text = platformCopy("暂无固定帖子", "Chưa có chủ đề ghim"),
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = palette.inkPrimary
                             )
                             Text(
-                                text = "点击帖子右上角图钉即可固定常看话题",
+                                text = platformCopy("点击帖子右上角图钉即可固定常看话题", "Nhấn ghim ở góc trên bên phải bài viết để ghim chủ đề hay xem"),
                                 fontSize = 12.8.sp,
                                 color = palette.inkSecondary,
                                 textAlign = TextAlign.Center
@@ -303,7 +304,7 @@ internal fun PinnedTopicsSheet(
                         ) { index, entry ->
                             val live = knownTopicsById[entry.topicId]
                             val resolvedTitle = entry.title.ifBlank { live?.title.orEmpty() }
-                                .ifBlank { "话题 #${entry.topicId}" }
+                                .ifBlank { platformCopy("话题 #${entry.topicId}", "Chủ đề #${entry.topicId}") }
                             val resolvedCategoryName = entry.categoryName.ifBlank { live?.categoryName.orEmpty() }
                             val matchedCat = resolvedCategoryName.takeIf { it.isNotBlank() }
                                 ?.let { categoriesByName[it.trim().lowercase()] }
@@ -473,7 +474,7 @@ private fun PinnedTopicDrawerRow(
                 ) {
                     Icon(
                         imageVector = LinDoIcons.ChevronUp,
-                        contentDescription = "上移",
+                        contentDescription = platformCopy("上移", "Di chuyển lên"),
                         modifier = Modifier.size(15.dp),
                         tint = if (canMoveUp) palette.inkSecondary else palette.inkTertiary.copy(alpha = 0.35f)
                     )
@@ -487,7 +488,7 @@ private fun PinnedTopicDrawerRow(
                 ) {
                     Icon(
                         imageVector = LinDoIcons.ChevronDown,
-                        contentDescription = "下移",
+                        contentDescription = platformCopy("下移", "Di chuyển xuống"),
                         modifier = Modifier.size(15.dp),
                         tint = if (canMoveDown) palette.inkSecondary else palette.inkTertiary.copy(alpha = 0.35f)
                     )
@@ -501,7 +502,7 @@ private fun PinnedTopicDrawerRow(
             ) {
                 Icon(
                     imageVector = LinDoIcons.Close,
-                    contentDescription = "取消固定",
+                    contentDescription = platformCopy("取消固定", "Bỏ ghim"),
                     modifier = Modifier.size(15.dp),
                     tint = palette.inkSecondary
                 )
