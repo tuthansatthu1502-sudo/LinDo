@@ -246,17 +246,18 @@ internal fun checkedApiBody(response: Pair<Int, String>?, retryAfterHeader: Stri
             }
             429 -> {
                 val hasActiveServerWait = retryAfterHeader == null && LinuxDoRepository.hasActiveServerRateLimitWait()
-                val challenge429 = serverMsg == null &&
-                    !hasActiveServerWait &&
-                    NetworkPolicyEngine.isNoRetryAfterChallenge429(
-                        status = 429,
-                        rawBody = rawBody,
-                        retryAfterHeader = retryAfterHeader
+                val challenge429 = serverMsg == null && !hasActiveServerWait && (
+                    (response === LinuxDoRepository.pausedChallengeRead && retryAfterHeader == null) ||
+                        NetworkPolicyEngine.isNoRetryAfterChallenge429(
+                            status = 429, rawBody = rawBody, retryAfterHeader = retryAfterHeader
+                        )
                     )
                 ApiReadException(
                     kind = ApiFailureKind.RateLimited,
-                    customMessage = serverMsg ?: LinDoNetworkCopy.SITE_CHECK_RATE_LIMITED.text.takeIf {
-                        challenge429 || looksLikeCloudflareChallenge(rawBody)
+                    customMessage = serverMsg ?: when {
+                        challenge429 -> LinDoNetworkCopy.SITE_CHECK_READ_RETRY.text
+                        looksLikeCloudflareChallenge(rawBody) -> LinDoNetworkCopy.SITE_CHECK_RATE_LIMITED.text
+                        else -> null
                     },
                     isChallenge429 = challenge429
                 )

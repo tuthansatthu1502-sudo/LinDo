@@ -523,6 +523,136 @@ describe("Regression Audit Fixes (#153/#154)", () => {
     expect(el.querySelector('[data-inline-reply-id="1081"]')).toBeNull();
   });
 
+  it("toggles local creation time on the current floor and inline reply without loading them again", () => {
+    const parentTime = new Date(2026, 10, 10, 23, 59, 12).toISOString();
+    const replyTime = new Date(2026, 10, 11, 1, 7, 45).toISOString();
+    const detail = makeDetail([
+      makePost(101, 1, { createdAt: parentTime, replyCount: 1 }),
+      makePost(102, 2, { createdAt: replyTime, replyToPostNumber: 1, cookedHtml: "<p>日期测试</p>" }),
+    ]);
+    const el = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(el);
+    mountedRoots.push({ root, el });
+    const base = { ...baseReaderProps(), detail, expandFloorRepliesByDefault: true };
+    const render = (showExactPostTime?: boolean) => act(() => {
+      root.render(React.createElement(TopicReaderPane, { ...base, showExactPostTime }));
+    });
+    render();
+    expect(el.textContent).not.toContain("2026/11/10 23:59");
+    expect(el.textContent).not.toContain("2026/11/11 01:07");
+    const calls = invokeMock.mock.calls.length;
+    render(true);
+    expect(el.querySelector('[data-floor="1"] time')?.textContent).toBe("2026/11/10 23:59");
+    expect(el.querySelector('[data-floor="2"] time')?.textContent).toBe("2026/11/11 01:07");
+    expect(el.querySelector('[data-inline-reply-id="102"] time')?.textContent).toBe("2026/11/11 01:07");
+    for (const [selector, number] of [
+      ['[data-floor="1"]', 1], ['[data-floor="2"]', 2], ['[data-inline-reply-id="102"]', 2],
+    ] as const) {
+      const time = el.querySelector(selector + " time")!;
+      expect(time.parentElement?.textContent).toBe(`#${number} · ${time.textContent}`);
+      expect(time.getAttribute("datetime")).toBe(number === 1 ? parentTime : replyTime);
+    }
+    expect(el.querySelector('[data-inline-reply-id="102"] time')?.closest("button")?.title).toBe("定位至 #2 楼");
+    render(false);
+    expect(el.textContent).not.toContain("2026/11/10 23:59");
+    expect(el.textContent).not.toContain("2026/11/11 01:07");
+    expect(invokeMock.mock.calls.length).toBe(calls);
+  });
+
+  it("collapses floor inline replies by default and honors expandFloorRepliesByDefault=true", () => {
+    const post1 = makePost(2001, 1, { username: "alice", replyCount: 1 });
+    const post2 = makePost(2002, 2, {
+      username: "bob",
+      replyToPostNumber: 1,
+      cookedHtml: "<p>紧跟回复</p>",
+    });
+    const detail = makeDetail([post1, post2]);
+    const base = baseReaderProps();
+
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    const root = createRoot(el);
+    mountedRoots.push({ root, el });
+
+    // Default (expandFloorRepliesByDefault omitted -> false): collapsed by default
+    act(() => {
+      root.render(React.createElement(TopicReaderPane, { ...base, detail }));
+    });
+    const toggleBtn = () =>
+      Array.from(el.querySelectorAll<HTMLButtonElement>('button[aria-expanded]')).find((b) =>
+        b.textContent?.includes("1 条回复")
+      )!;
+    expect(toggleBtn().getAttribute("aria-expanded")).toBe("false");
+    expect(el.querySelector('[data-inline-reply-id="2002"]')).toBeNull();
+
+    // Clicking manually expands inline reply
+    act(() => {
+      toggleBtn().click();
+    });
+    expect(toggleBtn().getAttribute("aria-expanded")).toBe("true");
+    expect(el.querySelector('[data-inline-reply-id="2002"]')).not.toBeNull();
+
+    // Enabling expandFloorRepliesByDefault=true expands by default
+    act(() => {
+      root.render(
+        React.createElement(TopicReaderPane, {
+          ...base,
+          detail,
+          expandFloorRepliesByDefault: true,
+        })
+      );
+    });
+    expect(toggleBtn().getAttribute("aria-expanded")).toBe("true");
+    expect(el.querySelector('[data-inline-reply-id="2002"]')).not.toBeNull();
+  });
+
+  it("compacts adjacent reply quote cards by default, preserves non-adjacent quote cards, and restores full cards when toggled off", () => {
+    const post1 = makePost(3001, 1, { username: "alice", cookedHtml: "<p>一楼原文</p>", replyCount: 2 });
+    const post2 = makePost(3002, 2, {
+      username: "bob",
+      replyToPostNumber: 1,
+      replyToUsername: "alice",
+      cookedHtml: "<p>紧邻回复一楼</p>",
+    });
+    const post3 = makePost(3003, 3, {
+      username: "carol",
+      replyToPostNumber: 1,
+      replyToUsername: "alice",
+      cookedHtml: "<p>跨楼回复一楼</p>",
+    });
+    const detail = makeDetail([post1, post2, post3]);
+    const base = baseReaderProps();
+
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    const root = createRoot(el);
+    mountedRoots.push({ root, el });
+
+    // Default (compactAdjacentReplyQuote = true): #2 uses 1-line compact hint, #3 keeps full quote card
+    act(() => {
+      root.render(React.createElement(TopicReaderPane, { ...base, detail }));
+    });
+    const floor2 = el.querySelector('[data-floor="2"]')!;
+    const floor3 = el.querySelector('[data-floor="3"]')!;
+    expect(floor2.querySelector('[data-compact-reply-hint="1"]')).not.toBeNull();
+    expect(floor2.querySelector('[data-full-reply-card="1"]')).toBeNull();
+    expect(floor3.querySelector('[data-compact-reply-hint="1"]')).toBeNull();
+    expect(floor3.querySelector('[data-full-reply-card="1"]')).not.toBeNull();
+
+    // Toggled OFF (compactAdjacentReplyQuote = false): #2 restores full quote card
+    act(() => {
+      root.render(
+        React.createElement(TopicReaderPane, {
+          ...base,
+          detail,
+          compactAdjacentReplyQuote: false,
+        })
+      );
+    });
+    expect(floor2.querySelector('[data-compact-reply-hint="1"]')).toBeNull();
+    expect(floor2.querySelector('[data-full-reply-card="1"]')).not.toBeNull();
+  });
+
   it("Finding #5: SideRail raises rail to z-40, uses var(--card-surface) in lightweight mode, and clamps popover inside short viewports", () => {
     const origInnerHeight = window.innerHeight;
     Object.defineProperty(window, "innerHeight", { value: 640, configurable: true });

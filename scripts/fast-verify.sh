@@ -118,6 +118,10 @@ fi
 if [[ -z "${JAVA_HOME:-}" && -d "/Applications/Android Studio.app/Contents/jbr/Contents/Home" ]]; then
   export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
 fi
+GRADLE_JVM_ARGS=()
+if [[ -n "${JAVA_HOME:-}" ]]; then
+  GRADLE_JVM_ARGS=(-Porg.gradle.java.installations.fromEnv=JAVA_HOME)
+fi
 
 # ---- gate runner ------------------------------------------------------------------------------
 RESULTS=()
@@ -220,7 +224,7 @@ check_android_unit() {
   local log rc=0 rerun=()
   log="$(mktemp "${TMPDIR:-/tmp}/lindo-unit.XXXXXX")"
   if [[ "$FRESH" == "true" ]]; then rerun=(--rerun); fi
-  ./gradlew :composeApp:testDebugUnitTest ${rerun[@]+"${rerun[@]}"} --console=plain 2>&1 | tee "$log" || rc=$?
+  ./gradlew ${GRADLE_JVM_ARGS[@]+"${GRADLE_JVM_ARGS[@]}"} :composeApp:testDebugUnitTest ${rerun[@]+"${rerun[@]}"} --console=plain 2>&1 | tee "$log" || rc=$?
   summarize_junit "testDebugUnitTest" "$ROOT_DIR/composeApp/build/test-results/testDebugUnitTest/*.xml" \
     "$(task_status "$log" ":composeApp:testDebugUnitTest")" || rc=$?
   rm -f "$log"
@@ -249,8 +253,8 @@ check_compose_ui_tests() {
   log="$(mktemp "${TMPDIR:-/tmp}/lindo-ui.XXXXXX")"
   if [[ "$FRESH" == "true" ]]; then rerun=(--rerun); fi
   # clean results first so only the targeted classes are counted (and stale XML can never mask a failure)
-  ./gradlew :composeApp:cleanDesktopTest --console=plain >/dev/null 2>&1 || true
-  ./gradlew :composeApp:desktopTest ${rerun[@]+"${rerun[@]}"} "${args[@]}" --console=plain 2>&1 | tee "$log" || rc=$?
+  ./gradlew ${GRADLE_JVM_ARGS[@]+"${GRADLE_JVM_ARGS[@]}"} :composeApp:cleanDesktopTest --console=plain >/dev/null 2>&1 || true
+  ./gradlew ${GRADLE_JVM_ARGS[@]+"${GRADLE_JVM_ARGS[@]}"} :composeApp:desktopTest ${rerun[@]+"${rerun[@]}"} "${args[@]}" --console=plain 2>&1 | tee "$log" || rc=$?
   summarize_junit "desktopTest (targeted: $UI_TESTS)" "$ROOT_DIR/composeApp/build/test-results/desktopTest/*.xml" \
     "$(task_status "$log" ":composeApp:desktopTest")" || rc=$?
   rm -f "$log"

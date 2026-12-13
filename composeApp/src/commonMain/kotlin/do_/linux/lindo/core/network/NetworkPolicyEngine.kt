@@ -377,62 +377,85 @@ class VerifyCoordinator {
     )
 }
 
-/**
- * 自适应两段式 CF 429 分类器（双端统一）：
- * - 存在健康在位票据且首次突发 `429 + cf-mitigated: challenge`：先执行短冷却退让（保护健康票据不被突发速率误杀）；
- * - 12 秒窗内连续第 2 次命中，或当前无健康票据：立即判定票据失效，升级进入单飞 `VerifyCoordinator` 轮换！
- */
-sealed interface Cf429Decision {
-    data class ShortCooldown(val cooldownMs: Long) : Cf429Decision
-    data object EscalateVerify : Cf429Decision
-}
-
-/**
- * 前台 Cloudflare HTML 挑战型 HTTP 429 自适应处置决策（严格被动提示，绝不在 429 上自动弹验证窗）：
- * - [Ignore]：真实 Discourse JSON 429、带有效 `Retry-After` 的 429、或非挑战型 429；
- * - [ShortCooldown]：持有健康 `cf_clearance` 且首次突发，短冷却退让、保护在位票据、零弹窗、零提醒；
- * - [EscalatePassiveAttention]：12s 内连续第 2 次命中或当前无健康票据，仅点亮被动 `verifyAttentionNeeded` 供用户手动点选「去验证」。
- */
 sealed interface ForegroundChallenge429Action {
     data object Ignore : ForegroundChallenge429Action
-    data class ShortCooldown(val cooldownMs: Long) : ForegroundChallenge429Action
-    data object EscalatePassiveAttention : ForegroundChallenge429Action
+    data class Backoff(val remainingMs: Long) : ForegroundChallenge429Action
 }
 
-class Cf429AdaptiveClassifier(
-    private val burstWindowMs: Long = 12_000L,
-    private val firstHitCooldownMs: Long = 2_500L
-) {
-    private var consecutiveHits: Int = 0
-    private var lastHitAtMs: Long = 0L
+internal fun challengeReadKey(generation: Long, method: String, url: String): String {
+    // Visit tracking is optional on refresh. Keep the actual topic, floor and filters.
+    val target = if (url.startsWith("https://linux.do/t/") && "track_visit=" in url) {
+        val query = url.substringAfter('?', "").split('&').filterNot { it.startsWith("track_visit=") }
+        url.substringBefore('?') + if (query.isEmpty()) "" else query.joinToString("&", prefix = "?")
+    } else url
+    return java.security.MessageDigest.getInstance("SHA-256")
+        .digest("$generation|${method.uppercase()}|$target".toByteArray(Charsets.UTF_8))
+        .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+}
+
+class Cf429AdaptiveClassifier {
+    private var consecutiveHits = 0
+    private var backoffUntilMs = 0L
+    private var operation: String? = null
+    private var manualUntil = 0L
 
     @Synchronized
-    fun classify(hasHealthyIncumbent: Boolean, nowMs: Long = System.currentTimeMillis()): Cf429Decision {
-        if (lastHitAtMs > 0L && (nowMs - lastHitAtMs) > burstWindowMs) {
-            consecutiveHits = 0
+    fun markManualRetry(nowMs: Long = System.currentTimeMillis()) {
+        if (operation != null) manualUntil = nowMs + 5_000L
+    }
+
+    @Synchronized
+    fun consumeRetry(target: String?, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (target == null || target != operation || nowMs >= manualUntil) return false
+        manualUntil = 0L
+        return true
+    }
+
+    @Synchronized
+    fun challengeBackoff(nowMs: Long, target: String? = "default", manual: Boolean = true): Long {
+        if (nowMs >= backoffUntilMs) {
+            val repeat = manual && target != null && target == operation
+            operation = target
+            manualUntil = 0L
+            if (!repeat) consecutiveHits = 0
+            val wait = if (repeat) REPEAT_BACKOFF_MS else FIRST_BACKOFF_MS
+            backoffUntilMs = nowMs + wait
+            consecutiveHits++
         }
-        lastHitAtMs = nowMs
-        consecutiveHits += 1
-        return if (hasHealthyIncumbent && consecutiveHits == 1) {
-            Cf429Decision.ShortCooldown(firstHitCooldownMs)
-        } else {
-            Cf429Decision.EscalateVerify
-        }
+        return backoffUntilMs - nowMs
     }
 
     @Synchronized
     fun currentConsecutiveHits(): Int = consecutiveHits
 
     @Synchronized
-    fun noteHealthy2xx() {
-        consecutiveHits = 0
-        lastHitAtMs = 0L
+    fun isBackingOff(nowMs: Long = System.currentTimeMillis()): Boolean = nowMs < backoffUntilMs
+
+    @Synchronized
+    fun confirm(target: String?, nowMs: Long = System.currentTimeMillis(), manualRetry: Boolean = false): Boolean {
+        if (operation != null && target != operation) return false
+        if (nowMs < backoffUntilMs && !(manualRetry && target != null && target == operation)) return false
+        reset()
+        return true
     }
 
     @Synchronized
+    fun hasPendingRead() = operation != null
+
+    @Synchronized
+    fun isPausedRead(target: String, nowMs: Long) = operation == target && nowMs < backoffUntilMs
+
+    @Synchronized
     fun reset() {
+        operation = null
+        manualUntil = 0L
         consecutiveHits = 0
-        lastHitAtMs = 0L
+        backoffUntilMs = 0L
+    }
+
+    private companion object {
+        const val FIRST_BACKOFF_MS = 30_000L
+        const val REPEAT_BACKOFF_MS = 60_000L
     }
 }
 
@@ -726,7 +749,8 @@ class CallDeadline(
  * 自动调用 `pause()` / `resume()` 冻结外层调用时限，杜绝人工勾框刚通过外层请求却因预算耗尽被误杀。
  */
 class ActiveCallDeadlineContext(
-    val deadline: CallDeadline
+    val deadline: CallDeadline,
+    val manualRetryKey: String? = null
 ) : AbstractCoroutineContextElement(ActiveCallDeadlineContext) {
     companion object Key : CoroutineContext.Key<ActiveCallDeadlineContext>
 }
@@ -738,6 +762,7 @@ class ActiveCallDeadlineContext(
 class BridgeCallDiagSink : AbstractCoroutineContextElement(BridgeCallDiagSink) {
     companion object Key : CoroutineContext.Key<BridgeCallDiagSink>
 
+    @Volatile var targetDispatched: Boolean? = null
     @Volatile var challengeHeader: Boolean = false
     @Volatile var cfRay: String? = null
     @Volatile var server: String? = null
@@ -1524,31 +1549,22 @@ object NetworkPolicyEngine {
         return serverWaitMs == null || serverWaitMs <= 0L
     }
 
-    /**
-     * 前台 HTTP 429 挑战自适应分流（仅允许被动提醒 `verifyAttentionNeeded = true`，严禁在 429 上自动弹验证窗或误杀健康在位票据）：
-     * - 真实 Discourse JSON 429 或带 `Retry-After > 0` 的 429 -> [ForegroundChallenge429Action.Ignore]；
-     * - 存在健康在位 `cf_clearance` 且首次命中 -> [ForegroundChallenge429Action.ShortCooldown]（保持静默、保护健康票据）；
-     * - 12s 内连续第 2 次命中，或无健康在位票据 -> [ForegroundChallenge429Action.EscalatePassiveAttention]（点亮被动提醒，绝不自动弹窗）。
-     */
+    /** Back off an API challenge and expose an explicit verification action. */
     fun handleForegroundChallenge429(
         status: Int,
         rawBody: String?,
         retryAfterHeader: String? = null,
         rateLimitResetHeader: String? = null,
-        hasHealthyIncumbent: Boolean = CfClearanceAuthority.hasHealthyIncumbent(),
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        operation: String? = "default",
+        manualRetry: Boolean = true
     ): ForegroundChallenge429Action {
         if (!isNoRetryAfterChallenge429(status, rawBody, retryAfterHeader, rateLimitResetHeader, nowMs)) {
             return ForegroundChallenge429Action.Ignore
         }
         noteChallenge429ForLoop(nowMs)
-        return when (val decision = cf429Classifier.classify(hasHealthyIncumbent = hasHealthyIncumbent, nowMs = nowMs)) {
-            is Cf429Decision.ShortCooldown -> ForegroundChallenge429Action.ShortCooldown(decision.cooldownMs)
-            Cf429Decision.EscalateVerify -> {
-                updateVerifyAttentionNeeded(true)
-                ForegroundChallenge429Action.EscalatePassiveAttention
-            }
-        }
+        updateVerifyAttentionNeeded(true)
+        return ForegroundChallenge429Action.Backoff(cf429Classifier.challengeBackoff(nowMs, operation, manualRetry))
     }
 
     fun currentEffectiveNetworkSignature(): String =
@@ -1885,7 +1901,6 @@ object NetworkPolicyEngine {
 
     fun resetOnNetworkChange() {
         verifyCoordinator.resetOnHealthyResponse()
-        cf429Classifier.reset()
         timeoutBlackholeDetector.noteHealthyResponse()
         backgroundChallengeTracker.reset()
         challengeLoopDetector.reset(clearDismiss = false)

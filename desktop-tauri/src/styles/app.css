@@ -325,7 +325,8 @@ html.lindo-window-inactive .lindo-avatar-halo,
 html.lindo-window-inactive .lindo-shimmer::after,
 html.lindo-window-inactive .lindo-cooked img.lindo-img-loading,
 html.lindo-window-inactive .lindo-spin-concentric,
-html.lindo-window-inactive .lindo-std-spinner {
+html.lindo-window-inactive .lindo-std-spinner,
+html.lindo-window-inactive .lindo-mascot-sway {
   animation: none !important;
 }
 html.lindo-reduce-motion .lindo-avatar-halo {
@@ -1102,6 +1103,16 @@ html:not(.dark) .lindo-cooked img.lindo-img-loading {
   animation: none;
 }
 
+.lindo-retry-image {
+  display: block;
+  margin: 6px auto;
+  padding: 6px 14px;
+  color: var(--ink-primary);
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  background: var(--card-surface);
+  cursor: pointer;
+}
 .lindo-cooked img[data-lindo-icon-error="1"] {
   display: none !important;
 }
@@ -2298,12 +2309,36 @@ html.lindo-theme-lightweight .lindo-floor-flash {
     transform: rotate(360deg);
   }
 }
+@keyframes lindo-mascot-sway {
+  0% {
+    transform: rotate(-10deg) translateY(0);
+  }
+  100% {
+    transform: rotate(10deg) translateY(-1.5px);
+  }
+}
 .lindo-std-spinner {
   animation: lindo-std-spin 0.85s linear infinite;
 }
+img.lindo-mascot-sway {
+  transform-origin: 50% 85%;
+  animation: lindo-mascot-sway 0.52s ease-in-out infinite alternate;
+}
 html.lindo-reduce-motion .lindo-std-spinner,
-html.lindo-page-hidden .lindo-std-spinner {
+html.lindo-page-hidden .lindo-std-spinner,
+html.lindo-reduce-motion img.lindo-mascot-sway,
+html.lindo-page-hidden img.lindo-mascot-sway {
   animation: none;
+}
+/* Keep functional minimal spinner alive in Lightweight Theme while foreground & active (still obeys OS reduced-motion) */
+html.lindo-theme-lightweight:not(.lindo-page-hidden):not(.lindo-window-inactive) .lindo-std-spinner {
+  animation: lindo-std-spin 0.9s linear infinite !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  html.lindo-theme-lightweight .lindo-std-spinner,
+  img.lindo-mascot-sway {
+    animation: none !important;
+  }
 }
 .lindo-reader-empty.lindo-reader-empty-minimal,
 html.lindo-theme-lightweight .lindo-reader-empty {

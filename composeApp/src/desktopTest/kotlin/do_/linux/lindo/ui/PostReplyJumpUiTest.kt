@@ -750,7 +750,15 @@ class PostReplyJumpUiTest {
                 }
             }
 
-            // Initially #2's inline list is visible with existing child #3; collapse it explicitly
+            // By default #2's inline list starts collapsed (expandFloorRepliesByDefault = false);
+            // verify toggle can open/close it, then leave it collapsed before replying.
+            waitUntil(timeoutMillis = 5_000L) {
+                edt { onAllNodesWithTag("post_child_replies_toggle_2").fetchSemanticsNodes().isNotEmpty() }
+            }
+            edt {
+                assertTrue(onAllNodesWithTag("post_child_replies_list_2").fetchSemanticsNodes().isEmpty())
+                onNodeWithTag("post_child_replies_toggle_2").performClick()
+            }
             waitUntil(timeoutMillis = 5_000L) {
                 edt { onAllNodesWithTag("post_child_replies_list_2").fetchSemanticsNodes().isNotEmpty() }
             }

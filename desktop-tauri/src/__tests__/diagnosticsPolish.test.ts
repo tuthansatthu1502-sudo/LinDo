@@ -185,8 +185,16 @@ describe("Desktop diagnostics & pre-release polish (#140)", () => {
     expect(entries[0].summary).toContain("[x3 in 30s]");
   });
 
+  it("matches the packaged stable or beta version and preserves a runtime beta suffix", async () => {
+    const manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../../package.json"), "utf8"));
+    expect(DESKTOP_APP_VERSION).toBe(manifest.version);
+    expect(DESKTOP_APP_VERSION).toMatch(/^\d+\.\d+\.\d+(?:-beta\.[1-9]\d*)?$/);
+    getVersionMock.mockResolvedValueOnce("2.0.0-beta.3");
+    expect(await resolveRuntimeAppVersion()).toBe("2.0.0-beta.3");
+    expect(getEffectiveDesktopAppVersion(DESKTOP_APP_VERSION)).toBe("2.0.0-beta.3");
+  });
+
   it("deduplicates mirrored native ring entries in buildDiagReport while keeping native-only ring lines and UiSettings/runtime version", async () => {
-    expect(DESKTOP_APP_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
     getVersionMock.mockResolvedValueOnce("1.1.61");
     expect(await resolveRuntimeAppVersion()).toBe("1.1.61");
     expect(getEffectiveDesktopAppVersion(DESKTOP_APP_VERSION)).toBe("1.1.61");

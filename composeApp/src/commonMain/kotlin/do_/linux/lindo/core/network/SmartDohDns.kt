@@ -78,13 +78,11 @@ object SmartDohDns : Dns {
         return reachable
     }
 
-    fun isProxyOrVpnActive(): Boolean {
-        val customActive = runCatching { vpnOrProxyDetector?.invoke() == true }.getOrDefault(false)
-        if (customActive) return true
-        val httpsProxy = System.getProperty("https.proxyHost").orEmpty()
-        val httpProxy = System.getProperty("http.proxyHost").orEmpty()
-        val socksProxy = System.getProperty("socksProxyHost").orEmpty()
-        return httpsProxy.isNotBlank() || httpProxy.isNotBlank() || socksProxy.isNotBlank()
+    @Volatile internal var proxyForHost: ((String) -> Boolean)? = null
+
+    fun isProxyOrVpnActive(host: String = "linux.do"): Boolean {
+        if (runCatching { vpnOrProxyDetector?.invoke() == true }.getOrDefault(false)) return true
+        return runCatching { proxyForHost?.invoke(host) }.getOrNull() ?: ForumProxy.configured(host)
     }
 
     /**
@@ -121,6 +119,7 @@ object SmartDohDns : Dns {
     override fun lookup(hostname: String): List<InetAddress> {
         val cleanHost = hostname.trim().lowercase()
         if (cleanHost.isEmpty()) throw UnknownHostException("Empty hostname")
+        if (EchRoutingPolicy.mode == EchRoutingMode.SYSTEM_DEFAULT) return lookupSystem(hostname)
 
         // IP literals & localhost never need DoH
         if (cleanHost == "localhost" || cleanHost.endsWith(".local")) {
@@ -128,7 +127,7 @@ object SmartDohDns : Dns {
         }
 
         // Preserve Fake-IP & TUN DNS strictly when VPN or proxy is active
-        if (isProxyOrVpnActive()) {
+        if (isProxyOrVpnActive(cleanHost)) {
             return lookupSystem(hostname)
         }
 

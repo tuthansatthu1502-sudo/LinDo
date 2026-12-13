@@ -21,15 +21,20 @@ import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
 import do_.linux.lindo.core.network.EchRoutingMode
 import do_.linux.lindo.core.network.EchRoutingPolicy
 import do_.linux.lindo.core.network.EchRuntimeSnapshot
+import do_.linux.lindo.core.network.NetworkHistory
+import do_.linux.lindo.core.network.ForumProxy
+import do_.linux.lindo.core.network.FakeIpProbeHistory
+import do_.linux.lindo.core.network.LinuxDoRepository
+import do_.linux.lindo.core.network.NetworkRecoveryPolicy
+import do_.linux.lindo.core.network.SystemDnsClassification
 import do_.linux.lindo.core.network.decideEchGatewayRoute
-import do_.linux.lindo.core.network.isFakeOrTunIpv4Bytes
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.File
 import java.net.Inet4Address
-import java.net.InetAddress
 import java.util.concurrent.Executors
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -77,7 +82,9 @@ internal object NativeEchBridge {
 
 object EchGatewayManager {
     private const val PREF_NAME = "lindo_auth_prefs"
-    private const val PREF_KEY_MODE = "ech_routing_mode"
+    private const val PREF_KEY_MODE = "ech_routing_mode_v2"
+    private const val NETWORK_DNS_TTL_MS = 15_000L
+    private const val NETWORK_DNS_WAIT_MS = 250L
     private const val CA_DIR = "ech_ca"
     private const val CA_CERT_FILE = "ca_cert.pem"
     private const val CA_KEY_FILE = "ca_key.pem"
@@ -86,6 +93,14 @@ object EchGatewayManager {
         val handle: Long,
         val rank: Int,
         val ifaceName: String
+    )
+
+    private data class DnsNetwork(
+        val network: Network,
+        val key: String,
+        val hasIpv4Route: Boolean?,
+        val privateDnsActive: Boolean,
+        val stableIdentity: String?
     )
 
     private data class Tuple4<A, B, C, D>(
@@ -101,7 +116,7 @@ object EchGatewayManager {
     private val reconcileExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "lindo-ech-ctrl").apply { isDaemon = true }
     }
-    private val dnsProbeExecutor = Executors.newSingleThreadExecutor { r ->
+    private val dnsProbeExecutor = Executors.newFixedThreadPool(2) { r ->
         Thread(r, "lindo-ech-dns-probe").apply { isDaemon = true }
     }
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -124,8 +139,65 @@ object EchGatewayManager {
     private var vpnActive: Boolean = false
     private var upstreamFakeIpDetected: Boolean = false
     private var lastFakeIpProbeAtMs: Long = 0L
-    private var lastFakeIpProbeNetSig: String = ""
-    private var lastLoggedFakeIpSample: String = ""
+    private var dnsNetworkKey: String? = null
+    private var dnsGeneration = 0L
+    private var dnsProbe: FutureTask<Boolean>? = null
+    private var waitedForDnsStartup = false
+    private var fakeIpHistory = FakeIpProbeHistory()
+    private var historyKey: String? = null
+    private val history by lazy {
+        val file = android.util.AtomicFile(java.io.File(appContext.noBackupFilesDir, "routing-history-v1.json"))
+        val encoded = runCatching {
+            file.openRead().use { stream ->
+                if (stream.channel.size() !in 1..16_384L) null else stream.bufferedReader().readText()
+            }
+        }.getOrNull()
+        NetworkHistory(encoded, System.currentTimeMillis()) { data ->
+            if (data.isEmpty()) {
+                file.delete()
+                check(!file.baseFile.exists())
+            } else {
+                val out = file.startWrite()
+                try {
+                    out.write(data.toByteArray(Charsets.UTF_8))
+                    file.finishWrite(out)
+                } catch (failure: Exception) {
+                    file.failWrite(out)
+                    throw failure
+                }
+            }
+        }
+    }
+
+    private fun clearNetworkMemory(): Boolean {
+        val cleared = synchronized(stateLock) {
+            historyKey = null
+            val previous = fakeIpHistory.detected
+            fakeIpHistory.discardHint()
+            if (previous != fakeIpHistory.detected) pendingDnsAdjustment = true
+            runCatching { history.clear() }.isSuccess
+        }
+        reconcileAsyncIfChanged()
+        return cleared
+    }
+
+    internal fun routeTicket(): Pair<Long, Boolean>? = synchronized(stateLock) {
+        if (historyKey == null || currentMode != EchRoutingMode.SMART_AUTO || vpnActive) null
+        else dnsGeneration to (activeGatewayPort > 0)
+    }
+
+    internal fun noteSuccessfulRead(ticket: Pair<Long, Boolean>?) {
+        if (ticket == null) return
+        reconcileExecutor.execute {
+            synchronized(stateLock) {
+                val key = historyKey ?: return@synchronized
+                if (ticket.first == dnsGeneration && currentMode == EchRoutingMode.SMART_AUTO &&
+                    !vpnActive && fakeIpHistory.confirmed && ticket.second != fakeIpHistory.detected
+                ) history.success(key, ticket.second, System.currentTimeMillis())
+            }
+        }
+    }
+    private var pendingDnsAdjustment = false
     private var proxyTunnelUnreachable: Boolean = false
     private var vpnLockdownYielded: Boolean = false
     private var activeGatewayPort: Int = 0
@@ -179,12 +251,14 @@ object EchGatewayManager {
         currentMode = if (testForceSystemDefault) {
             EchRoutingMode.SYSTEM_DEFAULT
         } else {
-            EchRoutingMode.SMART_AUTO
+            val prefs = appContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            EchRoutingMode.fromSelectablePref(runCatching { prefs.getString(PREF_KEY_MODE, null) }.getOrNull())
         }
 
         EchRoutingPolicy.leafVerifier = { der, host ->
             NativeEchBridge.loaded && NativeEchBridge.nativeVerifyLeafDer(der, host)
         }
+        EchRoutingPolicy.clearNetworkMemory = ::clearNetworkMemory
         EchRoutingPolicy.onSelectMode = { nextMode ->
             onModeSelected(nextMode)
         }
@@ -241,12 +315,8 @@ object EchGatewayManager {
         if (!initialized.get() || !NativeEchBridge.loaded) return
         if (!EchRoutingPolicy.shouldMitmHost(hostname)) return
         val shouldTriggerReprobe = synchronized(stateLock) {
-            if (currentMode != EchRoutingMode.SMART_AUTO || vpnActive || upstreamFakeIpDetected) {
-                false
-            } else {
-                lastFakeIpProbeAtMs = 0L
-                true
-            }
+            currentMode == EchRoutingMode.SMART_AUTO && !vpnActive && !upstreamFakeIpDetected &&
+                android.os.SystemClock.elapsedRealtime() - lastFakeIpProbeAtMs >= NETWORK_DNS_TTL_MS
         }
         if (shouldTriggerReprobe) {
             LinDoDiagnosticLogger.info(
@@ -343,6 +413,7 @@ object EchGatewayManager {
                 false
             } else {
                 currentMode = nextMode
+                resetDnsProbeLocked(null)
                 true
             }
         }
@@ -415,6 +486,10 @@ object EchGatewayManager {
         runCatching { cm.registerNetworkCallback(physReq, pCb) }
 
         val dCb = object : ConnectivityManager.NetworkCallback() {
+            override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) {
+                reconcileAsyncIfChanged()
+            }
+
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                 val isVpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) || detectVpnForApp(cm)
                 synchronized(stateLock) {
@@ -445,19 +520,21 @@ object EchGatewayManager {
             .build()
         val vCb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                val activeVpn = detectVpnForApp(cm)
                 synchronized(stateLock) {
                     proxyTunnelUnreachable = false
-                    vpnActive = true
+                    vpnActive = activeVpn
                 }
                 reconcileAsyncIfChanged()
             }
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                val activeVpn = detectVpnForApp(cm)
                 synchronized(stateLock) {
-                    if (!vpnActive) {
+                    if (vpnActive != activeVpn) {
                         proxyTunnelUnreachable = false
                     }
-                    vpnActive = true
+                    vpnActive = activeVpn
                 }
                 reconcileAsyncIfChanged()
             }
@@ -567,9 +644,15 @@ object EchGatewayManager {
         }
     }
 
-    private fun isSystemHttpProxySet(): Boolean =
-        !System.getProperty("http.proxyHost").isNullOrBlank() ||
-            !System.getProperty("https.proxyHost").isNullOrBlank()
+    private fun activeProxy() = runCatching { connectivityManager?.defaultProxy }.getOrNull()
+
+    internal fun isSystemHttpProxySet(host: String = "linux.do"): Boolean {
+        val proxy = activeProxy()
+        return ForumProxy.configured(
+            host, !proxy?.host.isNullOrBlank(), !proxy?.pacFileUrl?.toString().isNullOrBlank(),
+            proxy?.exclusionList?.joinToString("|").orEmpty()
+        )
+    }
 
     private fun isIpv4Literal(host: String): Boolean {
         val parts = host.split('.')
@@ -625,7 +708,9 @@ object EchGatewayManager {
         ) {
             return null
         }
-        if (nonProxyHostsBypassesForumTargets()) {
+        val proxy = activeProxy()
+        if (!proxy?.pacFileUrl?.toString().isNullOrBlank() || !proxy?.exclusionList.isNullOrEmpty() ||
+            !System.getProperty("socksProxyHost").isNullOrBlank() || nonProxyHostsBypassesForumTargets()) {
             return null
         }
         val httpsHost = System.getProperty("https.proxyHost")?.trim()?.takeIf { it.isNotEmpty() }
@@ -656,89 +741,122 @@ object EchGatewayManager {
         return "$vpnNow|$hasSysProxy|$physSig"
     }
 
-    /**
-     * Non-blocking off-main-thread OS DNS probe for upstream transparent Fake-IP TUN/routers
-     * (e.g., host Clash/Mihomo TUN behind Android Emulator NAT, or OpenWrt/Mihomo 旁路由 returning `198.18.0.0/15`).
-     * Uses a tight bounded wait so cold-start `reconcileSync()` never risks ANR and avoids booting the local
-     * ECH MITM gateway when Fake-IP DNS responds in ~1–5ms. If DNS is slow, updates asynchronously and triggers
-     * a clean reconcile if the state changes.
-     */
-    private fun probeUpstreamFakeIpIfNeeded(
-        netSig: String,
-        force: Boolean,
-        waitMs: Long
-    ): Boolean {
-        val now = System.currentTimeMillis()
-        val cached = synchronized(stateLock) {
-            if (!force && lastFakeIpProbeNetSig == netSig && (now - lastFakeIpProbeAtMs) < 15_000L) {
-                upstreamFakeIpDetected
-            } else {
-                null
-            }
+    private fun readDnsNetwork(): DnsNetwork? = runCatching {
+        val cm = connectivityManager ?: return null
+        val network = cm.activeNetwork ?: return null
+        val links = cm.getLinkProperties(network)
+        val privateDns = Build.VERSION.SDK_INT >= 28 && links?.isPrivateDnsActive == true
+        val hasIpv4 = links?.takeIf { it.routes.any { route -> route.isDefaultRoute } }?.let {
+            it.routes.any { route -> route.isDefaultRoute && route.destination.address is Inet4Address }
         }
-        if (cached != null) return cached
+        // The handle alone doesn't change if a router renews DNS or Android enables Private DNS.
+        val privateDnsServer = if (Build.VERSION.SDK_INT >= 28) links?.privateDnsServerName else null
+        val stable = links?.let { networkIdentity(cm, network, it, privateDns, privateDnsServer) }
+        val key = "${network.networkHandle}|${links?.interfaceName}|${links?.routes}|${links?.dnsServers}|$privateDns|$privateDnsServer|$stable"
+        DnsNetwork(network, key, hasIpv4, privateDns, stable)
+    }.getOrNull()
 
-        val future = dnsProbeExecutor.submit<Pair<Boolean, String>> {
-            val addrs = runCatching { InetAddress.getAllByName("linux.do") }.getOrNull().orEmpty()
-            val fakeAddr = addrs.firstOrNull { addr ->
-                addr is Inet4Address && isFakeOrTunIpv4Bytes(addr.address)
+    @Suppress("DEPRECATION")
+    private fun networkIdentity(cm: ConnectivityManager, network: Network, links: LinkProperties,
+                                privateDns: Boolean, privateServer: String?): String? = runCatching {
+        val caps = cm.getNetworkCapabilities(network) ?: return null
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) || links.dnsServers.isEmpty()) return null
+        val wifi = if (Build.VERSION.SDK_INT >= 29) caps.transportInfo as? android.net.wifi.WifiInfo else null
+        // Do not ask for location access. Redacted Wi-Fi and cellular can only
+        // reuse the same continuous connection within a single device boot.
+        val bssid = wifi?.bssid?.takeUnless { it.isBlank() || it == "02:00:00:00:00:00" || it == "00:00:00:00:00:00" }
+        val wifiId = if (bssid != null && wifi.networkId >= 0) "${wifi.networkId}:$bssid" else null
+        val boot = if (wifiId == null) android.provider.Settings.Global.getInt(
+            appContext.contentResolver, android.provider.Settings.Global.BOOT_COUNT, -1
+        ) else null
+        NetworkHistory.identity(
+            wifiId, boot, network.networkHandle, links.interfaceName,
+            links.routes.filter { it.isDefaultRoute }.mapNotNull { it.gateway?.hostAddress },
+            links.dnsServers.mapNotNull { it.hostAddress }, privateDns, privateServer
+        )
+    }.getOrNull()
+
+    private fun resetDnsProbeLocked(nextKey: String?) {
+        historyKey = null
+        dnsGeneration++
+        dnsNetworkKey = nextKey
+        dnsProbe = null
+        waitedForDnsStartup = false
+        fakeIpHistory = FakeIpProbeHistory()
+        lastFakeIpProbeAtMs = 0L
+        pendingDnsAdjustment = false
+    }
+
+    private fun probeUpstreamFakeIp(network: DnsNetwork): Boolean {
+        val (future, shouldWait) = synchronized(stateLock) {
+            if (network.key != dnsNetworkKey) {
+                resetDnsProbeLocked(network.key)
+                historyKey = network.stableIdentity?.let { identity -> runCatching { history.key(identity) }.getOrNull() }
+                fakeIpHistory = FakeIpProbeHistory(historyKey?.let { history.hint(it, System.currentTimeMillis()) } == true)
             }
-            val detected = fakeAddr != null
-            val sampleIp = fakeAddr?.hostAddress.orEmpty()
-            val prev = synchronized(stateLock) {
-                val p = upstreamFakeIpDetected
-                upstreamFakeIpDetected = detected
-                lastFakeIpProbeAtMs = System.currentTimeMillis()
-                lastFakeIpProbeNetSig = netSig
-                if (p != detected) {
-                    proxyTunnelUnreachable = false
-                }
-                if (detected && sampleIp.isNotBlank() && lastLoggedFakeIpSample != sampleIp) {
-                    lastLoggedFakeIpSample = sampleIp
-                } else if (!detected) {
-                    lastLoggedFakeIpSample = ""
-                }
-                p
+            if (!fakeIpHistory.confirmed && historyKey?.let { history.hint(it, System.currentTimeMillis()) } != true) {
+                fakeIpHistory.discardHint()
+                pendingDnsAdjustment = true
             }
-            if (detected && !prev) {
-                android.util.Log.i(
-                    "LinDoEch",
-                    "Detected upstream Fake-IP DNS for linux.do ($sampleIp); SMART_AUTO yielding to transparent proxy/TUN"
-                )
-                LinDoDiagnosticLogger.info(
-                    DiagnosticCategory.NETWORK,
-                    "EchGateway",
-                    "Detected upstream Fake-IP DNS ($sampleIp); SMART_AUTO yielding to transparent proxy/TUN"
-                )
-            } else if (!detected && prev) {
-                android.util.Log.i(
-                    "LinDoEch",
-                    "Upstream Fake-IP DNS cleared on network change; SMART_AUTO eligible for ECH direct"
-                )
-                LinDoDiagnosticLogger.info(
-                    DiagnosticCategory.NETWORK,
-                    "EchGateway",
-                    "Upstream Fake-IP DNS cleared on network change; SMART_AUTO eligible for ECH direct"
-                )
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (lastFakeIpProbeAtMs != 0L && now - lastFakeIpProbeAtMs < NETWORK_DNS_TTL_MS) {
+                return fakeIpHistory.detected
             }
-            detected to sampleIp
+            val generation = dnsGeneration
+            val task = dnsProbe ?: FutureTask {
+                val current = synchronized(stateLock) { generation == dnsGeneration }
+                current && runDnsProbe(network, dnsGenerationAtStart = generation)
+            }.also { task ->
+                dnsProbe = task
+                dnsProbeExecutor.execute(task)
+            }
+            val shouldWait = !waitedForDnsStartup
+            waitedForDnsStartup = true
+            task to shouldWait
         }
-
+        if (!shouldWait) return synchronized(stateLock) { fakeIpHistory.detected }
         return try {
-            future.get(waitMs, TimeUnit.MILLISECONDS).first
+            future.get(NETWORK_DNS_WAIT_MS, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
-            // Do not stall startup on slow/offline OS DNS; reconcile asynchronously once lookup settles.
-            val before = synchronized(stateLock) { upstreamFakeIpDetected }
-            reconcileExecutor.execute {
-                val settled = runCatching { future.get(2_500L, TimeUnit.MILLISECONDS).first }.getOrNull()
-                if (settled != null && settled != before) {
-                    runCatching { reconcileInternal(forceModeRefresh = false) }
-                }
-            }
-            before
-        } catch (_: Throwable) {
-            synchronized(stateLock) { upstreamFakeIpDetected }
+            synchronized(stateLock) { fakeIpHistory.detected }
+        } catch (_: java.util.concurrent.ExecutionException) {
+            synchronized(stateLock) { fakeIpHistory.detected }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            synchronized(stateLock) { fakeIpHistory.detected }
         }
+    }
+
+    private fun runDnsProbe(network: DnsNetwork, dnsGenerationAtStart: Long): Boolean {
+        val answer = runCatching { network.network.getAllByName("linux.do").toList() }.getOrNull().orEmpty()
+        val classification = SystemDnsClassification.classify(answer)
+        val isCurrentNetwork = readDnsNetwork()?.key == network.key && !isSystemHttpProxySet()
+        val (detected, changed) = synchronized(stateLock) {
+            if (dnsGenerationAtStart != dnsGeneration || dnsNetworkKey != network.key) return false
+            dnsProbe = null
+            if (!isCurrentNetwork || currentMode != EchRoutingMode.SMART_AUTO || vpnActive) return false
+            val wasDetected = fakeIpHistory.detected
+            fakeIpHistory.observe(classification)
+            if (classification != SystemDnsClassification.UNKNOWN && !fakeIpHistory.awaitingSecondPublic) {
+                historyKey?.let { history.record(it, fakeIpHistory.detected, System.currentTimeMillis()) }
+            }
+            lastFakeIpProbeAtMs = android.os.SystemClock.elapsedRealtime()
+            val changed = wasDetected != fakeIpHistory.detected
+            if (changed) pendingDnsAdjustment = true
+            fakeIpHistory.detected to changed
+        }
+        LinDoDiagnosticLogger.info(
+            DiagnosticCategory.NETWORK,
+            "EchGateway",
+            "System DNS classified (result=${classification.name}, fakeIp=$detected, privateDns=${network.privateDnsActive})"
+        )
+        if (changed) reconcileAsyncIfChanged()
+        // A single negative or unresolved startup hint needs a fresh DNS round even on an idle link.
+        val needsFollowUp = synchronized(stateLock) { fakeIpHistory.awaitingSecondPublic || !fakeIpHistory.confirmed }
+        if (needsFollowUp) mainHandler.postDelayed({
+            if (synchronized(stateLock) { dnsGenerationAtStart == dnsGeneration }) reconcileAsyncIfChanged()
+        }, NETWORK_DNS_TTL_MS + 50L)
+        return detected
     }
 
     private fun reconcileInternal(forceModeRefresh: Boolean = false) = synchronized(reconcileLock) {
@@ -755,18 +873,30 @@ object EchGatewayManager {
                 arr[3] as String
             )
         }
-        val probeWaitMs = if (Looper.myLooper() == Looper.getMainLooper()) 250L else 450L
-        val fakeIpDetected = if (mode == EchRoutingMode.SMART_AUTO && !vpnNow && !hasSysProxy) {
-            probeUpstreamFakeIpIfNeeded(netSig = netSig, force = forceModeRefresh, waitMs = probeWaitMs)
+        val network = readDnsNetwork()
+        val probeAllowed = mode == EchRoutingMode.SMART_AUTO && !vpnNow && !hasSysProxy &&
+            network != null && network.hasIpv4Route != false
+        val observedFakeIp = if (probeAllowed) {
+            probeUpstreamFakeIp(network)
         } else {
-            if (vpnNow || hasSysProxy) {
-                synchronized(stateLock) {
-                    upstreamFakeIpDetected = false
-                    lastFakeIpProbeNetSig = netSig
-                    lastFakeIpProbeAtMs = System.currentTimeMillis()
-                }
-            }
+            synchronized(stateLock) { if (dnsNetworkKey != null) resetDnsProbeLocked(null) }
             false
+        }
+        if (synchronized(stateLock) { currentMode != mode || vpnActive != vpnNow } ||
+            (probeAllowed && (readDnsNetwork()?.key != network?.key || isSystemHttpProxySet()))) {
+            reconcileAsyncIfChanged()
+            return@synchronized
+        }
+        val fakeIpDetected = synchronized(stateLock) {
+            if (initialReconcileDone.get() && pendingDnsAdjustment && upstreamFakeIpDetected != observedFakeIp &&
+                (NetworkRecoveryPolicy.androidVerifying || LinuxDoRepository.inFlightForegroundCount() > 0)) {
+                mainHandler.postDelayed(::reconcileAsyncIfChanged, NETWORK_DNS_WAIT_MS)
+                upstreamFakeIpDetected
+            } else {
+                pendingDnsAdjustment = false
+                upstreamFakeIpDetected = observedFakeIp
+                observedFakeIp
+            }
         }
         val tunnelFallback = synchronized(stateLock) { proxyTunnelUnreachable }
         val physHandle = bestPhys?.handle ?: 0L
@@ -781,7 +911,8 @@ object EchGatewayManager {
             hasSysProxy = hasSysProxy,
             canBindPhys = canBindPhys,
             proxyTunnelUnreachable = tunnelFallback,
-            upstreamFakeIpDetected = fakeIpDetected
+            upstreamFakeIpDetected = fakeIpDetected,
+            hasIpv4Route = network?.hasIpv4Route != false
         )
         val shouldRun = routeDecision.shouldRun
         val bypassVpn = routeDecision.bypassVpn
@@ -1329,6 +1460,7 @@ object EchGatewayManager {
         val (vpnYieldNow, desiredActive, desiredBridgePort) = synchronized(stateLock) {
             Triple(vpnLockdownYielded, activeGatewayPort > 0, activeOkHttpBridgePort)
         }
+        val dnsNet = readDnsNetwork()
         val nativeRunning = json.optBoolean("active", false)
         val nativeListenPort = json.optInt("listenPort", 0)
         val nativeActive = desiredActive && nativeRunning && nativeListenPort > 0
@@ -1350,7 +1482,9 @@ object EchGatewayManager {
             lastBindErrno = json.optInt("lastBindErrno", 0),
             echHandshakeCount = json.optLong("echHandshakeCount", 0L),
             lastEchAccepted = json.optBoolean("lastEchAccepted", false),
-            lastError = json.optString("lastError", NativeEchBridge.loadError)
+            lastError = json.optString("lastError", NativeEchBridge.loadError),
+            hasIpv4Route = dnsNet?.hasIpv4Route != false,
+            privateDnsActive = dnsNet?.privateDnsActive == true
         )
         val prevActiveCount = if (EchRoutingPolicy.snapshot.active) EchRoutingPolicy.snapshot.echHandshakeCount else 0L
         EchRoutingPolicy.publishSnapshot(snap)

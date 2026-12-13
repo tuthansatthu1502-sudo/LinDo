@@ -401,7 +401,8 @@ describe("Refresh button feedback & upfront self-like guard", () => {
     expect(container.textContent).not.toContain("You are not allowed");
 
     // Expand floor #2 replies to expose own child reply (#3, id=1003) and verify its heart button is disabled
-    const expandReplyBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
+    const floor2El = container.querySelector('[data-floor="2"]')!;
+    const expandReplyBtn = Array.from(floor2El.querySelectorAll("button")).find((btn) =>
       btn.textContent?.includes("1 条回复")
     );
     expect(expandReplyBtn).toBeTruthy();

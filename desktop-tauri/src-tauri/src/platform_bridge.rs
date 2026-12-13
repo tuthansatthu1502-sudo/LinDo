@@ -45,6 +45,84 @@ pub async fn native_webview_call(
     crate::linux_webview_bridge::native_call(app_opt, method, params, timeout_secs).await
 }
 
+/// A main-document marker protects its own 4xx page from the restricted-topic
+/// fallback. History survives a redirect so a later forum document can finish the round.
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
+#[derive(Default)]
+pub(crate) struct DocumentChallenge {
+    current: std::sync::atomic::AtomicBool,
+    seen: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
+impl DocumentChallenge {
+    pub const fn new() -> Self {
+        Self {
+            current: std::sync::atomic::AtomicBool::new(false),
+            seen: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    pub fn begin_document(&self) {
+        self.current.store(false, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn begin_round(&self) {
+        self.begin_document();
+        self.seen.store(false, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn observe(&self) {
+        self.seen.store(true, std::sync::atomic::Ordering::Release);
+        self.current.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn seen(&self) -> bool {
+        self.seen.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn protects_error(&self, status: u64) -> bool {
+        // A 200 page can settle in place and still needs the normal forum check.
+        status >= 400 && self.current.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+/// Detects Cloudflare interstitial / Turnstile page titles from the native webview
+/// so Windows WebView2 and Linux WebKitGTK record `observedMainFrameChallenge` without any DOM/JS
+/// tampering—even when an automatic JS challenge passes and redirects before an idle JS probe runs.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) fn is_cloudflare_challenge_title(title: &str) -> bool {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let head = match trimmed.split_once('|') {
+        Some((head, issuer)) if issuer.trim().eq_ignore_ascii_case("Cloudflare") => head,
+        Some(_) => return false,
+        None => trimmed,
+    }.trim().trim_end_matches(['.', '…', '!', '?']).trim();
+    head.eq_ignore_ascii_case("Just a moment")
+        || head == "请稍候"
+        || head.eq_ignore_ascii_case("Attention Required")
+        || head.eq_ignore_ascii_case("Security Check")
+}
+
+/// Detects Cloudflare challenge URLs / token redirects natively in `on_navigation` without
+/// treating an unchallenged `/challenge` 404 probe itself as a seen challenge.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) fn is_cloudflare_challenge_nav_url(url: &url::Url) -> bool {
+    is_verification_origin(url) && (
+        url.path().starts_with("/cdn-cgi/challenge-platform/") ||
+        url.query_pairs().any(|(name, value)| !value.is_empty() &&
+            matches!(name.as_ref(), "__cf_chl_tk" | "__cf_chl_rt_tk" | "__cf_chl_f_tk"))
+    )
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) fn is_verification_origin(url: &url::Url) -> bool {
+    url.scheme() == "https" && url.host_str() == Some("linux.do") && url.port().is_none()
+}
+
 /// Adaptive poll backoff for Windows WebView2 async script slots:
 /// stays snappy (10–35ms) for fast API responses while cutting COM `ExecuteScript` overhead ~3x on slow calls.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -409,5 +487,50 @@ mod tests {
         assert!(css.contains(".tl3-veto-item.unmet .tl3-veto-front"));
         assert!(css.contains(".tl3-veto-item.unmet .tl3-veto-back"));
         assert!(css.contains("text-autospace: no-autospace !important;"));
+    }
+
+    #[test]
+    fn challenge_error_belongs_only_to_its_document_but_history_survives_site_redirect() {
+        let state = DocumentChallenge::new();
+        assert!(!state.protects_error(403));
+        state.observe();
+        assert!(state.protects_error(403));
+        assert!(!state.protects_error(200));
+        state.begin_document();
+        assert!(!state.protects_error(403));
+        assert!(state.seen());
+        state.begin_round();
+        assert!(!state.seen());
+    }
+
+    #[test]
+    fn cloudflare_challenge_title_and_nav_url_match_interstitials_without_false_positives() {
+        assert!(!is_cloudflare_challenge_title("Security Check | LINUX DO"));
+        for ordinary in [
+            "https://linux.do/search?q=__cf_chl_foo",
+            "https://example.invalid/cdn-cgi/challenge-platform/test",
+            "https://linux.do/cdn-cgi/challenge-platform-article",
+            "https://linux.do/?__cf_chl_tk=",
+        ] {
+            assert!(!is_cloudflare_challenge_nav_url(&url::Url::parse(ordinary).unwrap()));
+        }
+        assert!(is_cloudflare_challenge_title("Just a moment..."));
+        assert!(is_cloudflare_challenge_title("Just a moment…"));
+        assert!(is_cloudflare_challenge_title("请稍候…"));
+        assert!(is_cloudflare_challenge_title("请稍候..."));
+        assert!(is_cloudflare_challenge_title("Attention Required! | Cloudflare"));
+        assert!(is_cloudflare_challenge_title("Security Check"));
+        assert!(!is_cloudflare_challenge_title("LINUX DO - 新的理想型社区"));
+        assert!(!is_cloudflare_challenge_title("Just a moment to share our roadmap - LINUX DO"));
+        assert!(!is_cloudflare_challenge_title(""));
+
+        let cf_platform = url::Url::parse("https://linux.do/cdn-cgi/challenge-platform/h/b/turnstile").unwrap();
+        let cf_token = url::Url::parse("https://linux.do/t/123?__cf_chl_tk=abc123").unwrap();
+        let plain_challenge_404 = url::Url::parse("https://linux.do/challenge").unwrap();
+        let forum_home = url::Url::parse("https://linux.do/").unwrap();
+        assert!(is_cloudflare_challenge_nav_url(&cf_platform));
+        assert!(is_cloudflare_challenge_nav_url(&cf_token));
+        assert!(!is_cloudflare_challenge_nav_url(&plain_challenge_404));
+        assert!(!is_cloudflare_challenge_nav_url(&forum_home));
     }
 }

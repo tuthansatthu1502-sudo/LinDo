@@ -1,0 +1,10 @@
+// Include the pre-fix acceptance test only when running this reproducer.
+gradle.beforeProject { project ->
+    if (project.path == ':composeApp') {
+        project.pluginManager.withPlugin('org.jetbrains.kotlin.multiplatform') {
+            project.kotlin.sourceSets.matching { it.name == 'androidUnitTest' }.configureEach {
+                kotlin.srcDir(project.rootProject.file('scripts/fixtures/issue9/kotlin'))
+            }
+        }
+    }
+}

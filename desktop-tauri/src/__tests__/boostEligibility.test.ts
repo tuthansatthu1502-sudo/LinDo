@@ -35,7 +35,6 @@ vi.mock("../lib/api", async (importOriginal) => {
     togglePostReaction: vi.fn(),
     fetchSiteCustomEmojis: vi.fn(async () => []),
     fetchSiteEnabledReactions: vi.fn(async () => [...actual.DEFAULT_ENABLED_REACTIONS]),
-    useRateLimitAutoRecovery: vi.fn(),
   };
 });
 

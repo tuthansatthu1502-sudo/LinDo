@@ -13,6 +13,7 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=Security");
         println!("cargo:rustc-link-lib=framework=Network");
         println!("cargo:rustc-link-lib=framework=CFNetwork");
+        println!("cargo:rustc-link-lib=framework=SystemConfiguration");
     }
     if target_os == "windows" && target_env == "msvc" {
         // tauri-build 2.7.x links its generated resource (containing the Common Controls v6

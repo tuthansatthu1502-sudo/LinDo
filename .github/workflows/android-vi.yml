@@ -1,7 +1,7 @@
 name: LinDo Android tiếng Việt
 on:
   push:
-    branches: [android-vi]
+    branches: [android-vi, "ci/android-vi-*"]
 permissions:
   contents: read
 jobs:

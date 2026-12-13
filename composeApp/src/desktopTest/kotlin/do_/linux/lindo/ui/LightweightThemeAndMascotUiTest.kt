@@ -160,4 +160,73 @@ class LightweightThemeAndMascotUiTest {
             onNodeWithText("轻量主题已自动关闭").assertIsDisplayed()
             onNodeWithText("中性墨色（轻量）").assertIsDisplayed()
         }
+
+    @Test
+    fun earlierRepliesControlUsesMascotInStandardThemeAndMinimalFallbackInLightweightTheme() =
+        runDesktopComposeUiTest(width = 520, height = 300) {
+            setContent {
+                val litePalette = buildLinDoPalette(isDark = false, visualStyle = LinDoVisualStyle.LIGHTWEIGHT)
+                CompositionLocalProvider(
+                    LocalPalette provides litePalette,
+                    LocalLinDoHideMascot provides true,
+                    LocalLinDoAnimations provides false
+                ) {
+                    EarlierRepliesLoading()
+                }
+            }
+            mainClock.advanceTimeBy(180L)
+            onNodeWithTag("earlier_replies_control").assertIsDisplayed()
+            onNodeWithTag("standard_mascot_fallback_loading", useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithText("加载中", useUnmergedTree = true).assertIsDisplayed()
+        }
+
+    @Test
+    fun earlierRepliesControlUsesLingduMascotInStandardTheme() =
+        runDesktopComposeUiTest(width = 520, height = 300) {
+            setContent {
+                val stdPalette = buildLinDoPalette(isDark = false, visualStyle = LinDoVisualStyle.STANDARD)
+                CompositionLocalProvider(
+                    LocalPalette provides stdPalette,
+                    LocalLinDoHideMascot provides false,
+                    LocalLinDoAnimations provides false
+                ) {
+                    EarlierRepliesLoading()
+                }
+            }
+            mainClock.advanceTimeBy(180L)
+            onNodeWithTag("earlier_replies_control").assertIsDisplayed()
+            onAllNodesWithTag("standard_mascot_fallback_loading", useUnmergedTree = true).assertCountEquals(0)
+            onNodeWithText("加载中", useUnmergedTree = true).assertIsDisplayed()
+        }
+
+    @Test
+    fun expandFloorRepliesByDefaultToggleDefaultsOffAndPersistsInCustomizationSetting() =
+        runDesktopComposeUiTest(width = 520, height = 900) {
+            val savedPrefs = mutableListOf<CustomizationPreferences>()
+            CommunityCustomization.onPersist = { savedPrefs.add(it) }
+
+            setContent {
+                val stdPalette = buildLinDoPalette(isDark = false, visualStyle = LinDoVisualStyle.STANDARD)
+                CompositionLocalProvider(LocalPalette provides stdPalette) {
+                    CustomizationSetting()
+                }
+            }
+
+            onNodeWithText("佬友定制").performClick()
+            waitForIdle()
+            onNodeWithText("默认展开楼层关联回复").assertIsDisplayed()
+            assertFalse(CommunityCustomization.preferences.expandFloorRepliesByDefault)
+
+            onNodeWithText("默认展开楼层关联回复").performClick()
+            waitForIdle()
+            assertTrue(CommunityCustomization.preferences.expandFloorRepliesByDefault)
+            assertTrue(savedPrefs.last().expandFloorRepliesByDefault)
+
+            onNodeWithText("精简紧邻上一楼引用").assertIsDisplayed()
+            assertTrue(CommunityCustomization.preferences.compactAdjacentReplyQuote)
+            onNodeWithText("精简紧邻上一楼引用").performClick()
+            waitForIdle()
+            assertFalse(CommunityCustomization.preferences.compactAdjacentReplyQuote)
+            assertFalse(savedPrefs.last().compactAdjacentReplyQuote)
+        }
 }

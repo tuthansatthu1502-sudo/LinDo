@@ -43,8 +43,12 @@ export interface UserPreferences {
   enableAnimations: boolean;
   showHomeMotto?: boolean;
   keepOpenTopics?: boolean;
+  rememberReadingFloor?: boolean;
   autoOpenFirstTopic?: boolean;
   hideMascot?: boolean;
+  expandFloorRepliesByDefault?: boolean;
+  showExactPostTime?: boolean;
+  compactAdjacentReplyQuote?: boolean;
   floatingRefreshButton?: boolean;
   floatingRefreshEdge?: FloatingRefreshEdge;
   floatingRefreshYRatio?: number;
@@ -107,6 +111,7 @@ export interface BootstrapState {
 }
 
 export interface BootstrapPayload {
+  recentBrowserLoginMs?: number;
   isAuthorized: boolean;
   state: BootstrapState;
   platform: "macos" | "windows" | "linux";
@@ -581,6 +586,8 @@ export interface CustomEmojiItem {
 }
 
 export interface UserAccountPreferencesSnapshot {
+  options?: import("./communityTools").Options;
+  canEditBio?: boolean;
   username: string;
   displayName: string;
   email: string;

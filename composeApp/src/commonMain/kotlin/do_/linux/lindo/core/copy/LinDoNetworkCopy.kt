@@ -19,6 +19,7 @@ enum class LinDoNetworkCopy(original: String, vietnamese: String = original) : L
     TOPIC_PERMISSION_DENIED("当前账号暂无访问该话题的权限", "Tài khoản hiện tại không có quyền truy cập vào chủ đề này."),
     CATEGORY_TRUST_LEVEL_DENIED("当前信任等级暂无权访问该版块", "Mức độ tin cậy hiện tại không cho phép truy cập vào phần này."),
     SITE_VERIFICATION_REQUIRED("需要完成站点验证", "Yêu cầu xác minh trang web"),
+    SITE_CHECK_READ_RETRY("站点安全检查返回 HTTP 429，可直接重试", "Kiểm tra bảo mật của trang trả về HTTP 429, có thể thử lại ngay"),
     SITE_CHECK_RATE_LIMITED("站点安全检查返回 HTTP 429，请稍后再试", "Kiểm tra bảo mật trang web trả về HTTP 429, vui lòng thử lại sau"),
     RATE_LIMITED_RETRY("请求过于频繁，请稍后重试", "Yêu cầu quá thường xuyên, vui lòng thử lại sau."),
     RATE_LIMITED_SHORT("请求太频繁，请稍后再试", "Yêu cầu quá thường xuyên, vui lòng thử lại sau"),

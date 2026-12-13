@@ -582,7 +582,10 @@ private object DesktopStateStore {
             props.getProperty("ui_hide_mascot")?.toBooleanStrictOrNull() ?: false,
             props.getProperty("ui_floating_refresh_button")?.toBooleanStrictOrNull() ?: false,
             props.getProperty("ui_floating_refresh_on_right")?.toBooleanStrictOrNull() ?: true,
-            props.getProperty("ui_floating_refresh_y_ratio")?.toFloatOrNull() ?: do_.linux.lindo.ui.FLOATING_REFRESH_DEFAULT_Y_RATIO)
+            props.getProperty("ui_floating_refresh_y_ratio")?.toFloatOrNull() ?: do_.linux.lindo.ui.FLOATING_REFRESH_DEFAULT_Y_RATIO,
+            props.getProperty("ui_expand_floor_replies_by_default")?.toBooleanStrictOrNull() ?: false,
+            props.getProperty("ui_compact_adjacent_reply_quote")?.toBooleanStrictOrNull() ?: true,
+            showExactPostTime = props.getProperty("ui_show_exact_post_time")?.toBooleanStrictOrNull() ?: false)
         UserApiKeyAuthManager.uiCompactFeed = props.getProperty("ui_compact_feed")?.toBooleanStrictOrNull() ?: true
         UserApiKeyAuthManager.uiHomeSearchExpanded = props.getProperty("ui_home_search_expanded")?.toBooleanStrictOrNull() ?: true
         UserApiKeyAuthManager.uiSplitFraction =
@@ -737,6 +740,9 @@ private object DesktopStateStore {
                 setProperty("ui_nav_order", custom.navOrder.joinToString(",") { it.name })
                 setProperty("ui_discover_section_order", DiscoverSection.serialize(custom.discoverSectionOrder))
                 setProperty("ui_hide_mascot", custom.hideMascot.toString())
+                setProperty("ui_expand_floor_replies_by_default", custom.expandFloorRepliesByDefault.toString())
+                setProperty("ui_show_exact_post_time", custom.showExactPostTime.toString())
+                setProperty("ui_compact_adjacent_reply_quote", custom.compactAdjacentReplyQuote.toString())
                 setProperty("ui_floating_refresh_button", custom.floatingRefreshButton.toString())
                 setProperty("ui_floating_refresh_on_right", custom.floatingRefreshOnRight.toString())
                 setProperty("ui_floating_refresh_y_ratio", custom.floatingRefreshYRatio.toString())

@@ -33,7 +33,7 @@ object AppAppearance {
         ?: when { legacy < .885f -> .95f; legacy < .96f -> 1f; else -> 1.12f }
 }
 
-enum class VerificationDialogResult { Passed, Dismissed, Expired, Unavailable }
+enum class VerificationDialogResult { Passed, OriginReachedWithoutChallenge, Dismissed, Expired, Unavailable }
 
 /** Native browser adapters provide capabilities, never a different product design. */
 object PlatformSessionRecovery {

@@ -22,17 +22,22 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PROCESS_KIND_RENDERER, COREWEBVIEW2_PROCESS_KIND_SANDBOX_HELPER,
     COREWEBVIEW2_PROCESS_KIND_UTILITY,
 };
-use webview2_com::{take_pwstr, GetCookiesCompletedHandler};
+use webview2_com::{take_pwstr, GetCookiesCompletedHandler, NavigationStartingEventHandler, NavigationCompletedEventHandler};
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2NavigationCompletedEventArgs2, COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED,
+};
 use windows_core::{Interface, HSTRING, PCWSTR, PWSTR};
 
 const BRIDGE_WINDOW_LABEL: &str = "lindo-bridge-host";
 const BROWSER_WINDOW_LABEL: &str = "lindo-forum-browser";
 
 static VERIFY_CANCELLED: AtomicBool = AtomicBool::new(false);
+static MAIN_STATUS: AtomicU64 = AtomicU64::new(0);
+static DOCUMENT_PENDING: AtomicBool = AtomicBool::new(false);
 static BRIDGE_LOADING: AtomicBool = AtomicBool::new(false);
 static BRIDGE_ORIGIN_404: AtomicBool = AtomicBool::new(false);
 static BRIDGE_INTERACTIVE: AtomicBool = AtomicBool::new(false);
-static BRIDGE_CHALLENGE_SEEN: AtomicBool = AtomicBool::new(false);
+static CHALLENGE: crate::platform_bridge::DocumentChallenge = crate::platform_bridge::DocumentChallenge::new();
 static MAIN_MEMORY_LOW: AtomicBool = AtomicBool::new(false);
 static POST_CHALLENGE_NAVS: AtomicU64 = AtomicU64::new(0);
 static EVAL_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -286,9 +291,20 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
             if !matches!(url.scheme(), "discourse" | "lindo")
                 || !matches!(url.host_str(), Some("auth_redirect" | "qr-login"))
             {
-                if window_label == BRIDGE_WINDOW_LABEL && is_forum_host(url.host_str()) {
-                    if let Some(engine) = host.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>() {
-                        engine.notify_verify_event();
+                if window_label == BRIDGE_WINDOW_LABEL {
+                    if crate::platform_bridge::is_cloudflare_challenge_nav_url(url) {
+                        CHALLENGE.observe();
+                    } else if CHALLENGE.seen()
+                        && is_forum_host(url.host_str())
+                    {
+                        POST_CHALLENGE_NAVS.fetch_add(1, Ordering::Relaxed);
+                    }
+                    if is_forum_host(url.host_str()) {
+                        if let Some(engine) =
+                            host.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>()
+                        {
+                            engine.notify_verify_event();
+                        }
                     }
                 }
                 return true;
@@ -330,7 +346,10 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
                     }
                 }
                 PageLoadEvent::Finished => {
-                    BRIDGE_LOADING.store(false, Ordering::Relaxed);
+                    // Native completion owns the loading flag when an ID is available.
+                    if NAVIGATION_ID.load(Ordering::Acquire) == 0 {
+                        BRIDGE_LOADING.store(false, Ordering::Release);
+                    }
                     if let Some(engine) =
                         load_host.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>()
                     {
@@ -393,6 +412,86 @@ fn register_windows_url_protocols_once() {
     });
 }
 
+static NAVIGATION_ID: AtomicU64 = AtomicU64::new(0);
+static NAVIGATION_ERROR: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+// These WebView2 events are top-level only. A superseded document must not finish a new navigation.
+fn observe_main_document(wv: &WebviewWindow, app: &AppHandle) -> Result<(), String> {
+    let app = app.clone();
+    wv.with_webview(move |platform| unsafe {
+        let Ok(core) = platform.controller().CoreWebView2() else { return };
+        let mut token = 0;
+        let started = NavigationStartingEventHandler::create(Box::new(|_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut id = 0;
+            args.NavigationId(&mut id)?;
+            DOCUMENT_PENDING.store(true, Ordering::Release);
+            CHALLENGE.begin_document();
+            NAVIGATION_ID.store(id, Ordering::Release);
+            NAVIGATION_ERROR.store(0, Ordering::Release);
+            MAIN_STATUS.store(0, Ordering::Release);
+            BRIDGE_ORIGIN_404.store(false, Ordering::Relaxed);
+            BRIDGE_LOADING.store(true, Ordering::Release);
+            Ok(())
+        }));
+        let content = webview2_com::ContentLoadingEventHandler::create(Box::new(|_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut id = 0;
+            args.NavigationId(&mut id)?;
+            if id == NAVIGATION_ID.load(Ordering::Acquire) {
+                DOCUMENT_PENDING.store(false, Ordering::Release);
+            }
+            Ok(())
+        }));
+        let completed = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut id = 0;
+            args.NavigationId(&mut id)?;
+            if NAVIGATION_ID.load(Ordering::Acquire) != id { return Ok(()); }
+            let mut code = 0;
+            if let Ok(details) = args.cast::<ICoreWebView2NavigationCompletedEventArgs2>() {
+                let _ = details.HttpStatusCode(&mut code);
+            }
+            let mut ok = windows_core::BOOL::default();
+            args.IsSuccess(&mut ok)?;
+            if !ok.as_bool() && code <= 0 {
+                let mut reason = COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED;
+                args.WebErrorStatus(&mut reason)?;
+                if reason != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+                    NAVIGATION_ERROR.store(reason.0, Ordering::Release);
+                }
+            }
+            // Completion can wake the verifier before the queued title-change callback.
+            // Check the same top-level document before publishing its error status.
+            if code >= 400 {
+                if let Some(view) = sender {
+                    let mut uri = PWSTR::null();
+                    let mut title = PWSTR::null();
+                    if view.Source(&mut uri).is_ok()
+                        && Url::parse(&take_pwstr(uri)).is_ok_and(|u| crate::platform_bridge::is_verification_origin(&u))
+                        && view.DocumentTitle(&mut title).is_ok()
+                        && crate::platform_bridge::is_cloudflare_challenge_title(&take_pwstr(title))
+                    {
+                        CHALLENGE.observe();
+                    }
+                }
+            }
+            MAIN_STATUS.store(code.max(0) as u64, Ordering::Release);
+            DOCUMENT_PENDING.store(false, Ordering::Release);
+            BRIDGE_LOADING.store(false, Ordering::Release);
+            if let Some(engine) = app.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>() {
+                engine.notify_verify_event();
+            }
+            Ok(())
+        }));
+        if core.add_NavigationStarting(&started, &mut token).is_err() ||
+            core.add_NavigationCompleted(&completed, &mut token).is_err() {
+            log::warn!("WebView2 main navigation reporting unavailable");
+        }
+        let _ = core.add_ContentLoading(&content, &mut token);
+    }).map_err(|e| e.to_string())
+}
+
 fn ensure_bridge_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     if let Some(existing) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
         return Ok(existing);
@@ -402,11 +501,23 @@ fn ensure_bridge_window(app: &AppHandle) -> Result<WebviewWindow, String> {
         .map_err(|e| format!("Invalid init URL: {e}"))?;
 
     // Preserve genuine Edge WebView2 User-Agent and untouched document DOM (zero initialization scripts).
+    let app_for_title = app.clone();
     let wv = configure_forum_webview(
         WebviewWindowBuilder::new(app, BRIDGE_WINDOW_LABEL, WebviewUrl::External(init_url)),
         app,
         BRIDGE_WINDOW_LABEL,
     )
+        .on_document_title_changed(move |window, title| {
+            if crate::platform_bridge::is_cloudflare_challenge_title(&title)
+                && window.url().is_ok_and(|url| crate::platform_bridge::is_verification_origin(&url)) {
+                CHALLENGE.observe();
+                if let Some(engine) =
+                    app_for_title.try_state::<std::sync::Arc<crate::bridge::BridgeEngine>>()
+                {
+                    engine.notify_verify_event();
+                }
+            }
+        })
         .title("linux.do · 安全验证与登录")
         .inner_size(680.0, 560.0)
         .min_inner_size(380.0, 400.0)
@@ -416,6 +527,7 @@ fn ensure_bridge_window(app: &AppHandle) -> Result<WebviewWindow, String> {
         .build()
         .map_err(|e| format!("无法初始化 WebView2 桥接实例: {e}"))?;
 
+    observe_main_document(&wv, app)?;
     set_window_memory_low(&wv, true);
 
     wv.on_window_event({
@@ -851,7 +963,7 @@ pub async fn native_call(
     match method {
         "init" => {
             VERIFY_CANCELLED.store(false, Ordering::SeqCst);
-            BRIDGE_CHALLENGE_SEEN.store(false, Ordering::Relaxed);
+            CHALLENGE.begin_round();
             POST_CHALLENGE_NAVS.store(0, Ordering::Relaxed);
             register_windows_url_protocols_once();
             let wv = ensure_bridge_window(&app)?;
@@ -906,7 +1018,7 @@ pub async fn native_call(
             Ok(json!({}))
         }
         "hide" => {
-            BRIDGE_CHALLENGE_SEEN.store(false, Ordering::Relaxed);
+            CHALLENGE.begin_round();
             POST_CHALLENGE_NAVS.store(0, Ordering::Relaxed);
             if let Some(wv) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
                 wv.hide().map_err(|err| err.to_string())?;
@@ -942,12 +1054,20 @@ pub async fn native_call(
                     }
                 }
             }
+            let pending = DOCUMENT_PENDING.load(Ordering::Acquire);
+            let main_status = MAIN_STATUS.load(Ordering::Acquire);
             Ok(json!({
                 "cancelled": cancelled,
                 "loading": loading,
-                "error": "",
+                "error": match NAVIGATION_ERROR.load(Ordering::Acquire) {
+                    0 => String::new(), code => format!("WebView2 导航失败 ({code})"),
+                },
+                "documentPending": pending,
+                "mainFrameStatus": main_status,
+                "mainFrameChallenge": CHALLENGE.protects_error(main_status),
                 "origin404": origin_404,
                 "interactiveRequired": interactive_required,
+                "observedMainFrameChallenge": CHALLENGE.seen(),
                 "userReloading": false,
                 "reloadEpoch": RELOAD_EPOCH.load(Ordering::Relaxed),
                 "postChallengeNavs": POST_CHALLENGE_NAVS.load(Ordering::Relaxed),
@@ -973,9 +1093,13 @@ pub async fn native_call(
             let wv = ensure_bridge_window(&app)?;
             VERIFY_CANCELLED.store(false, Ordering::SeqCst);
             BRIDGE_LOADING.store(true, Ordering::Relaxed);
+            NAVIGATION_ID.store(u64::MAX, Ordering::Release);
+            DOCUMENT_PENDING.store(true, Ordering::Release);
+            NAVIGATION_ERROR.store(0, Ordering::Release);
+            MAIN_STATUS.store(0, Ordering::Release);
             BRIDGE_ORIGIN_404.store(false, Ordering::Relaxed);
             BRIDGE_INTERACTIVE.store(false, Ordering::Relaxed);
-            BRIDGE_CHALLENGE_SEEN.store(false, Ordering::Relaxed);
+            CHALLENGE.begin_round();
             POST_CHALLENGE_NAVS.store(0, Ordering::Relaxed);
             let raw_url = params.get("url").and_then(|v| v.as_str()).unwrap_or("");
             let parsed: Url = raw_url
@@ -997,7 +1121,7 @@ pub async fn native_call(
                 .get("isolated")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            if isolated {
+            let eval_res = if isolated {
                 let slot = format!("__lindo_r_{}", EVAL_SEQ.fetch_add(1, Ordering::Relaxed));
                 let sync_or_thenable_js = build_win_async_isolated_js(&slot, script, timeout_secs);
                 let raw = eval_single_sync(&wv, sync_or_thenable_js).await?;
@@ -1021,7 +1145,16 @@ pub async fn native_call(
                 }
             } else {
                 eval_async_promise(&wv, script, timeout_secs).await
+            };
+            if let Ok(ref val) = eval_res {
+                if val.get("challenge").and_then(|v| v.as_bool()) == Some(true) {
+                    CHALLENGE.observe();
+                }
+                if val.get("origin404").and_then(|v| v.as_bool()) == Some(true) {
+                    BRIDGE_ORIGIN_404.store(true, Ordering::Relaxed);
+                }
             }
+            eval_res
         }
         "cookies" => {
             let wv = ensure_bridge_window(&app)?;

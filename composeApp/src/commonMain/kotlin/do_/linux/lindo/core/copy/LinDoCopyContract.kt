@@ -76,7 +76,8 @@ fun String?.isSiteVerificationError(): Boolean {
  */
 fun String?.isChallenge429Error(): Boolean {
     if (this.isNullOrBlank()) return false
-    return this.contains(LinDoNetworkCopy.SITE_CHECK_RATE_LIMITED.text)
+    return this.contains(LinDoNetworkCopy.SITE_CHECK_RATE_LIMITED.text) ||
+        this.contains(LinDoNetworkCopy.SITE_CHECK_READ_RETRY.text)
 }
 
 /**
@@ -597,11 +598,13 @@ enum class MessagesSubTab(val labelCopy: LinDoMessagesCopy) {
 enum class PrivateMessagesViewMode(val tabLabel: LinDoMessagesCopy? = null) {
     INBOX(LinDoMessagesCopy.PM_TAB_INBOX),
     SENT(LinDoMessagesCopy.PM_TAB_SENT),
+    NEW(LinDoMessagesCopy.PM_TAB_NEW),
+    UNREAD(LinDoMessagesCopy.PM_TAB_UNREAD),
     ARCHIVE(LinDoMessagesCopy.PM_TAB_ARCHIVE),
     COMPOSER(null);
 
     companion object {
-        val mailboxTabs = listOf(INBOX, SENT, ARCHIVE)
+        val mailboxTabs = listOf(INBOX, SENT, NEW, UNREAD, ARCHIVE)
     }
 }
 

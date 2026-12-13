@@ -378,4 +378,52 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
     expect(animSwitch?.disabled).toBe(true);
     expect(animSwitch?.textContent).toContain("轻量主题已自动关闭");
   });
+
+  it("renders swaying mascot loader for earlier/later floors in standard theme and minimal spinner in lightweight theme", () => {
+    const readerSrc = fs.readFileSync(
+      path.resolve(__dirname, "../components/TopicReaderPane.tsx"),
+      "utf8"
+    );
+    const css = fs.readFileSync(path.resolve(__dirname, "../styles/app.css"), "utf8");
+    expect(readerSrc).toContain('data-lazy-reader-loading={label}');
+    expect(readerSrc).toContain('<MascotIllustration pose="waiting" sizePx={20} className="lindo-mascot-sway" />');
+    expect(readerSrc).toContain('data-reader-loading-bottom="1"');
+    expect(readerSrc).not.toContain("正在加载后续楼层");
+    expect(readerSrc).not.toContain("{label}加载中");
+    expect(readerSrc).toContain("加载中");
+    expect(readerSrc).toContain('<MascotIllustration pose="waiting" sizePx={22} className="lindo-mascot-sway" />');
+    expect(css).toContain("@keyframes lindo-mascot-sway");
+    expect(css).toContain("img.lindo-mascot-sway");
+    expect(css).toContain("html.lindo-theme-lightweight:not(.lindo-page-hidden):not(.lindo-window-inactive) .lindo-std-spinner");
+
+    const withMascot = mount(
+      React.createElement(
+        UiVisualModeProvider,
+        { value: resolveUiVisualMode("standard", false) },
+        React.createElement(MascotIllustration, {
+          pose: "waiting",
+          sizePx: 20,
+          className: "lindo-mascot-sway",
+        })
+      )
+    );
+    expect(withMascot.querySelector("img.lindo-mascot-sway")).not.toBeNull();
+
+    act(() => {
+      root!.render(
+        React.createElement(
+          UiVisualModeProvider,
+          { value: resolveUiVisualMode("standard", true) },
+          React.createElement(MascotIllustration, {
+            pose: "waiting",
+            sizePx: 20,
+            className: "lindo-mascot-sway",
+          })
+        )
+      );
+    });
+    const fallbackSpan = withMascot.querySelector('[data-standard-mascot-fallback="waiting"]');
+    expect(fallbackSpan).not.toBeNull();
+    expect(fallbackSpan!.classList.contains("lindo-mascot-sway")).toBe(false);
+  });
 });

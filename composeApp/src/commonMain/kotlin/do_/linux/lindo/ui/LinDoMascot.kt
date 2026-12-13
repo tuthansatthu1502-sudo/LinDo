@@ -58,6 +58,7 @@ import lindo.composeapp.generated.resources.lindo_mascot_waiting
 import org.jetbrains.compose.resources.painterResource
 
 val LocalLinDoAnimations = staticCompositionLocalOf { true }
+val LocalLinDoAllowProgressSpin = staticCompositionLocalOf { false }
 val LocalLinDoDarkTheme = staticCompositionLocalOf { false }
 val LocalLinDoHideMascot = staticCompositionLocalOf { false }
 
@@ -103,7 +104,8 @@ fun LinDoMascot(
             when (state) {
                 LinDoMascotState.Loading, LinDoMascotState.Refreshing -> {
                     val stroke = if (indicatorSize <= 20.dp) 2.dp else 2.4.dp
-                    if (LocalLinDoAnimations.current && animate) {
+                    val spinSpinner = animate && (LocalLinDoAnimations.current || LocalLinDoAllowProgressSpin.current)
+                    if (spinSpinner) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(indicatorSize),
                             strokeWidth = stroke,

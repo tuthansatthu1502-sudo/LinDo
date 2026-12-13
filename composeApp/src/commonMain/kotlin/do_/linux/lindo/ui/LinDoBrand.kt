@@ -329,6 +329,7 @@ internal fun LinDoWelcomeScreen(
                     TextButton(onClick = onGuestBrowse, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                         Text(LinDoAuthCopy.BROWSE_AS_GUEST.text, color = palette.inkSecondary, fontSize = 14.sp)
                     }
+                    NetworkRoutingSetting()
                 }
             }
             Spacer(Modifier.height(12.dp))

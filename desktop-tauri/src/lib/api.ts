@@ -1,7 +1,9 @@
+import { clearTopicPositions } from "./topicResume";
+import { messageRows, optionValues, type Options } from "./communityTools";
 import { siteEmojiGroup } from "./siteEmojiPacks";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type React from "react";
 import type {
   BootstrapPayload,
@@ -106,6 +108,9 @@ export function serverRetryDeadline(error: unknown): number {
 }
 
 let forceNextRetryUntilMs = 0;
+let recoveryEpoch = 0;
+export function currentRecoveryEpoch(): number { return recoveryEpoch; }
+
 const inflightGetRequests = new Map<string, Promise<SiteHttpResponse>>();
 
 /**
@@ -118,42 +123,24 @@ export function markManualRetryIntent(): void {
   shortNotifCache = null;
 }
 
-/**
- * React hook for automatic rate-limit countdown & zero-touch self-recovery:
- * Whenever a view displays a 429 rate-limit message, counts down remaining cooldown seconds
- * and automatically triggers `onRecover()` as soon as the cooldown window completes.
- */
-export function useRateLimitAutoRecovery(
-  deadline: number,
-  onRecover: () => void
-): number {
-  const onRecoverRef = useRef(onRecover);
-  onRecoverRef.current = onRecover;
-  const [remainSecs, setRemainSecs] = useState(0);
-
+/** A server deadline only changes what the user can do. Timers never send requests. */
+export function useServerWait(deadline: number) {
+  const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    if (!deadline || deadline <= Date.now()) {
-      setRemainSecs(0);
-      return;
-    }
-    const updateTick = () => {
-      const leftMs = deadline - Date.now();
-      if (leftMs <= 0) {
-        setRemainSecs(0);
-        onRecoverRef.current();
-        return true;
-      }
-      setRemainSecs(Math.max(1, Math.ceil(leftMs / 1000)));
-      return false;
+    if (!deadline) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = () => {
+      const time = Date.now();
+      setNow(time);
+      if (time < deadline) timer = setTimeout(tick, Math.min(1_000, deadline - time));
     };
-    if (updateTick()) return;
-    const timer = setInterval(() => {
-      if (updateTick()) clearInterval(timer);
-    }, 500);
-    return () => clearInterval(timer);
+    tick();
+    return () => clearTimeout(timer);
   }, [deadline]);
 
-  return deadline > Date.now() ? remainSecs : 0;
+  const seconds = Math.max(0, Math.ceil((deadline - now) / 1_000));
+  const hint = seconds > 0 ? `站点要求等待，${seconds} 秒后可重试` : deadline ? "等待已结束，可以重试" : null;
+  return { seconds, hint };
 }
 
 export async function bootstrapApp(): Promise<BootstrapPayload> {
@@ -232,6 +219,19 @@ function formatHttpDiagDetail(
   return lines.join("\n");
 }
 
+export async function testForumConnection(): Promise<string> {
+  const response = await siteRequest("https://linux.do/about.json", "GET", undefined, {
+    "Cache-Control": "no-cache",
+    "X-LinDo-Connection-Probe": "1",
+  });
+  if (response.diag?.localCooldown) {
+    return "请求暂缓，请在冷却结束后再试";
+  }
+  if (!response.status) return "站点连接未完成，请检查当前网络";
+  const challenge = response.isChallenge ? " · 当前请求需要验证" : "";
+  return `站点已响应 · HTTP ${response.status}${challenge}`;
+}
+
 export async function siteRequest(
   url: string,
   method: "GET" | "POST" | "PUT" | "DELETE" = "GET",
@@ -243,7 +243,8 @@ export async function siteRequest(
   const isWrite = method === "POST" || method === "PUT" || method === "DELETE";
   const isForceRetry = headers?.["X-LinDo-Force-Retry"] === "1";
   const bgKey = headers?.["Discourse-Background"] === "true" ? "bg" : "fg";
-  const dedupeKey = isGet && !isForceRetry ? `${opts?.readOwner ?? ""}:${bgKey}:${url}` : null;
+  // A manual read skips stale cache entries, but simultaneous taps share one live request.
+  const dedupeKey = isGet ? `${opts?.readOwner ?? ""}:${bgKey}:${isForceRetry ? "manual" : "auto"}:${url}` : null;
   const diagPath = extractDiagPath(url);
 
   if (dedupeKey) {
@@ -257,6 +258,7 @@ export async function siteRequest(
     try {
       const res = await invoke<SiteHttpResponse>("site_request", { url, method, form, headers });
       const ms = Math.round(performance.now() - t0);
+      if (res.isChallenge || res.isUnauthenticated || res.status === 429) recoveryEpoch++;
       recordApiTraffic(method, url, res.status, ms, bgKey, Boolean(res.isChallenge));
       const withTrafficTrail = (baseDetail: string): string => {
         const trail = formatLast10sApiTraffic();
@@ -468,6 +470,7 @@ export async function siteVerify(
     forceRefresh: effectiveForceRefresh,
   });
   if (ok) {
+    if (login) { cardReads.clear(); inflightGetRequests.clear(); recoveryEpoch++; }
     shortFeedCache.clear();
     shortNotifCache = null;
   }
@@ -801,6 +804,10 @@ export async function savePreferencesToRust(preferences: UserPreferences): Promi
   return invoke("save_preferences", { preferences });
 }
 
+export async function clearNetworkMemory(): Promise<void> {
+  return invoke("clear_network_memory");
+}
+
 export async function getEchStatus(): Promise<EchDesktopSnapshot> {
   return invoke<EchDesktopSnapshot>("get_ech_status");
 }
@@ -975,7 +982,7 @@ export async function uploadMediaToSite(
   filename: string,
   mime: string,
   dataBase64: string
-): Promise<{ shortUrl: string; url: string; width: number; height: number; originalFilename: string }> {
+): Promise<{ uploadId?: number; shortUrl: string; url: string; width: number; height: number; originalFilename: string }> {
   const t0 = performance.now();
   const approxBytes = Math.floor((dataBase64.length * 3) / 4);
   const res = await invoke<SiteHttpResponse>("site_upload", { filename, mime, dataBase64 }).catch(err => {
@@ -1033,6 +1040,7 @@ export async function uploadMediaToSite(
     rememberUploadShortUrl(shortUrl, url);
   }
   return {
+    uploadId: parsed.id,
     shortUrl,
     url,
     width: Number(parsed.width || 0),
@@ -1163,10 +1171,11 @@ function extractDiscourseError(obj: any): string | null {
 function siteRateLimitError(res: SiteHttpResponse): SiteError {
   const wait = res.diag?.localCooldown ? 0 : res.rateLimitedMs ?? 0;
   const serverErr = extractDiscourseError(safeJson(res.body));
-  const isChallenge429 = Boolean(res.isChallenge && wait === 0 && !res.diag?.localCooldown && !serverErr);
+  const localChallengeBackoff = res.diag?.localCooldown && res.diag.isChallenge429;
+  const isChallenge429 = Boolean(localChallengeBackoff || (res.isChallenge && wait === 0 && !res.diag?.localCooldown && !serverErr));
   const reason = res.isChallenge ? "站点安全检查返回 HTTP 429" : "请求过于频繁";
   const fallback = wait > 0 ? `${reason}，请在 ${Math.ceil(wait / 1000)} 秒后再试` : `${reason}，请稍后再试`;
-  const message = serverErr || fallback;
+  const message = isChallenge429 ? "站点安全检查返回 HTTP 429，可直接重试" : serverErr || fallback;
   return new SiteError(message, { status: 429, retryAfterMs: wait, isChallenge429 });
 }
 
@@ -1227,7 +1236,7 @@ async function mutateJsonOrThrow(
   }
   const error = extractDiscourseError(data);
   if (error || data?.success === false) throw new SiteError(error || "操作未成功");
-  if (!url.startsWith("https://linux.do/drafts") && !url.startsWith("https://linux.do/notifications/")) {
+  if (!url.startsWith("https://linux.do/drafts") && !url.startsWith("https://linux.do/notifications/") && !url.startsWith("https://linux.do/chat/")) {
     clearTopicDetailCache();
   }
   return data ?? {};
@@ -1576,7 +1585,24 @@ let lastCategoriesFetchedAt = 0;
 let inflightCategoriesPromise: Promise<CategoryMeta[]> | null = null;
 const CATEGORIES_TTL_MS = 5 * 60 * 1000;
 
-export async function fetchSiteCategories(force = false): Promise<CategoryMeta[]> {
+let categoriesOwner = "";
+let categoriesGeneration = 0;
+
+function pausedRead(error: unknown): boolean {
+  return error instanceof SiteError &&
+    (error.status === 429 || error.retryReadAfterVerification || error.isAuthRequired);
+}
+
+export async function fetchSiteCategories(force = false, owner = categoriesOwner): Promise<CategoryMeta[]> {
+  if (owner !== categoriesOwner) {
+    categoriesOwner = owner;
+    categoriesGeneration++;
+    categoryCatalog = [...CANONICAL_TOP_CATEGORIES, ...CANONICAL_DEFAULT_SUBS];
+    siteCanCreateTag = false;
+    lastCategoriesFetchedAt = 0;
+    inflightCategoriesPromise = null;
+  }
+  const generation = categoriesGeneration;
   if (!force && lastCategoriesFetchedAt > 0 && Date.now() - lastCategoriesFetchedAt < CATEGORIES_TTL_MS) {
     return categoryCatalog;
   }
@@ -1588,6 +1614,7 @@ export async function fetchSiteCategories(force = false): Promise<CategoryMeta[]
     try {
       // Primary: `/site.json` contains user-accessible Lv1–Lv3 subcategories, `permission` bitmasks, `can_create_tag`, and `topic_template`!
       const siteRoot = await getJsonOrThrow("https://linux.do/site.json", !force);
+      if (generation !== categoriesGeneration) return categoryCatalog;
       if (typeof siteRoot?.can_create_tag === "boolean") {
         siteCanCreateTag = siteRoot.can_create_tag;
       }
@@ -1596,12 +1623,14 @@ export async function fetchSiteCategories(force = false): Promise<CategoryMeta[]
         lastCategoriesFetchedAt = Date.now();
         return categoryCatalog;
       }
-    } catch {
+    } catch (error) {
+      if (generation !== categoriesGeneration || pausedRead(error)) return categoryCatalog;
       // Fallback to public `/categories.json?include_subcategories=true` if `/site.json` fails
     }
 
     try {
       const data = await getJsonOrThrow("https://linux.do/categories.json?include_subcategories=true", true);
+      if (generation !== categoriesGeneration) return categoryCatalog;
       const rawList: any[] = data?.category_list?.categories ?? [];
       if (rawList.length > 0) {
         categoryCatalog = mergeCategoriesFromRawArray(rawList, false);
@@ -1612,7 +1641,7 @@ export async function fetchSiteCategories(force = false): Promise<CategoryMeta[]
     }
     return categoryCatalog;
   })().finally(() => {
-    inflightCategoriesPromise = null;
+    if (generation === categoriesGeneration) inflightCategoriesPromise = null;
   });
 
   return inflightCategoriesPromise;
@@ -2372,6 +2401,9 @@ function ensureNotificationOwner(username?: string | null): void {
 }
 
 export function resetNotificationReadState(): void {
+  recoveryEpoch++;
+  inflightGetRequests.clear();
+  cardReads.clear();
   notificationOwner = "";
   locallyReadNotifIds.clear();
   pendingMarkReadNotifIds.clear();
@@ -2486,6 +2518,7 @@ export function getShortCachedUnreadCount(): number | null {
 }
 
 export function clearTopicDetailCache(): void {
+  cardReads.clear();
   topicDetailMemoryCache.clear();
   shortFeedCache.clear();
   shortNotifCache = null;
@@ -3648,6 +3681,29 @@ export function normalizeNotificationsLoadMoreUrl(raw: unknown): string | null {
   return `https://linux.do/notifications.json?${query}`;
 }
 
+export async function fetchChatHistory(owner: string, channel: number, before?: number) {
+  const url = "https://linux.do/chat/api/channels/" + channel + "/messages?page_size=30&direction=past" +
+    (before ? "&target_message_id=" + before : "");
+  return messageRows(await getJsonOrThrow(url, false, undefined, owner), channel);
+}
+
+export async function sendChatMessage(channel: number, message: string, replyTo?: number, uploadId?: number): Promise<number> {
+  if (uploadId != null && (!Number.isSafeInteger(uploadId) || uploadId <= 0)) throw new Error("附件无效");
+  if (!message.trim() && !uploadId) throw new Error("请输入消息或附加文件");
+  const form: Record<string, string> = { message };
+  if (replyTo) form.in_reply_to_id = String(replyTo);
+  if (uploadId) form["upload_ids[]"] = String(uploadId);
+  const data = await mutateJsonOrThrow("https://linux.do/chat/" + channel + ".json", "POST", form);
+  if (!Number.isSafeInteger(data?.message_id) || data.message_id <= 0) throw new Error("未确认发送结果，请先刷新核对");
+  return data.message_id;
+}
+
+export async function markChatRead(channel: number, messageId: number) {
+  const result = await mutateJsonOrThrow("https://linux.do/chat/api/channels/" + channel + "/read", "PUT",
+    { message_id: String(messageId) }, { "Discourse-Background": "true" });
+  if (result.success !== true && result.success !== "OK") throw new Error("未能确认已读状态");
+}
+
 export function fetchChatChannels(owner: string): Promise<unknown> {
   return getJsonOrThrow("https://linux.do/chat/api/me/channels", true, undefined, owner);
 }
@@ -4595,17 +4651,23 @@ export async function updateExistingPost(params: {
 
 /* ==================== 8. 私信中心、云端草稿、关注与粉丝、徽章与个人资料 ==================== */
 
+const privateMailboxRoutes = {
+  inbox: "private-messages",
+  sent: "private-messages-sent",
+  new: "private-messages-new",
+  unread: "private-messages-unread",
+  archive: "private-messages-archive",
+} as const;
+export type PrivateMailbox = keyof typeof privateMailboxRoutes;
+
+export type PrivateMessageSummary = TopicSummary & { recipients: TopicPoster[] };
+
 export async function fetchPrivateMessages(
   username: string,
-  box: "inbox" | "sent" | "archive" = "inbox",
+  box: PrivateMailbox = "inbox",
   page = 0
-): Promise<TopicSummary[]> {
-  const segment =
-    box === "sent"
-      ? "private-messages-sent"
-      : box === "archive"
-        ? "private-messages-archive"
-        : "private-messages";
+): Promise<PrivateMessageSummary[]> {
+  const segment = privateMailboxRoutes[box];
   const path = `https://linux.do/topics/${segment}/${encodeURIComponent(username)}.json?page=${page}`;
   const data = await getJsonOrThrow(path);
   const rawTopics: any[] = data?.topic_list?.topics ?? [];
@@ -4613,9 +4675,25 @@ export async function fetchPrivateMessages(
   for (const u of data?.users ?? []) {
     usersMap.set(Number(u.id), u);
   }
+  const asPoster = (u: any): TopicPoster => ({
+    userId: Number(u.id || 0),
+    username: String(u.username || username),
+    name: u.name ? String(u.name) : undefined,
+    avatarTemplate: String(u.avatar_template || ""),
+    animatedAvatar: u.animated_avatar ? String(u.animated_avatar) : null,
+  });
   return rawTopics.map((t) => {
-    const p0 = t.posters?.[0];
-    const u = (p0 && usersMap.get(Number(p0.user_id))) || {};
+    const originalPoster = asPoster(usersMap.get(Number(t.posters?.[0]?.user_id)) ?? {});
+    // Participants include recipients who haven't replied yet. Never fetch profiles per row.
+    const otherUsers = new Map<number, TopicPoster>();
+    if (originalPoster.username.toLowerCase() === username.toLowerCase()) {
+      for (const ref of t.participants?.length ? t.participants : (t.posters ?? [])) {
+        const user = usersMap.get(Number(ref?.user_id));
+        if (user?.username && String(user.username).toLowerCase() !== username.toLowerCase()) {
+          otherUsers.set(Number(user.id), asPoster(user));
+        }
+      }
+    }
     return {
       id: Number(t.id),
       title: String(t.title || ""),
@@ -4625,7 +4703,7 @@ export async function fetchPrivateMessages(
       views: Number(t.views || 0),
       likeCount: Number(t.like_count || 0),
       highestPostNumber: Number(t.highest_post_number || 1),
-      unreadPosts: Number(t.unread_posts || 0),
+      unreadPosts: Number(t.unread_posts ?? t.unread ?? t.new_posts ?? 0),
       unseen: Boolean(t.unseen),
       pinned: false,
       closed: Boolean(t.closed),
@@ -4634,13 +4712,8 @@ export async function fetchPrivateMessages(
       tags: [],
       createdAt: String(t.created_at || ""),
       lastPostedAt: String(t.last_posted_at || t.created_at || ""),
-      originalPoster: {
-        userId: Number(u.id || 0),
-        username: String(u.username || username),
-        name: u.name ? String(u.name) : undefined,
-        avatarTemplate: String(u.avatar_template || ""),
-        animatedAvatar: u.animated_avatar ? String(u.animated_avatar) : null,
-      },
+      originalPoster,
+      recipients: [...otherUsers.values()],
     };
   });
 }
@@ -4794,8 +4867,22 @@ export async function deleteCloudDraft(draftKey: string, sequence = 0, verify = 
   }
 }
 
-export async function fetchUserCardDetail(username: string): Promise<any> {
-  return getJsonOrThrow(`https://linux.do/u/${encodeURIComponent(username)}/card.json`);
+// Reuse successful reads only. A rejected request must not mask a manual retry.
+const cardReads = new Map<string, { expires: number; promise: Promise<any> }>();
+
+export function fetchUserCardDetail(username: string): Promise<any> {
+  const key = username.trim().replace(/^@/, "").toLowerCase();
+  const prior = cardReads.get(key);
+  if (prior && prior.expires > performance.now()) return prior.promise;
+  const promise = getJsonOrThrow(`https://linux.do/u/${encodeURIComponent(key)}/card.json`);
+  const entry = { expires: Infinity, promise };
+  setBoundedMapEntry(cardReads, key, entry, 64);
+  const remove = () => { if (cardReads.get(key) === entry) cardReads.delete(key); };
+  promise.then(data => {
+    if (data?.user?.username?.toLowerCase() === key) entry.expires = performance.now() + 8000;
+    else remove();
+  }, remove);
+  return promise;
 }
 
 function parseUserBadgesFromPayload(root: any): GrantedBadge[] {
@@ -4839,12 +4926,13 @@ export async function fetchPublicUserProfile(username: string): Promise<PublicUs
   const clean = username.trim().replace(/^@/, "");
   const encoded = encodeURIComponent(clean);
 
-  const [userRoot, summaryRoot] = await Promise.all([
-    getJsonOrThrow(`https://linux.do/u/${encoded}.json`).catch(() =>
-      getJsonOrThrow(`https://linux.do/u/${encoded}/card.json`)
-    ),
-    getJsonOrThrow(`https://linux.do/u/${encoded}/summary.json`).catch(() => null),
-  ]);
+  const userRoot = await getJsonOrThrow(`https://linux.do/u/${encoded}.json`).catch(error => {
+    if (pausedRead(error)) throw error;
+    return fetchUserCardDetail(clean);
+  });
+  const summaryRoot = userRoot?.user
+    ? await getJsonOrThrow(`https://linux.do/u/${encoded}/summary.json`).catch(() => null)
+    : null;
 
   const u = userRoot?.user;
   if (!u || typeof u !== "object") {
@@ -5324,9 +5412,10 @@ export async function fetchPendingPosts(username: string): Promise<PendingPostIt
     .filter((item) => item.id > 0 || item.title.length > 0 || item.rawText.length > 0);
 }
 
-export async function fetchUserBadges(username: string): Promise<any[]> {
+export async function fetchUserBadges(username: string, background = false): Promise<any[]> {
   const data = await getJsonOrThrow(
-    `https://linux.do/user-badges/${encodeURIComponent(username)}.json?grouped=true`
+    `https://linux.do/user-badges/${encodeURIComponent(username)}.json?grouped=true`,
+    background, undefined, background ? username : undefined
   );
   readBadgeDefinitionsAny(data?.badges);
   const badgeDefs = new Map<number, any>();
@@ -5364,15 +5453,13 @@ export async function fetchUserAccountPreferences(
   username: string
 ): Promise<UserAccountPreferencesSnapshot> {
   const encoded = encodeURIComponent(username);
-  const [userRoot, badgesList] = await Promise.all([
-    getJsonOrThrow(`https://linux.do/u/${encoded}.json`),
-    fetchUserBadges(username).catch(() => []),
-  ]);
-  const u = userRoot?.user || {};
+  const userRoot = await getJsonOrThrow(`https://linux.do/u/${encoded}.json`, false, undefined, username);
+  const u = userRoot?.user;
+  if (u?.username?.toLowerCase() !== username.toLowerCase()) throw new SiteError("当前账号资料不可用");
   const uOpt = u.user_option || {};
-  const badgeTitles = badgesList
-    .filter((b: any) => Boolean(b?.allow_title))
-    .map((b: any) => String(b.name || "").trim())
+  const badgeTitles = parseUserBadgesFromPayload(userRoot)
+    .filter(b => b.allowTitle)
+    .map(b => b.name.trim())
     .filter(Boolean);
   const groupTitles = (u.groups ?? [])
     .map((g: any) => String(g?.title || "").trim())
@@ -5398,6 +5485,8 @@ export async function fetchUserAccountPreferences(
 
   return {
     username: String(u.username || username),
+    options: optionValues(uOpt),
+    canEditBio: typeof u.bio_raw === "string",
     displayName: String(u.name || ""),
     email: String(u.email || ""),
     bioRaw: String(u.bio_raw || ""),
@@ -5426,9 +5515,11 @@ export async function updateUserProfileInfo(
     website?: string;
     hidePresence?: boolean;
     allowPrivateMessages?: boolean;
+    options?: Options;
   }
 ): Promise<void> {
   const form: Record<string, string> = {};
+  for (const [key, value] of Object.entries(optionValues(params.options))) form[key] = String(value);
   if (params.displayName !== undefined) form.name = params.displayName.trim();
   if (params.bioRaw !== undefined) form.bio_raw = params.bioRaw;
   if (params.title !== undefined) form.title = params.title.trim();
@@ -5975,6 +6066,7 @@ export function recordLocalTopicVisit(item: {
 }
 
 export function clearLocalTopicHistory(): void {
+  clearTopicPositions();
   try {
     localStorage.removeItem(LOCAL_HISTORY_STORAGE_KEY);
   } catch {

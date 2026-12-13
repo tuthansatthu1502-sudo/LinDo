@@ -79,13 +79,17 @@ export function MascotIllustration({
     if (pose === "waiting") {
       const spinnerPx = Math.min(Math.max(Math.round(sizePx * 0.8), 16), 34);
       const wrapPx = Math.min(Math.max(sizePx, 18), 40);
+      const fallbackClass = className
+        .split(/\s+/)
+        .filter((token) => token && token !== "lindo-mascot-sway")
+        .join(" ");
       return (
         <span
           role={cleanAlt ? "img" : undefined}
           aria-label={cleanAlt || undefined}
           aria-hidden={cleanAlt ? undefined : true}
           data-standard-mascot-fallback="waiting"
-          className={`inline-flex shrink-0 items-center justify-center select-none pointer-events-none ${className}`}
+          className={`inline-flex shrink-0 items-center justify-center select-none pointer-events-none${fallbackClass ? ` ${fallbackClass}` : ""}`}
           style={{ width: wrapPx, height: wrapPx }}
         >
           <svg

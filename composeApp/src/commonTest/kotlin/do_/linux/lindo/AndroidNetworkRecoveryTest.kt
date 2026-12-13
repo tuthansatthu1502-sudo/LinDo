@@ -7,6 +7,21 @@ import kotlin.test.*
 
 /** Exercise Android policy with its browser executor, without enabling Mac behavior. */
 class AndroidNetworkRecoveryTest {
+    @Test fun suspectSessionSnapshotRemainsBlockedUntilTheSameSessionConfirmsIt() {
+        val guard = do_.linux.lindo.core.network.SessionReseedGuard()
+        guard.noteSuspect("old-fixture", 1)
+        assertFalse(guard.canRestore("old-fixture", 1))
+        guard.noteConfirmed("old-fixture", 2)
+        assertFalse(guard.canRestore("old-fixture", 1))
+        assertTrue(guard.canRestore("new-fixture", 1))
+        guard.noteConfirmed("old-fixture", 1)
+        assertTrue(guard.canRestore("old-fixture", 1))
+        guard.noteRevoked("old-fixture", 1)
+        guard.noteConfirmed("old-fixture", 1)
+        assertFalse(guard.canRestore("old-fixture", 1))
+        assertTrue(guard.canRestore("old-fixture", 2))
+    }
+
     @BeforeTest fun setup() {
         DesktopNetworkPolicy.enabled = false
         NetworkRecoveryPolicy.androidEnabled = true
@@ -430,7 +445,7 @@ class AndroidNetworkRecoveryTest {
             assertFalse("old_shadow" in duplicate.diagnosticSummary)
             assertFalse("new_rotated" in duplicate.diagnosticSummary)
 
-            // 3. Single challenged cf_clearance triggers purge.
+            // An API challenge preserves the browser's single clearance pending a real navigation.
             CfClearanceAuthority.noteChallenged("dead_cf_403")
             val challenged = AndroidVerificationEnginePolicy.inspectClearanceCookieHygiene(
                 rawCookieHeader = "_t=secret_t_tok; cf_clearance=dead_cf_403",
@@ -439,8 +454,8 @@ class AndroidNetworkRecoveryTest {
             )
             assertFalse(challenged.hasDuplicates)
             assertTrue(challenged.hasChallenged)
-            assertTrue(challenged.shouldPurgeStale)
-            assertTrue(challenged.expirySpecs.isNotEmpty())
+            assertFalse(challenged.shouldPurgeStale)
+            assertTrue(challenged.expirySpecs.isEmpty())
         } finally {
             CfClearanceAuthority.reset()
         }
@@ -844,10 +859,10 @@ class AndroidNetworkRecoveryTest {
         )
     }
 
-    @Test fun unchallengedForumWithHealthyClearanceCompletesAndNoChallengeFallbackHoldsModalHonestly() {
-        // Already holding healthy cf_clearance on finished forum page -> complete without touching /challenge.
+    @Test fun unchallengedForumAndFallbackDoNotReportVerificationPassed() {
+        // Already holding healthy cf_clearance on finished forum page -> return without touching /challenge.
         assertEquals(
-            AndroidVerificationEnginePolicy.ForumDocumentVerificationDecision.COMPLETE,
+            AndroidVerificationEnginePolicy.ForumDocumentVerificationDecision.ORIGIN_REACHED_WITHOUT_CHALLENGE,
             AndroidVerificationEnginePolicy.evaluateForumDocumentCompletion(
                 challengeObserved = false,
                 pageFinished = true,
@@ -858,7 +873,7 @@ class AndroidNetworkRecoveryTest {
 
         // If /challenge was already attempted and forum still shows without challenge or clearance -> hold modal, no loop.
         assertEquals(
-            AndroidVerificationEnginePolicy.ForumDocumentVerificationDecision.STAY_AND_PROMPT_NO_CHALLENGE,
+            AndroidVerificationEnginePolicy.ForumDocumentVerificationDecision.ORIGIN_REACHED_WITHOUT_CHALLENGE,
             AndroidVerificationEnginePolicy.evaluateForumDocumentCompletion(
                 challengeObserved = false,
                 pageFinished = true,
@@ -870,7 +885,7 @@ class AndroidNetworkRecoveryTest {
         // If /challenge itself returns non-challenge 404/200 without ever challenging AND without healthy cf_clearance ->
         // hold modal with honest prompt (NEVER auto-close as "安全验证已刷新" and NEVER auto-loop).
         assertEquals(
-            AndroidVerificationEnginePolicy.ChallengeRouteResponseDecision.STAY_AND_PROMPT_NO_CHALLENGE,
+            AndroidVerificationEnginePolicy.ChallengeRouteResponseDecision.ORIGIN_REACHED_WITHOUT_CHALLENGE,
             AndroidVerificationEnginePolicy.evaluateChallengeRouteOriginResponse(
                 url = "https://linux.do/challenge",
                 statusCode = 404,
@@ -880,7 +895,7 @@ class AndroidNetworkRecoveryTest {
             )
         )
         assertEquals(
-            AndroidVerificationEnginePolicy.ChallengeRouteResponseDecision.STAY_AND_PROMPT_NO_CHALLENGE,
+            AndroidVerificationEnginePolicy.ChallengeRouteResponseDecision.ORIGIN_REACHED_WITHOUT_CHALLENGE,
             AndroidVerificationEnginePolicy.evaluateChallengeRouteOriginResponse(
                 url = "https://linux.do/challenge",
                 statusCode = 200,
@@ -890,9 +905,9 @@ class AndroidNetworkRecoveryTest {
             )
         )
 
-        // If /challenge returns non-challenge 404 while a healthy cf_clearance IS already present (e.g. silent pass) -> COMPLETE.
+        // An incumbent healthy clearance confirms neither a challenge nor a pass in this window.
         assertEquals(
-            AndroidVerificationEnginePolicy.ChallengeRouteResponseDecision.COMPLETE,
+            AndroidVerificationEnginePolicy.ChallengeRouteResponseDecision.ORIGIN_REACHED_WITHOUT_CHALLENGE,
             AndroidVerificationEnginePolicy.evaluateChallengeRouteOriginResponse(
                 url = "https://linux.do/challenge",
                 statusCode = 404,
@@ -903,7 +918,7 @@ class AndroidNetworkRecoveryTest {
         )
     }
 
-    @Test fun postVerifyForegroundRead200ClearsStale1822sServerWaitWhilePreservingInFlightRaceGuard() = runBlocking {
+    @Test fun serverWaitSurvivesVerificationAndAnEarlierSuccessfulRead() = runBlocking {
         val prevPlatformHandles = UserApiKeyAuthManager.platformHandlesChallengeAndRateLimit
         try {
             UserApiKeyAuthManager.platformHandlesChallengeAndRateLimit = true
@@ -919,14 +934,20 @@ class AndroidNetworkRecoveryTest {
             LinuxDoRepository.fetchCurrentUserProfile(background = true)
             assertTrue(LinuxDoRepository.hasActiveServerRateLimitWait())
 
-            // 3. Foreground read dispatched AFTER the 429 succeeding with 200 OK immediately clears stale wait & banner.
+            // A visible verification can finish while the server still requires waiting.
+            LinuxDoRepository.clearLocalChallengeRateLimitCooldown()
+            val postVerificationReads = AtomicInteger()
             UserApiKeyAuthManager.webViewHttpExecutor = { _, _, _, _ ->
-                200 to """{"topic_list":{"topics":[{"id":901,"title":"验证后刷新出的新帖","slug":"fresh","posts_count":1,"views":10,"posters":[]}]},"users":[]}"""
+                postVerificationReads.incrementAndGet()
+                200 to """{"topic_list":{"topics":[]},"users":[]}"""
             }
-            val topics = LinuxDoRepository.fetchTopics("latest.json", page = 0)
-            assertEquals(1, topics.size)
-            assertEquals(0L, LinuxDoRepository.serverRateLimitUntilMs.value)
-            assertFalse(LinuxDoRepository.isRateLimitedNow())
+            val paused = assertFailsWith<ApiReadException> {
+                LinuxDoRepository.fetchTopics("latest.json", page = 0)
+            }
+            assertEquals(ApiFailureKind.RateLimited, paused.kind)
+            assertEquals(0, postVerificationReads.get())
+            assertTrue(LinuxDoRepository.hasActiveServerRateLimitWait())
+            LinuxDoRepository.clearTransientRateLimit()
 
             // 4. Epoch race guard: a foreground read dispatched BEFORE a newer 429 must NOT clear the newer 429.
             val started = CompletableDeferred<Unit>()
@@ -944,6 +965,7 @@ class AndroidNetworkRecoveryTest {
             assertTrue(LinuxDoRepository.serverRateLimitUntilMs.value - System.currentTimeMillis() in 85_000L..90_000L)
             assertTrue(LinuxDoRepository.isRateLimitedNow())
         } finally {
+            LinuxDoRepository.clearTransientRateLimit()
             UserApiKeyAuthManager.platformHandlesChallengeAndRateLimit = prevPlatformHandles
         }
     }

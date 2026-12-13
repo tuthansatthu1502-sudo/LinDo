@@ -9,6 +9,7 @@ import {
   SiteBadgesModal,
 } from "../components/SecondaryScreens";
 import {
+  fetchSiteCategories, fetchUserCardDetail, fetchPublicUserProfile,
   clearTopicDetailCache,
   markSingleNotificationRead,
   publishReply,
@@ -38,6 +39,67 @@ vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }),
 }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
+
+it.each([true, false])("home only reuses an authenticated browser login (fresh=%s)", async fresh => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+  clearTopicDetailCache();
+  const paths: string[] = [];
+  const user = { userId: 1, username: "reader" };
+  invoke.mockReset().mockImplementation(async (cmd: string, args) => {
+    if (cmd === "bootstrap_state") return {
+      platform: "macos", isAuthorized: true, recentBrowserLoginMs: fresh ? 8000 : 0, state: { currentUser: user },
+    };
+    if (cmd === "site_request") {
+      const path = new URL(args.url).pathname;
+      paths.push(path);
+      const body = path === "/latest.json" ? { topic_list: { topics: [{ id: 10, title: "home", posts_count: 1 }] } }
+        : path === "/session/current.json" ? { current_user: user } : {};
+      return { status: 200, body: JSON.stringify(body) };
+    }
+    return {};
+  });
+  const node = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(node);
+  try {
+    await act(async () => root.render(React.createElement(App)));
+    expect(paths).toContain("/latest.json");
+    await act(async () => listeners.get("lindo://state-updated")!({ payload: null }));
+    expect(paths.filter(p => p === "/session/current.json")).toHaveLength(fresh ? 0 : 1);
+    expect(paths.filter(p => p === "/site.json" || p.startsWith("/u/"))).toEqual([]);
+  } finally {
+    await act(async () => root.unmount());
+    node.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("home and profile never try a different endpoint after a challenge", async () => {
+  clearTopicDetailCache();
+  const paths: string[] = [];
+  invoke.mockReset().mockImplementation(async (cmd: string, args) => {
+    if (cmd !== "site_request") return {};
+    paths.push(new URL(args.url).pathname);
+    return { status: 429, isChallenge: true, body: "" };
+  });
+  await fetchSiteCategories();
+  await expect(fetchPublicUserProfile("alpha")).rejects.toMatchObject({status: 429});
+  expect(paths).toEqual(["/site.json", "/u/alpha.json"]);
+});
+
+it("home avoids duplicate card reads and never reuses them across accounts", async () => {
+  clearTopicDetailCache();
+  let calls = 0;
+  invoke.mockReset().mockImplementation(async (cmd: string) => {
+    if (cmd !== "site_request") return {};
+    return { status: 200, body: JSON.stringify({ user: { username: "alpha", id: ++calls } }) };
+  });
+  await Promise.all([fetchUserCardDetail("alpha"), fetchUserCardDetail("alpha")]);
+  expect((await fetchUserCardDetail("alpha")).user.id).toEqual(1);
+  resetNotificationReadState();
+  expect((await fetchUserCardDetail("alpha")).user.id).toEqual(2);
+  clearTopicDetailCache();
+});
 
 it.each(["sidebar", "corner-pill", "automatic", "reconnect-sidebar"])(
   "%s passive verification dismisses the shield while staying in Settings without a proactive Settings row",
@@ -531,6 +593,8 @@ it("recovers DiscoverView hot topics and ProfileSettingsView sub-sheets after ve
     });
     expect(verifyResolves).toBe(1);
     expect(topReads).toBe(2);
+    expect(markReadCalls).toBe(1); // Do not send the backlog with the visible read.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1300)); });
     expect(markReadCalls).toBe(2);
     expect(node.textContent).toContain("验证恢复后的热门榜");
 
@@ -749,8 +813,14 @@ it("ProfileSettingsView keeps activityError and bookmarksError visible with veri
     await act(async () => buttonContaining("活动")!.click());
     expect(node.textContent).toContain("已加载的动态条目");
 
-    // Switch filter to 回复 -> fails with 403 while list still has 1 item & !activityHasMore
-    await act(async () => buttonContaining("回复")!.click());
+    // Settings stays mounted behind the sheet and also has controls containing “回复”.
+    const repliesTab = [...node.querySelectorAll("button")].find(
+      (el) => el.textContent?.trim() === "我的回复"
+    );
+    expect(repliesTab).toBeDefined();
+    await act(async () => repliesTab!.click());
+    expect(activityCalls).toBe(2);
+    expect(baseProps.onUpdatePreferences).not.toHaveBeenCalled();
     expect(node.textContent).toContain("已加载的动态条目");
     const verifyBtn = buttonContaining("去验证");
     const retryBtn = buttonContaining("重试");

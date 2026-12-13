@@ -4,7 +4,6 @@ import do_.linux.lindo.core.compose.toCloudItem
 import do_.linux.lindo.core.network.AdaptiveTokenBucket
 import do_.linux.lindo.core.network.AttemptBudget
 import do_.linux.lindo.core.network.Cf429AdaptiveClassifier
-import do_.linux.lindo.core.network.Cf429Decision
 import do_.linux.lindo.core.network.CfClearanceAuthority
 import do_.linux.lindo.core.network.NetworkPolicyEngine
 import do_.linux.lindo.core.network.PriorityGate
@@ -88,24 +87,13 @@ class NetworkPolicyEngineTddTest {
     }
 
     @Test
-    fun t2_adaptiveTwoStageCf429Classifier_protectsHealthyIncumbentThenEscalates() {
+    fun t2_challengeBackoffCoalescesBurstHitsAndResetsOnHealthyResponse() {
         val classifier = Cf429AdaptiveClassifier()
-
-        // Healthy incumbent + first 429 challenge -> short cooldown to protect ticket
-        val first = classifier.classify(hasHealthyIncumbent = true, nowMs = 10_000L)
-        assertTrue(first is Cf429Decision.ShortCooldown, "1st burst with healthy incumbent should short-cooldown, got $first")
-
-        // Second consecutive 429 challenge within 12s -> escalate immediately to single-flight verify!
-        val second = classifier.classify(hasHealthyIncumbent = true, nowMs = 13_000L)
-        assertEquals(Cf429Decision.EscalateVerify, second)
-
-        // Healthy 2xx resets burst state
-        classifier.noteHealthy2xx()
-        assertTrue(classifier.classify(hasHealthyIncumbent = true, nowMs = 20_000L) is Cf429Decision.ShortCooldown)
-
-        // Without healthy incumbent -> escalate on very first hit!
-        classifier.noteHealthy2xx()
-        assertEquals(Cf429Decision.EscalateVerify, classifier.classify(hasHealthyIncumbent = false, nowMs = 30_000L))
+        assertEquals(30_000L, classifier.challengeBackoff(10_000L))
+        assertEquals(27_000L, classifier.challengeBackoff(13_000L))
+        assertEquals(60_000L, classifier.challengeBackoff(40_000L))
+        assertTrue(classifier.confirm("default", 110_000L))
+        assertEquals(30_000L, classifier.challengeBackoff(110_000L))
     }
 
     @Test
@@ -865,23 +853,11 @@ class NetworkPolicyEngineTddTest {
                 verified = true
             )
             assertTrue(CfClearanceAuthority.hasHealthyIncumbent())
-            val hitAt54s = NetworkPolicyEngine.cf429Classifier.classify(
-                hasHealthyIncumbent = CfClearanceAuthority.hasHealthyIncumbent(),
-                nowMs = 54_300L
-            )
-            assertTrue(hitAt54s is Cf429Decision.ShortCooldown, "First burst 429 with healthy cf_clearance must back off without purging clearance")
+            assertEquals(30_000L, NetworkPolicyEngine.cf429Classifier.challengeBackoff(54_300L))
             assertTrue(CfClearanceAuthority.hasHealthyIncumbent())
-            NetworkPolicyEngine.cf429Classifier.noteHealthy2xx()
-            val nextSingleBurst = NetworkPolicyEngine.cf429Classifier.classify(
-                hasHealthyIncumbent = CfClearanceAuthority.hasHealthyIncumbent(),
-                nowMs = 58_000L
-            )
-            assertTrue(nextSingleBurst is Cf429Decision.ShortCooldown, "2xx recovery must reset 429 burst streak")
-            val sustainedSecondHit = NetworkPolicyEngine.cf429Classifier.classify(
-                hasHealthyIncumbent = CfClearanceAuthority.hasHealthyIncumbent(),
-                nowMs = 60_000L
-            )
-            assertEquals(Cf429Decision.EscalateVerify, sustainedSecondHit, "2nd consecutive 429 within 12s window must escalate to verify")
+            NetworkPolicyEngine.cf429Classifier.reset()
+            assertEquals(30_000L, NetworkPolicyEngine.cf429Classifier.challengeBackoff(58_000L))
+            assertEquals(28_000L, NetworkPolicyEngine.cf429Classifier.challengeBackoff(60_000L))
 
             // 3. Unchallenged backup restoration stays intact across subsequent verified=false syncs (zero self-deletion)
             CfClearanceAuthority.clearIncumbent()
@@ -1035,11 +1011,9 @@ class NetworkPolicyEngineTddTest {
 
     @Test
     fun t16_v1124_rotatedProbe429Adoption_snoozeUiClear_connectCacheFirst_and_cf429Backoff() = runBlocking {
-        // 1. Cf429AdaptiveClassifier default first-hit cooldown is 2_500ms when healthy incumbent exists
         val classifier = Cf429AdaptiveClassifier()
-        val first429 = classifier.classify(hasHealthyIncumbent = true, nowMs = 10_000L)
-        assertEquals(Cf429Decision.ShortCooldown(2_500L), first429)
-        assertEquals(Cf429Decision.EscalateVerify, classifier.classify(hasHealthyIncumbent = true, nowMs = 12_600L))
+        assertEquals(30_000L, classifier.challengeBackoff(10_000L))
+        assertEquals(27_400L, classifier.challengeBackoff(12_600L))
 
         // 2. ManualForceRefreshPolicy.evaluateRotatedXhrProbe never blacklists 429 or 5xx (even with cf-mitigated: challenge)
         assertEquals(

@@ -1,9 +1,12 @@
 package do_.linux.lindo.core.network
 
+import do_.linux.lindo.core.copy.platformCopy
+
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import do_.linux.lindo.core.runUiSafeStateWrite
+import java.net.InetAddress
 
 enum class EchRoutingMode(
     val prefValue: String,
@@ -22,11 +25,14 @@ enum class EchRoutingMode(
     ),
     SYSTEM_DEFAULT(
         prefValue = "system_default",
-        labelZh = "系统默认",
+        labelZh = platformCopy("跟随系统网络", "Theo mạng hệ thống"),
         descZh = "关闭内置 ECH 直连，完全沿用系统默认 DNS 与网络栈；切换实时生效，无需重启"
     );
 
     companion object {
+        fun fromSelectablePref(raw: String?): EchRoutingMode =
+            if (fromPref(raw) == SYSTEM_DEFAULT) SYSTEM_DEFAULT else SMART_AUTO
+
         fun fromPref(raw: String?): EchRoutingMode =
             when (raw?.trim()?.lowercase()) {
                 "smart_auto", "smart_bypass", "", null -> SMART_AUTO
@@ -34,6 +40,67 @@ enum class EchRoutingMode(
                 "system_default" -> SYSTEM_DEFAULT
                 else -> SMART_AUTO
             }
+    }
+}
+
+internal enum class SystemDnsClassification {
+    FAKE_IP, PUBLIC, UNKNOWN;
+
+    companion object {
+        fun classify(addresses: List<InetAddress>): SystemDnsClassification {
+            if (addresses.any { address ->
+                    val octets = address.address
+                    octets.size == 4 && (octets[0].toInt() and 0xff) == 198 &&
+                        (octets[1].toInt() and 0xff) in 18..19
+                }) return FAKE_IP
+            return if (addresses.isNotEmpty() && addresses.all(::isPublic)) PUBLIC else UNKNOWN
+        }
+
+        private fun isPublic(address: InetAddress): Boolean {
+            val octets = address.address.map { it.toInt() and 0xff }
+            val (first, second, third) = octets
+            if (octets.size == 16) {
+                return first in 0x20..0x3f && !(first == 0x20 && second == 0x01 && third == 0x0d && octets[3] == 0xb8)
+            }
+            return first in 1..223 && first !in setOf(10, 127) &&
+                !(first == 100 && second in 64..127) &&
+                !(first == 169 && second == 254) &&
+                !(first == 172 && second in 16..31) &&
+                !(first == 192 && (second == 168 || (second == 0 && third in setOf(0, 2)) || (second == 88 && third == 99))) &&
+                !(first == 198 && (second in 18..19 || (second == 51 && third == 100))) &&
+                !(first == 203 && second == 0 && third == 113)
+        }
+    }
+}
+
+internal class FakeIpProbeHistory(private var provisional: Boolean = false) {
+    var detected = provisional
+        private set
+    private var consecutivePublic = 0
+
+    val confirmed get() = !provisional
+    val awaitingSecondPublic get() = consecutivePublic > 0
+
+    fun discardHint() {
+        if (provisional) detected = false
+        provisional = false
+    }
+
+    fun observe(result: SystemDnsClassification) {
+        // A persisted hint may bridge an unknown startup only. A fresh public
+        // answer overrides it. Two negatives are required after a live hit.
+        if (result != SystemDnsClassification.UNKNOWN) discardHint()
+        when (result) {
+            SystemDnsClassification.FAKE_IP -> {
+                detected = true
+                consecutivePublic = 0
+            }
+            SystemDnsClassification.UNKNOWN -> consecutivePublic = 0
+            SystemDnsClassification.PUBLIC -> if (detected && ++consecutivePublic >= 2) {
+                detected = false
+                consecutivePublic = 0
+            }
+        }
     }
 }
 
@@ -54,7 +121,9 @@ data class EchRuntimeSnapshot(
     val lastBindErrno: Int = 0,
     val echHandshakeCount: Long = 0L,
     val lastEchAccepted: Boolean = false,
-    val lastError: String = ""
+    val lastError: String = "",
+    val hasIpv4Route: Boolean = true,
+    val privateDnsActive: Boolean = false
 )
 
 data class EchRouteDecision(
@@ -101,7 +170,8 @@ fun decideEchGatewayRoute(
     hasSysProxy: Boolean,
     canBindPhys: Boolean,
     proxyTunnelUnreachable: Boolean = false,
-    upstreamFakeIpDetected: Boolean = false
+    upstreamFakeIpDetected: Boolean = false,
+    hasIpv4Route: Boolean = true
 ): EchRouteDecision = when (mode) {
     EchRoutingMode.SYSTEM_DEFAULT -> EchRouteDecision(
         shouldRun = false,
@@ -111,7 +181,7 @@ fun decideEchGatewayRoute(
     EchRoutingMode.SMART_AUTO -> {
         val hasProxyOrVpn = vpnNow || hasSysProxy || upstreamFakeIpDetected
         EchRouteDecision(
-            shouldRun = !hasProxyOrVpn,
+            shouldRun = hasIpv4Route && !hasProxyOrVpn,
             bypassVpn = false,
             yielded = false
         )
@@ -133,6 +203,8 @@ object EchRoutingPolicy {
     @Volatile
     var onSelectMode: ((EchRoutingMode) -> Unit)? = null
 
+    @Volatile var clearNetworkMemory: (() -> Boolean)? = null
+
     @Volatile
     var leafVerifier: ((derBytes: ByteArray, expectedHost: String) -> Boolean)? = null
 
@@ -152,6 +224,7 @@ object EchRoutingPolicy {
 
     fun resetForTest() {
         onSelectMode = null
+        clearNetworkMemory = null
         leafVerifier = null
         runUiSafeStateWrite {
             mode = EchRoutingMode.SMART_AUTO
@@ -212,6 +285,9 @@ object EchRoutingPolicy {
         ) {
             return "检测到代理/VPN · 已自动使用代理通道（关闭代理后自动启用直连）"
         }
+        if (snap.mode == EchRoutingMode.SMART_AUTO && !snap.hasIpv4Route && !snap.active) {
+            return platformCopy("当前没有 IPv4 出站路由 · 跟随系统网络", "Hiện không có tuyến IPv4 ra ngoài · Theo mạng hệ thống")
+        }
         if (snap.mode == EchRoutingMode.ECH_PRIORITY && snap.vpnActive && snap.vpnLockdownYielded && !snap.active) {
             return "当前 VPN 禁止绕过 · 已自动回退代理通道（在 VPN 分应用绕过 Lindo 可固定直连）"
         }
@@ -238,6 +314,8 @@ object EchRoutingPolicy {
             "iface=${s.physicalIface.ifBlank { "none" }} echCount=${s.echHandshakeCount} " +
             "lastEch=${s.lastEchAccepted}" +
             (if (s.upstreamFakeIpDetected) " fakeIp=true" else "") +
+            (if (!s.hasIpv4Route) " ipv4=false" else "") +
+            (if (s.privateDnsActive) " privateDns=true" else "") +
             (if (s.tlsBridgeOnly && s.okhttpBridgePort > 0) " tlsBridge=true bridgePort=${s.okhttpBridgePort}" else "") +
             if (s.lastError.isNotBlank()) " err=${s.lastError}" else ""
     }

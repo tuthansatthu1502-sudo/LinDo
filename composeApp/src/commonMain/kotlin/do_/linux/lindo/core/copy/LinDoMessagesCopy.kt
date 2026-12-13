@@ -39,6 +39,8 @@ enum class LinDoMessagesCopy(original: String, vietnamese: String = original) : 
     // 站内私信抽屉
     PM_TAB_INBOX("收件箱", "Hộp thư đến"),
     PM_TAB_SENT("已发送", "Đã gửi"),
+    PM_TAB_NEW("新消息", "Mới"),
+    PM_TAB_UNREAD("未读", "Chưa đọc"),
     PM_TAB_ARCHIVE("归档", "Lưu trữ"),
     PM_WRITE_ACTION("写私信", "viết tin nhắn riêng tư"),
     PM_SHEET_TITLE("站内私信", "Tin nhắn riêng tư trên trang web"),

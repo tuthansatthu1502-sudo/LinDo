@@ -2,6 +2,7 @@ pub mod bridge;
 pub(crate) mod forum_recovery;
 pub mod crypto_rsa;
 pub mod ech_desktop;
+mod network_memory;
 pub mod legacy;
 #[cfg(target_os = "macos")]
 mod macos_update;
@@ -35,6 +36,11 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, RunEvent, State, Theme, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn lindo_macos_protect_main_webview(webview: *mut std::ffi::c_void);
+}
 
 pub(crate) static EXPLICIT_QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 static DROPPED_FILE_ALLOWLIST: OnceLock<Mutex<HashMap<PathBuf, Instant>>> = OnceLock::new();
@@ -152,6 +158,7 @@ impl From<&PersistedState> for BootstrapState {
 #[serde(rename_all = "camelCase")]
 pub struct BootstrapPayload {
     pub is_authorized: bool,
+    pub recent_browser_login_ms: u64,
     state: BootstrapState,
     pub platform: String,
 }
@@ -172,6 +179,7 @@ async fn bootstrap_state(engine: State<'_, Arc<BridgeEngine>>) -> Result<Bootstr
         });
     }
     engine.spawn_warmup();
+    let recent_browser_login_ms = engine.recent_browser_login_ms(std::time::Instant::now());
     let snapshot = BootstrapState::from(&*engine.state.lock().unwrap());
     let is_authorized = snapshot.current_user.is_some();
     let platform = if cfg!(target_os = "macos") {
@@ -184,6 +192,7 @@ async fn bootstrap_state(engine: State<'_, Arc<BridgeEngine>>) -> Result<Bootstr
     .to_string();
     Ok(BootstrapPayload {
         is_authorized,
+        recent_browser_login_ms,
         state: snapshot,
         platform,
     })
@@ -1848,6 +1857,11 @@ async fn get_diag_runtime_snapshot(
 }
 
 #[tauri::command]
+async fn clear_network_memory() -> Result<(), String> {
+    ech_desktop::clear_network_memory()
+}
+
+#[tauri::command]
 async fn get_ech_status(
     engine: State<'_, Arc<BridgeEngine>>,
 ) -> Result<ech_desktop::EchDesktopSnapshot, String> {
@@ -2545,6 +2559,7 @@ fn validate_site_attachment_url(raw_url: &str) -> Result<url::Url, String> {
     if parsed.scheme() != "https" {
         return Err("仅支持通过 HTTPS 下载社区附件".to_string());
     }
+    validate_attachment_redirect_url(&parsed)?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("附件链接包含非法凭据段".to_string());
     }
@@ -2649,8 +2664,8 @@ fn is_blocked_ipv4(ip: std::net::Ipv4Addr) -> bool {
 }
 
 fn validate_attachment_redirect_url(next_url: &url::Url) -> Result<(), String> {
-    if next_url.scheme() != "https" {
-        return Err("已拦截非 HTTPS 的附件重定向".to_string());
+    if next_url.scheme() != "https" || next_url.port().is_some() {
+        return Err("附件仅支持标准 HTTPS 端口".to_string());
     }
     if !next_url.username().is_empty() || next_url.password().is_some() {
         return Err("已拦截包含凭据段的附件重定向".to_string());
@@ -3311,8 +3326,10 @@ async fn download_attachment_via_http(
     let client = build_attachment_http_client(&snapshot.user_agent, ech_active)?;
 
     let mut current_url = start_url.clone();
-    let mut tried_direct_fallback = false;
-    let mut active_client = client;
+    // A cross-origin redirect must never regain the original credentials later in the chain.
+    let mut send_session = platform_bridge::is_verification_origin(original_url)
+        && start_url.origin() == original_url.origin();
+    let active_client = client;
 
     let (resp, final_url) = {
         let mut hop = 0usize;
@@ -3325,7 +3342,7 @@ async fn download_attachment_via_http(
 
             // Strictly scope Discourse/Cloudflare cookies to `linux.do` origin ONLY;
             // never leak `_t` / `_forum_session` to CDN or third-party redirect hops.
-            if current_url.host_str().is_some_and(is_linux_do_host)
+            if send_session && current_url.origin() == original_url.origin()
                 && !snapshot.cookie_header.is_empty()
             {
                 req = req.header("Cookie", &snapshot.cookie_header);
@@ -3333,12 +3350,6 @@ async fn download_attachment_via_http(
 
             let resp = match req.send().await {
                 Ok(r) => r,
-                Err(e) if ech_active && !tried_direct_fallback && hop == 0 => {
-                    tried_direct_fallback = true;
-                    active_client = build_attachment_http_client(&snapshot.user_agent, false)?;
-                    let _ = e;
-                    continue;
-                }
                 Err(e) => {
                     return Ok(SiteAttachmentDownloadResult::err(
                         0,
@@ -3380,6 +3391,7 @@ async fn download_attachment_via_http(
                         err_msg,
                     ));
                 }
+                send_session &= next_url.origin() == original_url.origin();
                 current_url = next_url;
                 hop += 1;
                 continue;
@@ -3559,7 +3571,7 @@ async fn download_and_open_site_attachment(
 
     // Stage 1: For `linux.do` origin URLs, try same-origin WebView fetch first so we leverage
     // the WebView's authentic TLS fingerprint, cookies, `cf_clearance`, and ECH gateway directly.
-    if is_forum_origin && snapshot.origin_ready {
+    if is_forum_origin && platform_bridge::is_verification_origin(&parsed_url) && snapshot.origin_ready {
         if let Ok(wv_res) = engine
             .fetch_site_attachment_via_webview(parsed_url.as_str(), MAX_WEBVIEW_ATTACHMENT_BYTES)
             .await
@@ -3901,6 +3913,10 @@ pub fn run() {
             BridgeEngine::bind_app_handle(app.handle());
             bridge::enable_high_refresh();
             if let Some(main_win) = app.get_webview_window("main") {
+                #[cfg(target_os = "macos")]
+                main_win.with_webview(|webview| unsafe {
+                    lindo_macos_protect_main_webview(webview.inner());
+                })?;
                 let init_appearance = {
                     app.try_state::<Arc<BridgeEngine>>()
                         .map(|e| e.state.lock().unwrap().preferences.appearance.clone())
@@ -4073,6 +4089,7 @@ pub fn run() {
             clear_startup_log,
             get_diag_runtime_snapshot,
             get_ech_status,
+            clear_network_memory,
             dismiss_challenge_loop_hint,
             export_diagnostic_log,
             quit_app
@@ -4840,6 +4857,134 @@ mod tests {
     }
 
     #[test]
+    fn mixed_x64_and_arm64_windows_and_linux_assets_resolve_strictly_by_arch() {
+        let rel = serde_json::json!({
+            "tag_name": "v1.1.61",
+            "published_at": "2026-12-12T12:00:00Z",
+            "body": "- 新增 Windows 与 Linux ARM64 原生包",
+            "assets": [
+                {
+                    "name": "Lindo-1.1.61-windows-arm64-setup.exe",
+                    "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                    "browser_download_url": "https://github.com/lucaslus/LinDo/releases/download/v1.1.61/Lindo-1.1.61-windows-arm64-setup.exe"
+                },
+                {
+                    "name": "Lindo-1.1.61-windows-arm64.msi",
+                    "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+                    "browser_download_url": "https://github.com/lucaslus/LinDo/releases/download/v1.1.61/Lindo-1.1.61-windows-arm64.msi"
+                },
+                {
+                    "name": "Lindo-1.1.61-windows-x64-setup.exe",
+                    "digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+                    "browser_download_url": "https://github.com/lucaslus/LinDo/releases/download/v1.1.61/Lindo-1.1.61-windows-x64-setup.exe"
+                },
+                {
+                    "name": "Lindo-1.1.61-windows-x64.msi",
+                    "digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+                    "browser_download_url": "https://github.com/lucaslus/LinDo/releases/download/v1.1.61/Lindo-1.1.61-windows-x64.msi"
+                },
+                {
+                    "name": "Lindo-1.1.61-linux-aarch64.AppImage",
+                    "digest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+                    "browser_download_url": "https://github.com/lucaslus/LinDo/releases/download/v1.1.61/Lindo-1.1.61-linux-aarch64.AppImage"
+                },
+                {
+                    "name": "Lindo-1.1.61-linux-arm64.deb",
+                    "digest": "sha256:6666666666666666666666666666666666666666666666666666666666666666",
+                    "browser_download_url": "https://github.com/lucaslus/LinDo/releases/download/v1.1.61/Lindo-1.1.61-linux-arm64.deb"
+                },
+                {
+                    "name": "Lindo-1.1.61-linux-aarch64.rpm",
+                    "digest": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+                    "browser_download_url": "https://github.com/lucaslus/LinDo/releases/download/v1.1.61/Lindo-1.1.61-linux-aarch64.rpm"
+                },
+                {
+                    "name": "Lindo-1.1.61-linux-x86_64.AppImage",
+                    "digest": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+                    "browser_download_url": "https://github.com/lucaslus/LinDo/releases/download/v1.1.61/Lindo-1.1.61-linux-x86_64.AppImage"
+                },
+                {
+                    "name": "Lindo-1.1.61-linux-amd64.deb",
+                    "digest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+                    "browser_download_url": "https://github.com/lucaslus/LinDo/releases/download/v1.1.61/Lindo-1.1.61-linux-amd64.deb"
+                },
+                {
+                    "name": "Lindo-1.1.61-linux-x86_64.rpm",
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "browser_download_url": "https://github.com/lucaslus/LinDo/releases/download/v1.1.61/Lindo-1.1.61-linux-x86_64.rpm"
+                }
+            ]
+        });
+
+        let win_arm_nsis = parse_github_release_for_desktop_with_sums_and_kind(
+            &rel,
+            None,
+            None,
+            "1.1.60",
+            "windows",
+            "arm64",
+            WindowsInstallKind::NsisExe,
+        );
+        assert!(win_arm_nsis.has_update);
+        assert_eq!(win_arm_nsis.arch, "windows-arm64");
+        assert!(win_arm_nsis.zip_url.ends_with("Lindo-1.1.61-windows-arm64-setup.exe"));
+        assert_eq!(win_arm_nsis.sha256, "1111111111111111111111111111111111111111111111111111111111111111");
+
+        let win_arm_msi = parse_github_release_for_desktop_with_sums_and_kind(
+            &rel,
+            None,
+            None,
+            "1.1.60",
+            "windows",
+            "arm64",
+            WindowsInstallKind::Msi,
+        );
+        assert!(win_arm_msi.has_update);
+        assert!(win_arm_msi.zip_url.ends_with("Lindo-1.1.61-windows-arm64.msi"));
+        assert_eq!(win_arm_msi.sha256, "2222222222222222222222222222222222222222222222222222222222222222");
+
+        let win_x64_nsis = parse_github_release_for_desktop_with_sums_and_kind(
+            &rel,
+            None,
+            None,
+            "1.1.60",
+            "windows",
+            "x64",
+            WindowsInstallKind::NsisExe,
+        );
+        assert!(win_x64_nsis.has_update);
+        assert!(win_x64_nsis.zip_url.ends_with("Lindo-1.1.61-windows-x64-setup.exe"));
+        assert_eq!(win_x64_nsis.sha256, "3333333333333333333333333333333333333333333333333333333333333333");
+
+        let win_x64_msi = parse_github_release_for_desktop_with_sums_and_kind(
+            &rel,
+            None,
+            None,
+            "1.1.60",
+            "windows",
+            "x64",
+            WindowsInstallKind::Msi,
+        );
+        assert!(win_x64_msi.has_update);
+        assert!(win_x64_msi.zip_url.ends_with("Lindo-1.1.61-windows-x64.msi"));
+        assert_eq!(win_x64_msi.sha256, "4444444444444444444444444444444444444444444444444444444444444444");
+
+        let linux_arm = parse_github_release_for_desktop(&rel, None, "1.1.60", "linux", "arm64");
+        assert!(linux_arm.has_update);
+        assert_eq!(linux_arm.arch, "linux-arm64");
+        assert!(linux_arm.zip_url.ends_with("Lindo-1.1.61-linux-aarch64.AppImage"));
+        assert!(linux_arm.dmg_url.ends_with("Lindo-1.1.61-linux-arm64.deb"));
+        assert_eq!(linux_arm.sha256, "5555555555555555555555555555555555555555555555555555555555555555");
+
+        let linux_x64 = parse_github_release_for_desktop(&rel, None, "1.1.60", "linux", "x64");
+        assert!(linux_x64.has_update);
+        assert_eq!(linux_x64.arch, "linux-x64");
+        assert!(linux_x64.zip_url.ends_with("Lindo-1.1.61-linux-x86_64.AppImage"));
+        assert!(linux_x64.dmg_url.ends_with("Lindo-1.1.61-linux-amd64.deb"));
+        assert_eq!(linux_x64.sha256, "8888888888888888888888888888888888888888888888888888888888888888");
+    }
+
+    #[test]
     fn unique_update_filename_embeds_version_timestamp_pid_and_preserves_package_extension() {
         let exe_a = build_unique_update_filename(
             "https://github.com/lucaslus/LinDo/releases/download/v1.1.60/Lindo-1.1.60-windows-x64-setup.exe?token=1",
@@ -5026,6 +5171,7 @@ mod tests {
         )
         .is_ok());
         for bad_redir in [
+            "https://linux.do:8443/uploads/test.pdf",
             "http://cdn3.ldstatic.com/original/file.pdf",
             "https://127.0.0.1/secret.pdf",
             "https://192.168.1.10/secret.pdf",

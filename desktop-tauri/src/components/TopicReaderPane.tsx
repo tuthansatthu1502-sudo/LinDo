@@ -54,7 +54,7 @@ import {
   SiteError,
   togglePostBookmark,
   togglePostReaction,
-  useRateLimitAutoRecovery,
+  useServerWait,
   voteInPoll,
 } from "../lib/api";
 import { forumRecoveryAction, shouldOfferManualVerifyEscape } from "../lib/verificationStatus";
@@ -69,7 +69,7 @@ import {
   prepareCookedHtmlCached,
   rememberTrustedExternalHost,
 } from "../lib/cooked";
-import { observeCookedForumImages, useForumImageSrc } from "../lib/forumMedia";
+import { detachQuoteImages, observeCookedForumImages, useForumImageSrc } from "../lib/forumMedia";
 import { observeCookedRichContent } from "../lib/richDecorators";
 import {
   computeFilterScrollTarget,
@@ -89,7 +89,7 @@ import {
 import {
   computeBoostStats,
   formatCompactCount,
-  formatRelativeTime,
+  formatPostTime,
   isHolographicTitle,
   resolveAvatarUrl,
   resolveCategoryVisual,
@@ -111,9 +111,12 @@ import {
 } from "../lib/postReplyJump";
 
 interface TopicReaderPaneProps {
+  expandFloorRepliesByDefault?: boolean;
+  showExactPostTime?: boolean;
+  compactAdjacentReplyQuote?: boolean;
   onViewportScroll?: (topicId: number, scrollTop: number) => void;
   resumeScrollTop?: number;
-  onViewportFloor?: (topicId: number, floor: number) => void;
+  onViewportFloor?: (topicId: number, floor: number, regular: boolean) => void;
   pauseLiveUpdates?: boolean;
   summary: TopicSummary | null;
   detail: TopicDetailModel | null;
@@ -159,7 +162,7 @@ interface TopicReaderPaneProps {
   onNavigateTopicLink: (topicId: number, postNumber?: number, title?: string, fromFloor?: number) => void;
   onSelectCategory?: (categoryId?: number, slug?: string) => void;
   onSelectTag?: (tag: string) => void;
-  onOpenInAppUrl?: (url: string, opts?: { compact?: boolean }) => void;
+  onOpenInAppUrl?: (url: string, opts?: { compact?: boolean; appTitle?: string }) => void;
   onPmArchiveChanged?: () => void;
   onRequestGuestLogin: (title: string, subtitle: string) => void;
   onTriggerVerify: () => void;
@@ -304,6 +307,16 @@ export function createReplyFetchQueue() {
   };
 }
 
+// Mount the indicator only for a visible wait. Fetches and intersection checks run immediately.
+function ReaderLoadingHint({ children }: { children: React.ReactNode }) {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setVisible(true), 140);
+    return () => window.clearTimeout(timer);
+  }, []);
+  return visible ? <>{children}</> : null;
+}
+
 function LazyReaderLoad({ label, load, onScrollUp = false }: {
   label: string;
   load: (element: HTMLElement, isCurrent: () => boolean) => Promise<boolean | void>;
@@ -400,9 +413,21 @@ function LazyReaderLoad({ label, load, onScrollUp = false }: {
     };
   }, [attempt, rearm, label, onScrollUp]);
   return (
-    <div ref={ref} className="relative min-h-px text-center text-[12px]" style={{ color: "var(--ink-secondary)" }}>
+    <div ref={ref} className={`relative text-center text-[12px] ${onScrollUp ? "min-h-px" : "min-h-11"}`} style={{ color: "var(--ink-secondary)" }}>
       {onScrollUp && state === "waiting" && <button type="button" className="sr-only focus:not-sr-only" onClick={() => setAttempt(n => n + 1)}>加载{label}</button>}
-      {state === "loading" && <span role="status" className={onScrollUp ? "pointer-events-none absolute inset-x-0 bottom-0" : undefined}>{label}加载中…</span>}
+      {state === "loading" && (
+        <ReaderLoadingHint>
+          <span
+            role="status"
+            aria-label={`正在加载${label}`}
+            data-lazy-reader-loading={label}
+            className={`pointer-events-none absolute inset-x-0 flex items-center justify-center gap-1.5 whitespace-nowrap ${onScrollUp ? "bottom-0 py-1.5" : "inset-y-0"}`}
+          >
+            <MascotIllustration pose="waiting" sizePx={20} className="lindo-mascot-sway" />
+            <span>加载中</span>
+          </span>
+        </ReaderLoadingHint>
+      )}
       {state === "failed" && <button type="button" onClick={() => { setState("waiting"); setAttempt(n => n + 1); }}>{error} · 点击重试</button>}
     </div>
   );
@@ -701,6 +726,23 @@ const ReplyThumbPreview = React.memo<{
   );
 });
 
+const expandedQuoteCleanup = new WeakMap<HTMLElement, () => void>();
+
+function releaseQuote(quote: HTMLElement) {
+  expandedQuoteCleanup.get(quote)?.();
+  expandedQuoteCleanup.delete(quote);
+  detachQuoteImages(quote);
+}
+
+function replaceQuote(quote: HTMLElement, html: string) {
+  quote.querySelectorAll<HTMLElement>("blockquote").forEach(releaseQuote);
+  releaseQuote(quote);
+  quote.innerHTML = html;
+  const images = observeCookedForumImages(quote);
+  const rich = observeCookedRichContent(quote);
+  expandedQuoteCleanup.set(quote, () => { images(); rich(); });
+}
+
 /**
  * Memoized post HTML body so scrolling, visible-floor updates, or quote popovers NEVER re-run
  * `prepareCookedHtml` or `dangerouslySetInnerHTML`, keeping native text selection 100% intact & 120fps smooth.
@@ -729,9 +771,11 @@ const MemoizedCookedBody = React.memo<{
       [rawHtml, stripPolls, currentTopicId]
     );
     useEffect(() => {
-      const cleanupImgs = observeCookedForumImages(bodyRef.current);
-      const cleanupRich = observeCookedRichContent(bodyRef.current);
+      const body = bodyRef.current;
+      const cleanupImgs = observeCookedForumImages(body);
+      const cleanupRich = observeCookedRichContent(body);
       return () => {
+        body?.querySelectorAll<HTMLElement>("blockquote").forEach(releaseQuote);
         cleanupImgs();
         cleanupRich();
       };
@@ -757,6 +801,14 @@ const MemoizedCookedBody = React.memo<{
     prev.quoteFloor === next.quoteFloor
 );
 
+function ExactFloorTime({ floor, iso }: { floor: number; iso: string }) {
+  return (
+    <span className="min-w-0 text-right">
+      #{floor} · <time dateTime={iso}>{formatPostTime(iso, true)}</time>
+    </span>
+  );
+}
+
 function ToolbarTopicTitle({ title }: { title: string }) {
   const [expanded, setExpanded] = useState(false);
   return (
@@ -775,6 +827,9 @@ function ToolbarTopicTitle({ title }: { title: string }) {
 }
 
 export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
+  expandFloorRepliesByDefault = false,
+  showExactPostTime = false,
+  compactAdjacentReplyQuote = true,
   onViewportFloor,
   onViewportScroll,
   resumeScrollTop,
@@ -866,6 +921,40 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   const replyFetchQueue = useMemo(() => createReplyFetchQueue(), [detail?.id]);
   useEffect(() => () => replyFetchQueue.cancelPending(), [replyFetchQueue]);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+
+  // On WebView2 the offscreen estimates can change again after the visible floor
+  // updates. During a tail append that can make Chromium move a stationary reader.
+  const previousPage = useRef<{ topic: number; last: number; count: number } | null>(null);
+  const lastPostId = detail?.posts.at(-1)?.id;
+  useLayoutEffect(() => {
+    const root = scrollContainerRef.current;
+    if (!root || document.documentElement.dataset.platform !== "windows") return;
+    const previous = previousPage.current;
+    previousPage.current = detail && lastPostId != null
+      ? { topic: detail.id, last: lastPostId, count: detail.posts.length }
+      : null;
+    // Keep normal anchoring for earlier pages, gaps, topic switches and replacements.
+    if (!previous || !detail || previous.topic !== detail.id ||
+        previous.count >= detail.posts.length || detail.posts[previous.count - 1]?.id !== previous.last) return;
+    const saved = root.style.overflowAnchor;
+    root.style.overflowAnchor = "none";
+    let height = -1, stableFrames = 0, frames = 0;
+    const restore = () => { root.style.overflowAnchor = saved; };
+    const measure = () => {
+      const next = root.scrollHeight;
+      stableFrames = next === height ? stableFrames + 1 : 0;
+      height = next;
+      // Stop after two unchanged frames, bounded even if media keeps resizing.
+      if (stableFrames >= 2 || ++frames >= 8) restore();
+      else frame = requestAnimationFrame(measure);
+    };
+    let frame = requestAnimationFrame(measure);
+    return () => {
+      cancelAnimationFrame(frame);
+      restore();
+    };
+  }, [detail?.id, lastPostId, detail?.posts.length]);
+
   const headlineRef = useRef<HTMLHeadingElement | null>(null);
   const [headlineAboveToolbar, setHeadlineAboveToolbar] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -899,7 +988,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       options?: {
         focusFooter?: boolean;
         highlight?: boolean;
-        mode?: "exact" | "nearest" | "last";
+        mode?: "exact" | "nearest" | "last" | "resume";
         behavior?: ScrollBehavior;
       }
     ) => {
@@ -943,7 +1032,9 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         return;
       }
 
-      const topPadding = Math.max(headerHeightRef.current, 56) + 12;
+      // Use the same reading line as collectVisibleFloors. A gap here slowly
+      // walks the saved position back one reply on each close and reopen.
+      const topPadding = mode === "resume" ? headerHeightRef.current : Math.max(headerHeightRef.current, 56) + 12;
       const bottomPadding = 72;
       const floorTopInContent = container.scrollTop + (floorRect.top - containerRect.top);
       const available = container.clientHeight - topPadding - bottomPadding;
@@ -1250,6 +1341,12 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   const expandedRepliesMapRef = useRef(expandedRepliesMap);
   expandedRepliesMapRef.current = expandedRepliesMap;
   const [replyExpansion, setReplyExpansion] = useState<Record<number, boolean>>({});
+  const prevExpandFloorRepliesRef = useRef(expandFloorRepliesByDefault);
+  useEffect(() => {
+    if (prevExpandFloorRepliesRef.current === expandFloorRepliesByDefault) return;
+    prevExpandFloorRepliesRef.current = expandFloorRepliesByDefault;
+    setReplyExpansion({});
+  }, [expandFloorRepliesByDefault]);
   const [fetchedReplyCounts, setFetchedReplyCounts] = useState<Record<number, number>>({});
   const [resolvedParentMap, setResolvedParentMap] = useState<Record<number, PostItemModel>>({});
   const [loadingParentFloors, setLoadingParentFloors] = useState<Set<number>>(() => new Set());
@@ -1671,9 +1768,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         if (isExpanded) {
           const orig = bq.dataset.lindoQuoteExcerptHtml;
           if (orig !== undefined) {
-            bq.innerHTML = orig;
-            observeCookedForumImages(bq);
-            observeCookedRichContent(bq);
+            replaceQuote(bq, orig);
           }
           quoteExpandBtn.setAttribute("aria-expanded", "false");
           quoteExpandBtn.setAttribute("title", "展开完整引用");
@@ -1685,9 +1780,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           if (bq.dataset.lindoQuoteExcerptHtml === undefined) {
             bq.dataset.lindoQuoteExcerptHtml = bq.innerHTML;
           }
-          bq.innerHTML = cachedFull;
-          observeCookedForumImages(bq);
-          observeCookedRichContent(bq);
+          replaceQuote(bq, cachedFull);
           quoteExpandBtn.setAttribute("aria-expanded", "true");
           quoteExpandBtn.setAttribute("title", "收起完整引用");
           return;
@@ -1713,9 +1806,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
               currentTopicId: qTopicId,
             });
             bq.dataset.lindoQuoteFullHtml = fullPrepared;
-            bq.innerHTML = fullPrepared;
-            observeCookedForumImages(bq);
-            observeCookedRichContent(bq);
+            replaceQuote(bq, fullPrepared);
             quoteExpandBtn.setAttribute("aria-expanded", "true");
             quoteExpandBtn.setAttribute("title", "收起完整引用");
           })
@@ -1842,7 +1933,9 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
             openUrl(assessment.normalizedUrl);
           } else if (openInAppUrl) {
             if (wantsCompact) {
-              openInAppUrl(assessment.normalizedUrl, { compact: true });
+              const card = target.closest('[data-special-kind="mapp"]');
+              const title = card?.querySelector(".lindo-embed-title")?.textContent?.trim();
+              openInAppUrl(assessment.normalizedUrl, title ? { compact: true, appTitle: title } : { compact: true });
             } else {
               openInAppUrl(assessment.normalizedUrl);
             }
@@ -2071,6 +2164,20 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     if (resumeScrollTop !== undefined) {
       container.scrollTop = resumeScrollTop;
       clearFloorFlash();
+      // Offscreen rows in WebView2 start with estimated heights. Preserve the
+      // pixel offset within a long reply, but realign if it is a different floor.
+      const row = targetFloor && container.querySelector<HTMLElement>(`[data-floor="${targetFloor}"]`);
+      if (row) {
+        const correct = () => {
+          const top = container.getBoundingClientRect().top + headerHeightRef.current;
+          const rect = row.getBoundingClientRect();
+          if (rect.top > top + 2 || rect.bottom < top) {
+            alignFloorElement(container, row, { behavior: "instant", mode: "resume" });
+          }
+        };
+        correct();
+        return attachJumpSettleWatch(container, [row, row.parentElement ?? row], correct, 650);
+      }
       return;
     }
     if (targetFloor && (targetFloor > 1 || focusTargetFooter)) {
@@ -2092,14 +2199,15 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         const alignTarget = () =>
           alignFloorElement(container, targetEl, {
             focusFooter: focusTargetFooter,
-            highlight: !focusTargetFooter,
+            highlight: highlightTargetFloor && !focusTargetFooter,
+            mode: highlightTargetFloor ? "exact" : "resume",
             behavior: "instant" as ScrollBehavior,
           });
         alignTarget();
-        if (focusTargetFooter || highlightTargetFloor) {
+        if (focusTargetFooter || highlightTargetFloor || targetFloor > 1) {
           cleanupWatch = attachJumpSettleWatch(
             container,
-            [targetEl],
+            [targetEl, targetEl.parentElement ?? targetEl],
             alignTarget,
             focusTargetFooter ? 1500 : 650
           );
@@ -2291,6 +2399,18 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   const onViewportScrollRef = useRef(onViewportScroll);
   onViewportScrollRef.current = onViewportScroll;
 
+  // Windows replaces estimated offscreen heights when the active floor changes.
+  // If the user was at the edge, keep that same edge until the next batch arrives.
+  const waitingAtEdge = useRef<{ posts: PostItemModel[]; scrollTop: number; floor: number; jump: number } | null>(null);
+  useLayoutEffect(() => {
+    const edge = waitingAtEdge.current;
+    waitingAtEdge.current = null;
+    const root = scrollContainerRef.current;
+    if (!root || !edge || edge.posts !== detail?.posts || edge.floor !== currentVisibleFloor ||
+        edge.jump !== jumpSequence.current || Math.abs(root.scrollTop - edge.scrollTop) > 1) return;
+    if (root.scrollHeight - root.clientHeight - root.scrollTop > 1) root.scrollTop = root.scrollHeight;
+  }, [currentVisibleFloor, detail?.posts]);
+
   // 144Hz zero-jank scroll tracking: ZERO React re-renders during active scrolling (updates floor badge via direct DOM ref, settles React state & unread dwell only on scroll idle!)
   useEffect(() => {
     const container = scrollContainerRef.current;
@@ -2373,14 +2493,17 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           }
         }
       }
-      if (container.scrollTop > 0 && container.scrollHeight - viewBottom <= 2 && visibleNow.length) {
-        bestFloor = visibleNow[visibleNow.length - 1];
-      }
+      const distBottom = container.scrollHeight - viewBottom;
+      const atEdge = container.scrollTop > 0 && distBottom <= 2 && visibleNow.length > 0;
+      if (atEdge) bestFloor = visibleNow[visibleNow.length - 1];
       if (isAuthorized && visibleNow.length > 0) {
         desktopScreenTrack.updateVisiblePosts(visibleNow, confirmedReadFloorRef.current);
       }
 
-      if (visibleNow.length && bestFloor > 0) viewportFloorCallback.current?.(curDetail.id, bestFloor);
+      if (visibleNow.length && bestFloor > 0 && container.clientHeight > 0) {
+        viewportFloorCallback.current?.(curDetail.id, bestFloor,
+          !onlyOpFilter && !summaryFilter && curDetail.archetype !== "private_message");
+      }
       if (bestFloor !== visibleFloorRef.current) {
         visibleFloorRef.current = bestFloor;
         if (floorBadgeTextRef.current) {
@@ -2389,6 +2512,10 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       }
 
       if (commitReactState) {
+        waitingAtEdge.current = atEdge && document.documentElement.dataset.platform === "windows" &&
+          !pendingScrollRef.current && performance.now() >= jumpSettlingUntilRef.current
+          ? { posts: curDetail.posts, scrollTop: container.scrollTop, floor: bestFloor, jump: jumpSequence.current }
+          : null;
         setCurrentVisibleFloor((prev) =>
           prev === visibleFloorRef.current ? prev : visibleFloorRef.current
         );
@@ -2398,7 +2525,6 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       }
 
       // Auto-load next post stream chunk near bottom
-      const distBottom = container.scrollHeight - viewBottom;
       if (distBottom < 460 && !loadingMoreBottomRef.current && !onlyOpFilter) {
         const loadedIds = new Set(curDetail.posts.map((p) => p.id));
         const lastPost = curDetail.posts[curDetail.posts.length - 1];
@@ -2878,14 +3004,11 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   };
 
   const readerRecoveryAction = forumRecoveryAction(errorMessage);
-  const readerRetrySecs = useRateLimitAutoRecovery(
-    errorMessage && (!detail || detail.posts.length === 0) ? retryAt : 0,
-    onRefresh
-  );
+  const readerWait = useServerWait(errorMessage ? retryAt : 0);
   const showReaderVerifyEscape = shouldOfferManualVerifyEscape({
     message: errorMessage,
     isChallenge429: errorIsChallenge429,
-    retrySecs: readerRetrySecs,
+    retrySecs: readerWait.seconds,
     retryAt,
   });
 
@@ -3664,7 +3787,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
               className="lindo-interactive flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1"
               style={{ color: "var(--ink-primary)" }}
             >
-              {detail.archived ? <LinDoIcons.Reply size={14} /> : <LinDoIcons.Archive size={14} />}
+              {detail.archived ? <LinDoIcons.Inbox size={16} /> : <LinDoIcons.Archive size={16} />}
               <span>{detail.archived ? "移回收件箱" : "归档私信"}</span>
             </button>
           )}
@@ -3840,9 +3963,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           <div className="flex flex-col items-center justify-center py-20 text-center">
             <MascotIllustration pose="retry" sizePx={58} className="mb-3" />
             <p className="text-[13.5px]" style={{ color: "var(--ink-secondary)" }}>
-              {readerRetrySecs > 0
-                ? `请求较频繁，${readerRetrySecs} 秒后自动恢复…`
-                : errorMessage}
+              {readerWait.hint ?? errorMessage}
             </p>
             {showReaderVerifyEscape || readerRecoveryAction === "去验证" ? (
               <div className="mt-3.5 flex items-center justify-center gap-2.5">
@@ -3877,6 +3998,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
               </div>
             ) : (
               <button
+                disabled={readerWait.seconds > 0}
                 type="button"
                 onClick={() => {
                   if (readerRecoveryAction) {
@@ -4013,7 +4135,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                         <span>（帖子已被作者删除）</span>
                       </div>
                       <span className="shrink-0 tabular-nums">
-                        {formatRelativeTime(post.createdAt)} · #{post.postNumber}
+                        {formatPostTime(post.createdAt, showExactPostTime)} · #{post.postNumber}
                       </span>
                     </div>
                   </React.Fragment>
@@ -4068,7 +4190,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                         className="shrink-0 text-[11.5px] tabular-nums"
                         style={{ color: "var(--ink-tertiary)" }}
                       >
-                        {formatRelativeTime(post.createdAt)}
+                        {formatPostTime(post.createdAt, showExactPostTime)}
                       </span>
                     </div>
                   </React.Fragment>
@@ -4111,7 +4233,9 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                 targetInlineReply.nonce !== lastHandledInlineJumpNonceRef.current
                   ? targetInlineReply.replyPost
                   : null;
-              const repliesOpen = forcedInlineReply ? true : (replyExpansion[post.id] ?? true);
+              const repliesOpen = forcedInlineReply
+                ? true
+                : (replyExpansion[post.id] ?? expandFloorRepliesByDefault);
               const remoteReplies = includeRemoteReplies
                 ? forcedInlineReply
                   ? mergeInlineReplies(expandedRepliesMap[post.id] ?? [], [forcedInlineReply])
@@ -4123,6 +4247,19 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                 : Math.max(localChildReplies.length, inlineReplies.length);
               const targetReplyFloor =
                 post.replyToPostNumber && post.replyToPostNumber > 0 ? post.replyToPostNumber : null;
+              const prevVisiblePost = postIdx > 0 ? detail?.posts[postIdx - 1] : undefined;
+              const prevHasMiddleGap = Boolean(
+                prevVisiblePost && (middleGaps.get(prevVisiblePost.id)?.length ?? 0) > 0
+              );
+              const isCompactAdjacentReplyHint = Boolean(
+                compactAdjacentReplyQuote &&
+                  targetReplyFloor &&
+                  prevVisiblePost &&
+                  prevVisiblePost.postNumber === targetReplyFloor &&
+                  !prevVisiblePost.isDeletedTombstone &&
+                  !prevVisiblePost.isSmallAction &&
+                  !prevHasMiddleGap
+              );
               const repliedPost = targetReplyFloor ? postsByFloor.get(targetReplyFloor) : undefined;
               const selfPreviewMeta = targetReplyFloor
                 ? extractPostReplyPreview(post.id, post.cookedHtml)
@@ -4194,11 +4331,12 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                 </button>
               );
 
+              const exactTime = showExactPostTime && post.createdAt;
               const authorHeaderMeta = (
                 <>
                   {/* 第一行：昵称 + 管理盾牌 + 作者荣誉徽章 + 状态 Emoji + 楼主 + 最佳解答 | 右侧楼层时间 */}
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <div className={exactTime ? "flex flex-wrap items-center gap-x-2 gap-y-0.5" : "flex items-center justify-between gap-2"}>
+                    <div className={`flex min-w-0 flex-wrap items-center gap-1.5${exactTime ? " grow basis-[6rem]" : ""}`}>
                       <button
                         type="button"
                         onClick={() => onInspectUser(post.username)}
@@ -4271,7 +4409,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                     </div>
 
                     <div
-                      className="flex shrink-0 items-center gap-1.5 text-[11.5px] tabular-nums"
+                      className="ml-auto flex max-w-full shrink-0 items-center gap-1.5 text-[11.5px] tabular-nums"
                       style={{ color: "var(--ink-tertiary)" }}
                     >
                       {isAuthorized &&
@@ -4306,8 +4444,14 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                           <span>{(post.version ?? 2) - 1}</span>
                         </button>
                       )}
-                      <span>{formatRelativeTime(post.createdAt)}</span>
-                      <span>#{post.postNumber}</span>
+                      {exactTime ? (
+                        <ExactFloorTime floor={post.postNumber} iso={exactTime} />
+                      ) : (
+                        <>
+                          <span>{formatPostTime(post.createdAt, false)}</span>
+                          <span>#{post.postNumber}</span>
+                        </>
+                      )}
                     </div>
                   </div>
 
@@ -4405,9 +4549,29 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
 
               const floorContentBody = (
                 <>
-                  {/* 回复目标楼层上下文预览卡片（若正文首段已直接引用同楼层，则由单张引用卡统一承担，避免双重头部堆叠） */}
+                  {/* 回复目标楼层上下文预览卡片（紧邻上一楼且开启精简时仅显示一行轻量提示；否则展示完整上下文摘录卡） */}
                   {targetReplyFloor && !alreadyQuotedSameFloor && (
+                    isCompactAdjacentReplyHint ? (
+                      <button
+                        type="button"
+                        data-compact-reply-hint={targetReplyFloor}
+                        onClick={() => {
+                          void jumpToFloor(targetReplyFloor, post.postNumber);
+                        }}
+                        title={`定位至 #${targetReplyFloor} 楼`}
+                        className="lindo-interactive mt-1 inline-flex max-w-full items-center gap-1 rounded px-1 py-0.5 text-[11.8px] cursor-pointer"
+                        style={{ color: "var(--ink-tertiary)" }}
+                      >
+                        <LinDoIcons.Reply size={12} className="shrink-0 opacity-75" />
+                        <span className="shrink-0">回复</span>
+                        <span className="truncate font-medium" style={{ color: "var(--ink-secondary)" }}>
+                          {targetReplyDisplayName}
+                        </span>
+                        <span className="shrink-0 tabular-nums">· #{targetReplyFloor} 楼</span>
+                      </button>
+                    ) : (
                     <div
+                      data-full-reply-card={targetReplyFloor}
                       onClick={() => {
                         void jumpToFloor(targetReplyFloor, post.postNumber);
                       }}
@@ -4503,6 +4667,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                         </div>
                       )}
                     </div>
+                    )
                   )}
 
                   {/* 正文富文本渲染（独立 Memo 隔离，零楼层悬浮重绘，紧凑清晰阅读节奏） */}
@@ -5390,6 +5555,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                       }}
                     >
                       {inlineReplies.map((rep, rIdx) => {
+                        const replyTime = showExactPostTime && rep.createdAt;
                         const repIsOp =
                           Boolean(detail.opUsername) &&
                           rep.username.toLowerCase() === detail.opUsername.toLowerCase();
@@ -5423,8 +5589,8 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                               </button>
 
                               <div className="min-w-0 flex-1">
-                                <div className="flex items-center justify-between gap-2">
-                                  <div className="flex min-w-0 items-center gap-1.5">
+                                <div className={replyTime ? "flex flex-wrap items-center gap-x-2 gap-y-0.5" : "flex items-center justify-between gap-2"}>
+                                  <div className={`flex min-w-0 items-center gap-1.5${replyTime ? " grow basis-[6rem]" : ""}`}>
                                     <button
                                       type="button"
                                       onClick={() => onInspectUser(rep.username)}
@@ -5450,12 +5616,14 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                     type="button"
                                     onClick={() => void jumpToFloor(rep.postNumber, post.postNumber)}
                                     title={`定位至 #${rep.postNumber} 楼`}
-                                    className="lindo-interactive inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[11.5px] tabular-nums cursor-pointer"
+                                    className="lindo-interactive ml-auto inline-flex max-w-full shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[11.5px] tabular-nums cursor-pointer"
                                     style={{ color: "var(--ink-tertiary)" }}
                                   >
-                                    <span>
-                                      {formatRelativeTime(rep.createdAt)} · #{rep.postNumber}
-                                    </span>
+                                    {replyTime ? (
+                                      <ExactFloorTime floor={rep.postNumber} iso={replyTime} />
+                                    ) : (
+                                      <span>{rep.createdAt && formatPostTime(rep.createdAt, false) + " · "}#{rep.postNumber}</span>
+                                    )}
                                     <LinDoIcons.ChevronRight size={11.5} className="opacity-70" />
                                   </button>
                                 </div>
@@ -5937,12 +6105,21 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
               )}
 
             {loadingMoreBottom && (
-              <div
-                className="flex items-center justify-center py-4 text-[12px]"
-                style={{ color: "var(--ink-secondary)" }}
-              >
-                <span>正在加载后续楼层...</span>
-              </div>
+              <ReaderLoadingHint>
+                {/* Use the reader's bottom padding. Removing the indicator must not shrink scrollHeight. */}
+                <div className="relative h-0">
+                  <div
+                    role="status"
+                    aria-label="加载后续楼层"
+                    data-reader-loading-bottom="1"
+                    className="pointer-events-none absolute inset-x-0 top-0 flex h-11 items-center justify-center gap-1.5 whitespace-nowrap text-[12px]"
+                    style={{ color: "var(--ink-secondary)" }}
+                  >
+                    <MascotIllustration pose="waiting" sizePx={22} className="lindo-mascot-sway" />
+                    <span>加载中</span>
+                  </div>
+                </div>
+              </ReaderLoadingHint>
             )}
 
             {/* 底部零度娘「没有更多了」收尾提示 + 原地增量续拉评论刷新图标（绝不整页重载或跳位） */}

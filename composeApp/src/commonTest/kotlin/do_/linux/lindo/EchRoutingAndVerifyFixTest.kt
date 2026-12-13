@@ -1,5 +1,9 @@
 package do_.linux.lindo
 
+import do_.linux.lindo.core.network.FakeIpProbeHistory
+import do_.linux.lindo.core.network.SystemDnsClassification
+import java.net.InetAddress
+
 import do_.linux.lindo.core.connect.ScreenTrackEngine
 import do_.linux.lindo.core.copy.LinDoNetworkCopy
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
@@ -129,7 +133,7 @@ class EchRoutingAndVerifyFixTest {
 
         assertTrue(EchRoutingMode.SMART_AUTO.labelZh in setOf("智能推荐", "智能模式（推荐）"))
         assertTrue(EchRoutingMode.ECH_PRIORITY.labelZh in setOf("直连优先", "直连优先（穿透代理）"))
-        assertTrue(EchRoutingMode.SYSTEM_DEFAULT.labelZh in setOf("系统默认", "系统默认网络"))
+        assertEquals("跟随系统网络", EchRoutingMode.SYSTEM_DEFAULT.labelZh)
     }
 
     @Test
@@ -202,6 +206,24 @@ class EchRoutingAndVerifyFixTest {
         val diag = EchRoutingPolicy.toDiagnosticLine()
         assertTrue(diag.contains("vpnYield=true"), "Missing vpnYield in $diag")
         assertTrue(diag.contains("bindErrno=1"), "Missing bindErrno in $diag")
+
+        EchRoutingPolicy.publishSnapshot(
+            EchRuntimeSnapshot(
+                supported = true,
+                active = false,
+                mode = EchRoutingMode.SMART_AUTO,
+                physicalIface = "rmnet_data0",
+                hasIpv4Route = false,
+                privateDnsActive = true
+            )
+        )
+        assertEquals(
+            "当前没有 IPv4 出站路由 · 跟随系统网络",
+            EchRoutingPolicy.statusSubtitle()
+        )
+        val ipv6OnlyDiag = EchRoutingPolicy.toDiagnosticLine()
+        assertTrue(ipv6OnlyDiag.contains("ipv4=false"), "Missing ipv4=false in $ipv6OnlyDiag")
+        assertTrue(ipv6OnlyDiag.contains("privateDns=true"), "Missing privateDns=true in $ipv6OnlyDiag")
     }
 
 
@@ -779,5 +801,41 @@ class EchRoutingAndVerifyFixTest {
             UserApiKeyAuthManager.platformHandlesChallengeAndRateLimit = false
             LinuxDoRepository.clearTransientRateLimit()
         }
+    }
+}
+class Issue9RoutingPolicyTest {
+    @Test
+    fun mixedAddressesYieldInEitherOrderAndPrivateAnswersAreUnknown() {
+        fun classify(vararg addresses: String) =
+            SystemDnsClassification.classify(addresses.map(InetAddress::getByName))
+
+        assertEquals(SystemDnsClassification.FAKE_IP, classify("198.18.0.43", "2606:4700::1"))
+        assertEquals(SystemDnsClassification.FAKE_IP, classify("2606:4700::1", "198.19.255.255"))
+        assertEquals(SystemDnsClassification.PUBLIC, classify("1.1.1.1", "2606:4700::1"))
+        assertEquals(SystemDnsClassification.UNKNOWN, classify("172.19.1.10", "2606:4700::1"))
+        assertEquals(SystemDnsClassification.UNKNOWN, classify("192.0.2.10"))
+        assertEquals(SystemDnsClassification.UNKNOWN, classify())
+    }
+
+    @Test
+    fun twoIndependentPublicAnswersClearFakeIpAndUnknownInterruptsTheStreak() {
+        val history = FakeIpProbeHistory()
+        assertFalse(history.detected)
+        history.observe(SystemDnsClassification.FAKE_IP)
+        history.observe(SystemDnsClassification.PUBLIC)
+        assertTrue(history.detected)
+        history.observe(SystemDnsClassification.UNKNOWN)
+        history.observe(SystemDnsClassification.PUBLIC)
+        assertTrue(history.detected)
+        history.observe(SystemDnsClassification.PUBLIC)
+        assertFalse(history.detected)
+    }
+
+    @Test
+    fun ipv6OnlySmartRoutingUsesTheSystemAndStoredModesDoNotReviveLegacyOverrides() {
+        assertFalse(decideEchGatewayRoute(EchRoutingMode.SMART_AUTO, false, false, false, hasIpv4Route = false).shouldRun)
+        assertEquals(EchRoutingMode.SYSTEM_DEFAULT, EchRoutingMode.fromSelectablePref("system_default"))
+        assertEquals(EchRoutingMode.SMART_AUTO, EchRoutingMode.fromSelectablePref("direct_only"))
+        assertEquals(EchRoutingMode.SMART_AUTO, EchRoutingMode.fromSelectablePref(null))
     }
 }

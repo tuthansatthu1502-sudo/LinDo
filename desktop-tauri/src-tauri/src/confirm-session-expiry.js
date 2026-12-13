@@ -3,7 +3,7 @@
     if (location.origin !== 'https://linux.do') return evidence;
     const get = (path, accept) => fetch(path, {
         credentials: 'same-origin', cache: 'no-store', redirect: 'error',
-        headers: {Accept: accept}, signal: AbortSignal.timeout(8000)
+        headers: {Accept: accept, 'Discourse-Background': 'true'}, signal: AbortSignal.timeout(8000)
     });
     try {
         const me = await get('/session/current.json', 'application/json');

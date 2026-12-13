@@ -302,4 +302,82 @@ describe("Foreground unread notification parsing and live badge sync", () => {
     expect(sessionPollCount).toBe(4);
     expect(messageBusHits).toBe(0);
   });
+
+  it("holds back cold-start /session/current.json and /site.json while primary feed is blocked by challenge", async () => {
+    vi.useFakeTimers();
+    mockWindows("main");
+    let feedChallenged = true;
+    let sessionHits = 0;
+    let siteHits = 0;
+
+    mockIPC(async (cmd, args: any) => {
+      if (cmd === "bootstrap_state") {
+        return {
+          platform: "macos",
+          isAuthorized: true,
+          state: {
+            currentUser: { userId: 42, username: "jedilus", displayName: "Jedilus", trustLevel: 3 },
+            unreadNotifications: 0,
+            preferences: { autoOpenFirstTopic: false },
+          },
+        };
+      }
+      if (cmd !== "site_request") return {};
+      const url = new URL(args.url);
+      if (url.pathname === "/session/current.json") {
+        sessionHits += 1;
+        return {
+          status: 200,
+          body: JSON.stringify({
+            current_user: {
+              id: 42,
+              username: "jedilus",
+              name: "Jedilus",
+              avatar_template: "/u/jedilus/{size}.png",
+              trust_level: 3,
+              unread_notifications: 0,
+              unread_high_priority_notifications: 0,
+            },
+          }),
+        };
+      }
+      if (url.pathname === "/site.json") {
+        siteHits += 1;
+        return { status: 200, body: JSON.stringify({ categories: [] }) };
+      }
+      if (url.pathname === "/latest.json" || url.pathname === "/top.json") {
+        if (feedChallenged) {
+          return {
+            status: 403,
+            isChallenge: true,
+            body: "<!--lindo-cf-challenge--><html><title>Just a moment...</title></html>",
+          };
+        }
+        return { status: 200, body: JSON.stringify({ users: [], topic_list: { topics: [] } }) };
+      }
+      return { status: 200, body: "{}" };
+    }, { shouldMockEvents: true });
+
+    host = document.body.appendChild(document.createElement("div"));
+    root = createRoot(host);
+
+    await act(async () => {
+      root!.render(React.createElement(App));
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    expect(sessionHits).toBe(0);
+    expect(siteHits).toBe(0);
+
+    // Once primary feed recovers, homeReady flips true and both deferred calls proceed calmly
+    feedChallenged = false;
+    const retryBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(
+      (b) => b.textContent?.includes("完成验证") || b.textContent?.includes("重试")
+    );
+    if (retryBtn) {
+      await act(async () => {
+        retryBtn.click();
+        await vi.advanceTimersByTimeAsync(1_500);
+      });
+    }
+  });
 });

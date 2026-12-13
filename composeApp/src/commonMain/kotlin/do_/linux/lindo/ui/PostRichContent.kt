@@ -87,6 +87,7 @@ import do_.linux.lindo.core.copy.LinDoReaderCopy
 import do_.linux.lindo.core.copy.MediaBlockKind
 import do_.linux.lindo.core.copy.UnsupportedBlockKind
 import do_.linux.lindo.core.copy.isSiteVerificationError
+import do_.linux.lindo.core.copy.isVerificationRecoverableError
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.UserApiKeyAuthManager
 import coil3.compose.AsyncImage
@@ -905,7 +906,18 @@ private fun PostRichContentBody(
                 val postWideGallery = LocalPostWideImageGallery.current
                 var lightboxIndex by remember(node) { mutableStateOf<Int?>(null) }
                 node.urls.forEachIndexed { index, url ->
-                    var loadState by remember(url) { mutableIntStateOf(0) } // 0=loading, 1=loaded, -1=failed
+                    var attempt by remember(url) { mutableIntStateOf(0) }
+                    var loadState by remember(url, attempt) { mutableIntStateOf(0) } // 0 pending, 1 loaded, -1 transient, -2 manual
+                    var stalled by remember(url, attempt) { mutableStateOf(false) }
+                    val network = do_.linux.lindo.ui.components.LocalLinDoNetworkRestoreVersion.current
+                    val verification = do_.linux.lindo.ui.components.LocalSiteVerificationRestoreVersion.current
+                    LaunchedEffect(url, network, verification) {
+                        if (attempt == 0 && loadState == -1 && LinuxDoRepository.canResumePostImage(url)) attempt++
+                    }
+                    if (loadState == 0) LaunchedEffect(url, attempt) {
+                        delay(12_500)
+                        stalled = true
+                    }
                     var measuredOverride by remember(url) { mutableStateOf<Pair<Int, Int>?>(null) }
                     val fullUrl = node.fullUrls.getOrElse(index) { url }
                     val rawLink = node.linkUrls.getOrNull(index)?.trim().orEmpty()
@@ -927,9 +939,12 @@ private fun PostRichContentBody(
                         declaredAr ?: cachedDims?.let { (cw, ch) -> cw.toFloat() / ch.coerceAtLeast(1).toFloat() }
                     }
                     if (loadState < 0) {
-                        TextButton(onClick = {
-                            if (isExternalArticleLink) onOpenLink(linkTarget) else lightboxIndex = index
-                        }) { Text(platformCopy("查看图片", "Xem ảnh"), color = palette.activeChipText) }
+                        Row {
+                            TextButton(onClick = { attempt++ }) { Text(platformCopy("重试图片", "Thử lại ảnh"), color = palette.activeChipText) }
+                            TextButton(onClick = {
+                                if (isExternalArticleLink) onOpenLink(linkTarget) else lightboxIndex = index
+                            }) { Text(platformCopy("查看图片", "Xem ảnh"), color = palette.activeChipText) }
+                        }
                     } else {
                         val context = coil3.compose.LocalPlatformContext.current
                         val imageDensity = androidx.compose.ui.platform.LocalDensity.current.density
@@ -1015,34 +1030,41 @@ private fun PostRichContentBody(
                                         tint = palette.inkTertiary.copy(alpha = 0.45f)
                                     )
                                 }
-                                AsyncImage(
-                                    model = imageRequest,
-                                    contentDescription = alt,
-                                    contentScale = if (resolvedBox != null) ContentScale.Fit else ContentScale.Inside,
-                                    filterQuality = androidx.compose.ui.graphics.FilterQuality.Medium,
-                                    onSuccess = { success ->
-                                        val bmpW = success.result.image.width
-                                        val bmpH = success.result.image.height
-                                        if (bmpW > 0 && bmpH > 0) {
-                                            val logicalW = kotlin.math.round(bmpW / imageDensity).toInt().coerceAtLeast(1)
-                                            val logicalH = kotlin.math.round(bmpH / imageDensity).toInt().coerceAtLeast(1)
-                                            PostImageDimensionCache.put(url, logicalW, logicalH)
-                                            val actualAr = bmpW.toFloat() / bmpH.toFloat()
-                                            val curAr = effectiveAr
-                                            if (curAr != null && curAr > 0f && kotlin.math.abs(actualAr - curAr) / curAr > 0.05f) {
-                                                // Declared dimensions disagreed with decoded bitmap: snap to real aspect ratio cleanly
-                                                measuredOverride = logicalW to logicalH
+                                androidx.compose.runtime.key(url, attempt) {
+                                    AsyncImage(
+                                        model = imageRequest,
+                                        contentDescription = alt,
+                                        contentScale = if (resolvedBox != null) ContentScale.Fit else ContentScale.Inside,
+                                        filterQuality = androidx.compose.ui.graphics.FilterQuality.Medium,
+                                        onSuccess = { success ->
+                                            val bmpW = success.result.image.width
+                                            val bmpH = success.result.image.height
+                                            if (bmpW > 0 && bmpH > 0) {
+                                                val logicalW = kotlin.math.round(bmpW / imageDensity).toInt().coerceAtLeast(1)
+                                                val logicalH = kotlin.math.round(bmpH / imageDensity).toInt().coerceAtLeast(1)
+                                                PostImageDimensionCache.put(url, logicalW, logicalH)
+                                                val actualAr = bmpW.toFloat() / bmpH.toFloat()
+                                                val curAr = effectiveAr
+                                                if (curAr != null && curAr > 0f && kotlin.math.abs(actualAr - curAr) / curAr > 0.05f) {
+                                                    // Declared dimensions disagreed with decoded bitmap: snap to real aspect ratio cleanly
+                                                    measuredOverride = logicalW to logicalH
+                                                }
                                             }
+                                            loadState = 1
+                                        },
+                                        onError = { error ->
+                                            loadState = if (wasImageInterrupted(error.result.throwable)) -1 else -2
+                                        },
+                                        modifier = if (resolvedBox != null || isLoading) {
+                                            Modifier.fillMaxSize()
+                                        } else {
+                                            Modifier.widthIn(max = 560.dp).heightIn(max = 360.dp)
                                         }
-                                        loadState = 1
-                                    },
-                                    onError = { loadState = -1 },
-                                    modifier = if (resolvedBox != null || isLoading) {
-                                        Modifier.fillMaxSize()
-                                    } else {
-                                        Modifier.widthIn(max = 560.dp).heightIn(max = 360.dp)
-                                    }
-                                )
+                                    )
+                                }
+                                if (stalled && isLoading) {
+                                    TextButton(onClick = { attempt++ }) { Text(platformCopy("重试图片", "Thử lại ảnh"), color = palette.activeChipText) }
+                                }
                                 if (imageBadgeLabel != null) {
                                     val badgeShape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(999.dp)
                                     val badgeBg = if (palette.isLightweight) {
@@ -1532,7 +1554,7 @@ private fun NativePostPoll(
     androidx.compose.runtime.LaunchedEffect(siteVerifyVer) {
         if (siteVerifyVer == baselineSiteVerifyVer) return@LaunchedEffect
         baselineSiteVerifyVer = siteVerifyVer
-        if (error.isSiteVerificationError()) {
+        if (error.isVerificationRecoverableError()) {
             error = null
         }
     }
@@ -1568,7 +1590,10 @@ private fun NativePostPoll(
                     voters = latest.voters
                     isClosed = poll.closed || latest.closed
                 } else {
-                    error = if (submitted) LinDoReaderCopy.POLL_UPDATE_FAILED_RETRY.text else LinDoReaderCopy.POLL_SUBMIT_FAILED_RETRY.text
+                    error = LinuxDoRepository.lastMutationErrorOr(
+                        if (submitted) LinDoReaderCopy.POLL_UPDATE_FAILED_RETRY.text
+                        else LinDoReaderCopy.POLL_SUBMIT_FAILED_RETRY.text
+                    )
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
@@ -1599,7 +1624,7 @@ private fun NativePostPoll(
                     voters = removed.voters
                     isClosed = poll.closed || removed.closed
                 } else {
-                    error = LinDoReaderCopy.POLL_WITHDRAW_FAILED_RETRY.text
+                    error = LinuxDoRepository.lastMutationErrorOr(LinDoReaderCopy.POLL_WITHDRAW_FAILED_RETRY.text)
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
@@ -1883,6 +1908,13 @@ private fun NativePostPoll(
     }
 }
 
+private fun wasImageInterrupted(failure: Throwable): Boolean {
+    val response = (failure as? coil3.network.HttpException)?.response
+    return if (response != null) {
+        response.headers[LinuxDoRepository.MEDIA_DISCONNECTED] == "1"
+    } else failure is java.io.IOException
+}
+
 private fun isPostImageAssetUrl(rawUrl: String): Boolean {
     val cleanPath = rawUrl.substringBefore('#').substringBefore('?').lowercase()
     return cleanPath.endsWith(".png") ||
@@ -1915,8 +1947,10 @@ internal fun PostImageLightboxDialog(
     var offset by remember(currentIndex) { mutableStateOf(Offset.Zero) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var copiedLink by remember(currentIndex) { mutableStateOf(false) }
-    var loadOriginalFailed by remember(currentIndex) { mutableStateOf(false) }
-    var fullLoaded by remember(currentIndex) { mutableStateOf(false) }
+    var retry by remember(gallery, currentIndex) { mutableIntStateOf(0) }
+    var previewFailed by remember(gallery, currentIndex, retry) { mutableStateOf(false) }
+    var loadOriginalFailed by remember(gallery, currentIndex, retry) { mutableStateOf(false) }
+    var fullLoaded by remember(gallery, currentIndex, retry) { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     val focusRequester = remember { FocusRequester() }
     val platformContext = LocalPlatformContext.current
@@ -2062,29 +2096,34 @@ internal fun PostImageLightboxDialog(
                             }
                     )
                 }
-                AsyncImage(
-                    model = fullImageRequest,
-                    contentDescription = rawCaption.ifBlank { LinDoReaderCopy.IMAGE_PREVIEW_DESC.text },
-                    contentScale = ContentScale.Fit,
-                    filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
-                    onSuccess = {
-                        fullLoaded = true
-                    },
-                    onError = {
-                        if (!loadOriginalFailed && previewUrl != fullUrl && previewUrl.isNotBlank()) {
-                            loadOriginalFailed = true
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 8.dp, vertical = 52.dp)
-                        .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                            translationX = offset.x
-                            translationY = offset.y
-                        }
-                )
+                androidx.compose.runtime.key(displayUrl, retry) {
+                    AsyncImage(
+                        model = fullImageRequest,
+                        contentDescription = rawCaption.ifBlank { LinDoReaderCopy.IMAGE_PREVIEW_DESC.text },
+                        contentScale = ContentScale.Fit,
+                        filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
+                        onSuccess = {
+                            fullLoaded = true
+                        },
+                        onError = {
+                            if (!loadOriginalFailed && previewUrl != fullUrl && previewUrl.isNotBlank()) {
+                                loadOriginalFailed = true
+                            } else previewFailed = true
+                        },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 8.dp, vertical = 52.dp)
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                                translationX = offset.x
+                                translationY = offset.y
+                            }
+                    )
+                }
+                if (previewFailed) {
+                    TextButton(onClick = { retry++ }) { Text(platformCopy("重试图片", "Thử lại ảnh"), color = Color.White) }
+                }
             }
 
             // Top bar: gallery index / caption, zoom reset chip, Close button
@@ -2499,7 +2538,13 @@ private fun ForumSpecialEmbedCard(
             .background(bgBrush)
             .border(0.6.dp, borderColor, shape)
             .pointerHoverIcon(PointerIcon.Hand)
-            .clickable { onOpenLink(url) }
+            .clickable {
+                if (spec.kind == ForumSpecialEmbedKind.MINI_APP) {
+                    val owner = do_.linux.lindo.core.network.UserApiKeyAuthManager.currentUser?.username.orEmpty()
+                    AppLibrary.record(owner, url, spec.title)
+                }
+                onOpenLink(url)
+            }
             .padding(horizontal = 13.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)

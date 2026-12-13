@@ -86,7 +86,7 @@ object LocalComposerDrafts {
     fun restore(encoded: String?) {
         if (encoded.isNullOrBlank()) return
         runCatching { json.decodeFromString<List<ComposerDraft>>(encoded) }.getOrNull()?.filter { it.hasContent || it.action == ComposerAction.EDIT }?.forEach {
-            drafts[id(it.owner, it.key)] = it
+            drafts.merge(id(it.owner, it.key), it) { local, incoming -> if (local.updatedAt >= incoming.updatedAt) local else incoming }
         }
     }
     internal fun exportForAccount(owner: String): String = json.encodeToString(all(owner))

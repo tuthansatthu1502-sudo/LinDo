@@ -9,9 +9,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::ffi::{c_char, CStr};
 use std::fs;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,7 +33,6 @@ impl EchRoutingMode {
 
     pub fn from_pref(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "ech_priority" | "direct_only" => EchRoutingMode::EchPriority,
             "system_default" => EchRoutingMode::SystemDefault,
             "smart_auto" | "smart_bypass" | "" => EchRoutingMode::SmartAuto,
             _ => EchRoutingMode::SmartAuto,
@@ -50,6 +50,7 @@ pub struct EchDesktopSnapshot {
     pub sticky_ip: String,
     pub proxy_or_vpn_active: bool,
     pub tun_active: bool,
+    pub upstream_fake_ip: bool,
     pub http_proxy: String,
     pub route_iface: String,
     pub vpn_yielded: bool,
@@ -70,6 +71,10 @@ pub struct NetEnv {
     pub raw_proxy_server: String,
     pub tun_active: bool,
     pub route_iface: String,
+    pub ipv4_unavailable: bool,
+    pub upstream_fake_ip: bool,
+    dns_configuration: String,
+    network_identity: String,
 }
 
 impl NetEnv {
@@ -82,7 +87,7 @@ impl NetEnv {
             .unwrap_or_default();
         let pac_str = self.pac_url.as_deref().unwrap_or("");
         format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.sys_proxy,
             proxy_str,
             pac_str,
@@ -90,7 +95,8 @@ impl NetEnv {
             self.raw_proxy_server,
             self.tun_active,
             self.local_ip,
-            self.route_iface
+            self.route_iface,
+            self.dns_configuration, self.network_identity
         )
     }
 
@@ -111,6 +117,197 @@ impl NetEnv {
             String::new()
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DnsClassification {
+    FakeIp,
+    Public,
+    Unknown,
+}
+
+fn classify_system_dns(addresses: &[IpAddr]) -> DnsClassification {
+    if addresses.iter().any(|ip| matches!(ip, IpAddr::V4(ip) if matches!(ip.octets(), [198, 18 | 19, ..]))) {
+        return DnsClassification::FakeIp;
+    }
+    if !addresses.is_empty() && addresses.iter().all(|ip| match ip {
+        IpAddr::V4(ip) => {
+            let [a, b, c, _] = ip.octets();
+            (1..=223).contains(&a)
+                && !matches!((a, b, c),
+                    (10 | 127, _, _) | (100, 64..=127, _) | (169, 254, _) |
+                    (172, 16..=31, _) | (192, 168, _) | (192, 0, 0 | 2) |
+                    (192, 88, 99) | (198, 18 | 19, _) | (198, 51, 100) | (203, 0, 113))
+        }
+        IpAddr::V6(ip) => {
+            let octets = ip.octets();
+            (0x20..=0x3f).contains(&octets[0]) && !octets.starts_with(&[0x20, 0x01, 0x0d, 0xb8])
+        }
+    }) {
+        DnsClassification::Public
+    } else {
+        DnsClassification::Unknown
+    }
+}
+
+#[derive(Default)]
+struct FakeIpProbe {
+    signature: String,
+    generation: u64,
+    detected: bool,
+    consecutive_public: u8,
+    resolved_at: Option<Instant>,
+    in_flight: bool,
+    waited_for_startup: bool,
+    memory_key: Option<String>,
+    provisional: bool,
+    confirmed: bool,
+}
+
+impl FakeIpProbe {
+    fn use_system(&self) -> bool {
+        self.detected || self.provisional
+    }
+
+    fn record(&mut self, result: DnsClassification) {
+        if result != DnsClassification::Unknown {
+            self.confirmed = true;
+            self.provisional = false;
+        }
+        match result {
+            DnsClassification::FakeIp => {
+                self.detected = true;
+                self.consecutive_public = 0;
+            }
+            DnsClassification::Unknown => self.consecutive_public = 0,
+            DnsClassification::Public if self.detected => {
+                self.consecutive_public += 1;
+                if self.consecutive_public >= 2 {
+                    self.detected = false;
+                    self.consecutive_public = 0;
+                }
+            }
+            DnsClassification::Public => {}
+        }
+        self.resolved_at = Some(Instant::now());
+    }
+
+    fn reset(&mut self, signature: String) {
+        *self = Self { signature, generation: self.generation.wrapping_add(1), ..Self::default() };
+    }
+}
+
+const DNS_PROBE_TTL: Duration = Duration::from_secs(15);
+const DNS_STARTUP_WAIT: Duration = Duration::from_millis(250);
+static SYSTEM_DNS_PROBE: OnceLock<(Mutex<FakeIpProbe>, Condvar)> = OnceLock::new();
+
+fn history() -> &'static Mutex<crate::network_memory::History> {
+    static HISTORY: OnceLock<Mutex<crate::network_memory::History>> = OnceLock::new();
+    HISTORY.get_or_init(|| Mutex::new(crate::network_memory::History::load(
+        legacy::lindo_home_dir().join("routing-history-v1.json"), crate::network_memory::now())))
+}
+
+pub fn clear_network_memory() -> Result<(), String> {
+    let (state, _) = SYSTEM_DNS_PROBE.get_or_init(|| (Mutex::default(), Condvar::new()));
+    let mut probe = state.lock().unwrap();
+    history().lock().unwrap().clear().map_err(|_| "网络记忆清除失败".to_owned())?;
+    probe.memory_key = None;
+    probe.provisional = false;
+    crate::bridge::notify_system_dns_changed();
+    Ok(())
+}
+
+pub fn route_ticket() -> Option<(u64, bool)> {
+    let probe = SYSTEM_DNS_PROBE.get()?.0.lock().ok()?;
+    probe.memory_key.as_ref()?;
+    let snapshot = current_snapshot();
+    if snapshot.mode != "smart_auto" || snapshot.proxy_or_vpn_active ||
+        snapshot.upstream_fake_ip != probe.use_system() { return None; }
+    Some((probe.generation, snapshot.active))
+}
+
+pub fn record_route_success(ticket: Option<(u64, bool)>) {
+    let Some((generation, ech)) = ticket else { return };
+    let Some((state, _)) = SYSTEM_DNS_PROBE.get() else { return };
+    let probe = state.lock().unwrap();
+    if probe.generation == generation && probe.confirmed && probe.detected != ech {
+        if let Some(key) = &probe.memory_key {
+            history().lock().unwrap().success(key, ech, crate::network_memory::now());
+        }
+    }
+}
+
+fn system_fake_ip(mode: EchRoutingMode, env: &NetEnv, wait_for_initial: bool) -> bool {
+    let (state, settled) = SYSTEM_DNS_PROBE.get_or_init(|| (Mutex::default(), Condvar::new()));
+    let mut probe = state.lock().unwrap();
+    if mode != EchRoutingMode::SmartAuto || env.has_proxy_or_vpn() || env.ipv4_unavailable {
+        if !probe.signature.is_empty() {
+            probe.reset(String::new());
+            settled.notify_all();
+        }
+        return false;
+    }
+    let signature = env.signature();
+    if probe.signature != signature {
+        probe.reset(signature.clone());
+        if !env.network_identity.is_empty() && !env.dns_configuration.is_empty() {
+            let memory = history().lock().unwrap();
+            let key = memory.key(&format!("{}|{}|{}", env.network_identity, env.route_iface, env.dns_configuration));
+            probe.provisional = memory.hint(&key, crate::network_memory::now());
+            probe.memory_key = Some(key);
+        }
+    }
+    if probe.provisional {
+        probe.provisional = probe.memory_key.as_ref().is_some_and(|key|
+            history().lock().unwrap().hint(key, crate::network_memory::now()));
+    }
+    let generation = probe.generation;
+    if !probe.in_flight && probe.resolved_at.is_none_or(|at| at.elapsed() >= DNS_PROBE_TTL) {
+        probe.in_flight = true;
+        let worker = std::thread::Builder::new().name("lindo-system-dns".into()).spawn(move || {
+            let addresses = ("linux.do", 443).to_socket_addrs()
+                .map(|answers| answers.map(|address| address.ip()).collect::<Vec<_>>())
+                .unwrap_or_default();
+            let result = classify_system_dns(&addresses);
+            let current_signature = detect_net_env().signature();
+            let mut probe = state.lock().unwrap();
+            if generation != probe.generation { return; }
+            probe.in_flight = false;
+            if current_signature != signature {
+                settled.notify_all();
+                return;
+            }
+            let was_detected = probe.use_system();
+            probe.record(result);
+            if result != DnsClassification::Unknown && probe.consecutive_public == 0 {
+                if let Some(key) = &probe.memory_key {
+                    history().lock().unwrap().record(key, probe.detected, crate::network_memory::now());
+                }
+            }
+            settled.notify_all();
+            if was_detected != probe.use_system() {
+                crate::bridge::notify_system_dns_changed();
+            }
+        });
+        if worker.is_err() {
+            probe.in_flight = false;
+            probe.record(DnsClassification::Unknown);
+        }
+    }
+    if wait_for_initial && !probe.waited_for_startup && probe.resolved_at.is_none() && probe.in_flight {
+        probe.waited_for_startup = true;
+        (probe, _) = settled.wait_timeout_while(probe, DNS_STARTUP_WAIT, |probe| {
+            probe.generation == generation && probe.in_flight
+        }).unwrap();
+    }
+    probe.generation == generation && probe.use_system()
+}
+
+pub fn needs_dns_route_reconcile(mode: EchRoutingMode) -> bool {
+    let env = detect_net_env();
+    let snapshot = current_snapshot();
+    snapshot.mode == mode.as_str() &&
+        system_fake_ip(mode, &env, false) != snapshot.upstream_fake_ip
 }
 
 pub fn build_system_route_for_env(env: &NetEnv) -> GatewayRouteMode {
@@ -164,7 +361,7 @@ pub extern "C" fn lindo_ech_verify_leaf_der(
     let Ok(host_str) = (unsafe { CStr::from_ptr(host_utf8) }).to_str() else {
         return 0;
     };
-    if lindo_ech::verify_leaf_der(der, host_str) {
+    if lindo_ech::proxy::should_mitm_host(host_str) && lindo_ech::verify_leaf_der(der, host_str) {
         1
     } else {
         0
@@ -324,6 +521,7 @@ fn is_fake_or_tun_ip(ip_str: &str) -> bool {
 pub fn detect_net_env() -> NetEnv {
     let local_ip = probe_default_route_ipv4();
     let mut env = NetEnv {
+        ipv4_unavailable: local_ip.is_empty(),
         local_ip: local_ip.clone(),
         ..Default::default()
     };
@@ -338,6 +536,8 @@ pub fn detect_net_env() -> NetEnv {
     if let Ok(text) = std::str::from_utf8(&buf[..end]) {
         if let Ok(v) = serde_json::from_str::<Value>(text) {
             env.sys_proxy = v.get("sysProxy").and_then(|x| x.as_bool()).unwrap_or(false);
+            env.network_identity = v.get("networkIdentity").and_then(Value::as_str).unwrap_or_default().into();
+            env.dns_configuration = v.get("dnsConfiguration").and_then(Value::as_str).unwrap_or_default().into();
             let proxy_raw = v.get("httpProxy").and_then(|x| x.as_str()).unwrap_or("");
             env.http_proxy = parse_http_proxy_addr(proxy_raw);
             env.upstream_proxy = parse_upstream_proxy(proxy_raw);
@@ -355,6 +555,93 @@ pub fn detect_net_env() -> NetEnv {
         }
     }
     env
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn canonicalize_windows_dns_entries(
+    global_ns: &str,
+    global_dhcp_ns: &str,
+    interface_entries: &[(String, String, String)],
+) -> String {
+    let mut parts = Vec::new();
+    let g_ns = global_ns.trim();
+    let g_dhcp = global_dhcp_ns.trim();
+    if !g_ns.is_empty() || !g_dhcp.is_empty() {
+        parts.push(format!("global:{g_ns}/{g_dhcp}"));
+    }
+    let mut active_ifaces: Vec<(String, &str, &str)> = interface_entries
+        .iter()
+        .filter_map(|(id, ns, dhcp)| {
+            let ns_trim = ns.trim();
+            let dhcp_trim = dhcp.trim();
+            if ns_trim.is_empty() && dhcp_trim.is_empty() {
+                None
+            } else {
+                Some((id.trim().to_ascii_lowercase(), ns_trim, dhcp_trim))
+            }
+        })
+        .collect();
+    active_ifaces.sort_by(|a, b| a.0.cmp(&b.0));
+    for (id, ns, dhcp) in active_ifaces {
+        parts.push(format!("{id}:{ns}/{dhcp}"));
+    }
+    parts.join(";")
+}
+
+#[cfg(target_os = "windows")]
+fn read_windows_dns_configuration() -> String {
+    use winreg::enums::HKEY_LOCAL_MACHINE;
+    use winreg::RegKey;
+
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let mut global_ns = String::new();
+    let mut global_dhcp = String::new();
+    let mut ifaces = Vec::new();
+
+    for (prefix, path, dhcp_key) in [
+        (
+            "v4",
+            "SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters",
+            "DhcpNameServer",
+        ),
+        (
+            "v6",
+            "SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters",
+            "Dhcpv6DNSServers",
+        ),
+    ] {
+        let Ok(params) = hklm.open_subkey(path) else {
+            continue;
+        };
+        let ns: String = params.get_value("NameServer").unwrap_or_default();
+        let dhcp: String = params.get_value(dhcp_key).unwrap_or_default();
+        if !ns.trim().is_empty() {
+            if !global_ns.is_empty() {
+                global_ns.push(',');
+            }
+            global_ns.push_str(ns.trim());
+        }
+        if !dhcp.trim().is_empty() {
+            if !global_dhcp.is_empty() {
+                global_dhcp.push(',');
+            }
+            global_dhcp.push_str(dhcp.trim());
+        }
+        if let Ok(ifaces_root) = params.open_subkey("Interfaces") {
+            for sub_res in ifaces_root.enum_keys() {
+                let Ok(sub_name) = sub_res else { continue };
+                let Ok(sub_key) = ifaces_root.open_subkey(&sub_name) else {
+                    continue;
+                };
+                let sub_ns: String = sub_key.get_value("NameServer").unwrap_or_default();
+                let sub_dhcp: String = sub_key.get_value(dhcp_key).unwrap_or_default();
+                if !sub_ns.trim().is_empty() || !sub_dhcp.trim().is_empty() {
+                    ifaces.push((format!("{prefix}:{sub_name}"), sub_ns, sub_dhcp));
+                }
+            }
+        }
+    }
+    canonicalize_windows_dns_entries(&global_ns, &global_dhcp, &ifaces)
 }
 
 #[cfg(target_os = "windows")]
@@ -397,7 +684,9 @@ pub fn detect_net_env() -> NetEnv {
         }
     }
     let tun_active = is_fake_or_tun_ip(&local_ip);
+    let dns_configuration = read_windows_dns_configuration();
     NetEnv {
+        ipv4_unavailable: local_ip.is_empty(),
         local_ip,
         sys_proxy,
         http_proxy,
@@ -411,6 +700,9 @@ pub fn detect_net_env() -> NetEnv {
         } else {
             String::new()
         },
+        dns_configuration,
+        network_identity: crate::network_memory::gateway_identity().unwrap_or_default(),
+        ..Default::default()
     }
 }
 
@@ -530,6 +822,7 @@ pub fn detect_net_env() -> NetEnv {
 
     let tun_active = is_fake_or_tun_ip(&local_ip) || iface_is_tun;
     NetEnv {
+        ipv4_unavailable: local_ip.is_empty(),
         local_ip,
         sys_proxy,
         http_proxy,
@@ -538,7 +831,11 @@ pub fn detect_net_env() -> NetEnv {
         proxy_bypass,
         raw_proxy_server: redact_proxy_string(&env_proxy_raw),
         tun_active,
+        #[cfg(target_os = "linux")]
+        network_identity: crate::network_memory::gateway_identity(&route_iface).unwrap_or_default(),
         route_iface,
+        dns_configuration: fs::read_to_string("/etc/resolv.conf").unwrap_or_default(),
+        ..Default::default()
     }
 }
 
@@ -554,7 +851,7 @@ pub fn decide_should_use_ech_with_fallback(
     match mode {
         EchRoutingMode::SystemDefault => (false, false),
         EchRoutingMode::SmartAuto => {
-            if !env.has_proxy_or_vpn() {
+            if !env.has_proxy_or_vpn() && !env.upstream_fake_ip && !env.ipv4_unavailable {
                 (true, false)
             } else {
                 // Strict binary routing: whenever a system proxy or VPN/TUN is active,
@@ -597,6 +894,12 @@ pub fn format_status_subtitle(
     }
     if mode == EchRoutingMode::SmartAuto && env.has_proxy_or_vpn() && !active {
         return "检测到代理/VPN · 已自动使用代理通道（关闭代理后自动启用直连）".to_string();
+    }
+    if mode == EchRoutingMode::SmartAuto && env.upstream_fake_ip && !active {
+        return "系统 DNS 命中软路由 Fake-IP · 跟随系统网络".into();
+    }
+    if env.ipv4_unavailable && !active {
+        return "当前没有 IPv4 出站路由 · 跟随系统网络".into();
     }
     if mode == EchRoutingMode::EchPriority && vpn_yielded && !active {
         return "当前 TUN/VPN 全局接管 · 已自动回退至 VPN 通道".to_string();
@@ -683,7 +986,11 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
     let prev_gw_route = lindo_ech::current_gateway_route_mode();
     let had_running_gateway = lindo_ech::current_gateway_port() > 0;
 
-    let env = detect_net_env();
+    let mut env = detect_net_env();
+    let supported = is_platform_supported();
+    if supported {
+        env.upstream_fake_ip = system_fake_ip(mode, &env, true);
+    }
     let cur_sig = env.signature();
     let env_changed = {
         let mut sig_guard = last_env_sig_lock().lock().unwrap();
@@ -694,7 +1001,6 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
         }
         changed
     };
-    let supported = is_platform_supported();
     let (mut should_ech, vpn_yielded) = if supported {
         decide_should_use_ech_with_fallback(
             mode,
@@ -890,6 +1196,7 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
         sticky_ip,
         proxy_or_vpn_active: env.has_proxy_or_vpn(),
         tun_active: env.tun_active,
+        upstream_fake_ip: env.upstream_fake_ip,
         http_proxy: http_proxy_str,
         route_iface: env.route_iface,
         vpn_yielded,
@@ -916,7 +1223,7 @@ fn format_diag_line(
     last_err: &str,
 ) -> String {
     format!(
-        "mode={} active={} port={} stickyIp={} proxyOrVpn={} tun={} sysProxy={} httpProxy={} iface={} yield={} echCount={} lastEch={}{}",
+        "mode={} active={} port={} stickyIp={} proxyOrVpn={} tun={} sysProxy={} upstreamFakeIp={} ipv4Available={} httpProxy={} iface={} yield={} echCount={} lastEch={}{}",
         mode.as_str(),
         is_ech_active,
         listen_port,
@@ -924,6 +1231,8 @@ fn format_diag_line(
         env.has_proxy_or_vpn(),
         env.tun_active,
         env.sys_proxy,
+        env.upstream_fake_ip,
+        !env.ipv4_unavailable,
         if http_proxy_str.is_empty() { "none" } else { http_proxy_str },
         if env.route_iface.is_empty() { "none" } else { env.route_iface.as_str() },
         vpn_yielded,
@@ -942,7 +1251,8 @@ pub fn refresh_status_snapshot(mode_pref: &str) -> EchDesktopSnapshot {
     let prev = last_snapshot_lock().lock().unwrap().clone();
     if prev.mode == mode.as_str() {
         // Pull fresh live counters/stickyIp/network flags from native gateway if active
-        let env = detect_net_env();
+        let mut env = detect_net_env();
+        env.upstream_fake_ip = prev.upstream_fake_ip;
         if cfg!(any(target_os = "linux", target_os = "windows")) {
             let need_reconcile = lindo_ech::current_gateway_port() == 0
                 || *last_env_sig_lock().lock().unwrap() != env.signature();
@@ -1003,6 +1313,7 @@ pub fn refresh_status_snapshot(mode_pref: &str) -> EchDesktopSnapshot {
             sticky_ip,
             proxy_or_vpn_active: env.has_proxy_or_vpn(),
             tun_active: env.tun_active,
+            upstream_fake_ip: env.upstream_fake_ip,
             http_proxy: http_proxy_str,
             route_iface: env.route_iface,
             vpn_yielded: prev.vpn_yielded,
@@ -1037,6 +1348,39 @@ pub fn notify_ui_ech_updated(app: &AppHandle, snap: &EchDesktopSnapshot) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fake_ip_dns_classification_and_network_history_match_android() {
+        let mut historical = FakeIpProbe { provisional: true, ..Default::default() };
+        historical.record(DnsClassification::Unknown);
+        assert!(historical.use_system());
+        historical.record(DnsClassification::Public);
+        assert!(!historical.use_system());
+        let fake = "198.18.0.43".parse().unwrap();
+        let public = "2606:4700::1111".parse().unwrap();
+        for answers in [vec![fake, public], vec![public, fake]] {
+            assert_eq!(classify_system_dns(&answers), DnsClassification::FakeIp);
+        }
+        assert_eq!(classify_system_dns(&[public]), DnsClassification::Public);
+        assert_eq!(classify_system_dns(&["172.19.0.1".parse().unwrap(), public]), DnsClassification::Unknown);
+        assert_eq!(classify_system_dns(&[]), DnsClassification::Unknown);
+
+        let mut probe = FakeIpProbe::default();
+        probe.record(DnsClassification::FakeIp);
+        probe.record(DnsClassification::Public);
+        probe.record(DnsClassification::Unknown);
+        probe.record(DnsClassification::Public);
+        assert!(probe.detected);
+        probe.record(DnsClassification::Public);
+        assert!(!probe.detected);
+
+        assert!(!decide_should_use_ech(EchRoutingMode::SmartAuto, &NetEnv {
+            ipv4_unavailable: true, ..Default::default()
+        }).0);
+        assert!(!decide_should_use_ech(EchRoutingMode::SmartAuto, &NetEnv {
+            upstream_fake_ip: true, ..Default::default()
+        }).0);
+    }
 
     #[test]
     fn test_parse_proxy_server_variants() {
@@ -1113,7 +1457,7 @@ mod tests {
         );
         assert_eq!(
             EchRoutingMode::from_pref("direct_only"),
-            EchRoutingMode::EchPriority
+            EchRoutingMode::SmartAuto
         );
 
         // Binary SmartAuto strictly respects active system proxy and global TUN without flipping to direct ECH
@@ -1302,5 +1646,48 @@ mod tests {
             }
             other => panic!("expected Unresolvable route, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn test_windows_dns_canonicalization_is_sorted_and_updates_net_env_signature() {
+        let entries_a = vec![
+            ("v4:{BBBB}".to_string(), "".to_string(), "192.168.1.1".to_string()),
+            ("v4:{empty}".to_string(), "  ".to_string(), "".to_string()),
+            ("v4:{AAAA}".to_string(), "198.18.0.2".to_string(), "192.168.1.1".to_string()),
+        ];
+        let entries_b = vec![
+            ("v4:{aaaa}".to_string(), "198.18.0.2".to_string(), "192.168.1.1".to_string()),
+            ("v4:{bbbb}".to_string(), "".to_string(), "192.168.1.1".to_string()),
+        ];
+        let c1 = canonicalize_windows_dns_entries("", "", &entries_a);
+        let c2 = canonicalize_windows_dns_entries("", "", &entries_b);
+        assert_eq!(c1, c2);
+        assert_eq!(c1, "v4:{aaaa}:198.18.0.2/192.168.1.1;v4:{bbbb}:/192.168.1.1");
+
+        let changed = canonicalize_windows_dns_entries(
+            "",
+            "",
+            &[("v4:{aaaa}".to_string(), "8.8.8.8".to_string(), "192.168.1.1".to_string())],
+        );
+        let env1 = NetEnv {
+            local_ip: "192.168.1.15".to_string(),
+            dns_configuration: c1,
+            ..Default::default()
+        };
+        let env2 = NetEnv {
+            local_ip: "192.168.1.15".to_string(),
+            dns_configuration: changed,
+            ..Default::default()
+        };
+        assert_ne!(env1.signature(), env2.signature());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_macos_scdynamicstore_plist_digest_handles_binary_date_nan_and_long_payloads() {
+        extern "C" {
+            fn lindo_macos_test_dns_digest_safety() -> i32;
+        }
+        assert_eq!(unsafe { lindo_macos_test_dns_digest_safety() }, 0);
     }
 }

@@ -157,7 +157,15 @@ internal object SavedAccounts {
     @Synchronized fun markExpired(user: AuthenticatedUserProfile?) {
         if (!enabled || user == null || applying) return
         val id = key(user)
-        sessions[id]?.let { sessions[id] = it.copy(cookies = "", apiKey = null, needsLogin = true); publish() }
+        val previous = sessions[id] ?: Session(user)
+        sessions[id] = previous.copy(cookies = "", apiKey = null, needsLogin = true,
+            drafts = LocalComposerDrafts.exportForAccount(user.username))
+        publish()
+    }
+    @Synchronized fun restoreExpiredDrafts(user: AuthenticatedUserProfile) {
+        if (!enabled) return
+        val expired = sessions[key(user)]?.takeIf { it.needsLogin } ?: return
+        LocalComposerDrafts.restore(expired.drafts)
     }
     suspend fun switchTo(username: String): Boolean = change {
         val target = synchronized(this) { sessions[username.lowercase()] } ?: return@change false

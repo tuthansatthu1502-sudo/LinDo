@@ -26,6 +26,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
@@ -96,6 +97,7 @@ internal fun VerificationPageSurface(
     verification: Boolean,
     expanded: Boolean = false,
     compactSheet: Boolean = false,
+    expandPending: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     content: @Composable () -> Unit
 ) {
@@ -195,7 +197,7 @@ internal fun VerificationPageSurface(
         Modifier
             .fillMaxSize()
             .testTag(VerificationModalTestTags.SURFACE)
-            .background(scrimColor)
+            .background(if (expandPending == null) scrimColor else Color.Transparent)
             // safeDrawing already includes statusBars, navigationBars, displayCutout, and ime.
             .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
@@ -220,7 +222,8 @@ internal fun VerificationPageSurface(
                 .widthIn(max = VERIFICATION_CARD_MAX_WIDTH_DP.dp)
                 .fillMaxWidth()
                 .height(cardHeight)
-                .testTag(VerificationModalTestTags.CARD)
+                .then(if (expandPending == null) Modifier.testTag(VerificationModalTestTags.CARD)
+                      else Modifier.alpha(0f).clearAndSetSemantics {})
                 .then(
                     if (cornerRadius > 0.dp) {
                         Modifier.shadow(
@@ -250,6 +253,26 @@ internal fun VerificationPageSurface(
             )
             content()
         }
+        // Keep the same measured native view through the first navigation. The
+        // overlay owns input until the reader or the site expands the card.
+        if (expandPending != null) {
+            Box(Modifier.matchParentSize().clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null, onClick = expandPending
+            ).clearAndSetSemantics {})
+            Row(
+                Modifier.align(Alignment.BottomCenter).padding(16.dp)
+                    .shadow(6.dp, RoundedCornerShape(24.dp))
+                    .background(surfaceBg, RoundedCornerShape(24.dp))
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = expandPending) { Text(platformCopy("正在连接站点 · 展开", "Đang kết nối trang · Mở rộng"), color = palette.inkPrimary) }
+                TextButton(onClick = onDismiss, modifier = Modifier.testTag(VerificationModalTestTags.CLOSE_BUTTON)) {
+                    Text(platformCopy("关闭", "Đóng"), color = palette.inkSecondary)
+                }
+            }
+        }
     }
 }
 
@@ -270,6 +293,7 @@ internal fun VerificationModalScaffold(
     canGoBack: Boolean = false,
     onGoBack: (() -> Unit)? = null,
     onOpenExternal: (() -> Unit)? = null,
+    expandPending: (() -> Unit)? = null,
     showRecoveryHint: Boolean = false,
     errorMessage: String? = null,
     errorPrimaryLabel: String = "重新加载",
@@ -291,6 +315,7 @@ internal fun VerificationModalScaffold(
         verification = verifying,
         expanded = expanded,
         compactSheet = compactSheet && !verifying,
+        expandPending = expandPending,
         onDismiss = onDismiss
     ) {
         Column(

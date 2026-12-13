@@ -1,9 +1,15 @@
 package do_.linux.lindo.ui
 
+import do_.linux.lindo.core.copy.platformCopy
+
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,6 +31,7 @@ import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import do_.linux.lindo.core.copy.LinDoCommonCopy
 import do_.linux.lindo.core.copy.LinDoReaderCopy
 import do_.linux.lindo.core.model.PostItemModel
 import do_.linux.lindo.core.model.PostReplyLandingMode
@@ -51,7 +58,11 @@ import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.site.TopicLastViewedFloorStore
 import do_.linux.lindo.core.site.VisibleFloorSlice
 import do_.linux.lindo.core.site.resolveAnchorVisibleFloor
+import do_.linux.lindo.core.render.DiscourseAstParser
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -406,14 +417,26 @@ internal fun TopicMiddleGapSlot(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (failure != null) Modifier.clickable { dispatchGap(retry = true) } else Modifier)
-            .padding(vertical = 6.dp),
+            .padding(vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = if (failure == null) "正在加载中间楼层…" else "$failure · 点击重试",
-            fontSize = 12.sp,
-            color = palette.inkSecondary
-        )
+        Row(
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LinDoMascot(
+                state = if (failure == null) LinDoMascotState.Loading else LinDoMascotState.NetworkError,
+                compact = true,
+                size = 20.dp,
+                animate = failure == null
+            )
+            Spacer(Modifier.width(7.dp))
+            Text(
+                text = if (failure == null) LinDoCommonCopy.LOADING.text else platformCopy("$failure · 点击重试", "$failure · Nhấn để thử lại"),
+                fontSize = 12.sp,
+                color = palette.inkSecondary
+            )
+        }
     }
 }
 
@@ -614,6 +637,48 @@ internal fun handleTopicReplyPublished(
     }
 }
 
+/** Prepare only the incoming edge. Otherwise the first measure sees empty text and
+ * enlarges the preceding row after the visible floor has already been positioned. */
+internal suspend fun prepareReaderPageEdge(posts: List<PostItemModel>, earlier: Boolean) {
+    if (posts.isEmpty()) return
+    withContext(Dispatchers.Default) {
+        val ordered = posts.sortedBy { it.postNumber }
+        val edge = if (earlier) ordered.takeLast(6) else ordered.take(6)
+        for (post in edge) {
+            ensureActive()
+            if (post.cookedHtml.length <= 32_000) {
+                DiscourseAstParser.parseOrGetCached(post.id, post.cookedHtml)
+            }
+        }
+    }
+}
+
+/**
+ * A pagination callback can run a measure before LazyColumn receives the new items.
+ * Keep the target with its exact batch and consume it in the composition's SideEffect.
+ * A request against the old item count can otherwise jump to the old last floor.
+ */
+internal class ReaderPageAnchor {
+    private var pending: Pair<List<PostItemModel>, ReaderScrollAnchor>? = null
+
+    fun capture(posts: List<PostItemModel>, anchor: ReaderScrollAnchor) {
+        pending = posts to anchor
+    }
+
+    fun applyIfReady(list: LazyListState, posts: List<PostItemModel>, loading: Boolean, hasError: Boolean) {
+        val (batch, anchor) = pending ?: return
+        if (posts !== batch) return
+        pending = null
+        // When the first item is the target, stable keys already preserve its position and fling.
+        val leading = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == list.firstVisibleItemIndex }
+        if (leading?.key == anchor.postId) return
+        val start = readerPostsStartItemIndex(loading, posts.isEmpty(), hasError)
+        resolveRestoredAnchorScrollTarget(posts, anchor, start)?.let {
+            list.requestScrollToItem(it.itemIndex, it.scrollOffsetPx)
+        }
+    }
+}
+
 /**
  * Loads a middle-gap batch of posts and preserves the visible below-gap floor's exact pixel anchor
  * whenever [fromBelow] is true OR the user's topmost visible floor is already strictly below the
@@ -629,7 +694,7 @@ internal fun launchMiddleGapBatchLoad(
     readerListState: LazyListState,
     currentReaderListStateProvider: () -> LazyListState,
     latestDetailProvider: () -> TopicDetailModel?,
-    isLoadingProvider: () -> Boolean,
+    pageAnchor: ReaderPageAnchor,
     scope: CoroutineScope,
     failedGaps: MutableMap<Int, String>,
     onAppliedGapBatch: (List<Int>) -> Unit,
@@ -642,6 +707,7 @@ internal fun launchMiddleGapBatchLoad(
         try {
             val badges = current.posts.associate { it.userId to it.authorBadges }
             val more = LinuxDoRepository.fetchMoreTopicPosts(current.id, batch, badges)
+            prepareReaderPageEdge(more, earlier = fromBelow)
             val latest = latestDetailProvider() ?: return@launch
             if (readerWindow !== currentReaderWindowProvider() ||
                 readerListState !== currentReaderListStateProvider() ||
@@ -670,33 +736,13 @@ internal fun launchMiddleGapBatchLoad(
             }
             val merged = mergeTopicPosts(prevPosts, more)
             onAppliedGapBatch(batch)
+            if (anchor != null && merged.size > prevPosts.size) pageAnchor.capture(merged, anchor)
             onDetailUpdated(
                 latest.copy(
                     posts = merged,
                     streamIds = if (missing.isEmpty()) latest.streamIds else latest.streamIds.filterNot { it in missing }
                 )
             )
-            if (anchor != null && merged.size > prevPosts.size) {
-                withFrameNanos { }
-                if (readerWindow !== currentReaderWindowProvider() ||
-                    readerListState !== currentReaderListStateProvider() ||
-                    latestDetailProvider()?.id != current.id
-                ) {
-                    return@launch
-                }
-                val startIdx = readerPostsStartItemIndex(
-                    isLoading = isLoadingProvider(),
-                    postsEmpty = merged.isEmpty(),
-                    hasLoadError = latest.loadError != null
-                )
-                resolveRestoredAnchorScrollTarget(
-                    mergedPosts = merged,
-                    anchor = anchor,
-                    postsStartIndex = startIdx
-                )?.let { target ->
-                    readerListState.scrollToItem(target.itemIndex, target.scrollOffsetPx)
-                }
-            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {

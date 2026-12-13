@@ -54,7 +54,7 @@ class LoginQrAndFoldableSplitRegressionTest {
         UserApiKeyAuthManager.webViewHttpExecutor = { url, method, formParams, _ ->
             handleHttp(url, method, formParams)
         }
-        PlatformWebLoginHost.webLoginRenderer = { url, dismiss, _ ->
+        PlatformWebLoginHost.webLoginRenderer = { url, dismiss, _, _ ->
             androidx.compose.runtime.LaunchedEffect(url) { openedWebUrls.add(url) }
             androidx.compose.material3.TextButton(onClick = dismiss) {
                 androidx.compose.material3.Text("测试关闭内嵌网页")
@@ -296,7 +296,7 @@ class LoginQrAndFoldableSplitRegressionTest {
                     else baseExecutor(url, method, formParams, headers)
                 } else baseExecutor(url, method, formParams, headers)
             }
-            PlatformWebLoginHost.webLoginRenderer = { url, _, onSuccess ->
+            PlatformWebLoginHost.webLoginRenderer = { url, _, onSuccess, _ ->
                 androidx.compose.runtime.LaunchedEffect(url) { openedWebUrls.add(url) }
                 androidx.compose.material3.TextButton(onClick = onSuccess) {
                     androidx.compose.material3.Text("测试完成站点验证")
@@ -682,6 +682,13 @@ class LoginQrAndFoldableSplitRegressionTest {
     fun mobileMessagesTopicBackNavigationPreservesOriginAndHidesResetSettings() =
         runDesktopComposeUiTest(width = 390, height = 840) {
             isAndroidRuntimeOverrideForTest = true
+            val reads = CopyOnWriteArrayList<String>()
+            val base = UserApiKeyAuthManager.webViewHttpExecutor!!
+            UserApiKeyAuthManager.webViewHttpExecutor = { url, method, form, headers ->
+                val path = URI(url).path.orEmpty()
+                if (method == "GET" && path.startsWith("/topics/private-messages")) reads.add(path)
+                base(url, method, form, headers)
+            }
             SavedAccounts.configure(null) {}
             UserApiKeyAuthManager.onSessionAuthenticated(
                 AuthenticatedUserProfile(userId = 42, username = "lucas", displayName = "Lucas", trustLevel = 3),
@@ -689,6 +696,8 @@ class LoginQrAndFoldableSplitRegressionTest {
             )
             setContent { LinDoApp(systemAnimationsEnabled = false) }
             waitForText("折叠屏沉浸阅读测试主帖")
+
+            savePreview("home-signed-in")
 
             // 1. Home -> Messages -> Notification topic -> Back returns to Messages (not Home!)
             edt { onNodeWithText("消息").performClick() }
@@ -710,20 +719,52 @@ class LoginQrAndFoldableSplitRegressionTest {
             waitForText("这是用于验证宽屏分栏与沉浸阅读收折控制的正文内容。", substring = true)
             edt { onNodeWithContentDescription("返回").performClick() }
             waitForText("私信测试会话主题")
-            waitForText(do_.linux.lindo.core.copy.LinDoMessagesCopy.MANAGE_PRIVATE_MESSAGES.text)
+            waitForContentDescription("管理私信")
+            waitForContentDescription("写私信")
+            edt { onAllNodesWithText("管理私信").assertCountEquals(0) }
+            savePreview("private-inbox")
+
+            val inboxReads = reads.size
+            assertTrue(inboxReads > 0)
+            edt { onNodeWithContentDescription("写私信").performClick() }
+            waitForText("写私信")
+            assertTrue(edt { BackNavigationBridge.dispatchBack() })
+            waitForTextGone("写私信")
+            assertEquals(inboxReads, reads.size, "Opening the writer must not refresh the inbox")
 
             // 3. Open 「管理私信」 sheet -> open PM topic -> Back restores sheet -> Back returns to Messages
-            edt { onNodeWithText(do_.linux.lindo.core.copy.LinDoMessagesCopy.MANAGE_PRIVATE_MESSAGES.text).performClick() }
+            edt { onNodeWithContentDescription("管理私信").performClick() }
             waitForText(do_.linux.lindo.core.copy.LinDoMessagesCopy.PM_SHEET_TITLE.text)
             waitUntil(timeoutMillis = 5_000L) {
                 edt { onAllNodesWithText("私信测试会话主题").fetchSemanticsNodes().size >= 2 }
             }
+            waitForContentDescription("归档私信")
+            savePreview("private-manage")
+            assertEquals(inboxReads, reads.size, "Management should reuse the signed-in inbox")
+            for ((box, suffix) in listOf("新消息" to "-new", "未读" to "-unread", "归档" to "-archive")) {
+                val before = reads.size
+                edt {
+                    if (box == "归档") onNodeWithContentDescription("已归档").performClick()
+                    else onNodeWithText(box).performClick()
+                }
+                waitUntil(timeoutMillis = 5_000L) {
+                    edt { onAllNodesWithText("私信测试会话主题").fetchSemanticsNodes().size >= 2 }
+                }
+                assertEquals(listOf("/topics/private-messages$suffix/lucas.json"), reads.drop(before))
+            }
+            waitForContentDescription("移回收件箱")
+            val beforeWrite = reads.size
+            edt { onAllNodesWithContentDescription("写私信").onLast().performClick() }
+            waitForText("写私信")
+            assertTrue(edt { BackNavigationBridge.dispatchBack() })
+            waitForContentDescription("移回收件箱")
+            assertEquals(beforeWrite, reads.size, "Cancel should preserve the archive without a second GET")
             edt { onAllNodesWithText("私信测试会话主题").onLast().performClick() }
             waitForText("这是用于验证宽屏分栏与沉浸阅读收折控制的正文内容。", substring = true)
             assertTrue(edt { BackNavigationBridge.dispatchBack() })
-            waitForText(do_.linux.lindo.core.copy.LinDoMessagesCopy.PM_SHEET_TITLE.text)
+            waitForContentDescription("移回收件箱")
             assertTrue(edt { BackNavigationBridge.dispatchBack() })
-            waitForTextGone(do_.linux.lindo.core.copy.LinDoMessagesCopy.PM_SHEET_TITLE.text)
+            waitForTextGone("已归档")
             waitForText("私信测试会话主题")
 
             // 4. Back from Messages tab returns to Home
@@ -773,7 +814,7 @@ class LoginQrAndFoldableSplitRegressionTest {
             }
 
             var completeEmbeddedVerify: (() -> Unit)? = null
-            PlatformWebLoginHost.webLoginRenderer = { _, _, onSuccess ->
+            PlatformWebLoginHost.webLoginRenderer = { _, _, onSuccess, _ ->
                 androidx.compose.runtime.LaunchedEffect(Unit) {
                     embeddedVerifyOpens.incrementAndGet()
                     completeEmbeddedVerify = onSuccess
@@ -804,7 +845,7 @@ class LoginQrAndFoldableSplitRegressionTest {
             edt { onNodeWithText("消息").performClick() }
             waitForText("来自消息页的通知回复主帖")
             edt { onNodeWithText("来自消息页的通知回复主帖").performClick() }
-            waitForText("站点安全检查返回 HTTP 429，请稍后再试")
+            waitForText("站点安全检查返回 HTTP 429，可直接重试")
             val attemptsBeforeVerify = topicFetchAttempts.get()
             assertTrue(attemptsBeforeVerify >= 1)
 
@@ -832,7 +873,7 @@ class LoginQrAndFoldableSplitRegressionTest {
             blockTopicWithChallenge429.set(true)
             useRecentPassShortCircuit.set(true)
             edt { onNodeWithText("来自消息页的通知回复主帖").performClick() }
-            waitForText("站点安全检查返回 HTTP 429，请稍后再试")
+            waitForText("站点安全检查返回 HTTP 429，可直接重试")
             val attemptsBeforeRecentPass = topicFetchAttempts.get()
             blockTopicWithChallenge429.set(false)
             edt { onNodeWithText("去验证").performClick() }

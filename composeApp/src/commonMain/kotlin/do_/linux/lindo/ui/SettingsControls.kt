@@ -1,6 +1,10 @@
 package do_.linux.lindo.ui
 
 import do_.linux.lindo.core.copy.platformCopy
+import do_.linux.lindo.core.network.EchRoutingMode
+import do_.linux.lindo.core.network.EchRoutingPolicy
+import do_.linux.lindo.core.network.LinuxDoRepository
+import kotlinx.coroutines.launch
 
 import androidx.compose.animation.*
 import androidx.compose.foundation.Canvas
@@ -297,5 +301,47 @@ internal fun SettingsFontSlider(selected: ReaderFontScalePreset, onSelect: (Read
         // The surrounding density already includes the selected app scale.
         Text(platformCopy("恰好的字号，让阅读更舒服。", "Chọn cỡ chữ vừa mắt để đọc thoải mái hơn."), fontSize = (16 * preview.scale / selected.scale).sp,
             lineHeight = (24 * preview.scale / selected.scale).sp, color = palette.inkSecondary)
+    }
+}
+@Composable
+internal fun NetworkRoutingSetting() {
+    if (!EchRoutingPolicy.snapshot.supported) return
+    val selected = EchRoutingMode.fromSelectablePref(EchRoutingPolicy.mode.prefValue)
+    val scope = rememberCoroutineScope()
+    var probing by remember { mutableStateOf(false) }
+    var result by remember(selected) { mutableStateOf<String?>(null) }
+    ExpandableSetting(LinDoIcons.Globe, platformCopy("网络设置", "Cài đặt mạng"), selected.labelZh) {
+        SettingsChoices(
+            options = listOf(EchRoutingMode.SMART_AUTO, EchRoutingMode.SYSTEM_DEFAULT),
+            selected = selected,
+            label = { it.labelZh },
+            onSelect = EchRoutingPolicy::selectMode
+        )
+        Text(EchRoutingPolicy.statusSubtitle(), color = LocalPalette.current.inkSecondary)
+        TextButton(
+            enabled = !probing && EchRoutingPolicy.snapshot.mode == selected,
+            onClick = {
+                probing = true
+                scope.launch {
+                    try {
+                        result = LinuxDoRepository.testForumConnection()
+                    } finally {
+                        probing = false
+                    }
+                }
+            }
+        ) {
+            Text(if (probing) platformCopy("正在测试连接…", "Đang kiểm tra kết nối…") else platformCopy("测试连接", "Kiểm tra kết nối"))
+        }
+        EchRoutingPolicy.clearNetworkMemory?.let { clear ->
+            Text(platformCopy("智能模式仅在本机记住最近 24 小时的网络判定，最多 16 条。当前检测结果优先。", "Chế độ thông minh chỉ ghi nhớ kết quả đánh giá mạng trong 24 giờ gần nhất trên máy này, tối đa 16 mục. Kết quả kiểm tra hiện tại được ưu tiên."), color = LocalPalette.current.inkSecondary)
+            TextButton(enabled = !probing, onClick = {
+                scope.launch {
+                    val cleared = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { clear() }
+                    result = if (cleared) platformCopy("已清除网络记忆，保留当前模式", "Đã xóa bộ nhớ mạng, giữ chế độ hiện tại") else platformCopy("网络记忆清除失败，请重试", "Xóa bộ nhớ mạng thất bại, hãy thử lại")
+                }
+            }) { Text(platformCopy("清除网络记忆", "Xóa bộ nhớ mạng")) }
+        }
+        result?.let { Text(it, color = LocalPalette.current.inkSecondary) }
     }
 }

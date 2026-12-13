@@ -24,6 +24,7 @@ export function shouldOfferManualVerifyEscape(params: {
     (params.retrySecs ?? 0) > 0 || Boolean(params.retryAt && params.retryAt > Date.now());
   if (hasActiveRetryCountdown) return false;
   if (forumRecoveryAction(params.message)) return false;
+  if (params.isChallenge429) return true;
   if (/请在\s*\d+\s*秒后再试|请等待\s*\d+\s*秒/.test(params.message)) return false;
   return params.isChallenge429 ?? isChallenge429ErrorMessage(params.message);
 }
