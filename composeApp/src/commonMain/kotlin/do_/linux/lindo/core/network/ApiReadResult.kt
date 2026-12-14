@@ -1,5 +1,7 @@
 package do_.linux.lindo.core.network
 
+import do_.linux.lindo.core.copy.platformCopy
+
 import do_.linux.lindo.core.copy.LinDoNetworkCopy
 import kotlinx.serialization.json.*
 import java.io.IOException
@@ -78,14 +80,21 @@ internal fun requireMutationObject(response: Pair<Int, String>?): JsonObject {
         onAuthenticationInvalidated?.invoke()
     }
     val messages = when (val errors = root?.get("errors")) {
-        is JsonArray -> errors.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-        is JsonPrimitive -> listOfNotNull(errors.contentOrNull)
+        is JsonArray -> errors.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf { s -> s.isNotBlank() } }
+        is JsonPrimitive -> listOfNotNull(errors.contentOrNull?.takeIf { it.isNotBlank() })
         else -> emptyList()
+    }.ifEmpty {
+        listOfNotNull(
+            (root?.get("error") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() },
+            (root?.get("message") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        )
     }
     if (messages.isNotEmpty()) {
         throw ApiMutationException(org.jsoup.Jsoup.parse(messages.joinToString("；")).text().take(400))
     }
     if (status == 409) throw ApiMutationException(LinDoNetworkCopy.DRAFT_CONFLICT_409.text)
+    if (status == 413) throw ApiMutationException(platformCopy("文件过大，超出社区上传大小限制（HTTP 413），请压缩或更换较小的文件", "Tệp quá lớn, vượt giới hạn tải lên của cộng đồng (HTTP 413). Hãy nén hoặc chọn tệp nhỏ hơn"))
+    if (status == 415) throw ApiMutationException(platformCopy("不支持该文件格式（HTTP 415），请更换社区允许的图片或附件类型", "Không hỗ trợ định dạng tệp này (HTTP 415). Hãy dùng loại ảnh hoặc tệp đính kèm mà cộng đồng cho phép"))
     return readApiObject(response)
 }
 

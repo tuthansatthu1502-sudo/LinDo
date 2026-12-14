@@ -302,6 +302,7 @@ internal fun VerificationModalScaffold(
     onErrorSecondaryAction: (() -> Unit)? = null,
     onReload: () -> Unit,
     onDismiss: () -> Unit,
+    reloadEnabled: Boolean = true,
     topBarAction: (@Composable RowScope.() -> Unit)? = null,
     headerExtraContent: (@Composable ColumnScope.() -> Unit)? = null,
     content: @Composable () -> Unit
@@ -333,6 +334,7 @@ internal fun VerificationModalScaffold(
                 onOpenExternal = onOpenExternal,
                 onReload = onReload,
                 onDismiss = onDismiss,
+                reloadEnabled = reloadEnabled,
                 extraAction = topBarAction
             )
             if (!verifying) {
@@ -427,6 +429,7 @@ internal fun WebModalTopBar(
     onOpenExternal: (() -> Unit)? = null,
     onReload: () -> Unit,
     onDismiss: () -> Unit,
+    reloadEnabled: Boolean = true,
     extraAction: (@Composable RowScope.() -> Unit)? = null
 ) {
     val palette = LocalPalette.current
@@ -477,6 +480,7 @@ internal fun WebModalTopBar(
             }
             IconButton(
                 onClick = onReload,
+                enabled = reloadEnabled,
                 modifier = Modifier
                     .size(44.dp)
                     .testTag(VerificationModalTestTags.REFRESH_BUTTON)
@@ -485,7 +489,7 @@ internal fun WebModalTopBar(
                     imageVector = LinDoIcons.Refresh,
                     contentDescription = platformCopy("重新加载", "Tải lại"),
                     modifier = Modifier.size(17.dp),
-                    tint = palette.inkSecondary
+                    tint = if (reloadEnabled) palette.inkSecondary else palette.inkSecondary.copy(alpha = .38f)
                 )
             }
             IconButton(

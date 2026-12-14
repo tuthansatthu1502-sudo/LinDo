@@ -239,6 +239,34 @@ class SessionRetentionRegressionTest {
         assertEquals(DiscourseSessionPage.Unknown, readDiscourseSessionPage(503, guestPage))
     }
 
+    @Test fun publicGuestFallbackKeeps429InsteadOfReportingExpiredLogin() = runTest {
+        login()
+        val enabled = NetworkRecoveryPolicy.androidEnabled
+        val handled = UserApiKeyAuthManager.platformHandlesChallengeAndRateLimit
+        val logged = mutableListOf<Boolean>()
+        try {
+            NetworkRecoveryPolicy.androidEnabled = true
+            UserApiKeyAuthManager.platformHandlesChallengeAndRateLimit = true
+            UserApiKeyAuthManager.webViewHttpExecutor = { url, _, _, headers ->
+                if (url.contains("/t/3304843.json")) {
+                    logged += headers.containsKey("Discourse-Logged-In")
+                    if (logged.last()) {
+                        403 to """{"error_type":"not_logged_in","errors":["You need to be logged in"]}"""
+                    } else {
+                        429 to """{"extras":{"wait_seconds":12}}"""
+                    }
+                } else 200 to "{}"
+            }
+            val topic = LinuxDoRepository.fetchTopicDetail(3304843)
+            assertEquals(listOf(true, false), logged)
+            assertEquals(do_.linux.lindo.core.copy.LinDoNetworkCopy.RATE_LIMITED_SHORT.text, topic?.loadError)
+            assertTrue(UserApiKeyAuthManager.isAuthorized())
+        } finally {
+            NetworkRecoveryPolicy.androidEnabled = enabled
+            UserApiKeyAuthManager.platformHandlesChallengeAndRateLimit = handled
+        }
+    }
+
     @Test fun authOnlyReadNotLoggedInSurvivesGuestFallbackAndSession403InvalidAccessTriggersGuestCheck() = runTest {
         login()
         // 1. Auth-only /notifications.json returning 403 not_logged_in MUST NOT fire a redundant guest retry
@@ -270,6 +298,8 @@ class SessionRetentionRegressionTest {
         assertTrue(LinuxDoRepository.isAuthOnlyReadUrl("https://linux.do/u/reader/bookmarks.json?page=0"))
         assertTrue(LinuxDoRepository.isAuthOnlyReadUrl("https://linux.do/topics/private-messages/reader.json"))
         assertTrue(LinuxDoRepository.isAuthOnlyReadUrl("https://linux.do/unread.json"))
+        assertTrue(LinuxDoRepository.isAuthOnlyReadUrl("https://linux.do/search.json?q=lindo&page=1"))
+        assertTrue(LinuxDoRepository.isAuthOnlyReadUrl("https://linux.do/search/query.json?term=lindo"))
         assertFalse(LinuxDoRepository.isAuthOnlyReadUrl("https://linux.do/latest.json?no_definitions=true"))
         assertFalse(LinuxDoRepository.isAuthOnlyReadUrl("https://linux.do/t/3065931.json?track_visit=true"))
         assertFalse(LinuxDoRepository.isAuthOnlyReadUrl("https://linux.do/u/reader.json"))

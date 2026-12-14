@@ -362,6 +362,53 @@ export function resetBreadcrumbsCacheForTest(): void {
   breadcrumbsLoaded = false;
 }
 
+let perfLongTaskCount = 0;
+let perfLongTaskMaxMs = 0;
+let perfLongTaskTotalMs = 0;
+
+/**
+ * Observes main-thread long tasks (>= 50ms) so exported diagnostic logs surface UI/typing jank
+ * alongside native host CPU seconds and active animated avatar / halo DOM counts.
+ */
+export function observeRuntimePerf(): () => void {
+  if (typeof PerformanceObserver === "undefined") {
+    return () => {};
+  }
+  const supported = (PerformanceObserver as unknown as { supportedEntryTypes?: string[] })
+    .supportedEntryTypes;
+  if (Array.isArray(supported) && !supported.includes("longtask")) {
+    return () => {};
+  }
+  try {
+    const observer = new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        const dur = Number(entry.duration) || 0;
+        if (dur >= 50) {
+          perfLongTaskCount += 1;
+          perfLongTaskTotalMs += dur;
+          if (dur > perfLongTaskMaxMs) perfLongTaskMaxMs = dur;
+        }
+      }
+    });
+    observer.observe({ type: "longtask", buffered: true } as PerformanceObserverInit);
+    return () => {
+      try {
+        observer.disconnect();
+      } catch {
+        // ignore
+      }
+    };
+  } catch {
+    return () => {};
+  }
+}
+
+export function resetRuntimePerfStatsForTest(): void {
+  perfLongTaskCount = 0;
+  perfLongTaskMaxMs = 0;
+  perfLongTaskTotalMs = 0;
+}
+
 export function registerDiagMemoryCollector(
   name: string,
   collector: () => Record<string, number>
@@ -384,8 +431,13 @@ export function collectClientMemorySummary(): string {
     const domNodes = document.getElementsByTagName("*").length;
     const imgs = document.getElementsByTagName("img").length;
     const videos = document.getElementsByTagName("video").length;
-    parts.push(`dom=${domNodes}(imgs=${imgs},videos=${videos})`);
+    const animAvatars = document.querySelectorAll(".lindo-avatar-anim").length;
+    const halos = document.querySelectorAll(".lindo-avatar-halo").length;
+    parts.push(`dom=${domNodes}(imgs=${imgs},videos=${videos},animAvatars=${animAvatars},halos=${halos})`);
   }
+  parts.push(
+    `longTasks=${perfLongTaskCount}(max=${Math.round(perfLongTaskMaxMs)}ms,total=${Math.round(perfLongTaskTotalMs)}ms)`
+  );
   for (const [name, fn] of memoryCollectors.entries()) {
     try {
       const metrics = fn();
@@ -497,13 +549,16 @@ export function diagLog(
   const list = ensureLoaded();
   const nowMs = Date.now();
   const safeSummary = redactDiagText(summary).slice(0, 360);
+  const safeDetail = detail ? redactDiagText(detail).slice(0, 4000) : undefined;
   const foldKey = `${level}|${category}|${tag}|${normalizeSummaryForFoldKey(safeSummary)}`;
   if (
     lastFoldMeta &&
     lastFoldMeta.key === foldKey &&
     nowMs - lastFoldMeta.windowStartMs <= DUPLICATE_FOLD_WINDOW_MS &&
     list.length > 0 &&
-    list[0].id === lastFoldMeta.entryId
+    list[0].id === lastFoldMeta.entryId &&
+    // Keep distinct response evidence (ray, route, request stage) during a burst.
+    ((tag !== "SiteWindow" && ![403, 429].includes(meta?.status ?? 0)) || list[0].detail === safeDetail)
   ) {
     lastFoldMeta.count += 1;
     list[0] = {
@@ -521,7 +576,7 @@ export function diagLog(
     category,
     tag,
     summary: safeSummary,
-    detail: detail ? redactDiagText(detail).slice(0, 4000) : undefined,
+    detail: safeDetail,
     ...(meta?.method ? { method: meta.method.toUpperCase() } : {}),
     ...(meta?.path ? { path: redactDiagText(meta.path).slice(0, 260) } : {}),
     ...(typeof meta?.status === "number" ? { status: meta.status } : {}),

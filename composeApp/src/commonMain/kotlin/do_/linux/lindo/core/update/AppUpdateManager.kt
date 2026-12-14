@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import do_.linux.lindo.core.diagnostics.DiagnosticCategory
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
 import do_.linux.lindo.core.runUiSafeStateWrite
+import do_.linux.lindo.core.network.NetworkPolicyEngine
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -24,6 +25,46 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+
+/** Release lookups have their own limits, unrelated to the forum session.
+ * A plain 403 does not establish quota exhaustion. Only share a wait across
+ * channels for a rate signal on the same origin. Never store response bodies. */
+internal class ReleaseCheckBackoff {
+    internal class Rejected(val status: Int, val waitMs: Long, source: String) :
+        IllegalStateException("HTTP $status waitSource=$source waitMs=$waitMs")
+
+    private data class Block(val status: Int, val until: Long)
+    private val blocks = mutableMapOf<String, Block>()
+
+    private fun origin(endpoint: String) = URI.create(endpoint).let { "${it.scheme}://${it.authority}" }
+
+    @Synchronized
+    fun check(endpoint: String, now: Long = System.currentTimeMillis()) {
+        blocks.entries.removeAll { it.value.until <= now }
+        val block = blocks[origin(endpoint)] ?: blocks[endpoint] ?: return
+        throw Rejected(block.status, block.until - now, "local-cooldown")
+    }
+
+    @Synchronized
+    fun reject(
+        endpoint: String, status: Int, retry: String?, remaining: String?, reset: String?,
+        now: Long = System.currentTimeMillis()
+    ): Rejected {
+        val exhausted = remaining?.trim() == "0"
+        val retryMs = NetworkPolicyEngine.serverRetryAfterMillis(retryAfterHeader = retry, nowMs = now)
+        val resetMs = if (exhausted)
+            NetworkPolicyEngine.serverRetryAfterMillis(rateLimitResetHeader = reset, nowMs = now) else null
+        val wait = maxOf(retryMs ?: 0L, resetMs ?: 0L).takeIf { it > 0L } ?: 60_000L
+        val source = when (wait) {
+            resetMs -> "quota-reset"
+            retryMs -> "retry-after"
+            else -> "local"
+        }
+        val key = if (status == 429 || exhausted || retryMs != null) origin(endpoint) else endpoint
+        if ((blocks[key]?.until ?: 0L) < now + wait) blocks[key] = Block(status, now + wait)
+        return Rejected(status, wait, source)
+    }
+}
 
 data class MobileUpdateInfo(
     val hasUpdate: Boolean,
@@ -105,6 +146,7 @@ object AppUpdateManager {
 
     private data class CompletedCheck(val result: Result<MobileUpdateInfo>, val finishedAt: Long)
     private val checkMutex = Mutex()
+    private val releaseChecks = ReleaseCheckBackoff()
     private val betaCheckMutex = Mutex()
     @Volatile private var completedCheck: CompletedCheck? = null
     @Volatile private var lastEndpointWasLoopback: Boolean = false
@@ -178,6 +220,9 @@ object AppUpdateManager {
         }
     }
 
+    internal fun checkFailureLabel(error: Throwable, fallback: String): String =
+        if (error is ReleaseCheckBackoff.Rejected) platformCopy("GitHub ${error.status}，稍后重试", "GitHub ${error.status}, hãy thử lại sau") else fallback
+
     const val CHECK_INTERVAL_MS = 30L * 60_000L
 
     internal fun timeUntilNextCheck(): Long {
@@ -246,6 +291,7 @@ object AppUpdateManager {
         try {
             val info = withContext(Dispatchers.IO) {
                 val baseEndpoint = apiEndpointOverride ?: GITHUB_RELEASES_LIST_API
+                releaseChecks.check(baseEndpoint)
                 val sep = if (baseEndpoint.contains('?')) '&' else '?'
                 val targetEndpoint = "$baseEndpoint${sep}_t=${System.currentTimeMillis()}"
                 val conn = (URI.create(targetEndpoint).toURL().openConnection() as HttpURLConnection).apply {
@@ -260,6 +306,12 @@ object AppUpdateManager {
                 }
                 try {
                     val status = conn.responseCode
+                    if (status == 403 || status == 429) {
+                        throw releaseChecks.reject(
+                            baseEndpoint, status, conn.getHeaderField("Retry-After"),
+                            conn.getHeaderField("X-RateLimit-Remaining"), conn.getHeaderField("X-RateLimit-Reset")
+                        )
+                    }
                     if (status == 404) {
                         return@withContext emptyBetaResult()
                     }
@@ -371,6 +423,7 @@ object AppUpdateManager {
         return try {
             val info = withContext(Dispatchers.IO) {
                 val baseEndpoint = apiEndpointOverride ?: GITHUB_LATEST_RELEASE_API
+                releaseChecks.check(baseEndpoint)
                 val sep = if (baseEndpoint.contains('?')) '&' else '?'
                 val targetEndpoint = "$baseEndpoint${sep}_t=${System.currentTimeMillis()}"
                 val conn = (URI.create(targetEndpoint).toURL().openConnection() as HttpURLConnection).apply {
@@ -385,6 +438,12 @@ object AppUpdateManager {
                 }
                 try {
                     val status = conn.responseCode
+                    if (status == 403 || status == 429) {
+                        throw releaseChecks.reject(
+                            baseEndpoint, status, conn.getHeaderField("Retry-After"),
+                            conn.getHeaderField("X-RateLimit-Remaining"), conn.getHeaderField("X-RateLimit-Reset")
+                        )
+                    }
                     // HTTP 404 on `/releases/latest` means GitHub has no published Release yet -> cleanly report up-to-date!
                     if (status == 404) {
                         return@withContext MobileUpdateInfo(

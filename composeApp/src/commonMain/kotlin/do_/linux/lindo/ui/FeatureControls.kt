@@ -118,7 +118,7 @@ internal fun BetaCheckPrompt(close: () -> Unit, feedback: (String?) -> Unit) {
                                     feedback(platformCopy("当前已是最新测试版", "Đang dùng bản thử nghiệm mới nhất"))
                                 else -> feedback(platformCopy("当前暂无可用的新版 Beta 测试版", "Hiện chưa có bản Beta mới"))
                             }
-                        }.onFailure { feedback(platformCopy("检查失败，请稍后重试", "Kiểm tra thất bại, vui lòng thử lại sau")) }
+                        }.onFailure { feedback(AppUpdateManager.checkFailureLabel(it, platformCopy("检查失败，请稍后重试", "Kiểm tra thất bại, vui lòng thử lại sau"))) }
                     } finally { checking = false; close() }
                 }
             }

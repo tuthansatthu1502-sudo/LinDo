@@ -442,7 +442,9 @@ pub(crate) const DESKTOP_HTTP_BRIDGE_TEMPLATE_JS: &str = r#"(() => new Promise((
                     return { err: { status: 429, body: '{"errors":["会话凭证刷新冷却中，请稍候再试"]}', localCooldown: true } };
                 }
                 if (window.__lindoCsrfPromise) {
-                    return await window.__lindoCsrfPromise;
+                    // Each waiter sees the same failure, but there was only one HTTP exchange.
+                    const shared = await window.__lindoCsrfPromise;
+                    return shared.err ? { err: { ...shared.err, sharedCsrf: true } } : shared;
                 }
                 window.__lindoCsrfPromise = (async () => {
                     const sig = makeScopedSignal(csrfTimeoutMs);
@@ -498,10 +500,12 @@ pub(crate) const DESKTOP_HTTP_BRIDGE_TEMPLATE_JS: &str = r#"(() => new Promise((
                     if (Date.now() >= deadlineMs) {
                         return finish({ netErr: 'deadline_before_dispatch', phase, responseStatus, timedOut: true });
                     }
-                    if (fc.err) return finish(fc.err);
+                    if (fc.err) return finish({
+                        ...fc.err, responseSource: fc.err.localCooldown ? 'local' : 'csrf', targetDispatched: false
+                    });
                     token = fc.token;
                 }
-                if (!token) return finish({ status: 422, body: '{"errors":["会话尚未就绪，请稍后再试"]}' });
+                if (!token) return finish({ responseSource: 'local', targetDispatched: false, status: 422, body: '{"errors":["会话尚未就绪，请稍后再试"]}' });
                 c.headers['X-CSRF-Token'] = token;
             }
 
@@ -573,7 +577,7 @@ pub(crate) const DESKTOP_HTTP_BRIDGE_TEMPLATE_JS: &str = r#"(() => new Promise((
                             cache: 'no-store',
                             signal: guestSig.ctrl.signal
                         });
-                        if (gr.ok) {
+                        if (gr.ok || gr.status === 429) {
                             return finish({
                                 status: gr.status,
                                 body: await gr.text(),
@@ -586,6 +590,7 @@ pub(crate) const DESKTOP_HTTP_BRIDGE_TEMPLATE_JS: &str = r#"(() => new Promise((
                                 discourseUser: gr.headers.get('x-discourse-username') || '',
                                 loggedOutHeader: gr.headers.get('discourse-logged-out') || '',
                                 hadUnauthLoggedHeader: true,
+                                responseSource: 'guest', targetDispatched,
                                 guestFallback: true
                             });
                         }
@@ -603,6 +608,7 @@ pub(crate) const DESKTOP_HTTP_BRIDGE_TEMPLATE_JS: &str = r#"(() => new Promise((
             return finish({
                 status: r.status,
                 body: bodyText,
+                responseSource: 'target', targetDispatched,
                 redirected: r.redirected,
                 retryAfter: r.headers.get('Retry-After'),
                 rateLimitReset: readResetHdr(r.headers),
@@ -939,6 +945,20 @@ pub struct ClipboardMediaResult {
 #[serde(rename_all = "camelCase")]
 pub struct SiteHttpDiag {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_dispatched: Option<bool>,
+    #[serde(default)]
+    pub shared_csrf: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate_limit_reset: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait_source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route_start: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route_end: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cf_ray: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cf_mitigated: Option<String>,
@@ -1026,17 +1046,66 @@ pub struct SiteHttpResponse {
 
 // A missing duration is meaningful: keep the 429 and let the user decide when to retry.
 fn server_wait_ms(response: &Value, now_secs: i64) -> Option<u64> {
-    if response.get("status").and_then(Value::as_u64) != Some(429) {
+    server_wait_hint(response, now_secs).map(|(ms, _)| ms)
+}
+
+fn server_wait_hint(response: &Value, now_secs: i64) -> Option<(u64, &'static str)> {
+    if response["status"].as_u64() != Some(429) {
         return None;
     }
     let body = response["body"].as_str().unwrap_or("");
     let body = if body.trim_start().starts_with('<') { "" } else { body };
-    parse_retry_after_secs(
-        response["retryAfter"].as_str(),
-        response["rateLimitReset"].as_str(),
-        body,
-        now_secs,
-    ).filter(|secs| *secs > 0).map(|secs| secs.min(604_800) * 1_000)
+    // Reuse the policy parser in priority order. A malformed higher-priority
+    // header must not be credited for a duration obtained from a later source.
+    for (source, retry, reset, payload) in [
+        ("retry-after", response["retryAfter"].as_str(), None, ""),
+        ("rate-limit-reset", None, response["rateLimitReset"].as_str(), ""),
+        ("body", None, None, body),
+    ] {
+        if retry.is_none() && reset.is_none() && payload.is_empty() { continue; }
+        if let Some(secs) = parse_retry_after_secs(retry, reset, payload, now_secs).filter(|s| *s > 0) {
+            return Some((secs.min(604_800) * 1_000, source));
+        }
+    }
+    None
+}
+
+impl SiteHttpDiag {
+    fn response_context(reply: &Value, route_start: Option<String>, wait_source: Option<&str>) -> Self {
+        let route_end = crate::ech_desktop::diagnostic_route().filter(|end| route_start.as_ref() != Some(end));
+        Self {
+            response_source: reply["responseSource"].as_str()
+                .filter(|s| matches!(*s, "target" | "csrf" | "local" | "guest")).map(str::to_owned),
+            target_dispatched: reply["targetDispatched"].as_bool(),
+            shared_csrf: reply["responseSource"] == "csrf" && reply["sharedCsrf"] == true,
+            rate_limit_reset: reply["rateLimitReset"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
+            wait_source: wait_source.map(str::to_owned),
+            route_start,
+            route_end,
+            ..Default::default()
+        }
+    }
+}
+
+// The JS bridge may have skipped the CSRF lookup locally. Never penalize
+// the shared rate limiter or count this as another response from the site.
+fn local_csrf_cooldown(reply: &Value) -> Option<SiteHttpResponse> {
+    if reply["status"] != 429 || reply["localCooldown"] != true {
+        return None;
+    }
+    Some(SiteHttpResponse {
+        status: 429,
+        body: reply["body"].as_str().unwrap_or_default().to_owned(),
+        is_challenge: false,
+        is_unauthenticated: false,
+        rate_limited_ms: None,
+        diag: Some(SiteHttpDiag {
+            response_source: Some("local".into()),
+            target_dispatched: Some(false),
+            local_cooldown: true,
+            ..Default::default()
+        }),
+    })
 }
 
 fn login_preflight_needs_verification(status: u16, challenged: bool) -> Result<bool, &'static str> {
@@ -1089,11 +1158,61 @@ enum SiteWindow<'a> {
     ImportedAccount(&'a str),
 }
 
+// The login probe can contain an account, the CSRF token and a navigation nonce.
+// Only fixed phase names and bounded numeric/enum fields may enter diagnostics.
+fn login_observation(page: &Value) -> &'static str {
+    match page["state"].as_str() {
+        Some("login") if page["challengePage"] == true => "login_challenge",
+        Some("login") => "login",
+        Some("challenge") => "interstitial",
+        Some("lookupChallenge") => "lookup_challenge",
+        Some("ready") => "identity_ready",
+        Some("guest") => "guest",
+        Some("waiting") if page["rateLimitAttempt"].is_number() => "lookup_limited",
+        Some("waiting") => "lookup_pending",
+        Some("denied") => "lookup_denied",
+        Some("error") => "lookup_error",
+        _ if page.is_null() => "previous_document",
+        _ => "awaiting_login",
+    }
+}
+
+fn site_window_evidence(status: &Value, probe: &Value) -> Value {
+    let source = probe["waitSource"].as_str()
+        .filter(|s| matches!(*s, "retry-after" | "rate-limit-reset" | "body" | "local"));
+    json!({
+        "http": status["mainFrameStatus"].as_u64().filter(|code| (100..=599).contains(code)),
+        "mainFrameChallenge": status["mainFrameChallenge"].as_bool(),
+        "loading": status["loading"].as_bool(),
+        "committed": status["originCommitted"].as_bool(),
+        "subframeAllowed": status["subframeAllowed"].as_u64(),
+        "subframeBlocked": status["subframeBlocked"].as_u64(),
+        "waitSource": source,
+        "waitMs": source.and_then(|_| probe["waitMs"].as_u64()).filter(|v| *v <= 604_800_000),
+    })
+}
+
 struct ConfirmedGuestSession {
     generation: u64,
     navigation: u64,
     identity: (String, Option<String>),
-    browser_token: Option<Vec<Vec<u8>>>,
+    // Non-empty SHA-256 digests of `_t` cookies verified to exist in the browser store when expiry was observed.
+    // A missing/empty `_t` in the browser cookie store can NEVER prove official server-side session expiry.
+    browser_token: Vec<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SessionProbeOutcome {
+    Authenticated { username: String, user_id: Option<i64> },
+    ConfirmedGuest,
+    Unknown(&'static str),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FallbackRescueDecision {
+    Recovered { username: String },
+    ConfirmedGuest,
+    PreserveAndBackoff(&'static str),
 }
 
 enum SiteWindowResult {
@@ -1957,6 +2076,9 @@ struct BridgeRuntime {
     ui_document_visible: bool,
     bridge_ua: String,
     last_seeded_token: String,
+    // Generation-scoped fallback `_t` preserved when an existing browser cookie differs from persisted state
+    // (e.g. switching between regular/preview/christmas builds on macOS), tested once before ever expiring.
+    fallback_t_token: Option<(u64, String)>,
     last_challenge_url: Option<String>,
     last_cookie_sync: Option<Instant>,
     last_login_at: Option<Instant>,
@@ -1964,6 +2086,7 @@ struct BridgeRuntime {
     last_expiry_check: Option<([u8; 32], Instant)>,
     rate_limit_until: Option<Instant>,
     background_read_wait_until: Option<Instant>,
+    last_passive_poll: Option<Instant>,
     upload_wait_until: Option<Instant>,
     rate_limit_epoch: u64,
     fg_challenge_until: Option<Instant>,
@@ -1981,6 +2104,25 @@ struct BridgeRuntime {
 }
 
 impl BridgeRuntime {
+    // Only optional refreshes share this interval. Autocomplete, explicit
+    // reads and writes (including chat receipts) keep their usual priority.
+    fn is_passive_poll(background: bool, method: &str, url: &str) -> bool {
+        if !background { return false; }
+        let Some(path) = url.strip_prefix("https://linux.do/") else { return false };
+        let path = path.split(['?', '#']).next().unwrap_or_default();
+        if method == "POST" { return path == "topics/timings"; }
+        method == "GET" && (matches!(path,
+            "latest.json" | "new.json" | "unread.json" | "session/current.json"
+            | "notifications.json" | "chat/api/me/channels")
+            || (path.starts_with("t/") && path.ends_with("/posts.json")))
+    }
+
+    fn passive_poll_wait(&self, now: Instant) -> Duration {
+        self.last_passive_poll.map_or(Duration::ZERO, |last| {
+            (last + Duration::from_millis(500)).saturating_duration_since(now)
+        })
+    }
+
     fn record_wait(&mut self, now: Instant, ms: u64, background: bool, upload: bool) {
         let wait = Duration::from_millis(ms);
         let slot = if background { &mut self.background_read_wait_until }
@@ -1998,6 +2140,23 @@ impl BridgeRuntime {
         }
         self.last_expiry_check = Some((key, now));
         true
+    }
+
+    // A queued poll can outlive the request that started a background-only pause.
+    // Keep this separate from the origin-wide server deadline and retry ownership.
+    fn background_backoff(&self, now: Instant) -> Option<SiteHttpResponse> {
+        if self.bg_challenge_until.is_some_and(|until| now < until) {
+            return Some(SiteHttpResponse {
+                status: 403,
+                body: format!("{CF_CHALLENGE_PREFIX}cooldown"),
+                is_challenge: true,
+                is_unauthenticated: false,
+                rate_limited_ms: None,
+                diag: Some(SiteHttpDiag { local_cooldown: true, ..Default::default() }),
+            });
+        }
+        let wait = self.background_read_wait_until?.checked_duration_since(now)?;
+        (!wait.is_zero()).then(|| SiteHttpResponse::cooldown(wait.as_millis().max(1) as u64))
     }
 
     fn upload_backoff(&self, now: Instant) -> Option<SiteHttpResponse> {
@@ -2106,6 +2265,7 @@ impl BridgeEngine {
                 ui_document_visible: true,
                 bridge_ua: saved_ua,
                 last_seeded_token: "__unseeded__".to_string(),
+                fallback_t_token: None,
                 last_challenge_url: None,
                 last_cookie_sync: None,
                 last_login_at: None,
@@ -2113,6 +2273,7 @@ impl BridgeEngine {
                 last_expiry_check: None,
                 rate_limit_until: None,
                 background_read_wait_until: None,
+                last_passive_poll: None,
                 upload_wait_until: None,
                 rate_limit_epoch: 0,
                 fg_challenge_until: None,
@@ -3435,7 +3596,16 @@ impl BridgeEngine {
 
         // Preserve WebKit/WebView2's live rotated `_t` when present; otherwise reliably restore `_t` from persisted session!
         if let Some(bt) = browser_token {
-            self.inner.lock().unwrap().last_seeded_token = bt.clone();
+            {
+                let mut rt = self.inner.lock().unwrap();
+                rt.last_seeded_token = bt.clone();
+                if let Some(ref persisted_t) = app_token {
+                    if persisted_t != &bt {
+                        let gen = self.session_generation.load(Ordering::Acquire);
+                        rt.fallback_t_token = Some((gen, persisted_t.clone()));
+                    }
+                }
+            }
             if app_token.as_deref() != Some(bt.as_str()) || browser_has_cf {
                 let _ = self.sync_cookies_from_webkit_inner(false, false).await;
             }
@@ -3726,6 +3896,19 @@ impl BridgeEngine {
         Ok(response)
     }
 
+    // Automatic reading-time reports are not evidence that a reply can (or cannot)
+    // be sent. A challenge pauses background traffic without changing write ownership.
+    fn note_timing_response(&self, now: Instant, challenge: bool, wait_ms: Option<u64>) {
+        let mut rt = self.inner.lock().unwrap();
+        if let Some(ms) = wait_ms {
+            rt.record_wait(now, ms, true, false);
+        }
+        if challenge {
+            let until = now + Duration::from_secs(30);
+            rt.bg_challenge_until = Some(rt.bg_challenge_until.map_or(until, |old| old.max(until)));
+        }
+    }
+
     async fn request_unlocked(
         &self,
         app: &AppHandle,
@@ -3793,11 +3976,13 @@ impl BridgeEngine {
             }
         }
 
-        let is_timings_req = url.contains("/topics/timings");
+        let is_timings_req = method_upper == "POST"
+            && url.split(['?', '#']).next() == Some("https://linux.do/topics/timings");
         if is_timings_req {
             is_background = true;
         }
         let is_write = method_upper != "GET" && method_upper != "HEAD";
+        let passive_poll = BridgeRuntime::is_passive_poll(is_background, &method_upper, url);
         let req_priority = if is_background || is_timings_req {
             RequestPriority::Low
         } else if is_write {
@@ -3836,21 +4021,9 @@ impl BridgeEngine {
                     }
                     joined_active_verify = true;
                 }
-                if !joined_active_verify && is_background {
-                    if let Some(until) = rt.bg_challenge_until {
-                        if Instant::now() < until {
-                            return Ok(SiteHttpResponse {
-                                status: 403,
-                                body: format!("{CF_CHALLENGE_PREFIX}cooldown"),
-                                is_challenge: true,
-                                is_unauthenticated: false,
-                                rate_limited_ms: None,
-                                diag: Some(SiteHttpDiag {
-                                    local_cooldown: true,
-                                    ..Default::default()
-                                }),
-                            });
-                        }
+                if is_background {
+                    if let Some(response) = rt.background_backoff(Instant::now()) {
+                        return Ok(response);
                     }
                 }
             }
@@ -3932,6 +4105,13 @@ impl BridgeEngine {
         let mut call_deadline = CallDeadline::for_request(idempotent, is_background, Instant::now());
         let mut auth_replayed = false;
         let mut force_no_store_replay = false;
+        let dispatch_backoff = |rt: &BridgeRuntime| {
+            let now = Instant::now();
+            rt.request_backoff_for_dispatch(now, operation, explicit_retry).or_else(|| {
+                if is_background { rt.background_backoff(now) } else { None }
+            })
+        };
+        let route_start = crate::ech_desktop::diagnostic_route();
         let mut rate_limit_epoch_at_dispatch: u64;
         let route_ticket = crate::ech_desktop::route_ticket();
 
@@ -3940,8 +4120,8 @@ impl BridgeEngine {
             {
                 let rt = self.inner.lock().unwrap();
                 if is_background && !in_verification {
-                    if let Some(wait) = rt.background_read_wait_until.and_then(|t| t.checked_duration_since(Instant::now())) {
-                        return Ok(SiteHttpResponse::cooldown(wait.as_millis().max(1) as u64));
+                    if let Some(response) = rt.background_backoff(Instant::now()) {
+                        return Ok(response);
                     }
                 }
                 rate_limit_epoch_at_dispatch = rt.rate_limit_epoch;
@@ -3975,7 +4155,7 @@ impl BridgeEngine {
                     if rt.login_window_open {
                         return Err("正在确认登录账号，请稍后再试".into());
                     }
-                    if let Some(response) = rt.request_backoff_for_dispatch(Instant::now(), operation, explicit_retry) {
+                    if let Some(response) = dispatch_backoff(&rt) {
                         return Ok(response);
                     }
                     rate_limit_epoch_at_dispatch = rt.rate_limit_epoch;
@@ -3984,7 +4164,14 @@ impl BridgeEngine {
                 let min_floor = if is_background || is_timings_req { 1.6 } else { 0.0 };
                 let window_wait = self.sliding_pacer.lock().unwrap().reserve(now_pace);
                 let bucket_wait = self.api_pacer.lock().unwrap().reserve(now_pace, min_floor);
-                let pace_wait = window_wait.max(bucket_wait);
+                // The low-priority gate serializes background dispatch, but
+                // fast replies can still bunch up on resume. Overlap all waits.
+                let poll_wait = if passive_poll {
+                    self.inner.lock().unwrap().passive_poll_wait(now_pace)
+                } else {
+                    Duration::ZERO
+                };
+                let pace_wait = window_wait.max(bucket_wait).max(poll_wait);
                 if !pace_wait.is_zero() {
                     pace_wait_ms += pace_wait.as_millis() as u64;
                     tokio::time::sleep(pace_wait).await;
@@ -4018,7 +4205,7 @@ impl BridgeEngine {
                 let (verifying_now, boot_challenged) = {
                     let rt = self.inner.lock().unwrap();
                     if rt.login_window_open { return Err("正在确认登录账号，请稍后再试".into()); }
-                    if let Some(response) = rt.request_backoff_for_dispatch(Instant::now(), operation, explicit_retry) {
+                    if let Some(response) = dispatch_backoff(&rt) {
                         return Ok(response);
                     }
                     (rt.verifying, rt.bootstrap_challenged)
@@ -4061,6 +4248,21 @@ impl BridgeEngine {
                 .await
             } else {
                 let _nav = self.nav_lock.read().await;
+                // A single low-priority permit is held through dispatch.
+                // Stamp actual bridge handoff, never a cancelled reservation.
+                if is_background {
+                    let mut rt = self.inner.lock().unwrap();
+                    if let Some(response) = dispatch_backoff(&rt) {
+                        return Ok(response);
+                    }
+                    if passive_poll {
+                        let now = Instant::now();
+                        if call_deadline.is_expired(now) {
+                            return Err("后台检查已超时，等待下次刷新".into());
+                        }
+                        rt.last_passive_poll = Some(now);
+                    }
+                }
                 // Bootstrap may have navigated since the request started. Bind the response to the document that sent it.
                 navigation = self.nav_nonce_seq.load(Ordering::Acquire);
                 if method_upper == "POST" && url == "https://linux.do/posts.json" && form.as_ref().is_some_and(|f| f.contains_key("topic_id")) {
@@ -4183,6 +4385,9 @@ impl BridgeEngine {
                 return Err(format!("网络请求超时或中断: {net_err}"));
             }
 
+            if let Some(local) = local_csrf_cooldown(&val) {
+                return Ok(local);
+            }
             if idempotent
                 && !passive_auth_read
                 && !auth_replayed
@@ -4275,7 +4480,7 @@ impl BridgeEngine {
                 "AUTH",
                 "SessionRecovered",
                 "检测到瞬态登录态未生效，已自动同步会话并恢复请求",
-                Some(&format!("method={method_upper} url={url} status={status}")),
+                Some(&format!("method={method_upper} status={status}")),
             );
         }
         let raw_body = eval_res
@@ -4313,21 +4518,28 @@ impl BridgeEngine {
             .unwrap_or(false);
         let is_unauth = Self::is_unauthenticated_response(status, &body);
 
-        let mut rate_limited_ms = None;
+        let wait_hint = server_wait_hint(&eval_res, (now_epoch_ms() / 1000) as i64);
+        let rate_limited_ms = wait_hint.map(|(ms, _)| ms);
         if status == 429 {
             let now = Instant::now();
-            self.api_pacer.lock().unwrap().on_rate_limit(now);
-            rate_limited_ms = server_wait_ms(&eval_res, (now_epoch_ms() / 1000) as i64);
+            if !(eval_res["responseSource"] == "csrf" && eval_res["sharedCsrf"] == true) {
+                self.api_pacer.lock().unwrap().on_rate_limit(now);
+            }
             if let Some(ms) = rate_limited_ms {
                 let is_action_only_write_429 =
                     is_write && !is_challenge && body.trim_start().starts_with('{');
                 let mut rt = self.inner.lock().unwrap();
-                if !is_action_only_write_429 {
+                if !is_timings_req && !is_action_only_write_429 {
                     rt.record_wait(now, ms, is_background, false);
                 }
             }
         }
-        if is_challenge {
+        if is_timings_req {
+            self.note_timing_response(Instant::now(), is_challenge, rate_limited_ms);
+            if is_challenge_429 {
+                self.challenge_loop_detector.lock().unwrap().note_background_challenge_429(now_epoch_ms());
+            }
+        } else if is_challenge {
             if is_write && !is_challenge_429 {
                 self.verify_coord.lock().unwrap().note_write_challenge();
             }
@@ -4415,7 +4627,7 @@ impl BridgeEngine {
                 coord.note_healthy_response(is_write, has_unresolved_bg_writes);
                 has_unresolved_bg_writes || coord.has_unresolved_write_challenge()
             } else {
-                if is_write && !has_unresolved_bg_writes {
+                if is_write && !has_unresolved_bg_writes && self.cf_authority.lock().unwrap().has_healthy_incumbent() {
                     self.verify_coord
                         .lock()
                         .unwrap()
@@ -4618,6 +4830,7 @@ impl BridgeEngine {
                 csrf_refreshed,
                 guest_fallback,
                 body_bytes,
+                ..SiteHttpDiag::response_context(&eval_res, route_start, wait_hint.map(|(_, source)| source))
             }),
         })
     }
@@ -4814,20 +5027,216 @@ impl BridgeEngine {
         Some(reply_cookie_digests(&cookies)?.remove("_t"))
     }
 
+    fn can_confirm_official_session_expiry(
+        browser_token_digests: Option<&[Vec<u8>]>,
+        session_guest: bool,
+        page_guest: Option<bool>,
+    ) -> bool {
+        let Some(digests) = browser_token_digests else {
+            return false;
+        };
+        if digests.is_empty() {
+            return false;
+        }
+        session_guest && page_guest == Some(true)
+    }
+
+    fn classify_session_probe_outcome(
+        browser_token_digests: Option<&[Vec<u8>]>,
+        required_digest: Option<&[u8]>,
+        evidence: &Value,
+    ) -> SessionProbeOutcome {
+        let Some(digests) = browser_token_digests.filter(|d| !d.is_empty()) else {
+            return SessionProbeOutcome::Unknown("missing_browser_t");
+        };
+        if let Some(req) = required_digest {
+            if !digests.iter().any(|d| d.as_slice() == req) {
+                return SessionProbeOutcome::Unknown("fallback_token_digest_mismatch");
+            }
+        }
+        if evidence["authenticated"].as_bool() == Some(true) {
+            if let Some(username) = evidence["username"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return SessionProbeOutcome::Authenticated {
+                    username: username.to_string(),
+                    user_id: evidence["userId"].as_i64(),
+                };
+            }
+        }
+        let session_guest = evidence["sessionGuest"].as_bool() == Some(true);
+        let page_guest = evidence["pageGuest"].as_bool();
+        if Self::can_confirm_official_session_expiry(Some(digests), session_guest, page_guest) {
+            return SessionProbeOutcome::ConfirmedGuest;
+        }
+        match evidence["status"].as_u64() {
+            None => SessionProbeOutcome::Unknown("probe_network_or_timeout"),
+            Some(429) => SessionProbeOutcome::Unknown("probe_rate_limited_429"),
+            Some(403) => SessionProbeOutcome::Unknown("probe_challenge_or_403"),
+            Some(s) if s >= 500 => SessionProbeOutcome::Unknown("probe_server_error_5xx"),
+            Some(_) => SessionProbeOutcome::Unknown("probe_inconclusive"),
+        }
+    }
+
+    fn evaluate_fallback_rescue(
+        expected_username: &str,
+        outcome: SessionProbeOutcome,
+        generation_matches: bool,
+        sync_ok: bool,
+    ) -> FallbackRescueDecision {
+        if !generation_matches {
+            return FallbackRescueDecision::PreserveAndBackoff("session_generation_changed");
+        }
+        match outcome {
+            SessionProbeOutcome::Authenticated { username, .. } => {
+                if !username.eq_ignore_ascii_case(expected_username) {
+                    return FallbackRescueDecision::PreserveAndBackoff("authenticated_username_mismatch");
+                }
+                if !sync_ok {
+                    return FallbackRescueDecision::PreserveAndBackoff("cookie_persistence_sync_failed");
+                }
+                FallbackRescueDecision::Recovered { username }
+            }
+            SessionProbeOutcome::ConfirmedGuest => FallbackRescueDecision::ConfirmedGuest,
+            SessionProbeOutcome::Unknown(reason) => FallbackRescueDecision::PreserveAndBackoff(reason),
+        }
+    }
+
+    fn take_fallback_t_for_generation(&self, generation: u64) -> Option<String> {
+        let mut rt = self.inner.lock().unwrap();
+        match rt.fallback_t_token.take() {
+            Some((gen, tok)) if gen == generation && !tok.is_empty() && tok != "demo_session_token" => Some(tok),
+            _ => None,
+        }
+    }
+
     async fn observe_guest_session(&self, app: &AppHandle, generation: u64, navigation: u64, visible_page: bool) -> Option<ConfirmedGuestSession> {
         let identity = self.passive_identity(generation, navigation)?;
-        let browser_token = Self::browser_session_token().await?;
-        let confirm = include_str!("confirm-session-expiry.js");
-        let script = format!("({confirm})({FORUM_DOCUMENT}, {visible_page})");
-        let evidence = native_call("evaluate", json!({"isolated":true, "script":script}), 20).await.unwrap_or(Value::Null);
         let source = if visible_page { "site_window" } else { "background" };
+        let Some(browser_token) = Self::browser_session_token().await?.filter(|v| !v.is_empty()) else {
+            // Browser cookie store has NO `_t` at all — never mistake a client-side cookie miss for an official logout!
+            emit_diag(
+                app,
+                "WARN",
+                "AUTH",
+                "SessionCheck",
+                "浏览器 Cookie 存储缺少 _t，已拒绝误判掉登录并保留本机会话",
+                Some(&format!("source={source} browserHasT=false")),
+            );
+            return None;
+        };
+        let confirm = include_str!("confirm-session-expiry.js");
+        // Always pass `false` so confirm-session-expiry fetches BOTH a fresh `/session/current.json` AND a fresh `GET /`
+        // document while `_t` is verified in the cookie store, never trusting a stale pre-seed Turnstile document.
+        let script = format!("({confirm})({FORUM_DOCUMENT}, false)");
+        let evidence = native_call("evaluate", json!({"isolated":true, "script":script}), 20).await.unwrap_or(Value::Null);
         let status = evidence["status"].as_u64().map(|code| code.to_string()).unwrap_or_else(|| "unknown".into());
         let session_guest = evidence["sessionGuest"].as_bool() == Some(true);
         let page_guest = evidence["pageGuest"].as_bool();
         let page = match page_guest { Some(true) => "guest", Some(false) => "unconfirmed", None => "unchecked" };
         emit_diag(app, "INFO", "AUTH", "SessionCheck", "核对站点登录状态",
-            Some(&format!("source={source} status={status} sessionGuest={session_guest} page={page}")));
-        if !session_guest || page_guest != Some(true) { return None; }
+            Some(&format!("source={source} status={status} browserHasT=true sessionGuest={session_guest} page={page}")));
+        if !Self::can_confirm_official_session_expiry(Some(&browser_token), session_guest, page_guest) {
+            return None;
+        }
+
+        // Before accepting official expiry, check if we have a distinct persisted fallback `_t`
+        // (e.g. WebKit carried an older `_t` from another build while `tauri_state.json` had a valid `_t`).
+        if let Some(fallback_t) = self.take_fallback_t_for_generation(generation) {
+            use sha2::{Digest, Sha256};
+            let fallback_digest = Sha256::digest(fallback_t.as_bytes()).to_vec();
+            if !browser_token.iter().any(|d| d == &fallback_digest) {
+                let to_set = vec![json!({ "name": "_t", "value": fallback_t })];
+                if native_call("setCookies", json!({ "cookies": to_set }), 10).await.is_ok() {
+                    tokio::time::sleep(Duration::from_millis(800)).await;
+                    let Some(fb_browser_token) = Self::browser_session_token().await?.filter(|v| !v.is_empty()) else {
+                        emit_diag(
+                            app,
+                            "WARN",
+                            "AUTH",
+                            "SessionRecovery",
+                            "备用 _t 写入后未在 Cookie 存储中读回，保留当前登录态并退避",
+                            Some(&format!("source={source} reason=missing_browser_t")),
+                        );
+                        return None;
+                    };
+                    let fb_evidence = native_call("evaluate", json!({"isolated":true, "script":script}), 20).await.unwrap_or(Value::Null);
+                    let fb_status = fb_evidence["status"].as_u64().map(|code| code.to_string()).unwrap_or_else(|| "unknown".into());
+                    let fb_outcome = Self::classify_session_probe_outcome(
+                        Some(&fb_browser_token),
+                        Some(&fallback_digest),
+                        &fb_evidence,
+                    );
+                    let latest_identity = self.passive_identity(generation, navigation);
+                    let generation_matches = latest_identity
+                        .as_ref()
+                        .is_some_and(|(u, _)| u.eq_ignore_ascii_case(&identity.0));
+                    let sync_ok = if generation_matches
+                        && matches!(
+                            fb_outcome,
+                            SessionProbeOutcome::Authenticated { ref username, .. }
+                                if username.eq_ignore_ascii_case(&identity.0)
+                        )
+                    {
+                        matches!(self.sync_cookies_from_webkit_verified(true, false).await, Ok(true))
+                    } else {
+                        false
+                    };
+                    let decision = Self::evaluate_fallback_rescue(
+                        &identity.0,
+                        fb_outcome,
+                        generation_matches,
+                        sync_ok,
+                    );
+                    emit_diag(
+                        app,
+                        "INFO",
+                        "AUTH",
+                        "SessionCheck",
+                        "使用持久化备用 _t 复核站点登录状态",
+                        Some(&format!("source={source} status={fb_status} decision={decision:?}")),
+                    );
+                    match decision {
+                        FallbackRescueDecision::Recovered { username } => {
+                            emit_diag(
+                                app,
+                                "INFO",
+                                "AUTH",
+                                "SessionRecovery",
+                                "已通过持久化备用 _t 核验身份并同步恢复登录态，避免误掉登录",
+                                Some(&format!("source={source} status={fb_status} user={username}")),
+                            );
+                            return None;
+                        }
+                        FallbackRescueDecision::PreserveAndBackoff(reason) => {
+                            emit_diag(
+                                app,
+                                "WARN",
+                                "AUTH",
+                                "SessionRecovery",
+                                "备用 _t 复核未确认身份或同步未完成，保留当前登录态并退避",
+                                Some(&format!("source={source} status={fb_status} reason={reason}")),
+                            );
+                            return None;
+                        }
+                        FallbackRescueDecision::ConfirmedGuest => {
+                            let Some(confirmed_identity) = latest_identity else {
+                                return None;
+                            };
+                            return Some(ConfirmedGuestSession {
+                                generation,
+                                navigation,
+                                identity: confirmed_identity,
+                                browser_token: fb_browser_token,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
         Some(ConfirmedGuestSession { generation, navigation, identity, browser_token })
     }
 
@@ -4837,7 +5246,11 @@ impl BridgeEngine {
         let current = || self.session_recovery_key(generation, navigation) == Some(key)
             && !self.inner.lock().unwrap().verifying;
         if !current() { return; }
-        if restore {
+        let needs_seed = restore
+            || Self::browser_session_token()
+                .await
+                .is_none_or(|opt| opt.is_none_or(|v| v.is_empty()));
+        if needs_seed {
             // Preserve the browser cookie barrier while avoiding a replay of the background read.
             if self.seed_session_verified(true).await.is_err() || !current() { return; }
             // Match Android's confirmation interval, outside all locks.
@@ -4862,7 +5275,7 @@ impl BridgeEngine {
         let _nav = self.nav_lock.write().await;
         let _cookies = self.cookie_lock.lock().await;
         if self.passive_identity(guest.generation, guest.navigation).as_ref() != Some(&guest.identity) ||
-            Self::browser_session_token().await != Some(guest.browser_token) { return; }
+            Self::browser_session_token().await != Some(Some(guest.browser_token)) { return; }
         if let Err(error) = native_call("resetAccountBrowser", json!({}), 10).await {
             emit_diag(app, "ERROR", "AUTH", "SessionExpired", "关闭旧账号网页失败", Some(&error));
         }
@@ -4886,6 +5299,7 @@ impl BridgeEngine {
         {
             let mut rt = self.inner.lock().unwrap();
             rt.last_seeded_token.clear();
+            rt.fallback_t_token = None;
             rt.last_user_window = None;
             rt.cf_attention_notified = false;
             rt.last_challenge_url = None;
@@ -4924,20 +5338,28 @@ impl BridgeEngine {
         mime: &str,
         data_base64: &str,
         expected_session: Option<&ExpectedSession>,
+        upload_type: Option<&str>,
     ) -> Result<SiteHttpResponse, String> {
         let session_gen = self.session_generation.load(Ordering::Acquire);
         if let Some(expected) = expected_session {
             expected.check(&self.state.lock().unwrap(), session_gen)?;
         }
+        let resolved_upload_type = upload_type
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or("composer");
         let cfg = json!({
             "name": filename,
             "mime": mime,
-            "data": data_base64
+            "data": data_base64,
+            "uploadType": resolved_upload_type
         });
         let script = format!(
             r#"(() => new Promise((resolve) => {{
                 const c = {cfg};
                 const hardCapMs = 96000;
+                const readResetHdr = (h) =>
+                    h.get('x-ratelimit-reset') || h.get('ratelimit-reset') || h.get('x-rate-limit-reset');
                 let settled = false;
                 let activeCtrl = null;
                 const finish = (payload) => {{
@@ -4964,14 +5386,15 @@ impl BridgeEngine {
                         }} finally {{
                             clearTimeout(csrfTimer);
                         }}
-                        if (!csrfRes.ok) return finish({{ status: csrfRes.status, body: await csrfRes.text(), challenge: csrfRes.headers.get('cf-mitigated'), cfRay: csrfRes.headers.get('cf-ray'), contentType: csrfRes.headers.get('content-type'), retryAfter: csrfRes.headers.get('Retry-After') }});
+                        if (!csrfRes.ok) return finish({{ responseSource: 'csrf', targetDispatched: false, status: csrfRes.status, body: await csrfRes.text(), challenge: csrfRes.headers.get('cf-mitigated'), cfRay: csrfRes.headers.get('cf-ray'), contentType: csrfRes.headers.get('content-type'), retryAfter: csrfRes.headers.get('Retry-After'), rateLimitReset: readResetHdr(csrfRes.headers) }});
                         const token = (await csrfRes.json()).csrf;
-                        if (!token) return finish({{ status: 422, body: '{{"errors":["请先完成登录"]}}' }});
+                        if (!token) return finish({{ responseSource: 'local', targetDispatched: false, status: 422, body: '{{"errors":["请先完成登录"]}}' }});
                         const bin = atob(c.data);
                         const bytes = new Uint8Array(bin.length);
                         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
                         const form = new FormData();
-                        form.append('type', 'composer');
+                        form.append('upload_type', c.uploadType || 'composer');
+                        form.append('type', c.uploadType || 'composer');
                         form.append('synchronous', 'true');
                         form.append('files[]', new Blob([bytes], {{ type: c.mime }}), c.name);
                         const upCtrl = new AbortController();
@@ -4983,7 +5406,14 @@ impl BridgeEngine {
                             r = await fetch('/uploads.json', {{
                                 method: 'POST',
                                 credentials: 'include',
-                                headers: {{ 'X-CSRF-Token': token, 'X-Requested-With': 'XMLHttpRequest', 'Discourse-Present': 'true' }},
+                                referrer: 'https://linux.do/',
+                                referrerPolicy: 'strict-origin-when-cross-origin',
+                                headers: {{
+                                    'Accept': 'application/json, text/javascript, */*; q=0.01',
+                                    'X-CSRF-Token': token,
+                                    'X-Requested-With': 'XMLHttpRequest',
+                                    'Discourse-Present': 'true'
+                                }},
                                 body: form,
                                 signal: upCtrl.signal
                             }});
@@ -4991,7 +5421,7 @@ impl BridgeEngine {
                         }} finally {{
                             clearTimeout(upTimer);
                         }}
-                        return finish({{ status: r.status, body: bodyText, challenge: r.headers.get('cf-mitigated'), cfRay: r.headers.get('cf-ray'), contentType: r.headers.get('content-type'), retryAfter: r.headers.get('Retry-After') }});
+                        return finish({{ responseSource: 'target', targetDispatched: true, status: r.status, body: bodyText, challenge: r.headers.get('cf-mitigated'), cfRay: r.headers.get('cf-ray'), contentType: r.headers.get('content-type'), retryAfter: r.headers.get('Retry-After'), rateLimitReset: readResetHdr(r.headers) }});
                     }} catch (err) {{
                         let originLostNow = false;
                         try {{ originLostNow = location.origin !== 'https://linux.do'; }} catch (_) {{ originLostNow = true; }}
@@ -5007,6 +5437,7 @@ impl BridgeEngine {
         let ineffective_clearance = false;
         let mut origin_reloaded_once = false;
 
+        let route_start = crate::ech_desktop::diagnostic_route();
         let res: Value = loop {
             let _acct = self.account_lock.read().await;
             if self.session_generation.load(Ordering::Acquire) != session_gen {
@@ -5048,11 +5479,24 @@ impl BridgeEngine {
         let is_challenge = Self::is_cf_challenge_response(status, cf_hdr, ct_hdr, &body);
         let is_challenge_429 = status == 429 && is_challenge;
         let is_unauthenticated = Self::is_unauthenticated_response(status, &body);
-        let rate_limited_ms = server_wait_ms(&res, (now_epoch_ms() / 1000) as i64);
+        let wait_hint = server_wait_hint(&res, (now_epoch_ms() / 1000) as i64);
+        let rate_limited_ms = wait_hint.map(|(ms, _)| ms);
         if let Some(ms) = rate_limited_ms {
             self.inner.lock().unwrap().record_wait(Instant::now(), ms, false, true);
         }
         if is_challenge {
+            if !is_challenge_429 {
+                self.verify_coord.lock().unwrap().note_write_challenge();
+                let carried_cf = {
+                    let raw = self.state.lock().unwrap().raw_cookies.clone();
+                    Self::parse_cookie_map(&raw).remove("cf_clearance")
+                };
+                self.cf_authority
+                    .lock()
+                    .unwrap()
+                    .note_challenged(carried_cf.as_deref());
+                self.inner.lock().unwrap().last_challenge_url = None;
+            }
             let emit_cf_attention = if is_challenge_429 {
                 self.challenge_loop_detector
                     .lock()
@@ -5104,6 +5548,8 @@ impl BridgeEngine {
             is_unauthenticated,
             rate_limited_ms,
             diag: Some(SiteHttpDiag {
+                retry_after: res["retryAfter"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
+                is_challenge_429,
                 cf_ray: res.get("cfRay").and_then(|v| v.as_str()).map(|s| s.to_string()),
                 cf_mitigated: if cf_hdr.is_empty() {
                     None
@@ -5120,7 +5566,7 @@ impl BridgeEngine {
                 verify_cooldown_ms,
                 ineffective_clearance,
                 body_bytes,
-                ..Default::default()
+                ..SiteHttpDiag::response_context(&res, route_start, wait_hint.map(|(_, source)| source))
             }),
         })
     }
@@ -5562,7 +6008,10 @@ impl BridgeEngine {
                     result = Err(format!("无法恢复原账号会话，请重新选择账号。{error}"));
                 }
             } else {
-                self.restore_about_origin_context().await;
+                if self.restore_about_origin_context().await == OriginRecovery::Challenged {
+                    self.inner.lock().unwrap().cf_attention_notified = true;
+                    let _ = app.emit("lindo://cf-attention-needed", true);
+                }
             }
         }
         result
@@ -5783,7 +6232,14 @@ impl BridgeEngine {
                 }
                 "https://linux.do/".to_string()
             }
-            SiteWindow::Verification => Self::verification_page(self.inner.lock().unwrap().last_challenge_url.as_deref()),
+            SiteWindow::Verification => {
+                // Ensure `_t` is present and XPC-flushed in WKHTTPCookieStore BEFORE navigating to the forum
+                // so a cold-start or cross-build launch never lands on a false guest document after Turnstile.
+                if self.state.lock().unwrap().current_user.is_some() {
+                    let _ = self.seed_session_verified(true).await;
+                }
+                Self::verification_page(self.inner.lock().unwrap().last_challenge_url.as_deref())
+            }
         };
         let mut leaving = self.next_nav_nonce();
         self.stamp_leaving_nonce(&leaving).await;
@@ -5815,17 +6271,51 @@ impl BridgeEngine {
         let mut settled_subpath_non_forum_ticks: u8 = 0;
         let mut consecutive_eval_errors: u8 = 0;
         let mut next_poll_delay = Self::verify_poll_interval(true, false, needs_user);
+        let kind = match window {
+            SiteWindow::Login => "login",
+            SiteWindow::Otp(_) => "browser_callback",
+            SiteWindow::ImportedAccount(_) => "account",
+            SiteWindow::Verification => "verification",
+        };
+        let initial_route = self.bootstrap_route_generation.load(Ordering::Acquire);
         let mut last_observation = None;
-        let mut report_observation = |reason: &'static str, status: &Value| {
-            let observation = (reason, status["mainFrameStatus"].as_u64());
-            if last_observation != Some(observation) {
+        let mut phase_start = opened;
+        let mut warned = false;
+        let mut report_observation = |reason: &'static str, status: &Value, probe: &Value| {
+            let route = self.bootstrap_route_generation.load(Ordering::Acquire);
+            let observation = (reason, status["mainFrameStatus"].as_u64(), route,
+                status["subframeBlocked"].as_u64().unwrap_or(0) > 0,
+                status["subframeAllowed"].as_u64().unwrap_or(0) > 0);
+            if last_observation.map(|s: (&str, _, _, _, _)| s.0) != Some(reason) {
+                phase_start = Instant::now();
+            }
+            let changed_route = route != initial_route;
+            let stalled = !warned && status["cancelled"] != true
+                && matches!(reason, "interstitial" | "widget" | "login_challenge" | "main_frame_blocked")
+                && phase_start.elapsed() >= Duration::from_secs(30);
+            if last_observation != Some(observation) || stalled {
                 last_observation = Some(observation);
-                emit_diag(app, "INFO", "AUTH", "SiteWindow", "安全确认窗口页面状态",
-                    Some(&json!({"state": reason, "http": observation.1, "sinceOpenMs": opened.elapsed().as_millis()}).to_string()));
+                let mut evidence = site_window_evidence(status, probe);
+                evidence["mode"] = json!(kind);
+                evidence["state"] = json!(reason);
+                evidence["sinceOpenMs"] = json!(opened.elapsed().as_millis());
+                evidence["routeChanged"] = json!(changed_route);
+                if stalled {
+                    warned = true;
+                    let hint = if changed_route {
+                        "验证期间网络发生变化。请保持网络稳定，若页面一直没有进展，可关闭后重新打开验证。"
+                    } else {
+                        "站点仍在验证。若页面一直没有进展，请保持网络稳定，关闭后重新打开验证。"
+                    };
+                    let _ = app.emit("lindo://auth-notice", hint);
+                }
+                emit_diag(app, if stalled { "WARN" } else { "INFO" }, "AUTH", "SiteWindow",
+                    if stalled { "站点确认停留超过 30 秒" } else { "安全确认窗口页面状态" },
+                    Some(&evidence.to_string()));
             }
         };
         emit_diag(app, "INFO", "AUTH", "SiteWindow", "已开始加载站点页面",
-            Some(&format!("openMs={}", opened.duration_since(started).as_millis())));
+            Some(&format!("mode={kind} openMs={}", opened.duration_since(started).as_millis())));
         let deadline = Instant::now() + Duration::from_secs(300);
         while Instant::now() < deadline {
             tokio::select! {
@@ -5841,7 +6331,10 @@ impl BridgeEngine {
                 challenge_active = false;
                 settled_subpath_non_forum_ticks = 0;
             }
-            if closed && needs_user { return Ok(SiteWindowResult::Closed); }
+            if closed && needs_user {
+                report_observation("closed", &status, &Value::Null);
+                return Ok(SiteWindowResult::Closed);
+            }
             if !loading && status["error"].as_str().is_some_and(|error| !error.is_empty()) {
                 if closed { return Ok(SiteWindowResult::Closed); }
                 #[cfg(windows)]
@@ -5879,7 +6372,7 @@ impl BridgeEngine {
             // forum's DOM. Do not treat it as a completed login or verification.
             if Self::should_skip_verify_evaluate(&status, needs_user) {
                 let pending = status["documentPending"] == true;
-                report_observation(if pending { "awaiting_document" } else { "main_frame_blocked" }, &status);
+                report_observation(if pending { "awaiting_document" } else { "main_frame_blocked" }, &status, &Value::Null);
                 challenge_active = !pending;
                 next_poll_delay = Self::verify_poll_interval_for_state(loading || pending, origin_committed, needs_user, !pending);
                 if closed { return Ok(SiteWindowResult::Closed); }
@@ -5913,6 +6406,7 @@ impl BridgeEngine {
             };
             let mut login_cookie_store: Option<Value> = None;
             if needs_user {
+                report_observation(login_observation(&page), &status, &page);
                 if page["state"] != "ready" { identity_ready_since = None; }
                 match page["state"].as_str() {
                     Some("ready") => {
@@ -5995,7 +6489,7 @@ impl BridgeEngine {
                     _ if page.is_null() => "previous_document",
                     _ => "awaiting_forum",
                 };
-                report_observation(observation, &status);
+                report_observation(observation, &status, &Value::Null);
                 if !closed && !shown && observation == "widget" {
                     show().await?;
                     shown = true;
@@ -6009,6 +6503,12 @@ impl BridgeEngine {
                 }
                 if !guest_checked && page["guest"] == true {
                     guest_checked = true;
+                    // Never expire on a Turnstile-redirect guest document before ensuring `_t` is actually seeded
+                    // and propagated in WKHTTPCookieStore (fixes false logout on cold-start / build switches).
+                    if self.state.lock().unwrap().current_user.is_some() {
+                        let _ = self.seed_session_verified(true).await;
+                        tokio::time::sleep(Duration::from_millis(800)).await;
+                    }
                     let generation = self.session_generation.load(Ordering::Acquire);
                     let navigation = self.nav_nonce_seq.load(Ordering::Acquire);
                     if let Some(guest) = self.observe_guest_session(app, generation, navigation, true).await {
@@ -6087,6 +6587,8 @@ impl BridgeEngine {
             emit_diag(app, "INFO", "AUTH", "SiteWindow", "站点页面已就绪，将继续使用当前 WebView", None);
             return Ok(SiteWindowResult::Completed);
         }
+        emit_diag(app, "WARN", "AUTH", "SiteWindow", "站点窗口等待超时",
+            Some(&format!("mode={kind} elapsedMs={}", opened.elapsed().as_millis())));
         if identity_ready_since.is_some() {
             return Err("站点已识别账号，但浏览器尚未保存登录会话，请重新打开登录".into());
         }
@@ -6178,6 +6680,7 @@ impl BridgeEngine {
         {
             let mut rt = self.inner.lock().unwrap();
             rt.last_seeded_token = Self::parse_cookie_map(&cookies).remove("_t").unwrap_or_default();
+            rt.fallback_t_token = None;
             rt.last_login_at = Some(Instant::now());
             rt.fg_challenge_until = None;
             rt.bg_challenge_until = None;
@@ -6867,6 +7370,7 @@ impl BridgeEngine {
             let mut rt = self.inner.lock().unwrap();
             rt.origin_ready = false;
             rt.last_seeded_token = "__unseeded__".into();
+            rt.fallback_t_token = None;
             rt.pending_verified_csrf = None;
         }
         native_call("navigate", json!({"url":"about:blank"}), 10).await?;
@@ -6892,6 +7396,7 @@ impl BridgeEngine {
             rt.has_browser_rt_cookie = false;
             rt.pending_verified_csrf = None;
             rt.last_seeded_token = "__unseeded__".to_string();
+            rt.fallback_t_token = None;
         }
 
         native_call("navigate", json!({ "url": "about:blank" }), 10).await?;
@@ -7068,6 +7573,7 @@ impl BridgeEngine {
             let mut rt = self.inner.lock().unwrap();
             rt.last_challenge_url = None;
             rt.bootstrap_challenged = false;
+            rt.fallback_t_token = None;
         }
         {
             let mut st = self.state.lock().unwrap();
@@ -7554,7 +8060,7 @@ impl BridgeEngine {
         &self,
         app: &AppHandle,
         short_url_key: &str,
-    ) -> Option<String> {
+    ) -> Option<url::Url> {
         let key = short_url_key.trim();
         if key.is_empty() {
             return None;
@@ -7565,7 +8071,7 @@ impl BridgeEngine {
             format!("upload://{key}")
         };
         let mut form = HashMap::new();
-        form.insert("short_urls[0]".to_string(), upload_uri);
+        form.insert("short_urls[0]".to_string(), upload_uri.clone());
         let mut headers = HashMap::new();
         headers.insert("Discourse-Background".to_string(), "true".to_string());
         let resp = self
@@ -7582,30 +8088,26 @@ impl BridgeEngine {
             return None;
         }
         let parsed: Value = serde_json::from_str(&resp.body).ok()?;
-        let items = parsed
-            .as_array()
-            .or_else(|| parsed.get("uploads").and_then(|v| v.as_array()))?;
-        for item in items {
-            let target = item
-                .get("url")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .unwrap_or("");
-            if target.is_empty() || target.contains("/uploads/short-url/") {
-                continue;
-            }
-            if target.starts_with("https://") {
-                return Some(target.to_string());
-            }
-            if target.starts_with("//") {
-                return Some(format!("https:{target}"));
-            }
-            if target.starts_with('/') {
-                return Some(format!("https://linux.do{target}"));
-            }
-        }
-        None
+        attachment_lookup_target(&parsed, &upload_uri)
     }
+}
+
+fn attachment_lookup_target(parsed: &Value, upload_uri: &str) -> Option<url::Url> {
+    let items = parsed.as_array().or_else(|| parsed.get("uploads")?.as_array())?;
+    let item = items.iter().find(|item| match item.get("short_url") {
+        Some(key) => key.as_str().map(str::trim) == Some(upload_uri),
+        None => items.len() == 1,
+    })?;
+    let target = item.get("url")?.as_str()?.trim();
+    if !target.starts_with("https://") && !target.starts_with('/') {
+        return None;
+    }
+    let target = url::Url::parse("https://linux.do/").ok()?.join(target).ok()?;
+    let url = crate::validate_site_attachment_url(target.as_str()).ok()?;
+    if url.path().to_ascii_lowercase().starts_with("/uploads/short-url/") {
+        return None;
+    }
+    Some(url)
 }
 
 #[derive(Debug, Clone)]
@@ -7854,6 +8356,31 @@ mod tests {
         }
     }
     use super::*;
+
+    #[test]
+    fn attachment_lookup_matches_key_and_only_accepts_trusted_uploads() {
+        let key = "upload://abc.zip";
+        let response = json!({"uploads": [
+            {"short_url": "upload://wrong.zip", "url": "/uploads/default/wrong.zip"},
+            {"short_url": key, "url": "//cdn3.ldstatic.com/original/abc.zip?sig=fixture"}
+        ]});
+        let target = attachment_lookup_target(&response, key).unwrap();
+        assert_eq!(
+            target.as_str(),
+            "https://cdn3.ldstatic.com/original/abc.zip?sig=fixture"
+        );
+        assert!(attachment_lookup_target(&response, "upload://unrelated.zip").is_none());
+        for candidate in [
+            "https://example.org/original/abc.zip",
+            "http://linux.do/uploads/abc.zip",
+            "/uploads/short-url/abc.zip",
+            "/session/current.json",
+            "//127.0.0.1/original/abc.zip",
+        ] {
+            assert!(attachment_lookup_target(&json!([{"url": candidate}]), key).is_none());
+        }
+        assert!(attachment_lookup_target(&json!([{"url": "/uploads/default/abc.zip"}]), key).is_some());
+    }
 
     #[tokio::test]
     async fn web_pass_dismisses_panel_before_connection_recovery() {
@@ -8705,6 +9232,136 @@ mod tests {
     }
 
     #[test]
+    fn reading_time_reports_neither_create_nor_clear_user_write_challenges() {
+        let eng = BridgeEngine::new(PersistedState::default());
+        let now = Instant::now();
+        eng.note_timing_response(now, true, None);
+        eng.note_timing_response(now, true, Some(45_000));
+        assert!(!eng.verify_coord.lock().unwrap().has_unresolved_write_challenge());
+        assert!(!eng.bg_challenge_tracker.lock().unwrap().has_unresolved_write_challenges());
+        eng.verify_coord.lock().unwrap().note_write_challenge();
+        eng.note_timing_response(now, false, None);
+        assert!(eng.verify_coord.lock().unwrap().has_unresolved_write_challenge());
+        let rt = eng.inner.lock().unwrap();
+        assert!(rt.request_backoff_for(now, None).is_none());
+        assert_eq!(rt.background_backoff(now).unwrap().status, 403);
+        assert_eq!(rt.background_backoff(now + Duration::from_secs(30)).unwrap().rate_limited_ms, Some(15_000));
+        assert!(rt.background_backoff(now + Duration::from_secs(45)).is_none());
+    }
+
+    #[test]
+    fn csrf_cooldown_is_local_only_when_marked_by_the_bridge() {
+        let local = local_csrf_cooldown(&json!({"status":429,"localCooldown":true})).unwrap();
+        assert_eq!(local.rate_limited_ms, None);
+        let diag = local.diag.unwrap();
+        assert!(diag.local_cooldown);
+        assert_eq!(diag.target_dispatched, Some(false));
+        assert!(local_csrf_cooldown(&json!({"status":429,"body":"{\"localCooldown\":true}"})).is_none());
+    }
+
+    #[test]
+    fn zero_or_elapsed_retry_after_falls_through_to_reset_then_body() {
+        let now = 1_900_000_000;
+        for retry in ["0", "Wed, 21 Oct 2015 07:28:00 GMT", "2015-10-21T07:28:00Z"] {
+            let mut reply = json!({"status":429, "retryAfter":retry});
+            assert_eq!(server_wait_hint(&reply, now), None);
+            reply["body"] = json!(r#"{"extras":{"wait_seconds":12}}"#);
+            assert_eq!(server_wait_hint(&reply, now), Some((12000, "body")));
+            for reset in ["8", "1900000008"] {
+                reply["rateLimitReset"] = json!(reset);
+                assert_eq!(server_wait_hint(&reply, now), Some((8000, "rate-limit-reset")));
+            }
+            reply["retryAfter"] = json!("2");
+            assert_eq!(server_wait_hint(&reply, now), Some((2000, "retry-after")));
+        }
+    }
+
+    #[test]
+    fn reset_header_and_body_hints_preserve_their_provenance() {
+        let mut reply = json!({"status":429, "responseSource":"csrf", "targetDispatched":false,
+            "body":r#"{"extras":{"wait_seconds":8.17}}"#});
+        assert_eq!(server_wait_hint(&reply, 0), Some((9000, "body")));
+        reply["retryAfter"] = json!("bad");
+        reply["rateLimitReset"] = json!("60");
+        let hint = server_wait_hint(&reply, 0);
+        assert_eq!(hint, Some((60000, "rate-limit-reset")));
+        let diag = SiteHttpDiag::response_context(&reply, None, hint.map(|(_, source)| source));
+        let fields = serde_json::to_value(diag).unwrap();
+        assert_eq!(fields["responseSource"], "csrf");
+        assert_eq!(fields["targetDispatched"], false);
+        assert_eq!(fields["sharedCsrf"], false);
+        reply["sharedCsrf"] = json!(true);
+        assert!(SiteHttpDiag::response_context(&reply, None, None).shared_csrf);
+        assert_eq!(fields["waitSource"], "rate-limit-reset");
+        assert_eq!(fields["rateLimitReset"], "60");
+        reply["retryAfter"] = json!("10");
+        assert_eq!(server_wait_hint(&reply, 0), Some((10000, "retry-after")));
+    }
+
+    #[test]
+    fn resume_poll_spacing_excludes_manual_reads_search_and_user_writes() {
+        for url in [
+            "https://linux.do/chat/api/me/channels", "https://linux.do/latest.json?no_definitions=true",
+            "https://linux.do/t/42/posts.json?post_number=2&asc=true", "https://linux.do/session/current.json",
+            "https://linux.do/notifications.json", "https://linux.do/new.json", "https://linux.do/unread.json",
+        ] {
+            assert!(BridgeRuntime::is_passive_poll(true, "GET", url));
+            assert!(!BridgeRuntime::is_passive_poll(false, "GET", url));
+        }
+        assert!(BridgeRuntime::is_passive_poll(true, "POST", "https://linux.do/topics/timings"));
+        for url in ["https://linux.do/search.json?q=x", "https://linux.do/t/42.json"] {
+            assert!(!BridgeRuntime::is_passive_poll(true, "GET", url));
+        }
+        for url in ["https://linux.do/chat/api/channels/1/messages", "https://linux.do/posts.json"] {
+            assert!(!BridgeRuntime::is_passive_poll(true, "POST", url));
+            assert!(!BridgeRuntime::is_passive_poll(false, "POST", url));
+        }
+    }
+
+    #[test]
+    fn resume_poll_spacing_uses_actual_handoffs_and_preserves_longer_waits() {
+        let eng = BridgeEngine::new(PersistedState::default());
+        let mut rt = eng.inner.lock().unwrap();
+        let t = Instant::now();
+        let mut sent = Vec::new();
+        for ms in [312, 1011, 1211, 1509, 3011] {
+            let now = t + Duration::from_millis(ms);
+            let dispatch = now + rt.passive_poll_wait(now);
+            rt.last_passive_poll = Some(dispatch);
+            sent.push(dispatch.duration_since(t).as_millis());
+        }
+        assert_eq!(sent, [312, 1011, 1511, 2011, 3011]);
+        let at = rt.last_passive_poll.unwrap();
+        rt.record_wait(at, 8_000, true, false);
+        assert_eq!(rt.passive_poll_wait(at + Duration::from_millis(500)), Duration::ZERO);
+        assert_eq!(rt.background_backoff(at + Duration::from_secs(1)).unwrap().rate_limited_ms, Some(7_000));
+        assert!(rt.request_backoff_for(at, Some(42)).is_none());
+    }
+
+    #[test]
+    fn queued_background_work_rechecks_challenge_and_server_wait_without_blocking_the_reader() {
+        let eng = BridgeEngine::new(PersistedState::default());
+        let t = Instant::now();
+        let mut rt = eng.inner.lock().unwrap();
+        assert!(rt.background_backoff(t).is_none());
+        rt.record_wait(t, 9_000, true, false);
+        let queued = t + Duration::from_secs(1);
+        let limited = rt.background_backoff(queued).unwrap();
+        assert_eq!(limited.status, 429);
+        assert_eq!(limited.rate_limited_ms, Some(8_000));
+        assert!(!limited.is_challenge);
+        assert!(limited.diag.unwrap().local_cooldown);
+        assert!(rt.request_backoff_for(queued, None).is_none());
+        rt.bg_challenge_until = Some(t + Duration::from_secs(5));
+        let challenge = rt.background_backoff(queued).unwrap();
+        assert_eq!(challenge.status, 403);
+        assert!(challenge.is_challenge && challenge.diag.unwrap().local_cooldown);
+        assert!(rt.request_backoff_for(queued, Some(42)).is_none());
+        assert_eq!(rt.background_backoff(t + Duration::from_secs(5)).unwrap().rate_limited_ms, Some(4_000));
+        assert!(rt.background_backoff(t + Duration::from_secs(9)).is_none());
+    }
+
+    #[test]
     fn server_wait_survives_background_challenge_and_upload_retries() {
         let eng = BridgeEngine::new(PersistedState::default());
         let t = Instant::now();
@@ -8868,6 +9525,24 @@ mod tests {
 
         clear_native_diag_ring();
         assert!(snapshot_native_diag_ring().is_empty());
+    }
+
+    #[test]
+    fn login_observations_keep_frame_evidence_but_never_log_auth_material() {
+        let status = json!({"mainFrameStatus":0, "loading":false, "subframeAllowed":3, "subframeBlocked":1,
+            "url":"https://linux.do/session/otp/private"});
+        let probe = json!({"state":"login","challengePage":true,"user":{"username":"private"},"csrf":"private",
+            "waitSource":"private","waitMs":123});
+        assert_eq!(login_observation(&probe), "login_challenge");
+        let evidence = site_window_evidence(&status, &probe);
+        assert!(!evidence.to_string().contains("private"));
+        assert!(evidence["waitSource"].is_null() && evidence["waitMs"].is_null() && evidence["http"].is_null());
+        assert_eq!(evidence["subframeBlocked"], 1);
+        assert_eq!(evidence["subframeAllowed"], 3);
+        let limited = json!({"state":"waiting","rateLimitAttempt":1,"waitSource":"rate-limit-reset","waitMs":8000});
+        assert_eq!(login_observation(&limited), "lookup_limited");
+        assert_eq!(site_window_evidence(&status, &limited)["waitMs"], 8000);
+        assert_eq!(login_observation(&json!({"state":"ready"})), "identity_ready");
     }
 
     #[test]
@@ -9080,5 +9755,133 @@ mod tests {
         BridgeEngine::apply_authenticated_session(&mut st, bob, "_t=tok_b2".into());
         assert_eq!(st.pinned_topics.len(), 1);
         assert_eq!(st.pinned_topics[0].topic_id, 2001);
+    }
+
+    #[test]
+    fn official_session_expiry_requires_present_browser_t_cookie_and_double_confirmation() {
+        let valid_digest = vec![vec![0xAB; 32]];
+        // Missing or empty browser `_t` cookie MUST NEVER confirm official session expiry
+        // (protects against cold-start WKHTTPCookieStore XPC races or cross-build cookie misses).
+        assert!(!BridgeEngine::can_confirm_official_session_expiry(None, true, Some(true)));
+        assert!(!BridgeEngine::can_confirm_official_session_expiry(Some(&[]), true, Some(true)));
+
+        // Non-guest or unconfirmed HTML page MUST NEVER confirm official session expiry.
+        assert!(!BridgeEngine::can_confirm_official_session_expiry(Some(&valid_digest), false, Some(true)));
+        assert!(!BridgeEngine::can_confirm_official_session_expiry(Some(&valid_digest), true, Some(false)));
+        assert!(!BridgeEngine::can_confirm_official_session_expiry(Some(&valid_digest), true, None));
+
+        // Only when a real non-empty `_t` was actually in the browser cookie store AND both
+        // `/session/current.json` and fresh `GET /` HTML confirmed guest can expiry be accepted.
+        assert!(BridgeEngine::can_confirm_official_session_expiry(Some(&valid_digest), true, Some(true)));
+
+        // Fallback `_t` token is strictly scoped to session_generation and consumed at most once.
+        let mut st = PersistedState::default();
+        st.current_user = BridgeEngine::user_from_json(&json!({"id": 1, "username": "alice"}));
+        st.raw_cookies = "_t=persisted_good_token".into();
+        let engine = BridgeEngine::new(st);
+        let gen = engine.session_generation.load(Ordering::Acquire);
+        engine.inner.lock().unwrap().fallback_t_token = Some((gen, "persisted_good_token".into()));
+        // Wrong generation is rejected (and cleared).
+        assert_eq!(engine.take_fallback_t_for_generation(gen + 1), None);
+        // Matching generation returns the token exactly once, never looping.
+        engine.inner.lock().unwrap().fallback_t_token = Some((gen, "persisted_good_token".into()));
+        assert_eq!(engine.take_fallback_t_for_generation(gen).as_deref(), Some("persisted_good_token"));
+        assert_eq!(engine.take_fallback_t_for_generation(gen), None);
+    }
+
+    #[test]
+    fn fallback_rescue_requires_verified_digest_matching_account_and_sync() {
+        let fb_digest = vec![9u8; 32];
+        let other_digest = vec![3u8; 32];
+        let digests_with_fb = vec![fb_digest.clone()];
+        let digests_without_fb = vec![other_digest];
+
+        // 1. Read-back cookie store lacking fallback digest -> Unknown, NEVER recovered or confirmed guest
+        let miss = BridgeEngine::classify_session_probe_outcome(
+            Some(&digests_without_fb),
+            Some(&fb_digest),
+            &json!({"status": 200, "authenticated": true, "username": "alice", "userId": 1}),
+        );
+        assert_eq!(miss, SessionProbeOutcome::Unknown("fallback_token_digest_mismatch"));
+        assert_eq!(
+            BridgeEngine::evaluate_fallback_rescue("alice", miss, true, true),
+            FallbackRescueDecision::PreserveAndBackoff("fallback_token_digest_mismatch")
+        );
+
+        // 2. Network timeout (status=null), 429, CF challenge 403, and 5xx -> Unknown, NEVER falsely logged as recovered
+        for (ev, expected_reason) in [
+            (json!({"status": null, "authenticated": false, "sessionGuest": false, "pageGuest": null}), "probe_network_or_timeout"),
+            (json!({"status": 429, "authenticated": false, "sessionGuest": false, "pageGuest": null}), "probe_rate_limited_429"),
+            (json!({"status": 403, "authenticated": false, "sessionGuest": false, "pageGuest": null}), "probe_challenge_or_403"),
+            (json!({"status": 503, "authenticated": false, "sessionGuest": false, "pageGuest": null}), "probe_server_error_5xx"),
+        ] {
+            let outcome = BridgeEngine::classify_session_probe_outcome(
+                Some(&digests_with_fb),
+                Some(&fb_digest),
+                &ev,
+            );
+            assert_eq!(outcome, SessionProbeOutcome::Unknown(expected_reason));
+            assert_eq!(
+                BridgeEngine::evaluate_fallback_rescue("alice", outcome, true, true),
+                FallbackRescueDecision::PreserveAndBackoff(expected_reason)
+            );
+        }
+
+        // 3. Authenticated as a DIFFERENT user -> PreserveAndBackoff (never cross-account recover!)
+        let wrong_user = BridgeEngine::classify_session_probe_outcome(
+            Some(&digests_with_fb),
+            Some(&fb_digest),
+            &json!({"status": 200, "authenticated": true, "username": "bob", "userId": 2}),
+        );
+        assert_eq!(
+            BridgeEngine::evaluate_fallback_rescue("alice", wrong_user, true, true),
+            FallbackRescueDecision::PreserveAndBackoff("authenticated_username_mismatch")
+        );
+
+        // 4. Matching authenticated user, but generation changed OR persistence sync failed -> PreserveAndBackoff
+        let ok_alice = BridgeEngine::classify_session_probe_outcome(
+            Some(&digests_with_fb),
+            Some(&fb_digest),
+            &json!({"status": 200, "authenticated": true, "username": "Alice", "userId": 1}),
+        );
+        assert_eq!(
+            BridgeEngine::evaluate_fallback_rescue("alice", ok_alice.clone(), false, true),
+            FallbackRescueDecision::PreserveAndBackoff("session_generation_changed")
+        );
+        assert_eq!(
+            BridgeEngine::evaluate_fallback_rescue("alice", ok_alice.clone(), true, false),
+            FallbackRescueDecision::PreserveAndBackoff("cookie_persistence_sync_failed")
+        );
+
+        // 5. Only matching authenticated user + verified digest + matching generation + sync_ok -> Recovered
+        assert_eq!(
+            BridgeEngine::evaluate_fallback_rescue("alice", ok_alice, true, true),
+            FallbackRescueDecision::Recovered { username: "Alice".to_string() }
+        );
+
+        // 6. Official double-probe confirmed guest with verified fallback digest -> ConfirmedGuest
+        let guest = BridgeEngine::classify_session_probe_outcome(
+            Some(&digests_with_fb),
+            Some(&fb_digest),
+            &json!({"status": 404, "authenticated": false, "sessionGuest": true, "pageGuest": true}),
+        );
+        assert_eq!(guest, SessionProbeOutcome::ConfirmedGuest);
+        assert_eq!(
+            BridgeEngine::evaluate_fallback_rescue("alice", guest, true, false),
+            FallbackRescueDecision::ConfirmedGuest
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_webkit_subframe_policy_allows_turnstile_frames_and_blocks_cleartext_http() {
+        extern "C" {
+            fn lindo_macos_test_subframe_navigation_policy() -> i32;
+        }
+        assert_eq!(
+            unsafe { lindo_macos_test_subframe_navigation_policy() },
+            0,
+            "macOS WebKit subframe policy must allow Turnstile about:srcdoc/blob:https:// frames while blocking http://"
+        );
     }
 }

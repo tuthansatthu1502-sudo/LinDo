@@ -1205,6 +1205,8 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     (highest, post) => Math.max(highest, post.postNumber),
     Math.max(postCount, detail?.highestPostNumber ?? 0, summary?.highestPostNumber ?? 0)
   ), [postCount, detail?.posts, detail?.highestPostNumber, summary?.highestPostNumber]);
+  const lastFloorRef = useRef(lastFloor);
+  lastFloorRef.current = lastFloor;
   const jumpSequence = useRef(0);
   const [pendingScroll, setPendingScroll] = useState<{
     floor: number;
@@ -2219,8 +2221,9 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         visibleFloorRef.current = resolvedFloor;
         setCurrentVisibleFloor(resolvedFloor);
         if (floorBadgeTextRef.current) {
-          const clamped = Math.min(Math.max(1, resolvedFloor), lastFloor);
-          floorBadgeTextRef.current.textContent = `${clamped} / ${lastFloor} 楼`;
+          const totalFloors = lastFloorRef.current;
+          const clamped = Math.min(Math.max(1, resolvedFloor), totalFloors);
+          floorBadgeTextRef.current.textContent = `${clamped} / ${totalFloors} 楼`;
         }
         if (highlightTargetFloor) {
           triggerFloorFlash(detail.id, resolvedFloor);
@@ -2238,6 +2241,9 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       visibleFloorRef.current = initialFloor;
       setCurrentVisibleFloor(initialFloor);
     }
+  // Do NOT include `lastFloor` in these deps: live replies, tail refreshes, and
+  // background feed updates increment `lastFloor` while the user is reading, which
+  // would otherwise re-run this initial-position effect and yank scrollTop back to #1.
   }, [
     detail?.id,
     targetFloor,
@@ -2245,7 +2251,6 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     focusTargetFooter,
     targetJumpNonce,
     resumeScrollTop,
-    lastFloor,
     alignFloorElement,
     attachJumpSettleWatch,
     cancelActiveJumpWatch,
@@ -3248,7 +3253,6 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
               aria-label={feedCollapsed ? "展开左侧列表" : "收起左侧列表"}
               aria-pressed={feedCollapsed}
               className="lindo-no-drag lindo-reader-close -ml-1 flex h-8 w-8 shrink-0 items-center justify-center"
-              style={feedCollapsed ? { color: "var(--brand-gold)" } : undefined}
             >
               {feedCollapsed ? (
                 <LinDoIcons.PanelLeftOpen size={16} />

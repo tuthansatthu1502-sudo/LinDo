@@ -131,7 +131,7 @@ android {
         manifestPlaceholders["appLabel"] = previewLabel
         minSdk = 24
         targetSdk = 36
-        versionCode = 172
+        versionCode = 188
         versionName = "1.1.62"
         overrideCode?.let { versionCode = it }
         overrideName?.let { versionName = it }

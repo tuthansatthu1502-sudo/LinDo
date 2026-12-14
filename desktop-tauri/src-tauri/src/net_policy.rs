@@ -883,7 +883,7 @@ pub const BG_READ_WAVE_ESCALATE_THRESHOLD: u32 = 3;
 
 /// Tracks background Cloudflare challenge hits separately for reads vs writes (aligned with Android `BackgroundChallengeTracker`):
 /// - Concurrent background GETs within a 5s window count as a single `read_wave` (`>= 3` waves escalate).
-/// - Background mutations (`POST /topics/timings`, `PUT /notifications/mark-read.json`, `POST /drafts.json`)
+/// - Background mutations (`PUT /notifications/mark-read.json`, `POST /drafts.json`)
 ///   increment `consecutive_write_hits` (`>= 2` hits escalate).
 /// - Critically, a foreground `GET 2xx` ONLY resets `read_waves`; it MUST NOT reset `consecutive_write_hits`,
 ///   preventing an infinite oscillation loop when Cloudflare allows GETs while rejecting stale IP-bound `cf_clearance` on writes!
@@ -901,7 +901,7 @@ impl BackgroundChallengeTracker {
     }
 
     /// Context-aware variant: when no healthy `cf_clearance` incumbent exists (`has_healthy_incumbent == false`),
-    /// the very 1st background write challenge (`POST /topics/timings`, `POST /drafts.json`) escalates immediately
+    /// the very 1st background write challenge (`POST /drafts.json`) escalates immediately
     /// instead of waiting for a 2nd hit.
     pub fn note_background_challenge_with_health(
         &mut self,
@@ -1817,14 +1817,13 @@ impl AdaptiveTokenBucket {
     }
 }
 
-/// Exact sliding-window pacer (`maxPerWindow = 6`, `window = 3s`):
-/// - First 6 requests in any 3s sliding window pass with 0ms wait;
-/// - 7th+ requests reserve staggered departure slots so concurrent callers glide smoothly without triggering
-///   `linux.do` Cloudflare `HTTP 429 [cf-mitigated: challenge]`.
+/// Keep the initial burst responsive. Separate delayed reservations even when
+/// several old slots expire at the exact same instant.
 pub struct SlidingWindowPacer {
     max_per_window: usize,
     window: Duration,
     scheduled: std::collections::VecDeque<Instant>,
+    next_queued_slot: Option<Instant>,
 }
 
 impl SlidingWindowPacer {
@@ -1833,6 +1832,7 @@ impl SlidingWindowPacer {
             max_per_window: max_per_window.max(1),
             window,
             scheduled: std::collections::VecDeque::with_capacity(max_per_window.max(1) + 2),
+            next_queued_slot: None,
         }
     }
 
@@ -1844,18 +1844,20 @@ impl SlidingWindowPacer {
                 break;
             }
         }
-        if self.scheduled.len() < self.max_per_window {
-            self.scheduled.push_back(now);
-            return Duration::ZERO;
-        }
-        let oldest = self.scheduled.pop_front().unwrap_or(now);
-        let departure = (oldest + self.window).max(now);
+        let available = if self.scheduled.len() >= self.max_per_window {
+            self.scheduled.pop_front().unwrap_or(now) + self.window
+        } else {
+            now
+        };
+        let departure = now.max(available).max(self.next_queued_slot.unwrap_or(now));
+        self.next_queued_slot = (departure > now).then(|| departure + Duration::from_millis(100));
         self.scheduled.push_back(departure);
         departure.saturating_duration_since(now)
     }
 
     pub fn reset(&mut self) {
         self.scheduled.clear();
+        self.next_queued_slot = None;
     }
 }
 
@@ -2744,7 +2746,7 @@ mod tests {
         tr.note_healthy_response(false);
         assert_eq!(tr.read_waves(), 0);
 
-        // 2. Background write challenges (`POST /topics/timings`, `PUT /notifications/mark-read.json`):
+        // 2. Background write challenges (`POST /drafts.json`, `PUT /notifications/mark-read.json`):
         //    1st hit stays quiet; 2nd hit escalates; interleaved `GET 200` MUST NOT clear `consecutive_write_hits`!
         assert!(!tr.note_background_challenge(true, t0 + Duration::from_secs(15)));
         assert_eq!(tr.consecutive_write_hits(), 1);
@@ -3204,6 +3206,27 @@ mod tests {
                 clean_ip_csrf_200_ok: false
             }
         );
+    }
+
+    #[test]
+    fn simultaneous_reservations_stagger_only_the_queued_tail() {
+        let now = Instant::now();
+        let mut pacer = SlidingWindowPacer::new(6, Duration::from_secs(3));
+        let delays: Vec<_> = (0..15).map(|_| pacer.reserve(now).as_millis()).collect();
+        assert_eq!(&delays[..6], &[0; 6]);
+        assert_eq!(&delays[6..9], &[3000, 3100, 3200]);
+        assert!(delays[6..].windows(2).all(|w| w[1] - w[0] >= 100));
+        assert!(delays.windows(7).all(|w| w[6] - w[0] >= 3000));
+        pacer.reset();
+        for _ in 0..6 {
+            assert_eq!(pacer.reserve(now), Duration::ZERO);
+        }
+        assert_eq!(pacer.reserve(now), Duration::from_secs(3));
+        assert_eq!(
+            pacer.reserve(now + Duration::from_secs(3)),
+            Duration::from_millis(100)
+        );
+        assert_eq!(pacer.reserve(now + Duration::from_secs(7)), Duration::ZERO);
     }
 
     #[test]

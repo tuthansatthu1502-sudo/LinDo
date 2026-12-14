@@ -610,7 +610,11 @@ internal fun ChallengeLoopGuidanceNotice(
         ChallengeLoopNetworkEnv.SYSTEM_PROXY ->
             platformCopy("近期多次验证。请检查代理或 VPN 的分流规则，验证期间尽量保持同一出口。", "Gần đây phải xác minh nhiều lần. Hãy kiểm tra quy tắc chia luồng của proxy hoặc VPN, giữ cùng một đường ra trong lúc xác minh.")
         ChallengeLoopNetworkEnv.DIRECT ->
-            platformCopy("近期多次验证。若验证后仍反复出现，请导出全部诊断日志以便排查。", "Gần đây phải xác minh nhiều lần. Nếu vẫn lặp lại sau khi xác minh, hãy xuất toàn bộ nhật ký chẩn đoán để kiểm tra.")
+            if (do_.linux.lindo.core.network.EchRoutingPolicy.snapshot.active) {
+                platformCopy("近期多次验证。当前为直连/ECH 通道，运营商共享出口高频请求易触发限流验证，建议暂停刷新 30 秒、切换 Wi-Fi 或在网络设置中调整直连模式；若仍反复出现，请导出全部诊断日志。", "Gần đây phải xác minh nhiều lần. Đang dùng kênh trực tiếp/ECH; đường ra dùng chung của nhà mạng gửi nhiều yêu cầu dễ bị giới hạn và yêu cầu xác minh. Hãy ngừng làm mới 30 giây, đổi Wi-Fi hoặc chỉnh chế độ trực tiếp trong Cài đặt mạng; nếu vẫn lặp lại, hãy xuất toàn bộ nhật ký chẩn đoán.")
+            } else {
+                platformCopy("近期多次验证。运营商共享出口高频请求可能触发限流验证，建议暂停刷新 30 秒或切换网络；若验证后仍反复出现，请导出全部诊断日志以便排查。", "Gần đây phải xác minh nhiều lần. Đường ra dùng chung của nhà mạng gửi nhiều yêu cầu có thể bị giới hạn và yêu cầu xác minh. Hãy ngừng làm mới 30 giây hoặc đổi mạng; nếu vẫn lặp lại sau khi xác minh, hãy xuất toàn bộ nhật ký chẩn đoán để kiểm tra.")
+            }
     }
     Column(
         modifier = modifier

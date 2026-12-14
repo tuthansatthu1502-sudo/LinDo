@@ -219,8 +219,18 @@ async fn site_upload(
     mime: String,
     data_base64: String,
     expected_session: Option<bridge::ExpectedSession>,
+    upload_type: Option<String>,
 ) -> Result<SiteHttpResponse, String> {
-    engine.upload(&app, &filename, &mime, &data_base64, expected_session.as_ref()).await
+    engine
+        .upload(
+            &app,
+            &filename,
+            &mime,
+            &data_base64,
+            expected_session.as_ref(),
+            upload_type.as_deref(),
+        )
+        .await
 }
 
 #[tauri::command]
@@ -542,9 +552,12 @@ async fn save_local_draft(
     engine: State<'_, Arc<BridgeEngine>>,
     draft: LocalDraftRecord,
 ) -> Result<(), String> {
-    let mut st = engine.state.lock().unwrap();
-    st.drafts.insert(draft.key.clone(), draft);
-    save_state(&st);
+    let snapshot = {
+        let mut st = engine.state.lock().unwrap();
+        st.drafts.insert(draft.key.clone(), draft);
+        st.clone()
+    };
+    let _ = tokio::task::spawn_blocking(move || save_state(&snapshot)).await;
     Ok(())
 }
 
@@ -553,9 +566,16 @@ async fn delete_local_draft(
     engine: State<'_, Arc<BridgeEngine>>,
     key: String,
 ) -> Result<(), String> {
-    let mut st = engine.state.lock().unwrap();
-    if st.drafts.remove(&key).is_some() {
-        save_state(&st);
+    let snapshot = {
+        let mut st = engine.state.lock().unwrap();
+        if st.drafts.remove(&key).is_some() {
+            Some(st.clone())
+        } else {
+            None
+        }
+    };
+    if let Some(snapshot) = snapshot {
+        let _ = tokio::task::spawn_blocking(move || save_state(&snapshot)).await;
     }
     Ok(())
 }
@@ -1794,6 +1814,10 @@ fn collect_macos_memory_diag() -> Option<String> {
             peak_rss_bytes: *mut u64,
             footprint_bytes: *mut u64,
         ) -> std::os::raw::c_int;
+        fn lindo_macos_process_cpu_ms(
+            user_ms: *mut u64,
+            sys_ms: *mut u64,
+        ) -> std::os::raw::c_int;
     }
     let mut rss = 0u64;
     let mut peak = 0u64;
@@ -1802,13 +1826,24 @@ fn collect_macos_memory_diag() -> Option<String> {
     if rc != 0 && rss == 0 {
         return None;
     }
-    Some(format_native_process_memory_diag(
+    let mut summary = format_native_process_memory_diag(
         "macOS",
         std::process::id(),
         rss,
         (peak > 0).then_some(peak),
         (footprint > 0).then_some(footprint),
-    ))
+    );
+    let mut user_ms = 0u64;
+    let mut sys_ms = 0u64;
+    if unsafe { lindo_macos_process_cpu_ms(&mut user_ms, &mut sys_ms) } == 0 {
+        summary.push_str(&format!(
+            " cpu={:.1}s(user={:.1}s,sys={:.1}s)",
+            (user_ms.saturating_add(sys_ms)) as f64 / 1000.0,
+            user_ms as f64 / 1000.0,
+            sys_ms as f64 / 1000.0
+        ));
+    }
+    Some(summary)
 }
 
 #[cfg(target_os = "linux")]
@@ -1883,8 +1918,246 @@ async fn dismiss_challenge_loop_hint(
     Ok(())
 }
 
+fn sanitize_save_dialog_filename(raw: &str, fallback: &str) -> String {
+    let base = Path::new(raw)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(fallback);
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_start_matches('.');
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed.chars().take(180).collect()
+    }
+}
+
+async fn reveal_saved_file(app: &AppHandle, saved_path: &Path) {
+    let _ = app.opener().reveal_item_in_dir(saved_path);
+}
+
+#[cfg(target_os = "macos")]
+async fn pick_save_file_path(
+    suggested_name: &str,
+    initial_dir: &Path,
+) -> Result<Option<PathBuf>, String> {
+    use std::ffi::{CStr, CString};
+    use std::os::raw::{c_char, c_void};
+
+    type SavePanelCb = extern "C" fn(*mut c_void, *const c_char);
+    extern "C" {
+        fn lindo_macos_pick_save_path(
+            suggested_name: *const c_char,
+            initial_dir: *const c_char,
+            callback: SavePanelCb,
+            ctx: *mut c_void,
+        );
+    }
+
+    extern "C" fn on_panel_result(ctx: *mut c_void, path_ptr: *const c_char) {
+        if ctx.is_null() {
+            return;
+        }
+        let sender = unsafe { Box::from_raw(ctx as *mut tokio::sync::oneshot::Sender<Option<PathBuf>>) };
+        let picked = if path_ptr.is_null() {
+            None
+        } else {
+            unsafe { CStr::from_ptr(path_ptr) }
+                .to_str()
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        };
+        let _ = sender.send(picked);
+    }
+
+    let safe_name = sanitize_save_dialog_filename(suggested_name, "download");
+    let c_name = CString::new(safe_name).map_err(|e| format!("文件名无效: {e}"))?;
+    let c_dir = CString::new(initial_dir.to_string_lossy().as_ref())
+        .map_err(|e| format!("默认目录无效: {e}"))?;
+    let (tx, rx) = tokio::sync::oneshot::channel::<Option<PathBuf>>();
+    let ctx = Box::into_raw(Box::new(tx)) as *mut c_void;
+    unsafe {
+        lindo_macos_pick_save_path(c_name.as_ptr(), c_dir.as_ptr(), on_panel_result, ctx);
+    }
+    rx.await.map_err(|_| "保存文件窗口已关闭".to_string())
+}
+
+#[cfg(target_os = "windows")]
+async fn pick_save_file_path(
+    suggested_name: &str,
+    initial_dir: &Path,
+) -> Result<Option<PathBuf>, String> {
+    let safe_name = sanitize_save_dialog_filename(suggested_name, "download");
+    let dir_str = initial_dir.to_string_lossy().to_string();
+    tokio::task::spawn_blocking(move || {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+        #[repr(C)]
+        struct OpenFileNameW {
+            l_struct_size: u32,
+            hwnd_owner: *mut std::ffi::c_void,
+            h_instance: *mut std::ffi::c_void,
+            lpstr_filter: *const u16,
+            lpstr_custom_filter: *mut u16,
+            n_max_cust_filter: u32,
+            n_filter_index: u32,
+            lpstr_file: *mut u16,
+            n_max_file: u32,
+            lpstr_file_title: *mut u16,
+            n_max_file_title: u32,
+            lpstr_initial_dir: *const u16,
+            lpstr_title: *const u16,
+            flags: u32,
+            n_file_offset: u16,
+            n_file_extension: u16,
+            lpstr_def_ext: *const u16,
+            l_cust_data: isize,
+            lpfn_hook: *const std::ffi::c_void,
+            lp_template_name: *const u16,
+            pv_reserved: *mut std::ffi::c_void,
+            dw_reserved: u32,
+            flags_ex: u32,
+        }
+
+        #[link(name = "comdlg32")]
+        extern "system" {
+            fn GetSaveFileNameW(lpofn: *mut OpenFileNameW) -> i32;
+        }
+
+        const OFN_OVERWRITEPROMPT: u32 = 0x0000_0002;
+        const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
+        const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
+
+        let mut file_buf = vec![0u16; 32_768];
+        let name_wide: Vec<u16> = std::ffi::OsStr::new(&safe_name).encode_wide().collect();
+        let copy_len = name_wide.len().min(file_buf.len().saturating_sub(1));
+        file_buf[..copy_len].copy_from_slice(&name_wide[..copy_len]);
+
+        let dir_wide: Vec<u16> = std::ffi::OsStr::new(&dir_str)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let title_wide: Vec<u16> = std::ffi::OsStr::new("选择保存位置")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let filter_wide: Vec<u16> = std::ffi::OsStr::new("所有文件 (*.*)\0*.*\0\0")
+            .encode_wide()
+            .collect();
+
+        let mut ofn = OpenFileNameW {
+            l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
+            hwnd_owner: std::ptr::null_mut(),
+            h_instance: std::ptr::null_mut(),
+            lpstr_filter: filter_wide.as_ptr(),
+            lpstr_custom_filter: std::ptr::null_mut(),
+            n_max_cust_filter: 0,
+            n_filter_index: 1,
+            lpstr_file: file_buf.as_mut_ptr(),
+            n_max_file: file_buf.len() as u32,
+            lpstr_file_title: std::ptr::null_mut(),
+            n_max_file_title: 0,
+            lpstr_initial_dir: dir_wide.as_ptr(),
+            lpstr_title: title_wide.as_ptr(),
+            flags: OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+            n_file_offset: 0,
+            n_file_extension: 0,
+            lpstr_def_ext: std::ptr::null(),
+            l_cust_data: 0,
+            lpfn_hook: std::ptr::null(),
+            lp_template_name: std::ptr::null(),
+            pv_reserved: std::ptr::null_mut(),
+            dw_reserved: 0,
+            flags_ex: 0,
+        };
+
+        let ok = unsafe { GetSaveFileNameW(&mut ofn) };
+        if ok == 0 {
+            return Ok(None);
+        }
+        let end = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+        if end == 0 {
+            return Ok(None);
+        }
+        Ok(Some(PathBuf::from(OsString::from_wide(&file_buf[..end]))))
+    })
+    .await
+    .map_err(|e| format!("保存文件窗口异常: {e}"))?
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+async fn pick_save_file_path(
+    suggested_name: &str,
+    initial_dir: &Path,
+) -> Result<Option<PathBuf>, String> {
+    let safe_name = sanitize_save_dialog_filename(suggested_name, "download");
+    let default_target = initial_dir.join(&safe_name);
+    let default_str = default_target.to_string_lossy().to_string();
+    tokio::task::spawn_blocking(move || {
+        for (bin, args) in [
+            (
+                "zenity",
+                vec![
+                    "--file-selection".to_string(),
+                    "--save".to_string(),
+                    "--confirm-overwrite".to_string(),
+                    format!("--filename={default_str}"),
+                ],
+            ),
+            (
+                "kdialog",
+                vec!["--getsavefilename".to_string(), default_str.clone()],
+            ),
+        ] {
+            if let Ok(output) = std::process::Command::new(bin).args(&args).output() {
+                if output.status.success() {
+                    let chosen = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                    return Ok((!chosen.is_empty()).then(|| PathBuf::from(chosen)));
+                }
+                // User cancelled in dialog (non-zero exit while binary exists)
+                return Ok(None);
+            }
+        }
+        Err("系统未安装文件保存对话框组件 (zenity / kdialog)，无法选择保存位置".to_string())
+    })
+    .await
+    .map_err(|e| format!("保存文件窗口异常: {e}"))?
+}
+
+async fn move_staged_file_to_destination(staged_path: &Path, destination: &Path) -> Result<(), String> {
+    let staged = staged_path.to_path_buf();
+    let dest = destination.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("无法创建目标目录: {e}"))?;
+        }
+        if std::fs::rename(&staged, &dest).is_err() {
+            std::fs::copy(&staged, &dest).map_err(|e| format!("保存文件到目标位置失败: {e}"))?;
+            let _ = std::fs::remove_file(&staged);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("保存文件任务异常: {e}"))?
+}
+
 #[tauri::command]
-async fn export_diagnostic_log(file_name: String, content: String) -> Result<String, String> {
+async fn export_diagnostic_log(
+    app: AppHandle,
+    file_name: String,
+    content: String,
+) -> Result<String, String> {
     let safe_name: String = file_name
         .chars()
         .map(|c| {
@@ -1900,29 +2173,40 @@ async fn export_diagnostic_log(file_name: String, content: String) -> Result<Str
     } else {
         format!("{safe_name}.log")
     };
-    let downloads_dir = dirs::download_dir()
-        .or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))
-        .ok_or_else(|| "无法定位下载目录".to_string())?;
-    std::fs::create_dir_all(&downloads_dir).map_err(|e| format!("无法创建导出目录: {e}"))?;
-    let target_path = downloads_dir.join(&final_name);
+    let downloads_dir = resolve_downloads_dir()?;
+    let Some(target_path) = pick_save_file_path(&final_name, &downloads_dir).await? else {
+        return Err("CANCELLED".to_string());
+    };
+    if let Some(parent) = target_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("无法创建导出目录: {e}"))?;
+    }
     std::fs::write(&target_path, content.as_bytes())
         .map_err(|e| format!("写入诊断日志失败: {e}"))?;
-    #[cfg(target_os = "macos")]
-    {
-        let _ = tokio::process::Command::new("/usr/bin/open")
-            .args(["-R", target_path.to_str().unwrap_or("")])
-            .status()
-            .await;
-    }
-    #[cfg(target_os = "windows")]
-    {
-        if let Some(p) = target_path.to_str() {
-            let _ = std::process::Command::new("explorer.exe")
-                .arg(format!("/select,{p}"))
-                .spawn();
-        }
-    }
+    reveal_saved_file(&app, &target_path).await;
     Ok(target_path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+async fn save_binary_file(
+    app: AppHandle,
+    file_name: String,
+    data_base64: String,
+) -> Result<Option<String>, String> {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_base64.trim())
+        .map_err(|e| format!("文件数据解析失败: {e}"))?;
+    let safe_name = sanitize_save_dialog_filename(&file_name, "image.png");
+    let downloads_dir = resolve_downloads_dir()?;
+    let Some(target_path) = pick_save_file_path(&safe_name, &downloads_dir).await? else {
+        return Ok(None);
+    };
+    if let Some(parent) = target_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("无法创建目标目录: {e}"))?;
+    }
+    std::fs::write(&target_path, &bytes).map_err(|e| format!("保存文件失败: {e}"))?;
+    reveal_saved_file(&app, &target_path).await;
+    Ok(Some(target_path.to_string_lossy().to_string()))
 }
 
 #[cfg(target_os = "macos")]
@@ -3258,10 +3542,38 @@ fn inspect_attachment_payload(
     Ok(())
 }
 
-fn build_attachment_http_client(
-    user_agent: &str,
-    use_ech_proxy: bool,
-) -> Result<reqwest::Client, String> {
+#[cfg(target_os = "macos")]
+fn macos_attachment_proxy(target: &url::Url) -> Option<url::Url> {
+    use std::ffi::{c_char, CStr, CString};
+    extern "C" {
+        fn lindo_macos_attachment_proxy(origin: *const c_char, host: *mut c_char, len: usize) -> i32;
+    }
+    // Only the origin is needed for manual proxy rules. Never pass signed paths.
+    let origin = CString::new(target.origin().ascii_serialization()).ok()?;
+    let mut host = [0 as c_char; 1024];
+    let port = unsafe { lindo_macos_attachment_proxy(origin.as_ptr(), host.as_mut_ptr(), host.len()) };
+    if port <= 0 {
+        return None;
+    }
+    // The bridge returns a positive port only after writing a NUL-terminated name.
+    let host = unsafe { CStr::from_ptr(host.as_ptr()) }.to_str().ok()?;
+    let host = if let Ok(ip) = host.parse::<std::net::Ipv6Addr>() {
+        url::Host::Ipv6(ip)
+    } else {
+        url::Host::parse(host).ok()?
+    };
+    url::Url::parse(&format!("http://{host}:{port}")).ok()
+}
+
+fn should_resolve_short_attachment(result: &SiteAttachmentDownloadResult) -> bool {
+    !result.ok
+        && matches!(
+            (result.status, result.error_kind.as_deref()),
+            (0, Some("error")) | (200..=299 | 403 | 503, Some("challenge"))
+        )
+}
+
+fn build_attachment_http_client(user_agent: &str, use_ech_proxy: bool) -> Result<reqwest::Client, String> {
     let ua = if user_agent.trim().is_empty() {
         concat!("Lindo-Desktop/", env!("CARGO_PKG_VERSION"))
     } else {
@@ -3273,6 +3585,17 @@ fn build_attachment_http_client(
         .connect_timeout(std::time::Duration::from_secs(15))
         .timeout(std::time::Duration::from_secs(180));
 
+    #[cfg(target_os = "macos")]
+    if !use_ech_proxy
+        && !["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
+            .iter()
+            .any(|key| std::env::var_os(key).is_some())
+    {
+        // reqwest is built without system-proxy. Match WebKit per destination,
+        // even when the CDN and forum have different proxy exceptions.
+        builder = builder
+            .proxy(reqwest::Proxy::custom(macos_attachment_proxy).no_proxy(reqwest::NoProxy::from_env()));
+    }
     if use_ech_proxy {
         let port = lindo_ech::current_gateway_port();
         if port > 0 {
@@ -3298,40 +3621,53 @@ fn resolve_downloads_dir() -> Result<PathBuf, String> {
         .ok_or_else(|| "无法定位系统下载目录".to_string())
 }
 
+fn resolve_attachment_stage_dir() -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir().join("lindo-download-stage");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("无法准备临时下载目录: {e}"))?;
+    Ok(dir)
+}
+
 async fn open_downloaded_attachment(app: &AppHandle, saved_path: &Path) -> bool {
-    // Only auto-open explicitly allowlisted passive viewable file types (e.g. `.pdf`, `.txt`, images, audio/video).
-    // Executables, scripts, installers, archives, Office docs, SVGs, and unknown/extensionless files
-    // are NEVER passed to `open_path` (`ShellExecuteExW`/`open`/`xdg-open`) — only revealed in the Downloads folder.
-    if !is_safe_auto_open_path(saved_path) {
-        let _ = app.opener().reveal_item_in_dir(saved_path);
-        return false;
+    // Security & UX best practice: NEVER auto-open/execute downloaded community attachments.
+    // Always reveal the saved file in the user's chosen directory in Finder/Explorer instead.
+    reveal_saved_file(app, saved_path).await;
+    false
+}
+
+async fn download_attachment_with_lookup<F>(
+    client: &reqwest::Client,
+    original: &url::Url,
+    snapshot: &bridge::AttachmentSessionSnapshot,
+    stage: &Path,
+    lookup: impl FnOnce(String) -> F,
+) -> Result<SiteAttachmentDownloadResult, String>
+where
+    F: std::future::Future<Output = Option<url::Url>>,
+{
+    let result = download_attachment_via_http(client, original, original, snapshot, stage).await?;
+    // Resolve a failed first hop once. A timeout after redirection would just
+    // retry the same unreachable CDN. Never repeat a lookup or show two dialogs.
+    if should_resolve_short_attachment(&result) {
+        if let Some(key) = extract_short_upload_key(original) {
+            if let Some(target) = lookup(key).await {
+                return download_attachment_via_http(client, &target, original, snapshot, stage).await;
+            }
+        }
     }
-    let path_owned = saved_path.to_path_buf();
-    let opened = tokio::task::spawn_blocking(move || {
-        tauri_plugin_opener::open_path(&path_owned, None::<&str>).is_ok()
-    })
-    .await
-    .unwrap_or(false);
-    if !opened {
-        let _ = app.opener().reveal_item_in_dir(saved_path);
-    }
-    opened
+    Ok(result)
 }
 
 async fn download_attachment_via_http(
+    active_client: &reqwest::Client,
     start_url: &url::Url,
     original_url: &url::Url,
     snapshot: &bridge::AttachmentSessionSnapshot,
     downloads_dir: &Path,
 ) -> Result<SiteAttachmentDownloadResult, String> {
-    let ech_active = lindo_ech::current_gateway_port() > 0;
-    let client = build_attachment_http_client(&snapshot.user_agent, ech_active)?;
-
     let mut current_url = start_url.clone();
     // A cross-origin redirect must never regain the original credentials later in the chain.
     let mut send_session = platform_bridge::is_verification_origin(original_url)
         && start_url.origin() == original_url.origin();
-    let active_client = client;
 
     let (resp, final_url) = {
         let mut hop = 0usize;
@@ -3355,8 +3691,12 @@ async fn download_attachment_via_http(
                 Err(e) => {
                     return Ok(SiteAttachmentDownloadResult::err(
                         0,
-                        "error",
-                        format!("连接附件服务器失败: {e}"),
+                        if hop == 0 { "error" } else { "redirect_failed" },
+                        if e.is_timeout() {
+                            "连接附件服务器超时，请检查网络或代理后重试".to_string()
+                        } else {
+                            format!("连接附件服务器失败: {}", e.without_url())
+                        },
                     ));
                 }
             };
@@ -3459,7 +3799,7 @@ async fn download_attachment_via_http(
                 return Ok(SiteAttachmentDownloadResult::err(
                     status,
                     "error",
-                    format!("下载附件数据中断: {e}"),
+                    format!("下载附件数据中断: {}", e.without_url()),
                 ));
             }
             None => break,
@@ -3501,7 +3841,7 @@ async fn download_attachment_via_http(
                 return Ok(SiteAttachmentDownloadResult::err(
                     status,
                     "error",
-                    format!("下载附件数据中断: {e}"),
+                    format!("下载附件数据中断: {}", e.without_url()),
                 ));
             }
         };
@@ -3543,12 +3883,19 @@ async fn download_and_open_site_attachment(
     app: AppHandle,
     engine: State<'_, Arc<BridgeEngine>>,
     url: String,
+    suggested_file_name: Option<String>,
 ) -> Result<SiteAttachmentDownloadResult, String> {
     let parsed_url = match validate_site_attachment_url(&url) {
         Ok(u) => u,
         Err(msg) => return Ok(SiteAttachmentDownloadResult::err(400, "invalid_url", msg)),
     };
     let downloads_dir = resolve_downloads_dir()?;
+    let stage_dir = resolve_attachment_stage_dir()?;
+    let caller_suggested_name = suggested_file_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| sanitize_save_dialog_filename(s, "attachment"));
 
     let snapshot = match engine.attachment_session_snapshot().await {
         Ok(snap) => snap,
@@ -3569,7 +3916,6 @@ async fn download_and_open_site_attachment(
     }
 
     let is_forum_origin = parsed_url.host_str().is_some_and(is_linux_do_host);
-    let short_key = extract_short_upload_key(&parsed_url);
 
     // Stage 1: For `linux.do` origin URLs, try same-origin WebView fetch first so we leverage
     // the WebView's authentic TLS fingerprint, cookies, `cf_clearance`, and ECH gateway directly.
@@ -3580,12 +3926,23 @@ async fn download_and_open_site_attachment(
         {
             if !wv_res.fallback_to_http {
                 let final_url = url::Url::parse(&wv_res.final_url).unwrap_or_else(|_| parsed_url.clone());
-                let derived_name = derive_attachment_filename(
-                    (!wv_res.content_disposition.is_empty()).then_some(wv_res.content_disposition.as_str()),
-                    &final_url,
-                    &parsed_url,
-                    Some(&wv_res.content_type),
-                );
+                let derived_name = if wv_res.content_disposition.trim().is_empty() {
+                    caller_suggested_name.clone().unwrap_or_else(|| {
+                        derive_attachment_filename(
+                            None,
+                            &final_url,
+                            &parsed_url,
+                            Some(&wv_res.content_type),
+                        )
+                    })
+                } else {
+                    derive_attachment_filename(
+                        Some(wv_res.content_disposition.as_str()),
+                        &final_url,
+                        &parsed_url,
+                        Some(&wv_res.content_type),
+                    )
+                };
                 if let Err((kind, msg)) = inspect_attachment_payload(
                     wv_res.status,
                     &wv_res.content_type,
@@ -3604,25 +3961,25 @@ async fn download_and_open_site_attachment(
                     return Ok(SiteAttachmentDownloadResult::err(wv_res.status, kind, msg));
                 }
 
-                let (saved_path, mut file) = create_unique_download_file(&downloads_dir, &derived_name)?;
-                if let Err(e) = std::io::Write::write_all(&mut file, &wv_res.bytes)
-                    .and_then(|_| std::io::Write::flush(&mut file))
-                {
-                    drop(file);
-                    let _ = std::fs::remove_file(&saved_path);
+                let Some(dest_path) = pick_save_file_path(&derived_name, &downloads_dir).await? else {
+                    return Ok(SiteAttachmentDownloadResult::err(0, "cancelled", "已取消保存"));
+                };
+                if let Some(parent) = dest_path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| format!("无法创建目标目录: {e}"))?;
+                }
+                if let Err(e) = std::fs::write(&dest_path, &wv_res.bytes) {
                     return Err(format!("写入下载文件失败: {e}"));
                 }
-                drop(file);
-                let final_file_name = saved_path
+                let final_file_name = dest_path
                     .file_name()
                     .and_then(|s| s.to_str())
                     .unwrap_or(&derived_name)
                     .to_string();
-                let opened = open_downloaded_attachment(&app, &saved_path).await;
+                let opened = open_downloaded_attachment(&app, &dest_path).await;
                 return Ok(SiteAttachmentDownloadResult::success(
                     wv_res.status,
                     final_file_name,
-                    saved_path,
+                    dest_path,
                     wv_res.content_type,
                     wv_res.bytes.len() as u64,
                     opened,
@@ -3631,39 +3988,63 @@ async fn download_and_open_site_attachment(
         }
     }
 
-    // Stage 2: Authenticated streaming HTTP download with manual safe redirect following (up to 5 hops).
-    let mut http_result =
-        download_attachment_via_http(&parsed_url, &parsed_url, &snapshot, &downloads_dir).await?;
+    // Stage 2: Authenticated streaming HTTP download into a private staging dir first so
+    // we validate the payload & derive the real filename BEFORE showing the native Save dialog.
+    let ech_active = lindo_ech::current_gateway_port() > 0;
+    // macOS detaches WebKit before its gateway finishes draining.
+    #[cfg(target_os = "macos")]
+    let ech_active = ech_active && ech_desktop::current_snapshot().active;
+    let client = build_attachment_http_client(&snapshot.user_agent, ech_active)?;
 
-    // Stage 3: If `/uploads/short-url/<key>` hit a Cloudflare challenge on non-browser TLS,
-    // resolve the canonical CDN URL via the authenticated WebView `POST /uploads/lookup-urls`
-    // and stream directly from the CDN!
-    if !http_result.ok
-        && http_result.error_kind.as_deref() == Some("challenge")
-        && short_key.is_some()
-    {
-        if let Some(resolved_str) = engine
-            .resolve_upload_short_url(&app, short_key.as_deref().unwrap_or(""))
-            .await
-        {
-            if let Ok(resolved_url) = url::Url::parse(&resolved_str) {
-                if validate_attachment_redirect_url(&resolved_url).is_ok() {
-                    http_result = download_attachment_via_http(
-                        &resolved_url,
-                        &parsed_url,
-                        &snapshot,
-                        &downloads_dir,
-                    )
-                    .await?;
-                }
-            }
-        }
-    }
+    let lookup_app = &app;
+    let mut http_result =
+        download_attachment_with_lookup(&client, &parsed_url, &snapshot, &stage_dir, |key| async move {
+            engine.resolve_upload_short_url(lookup_app, &key).await
+        })
+        .await?;
 
     if http_result.ok {
-        if let Some(ref saved_str) = http_result.saved_path {
-            let opened = open_downloaded_attachment(&app, Path::new(saved_str)).await;
-            http_result.opened = opened;
+        if let Some(staged_str) = http_result.saved_path.clone() {
+            let staged_path = PathBuf::from(&staged_str);
+            let suggested_owned = http_result
+                .file_name
+                .as_deref()
+                .filter(|s| {
+                    let trimmed = s.trim();
+                    !trimmed.is_empty() && !trimmed.starts_with("attachment.") && trimmed != "attachment"
+                })
+                .map(|s| s.to_string())
+                .or_else(|| caller_suggested_name.clone())
+                .or_else(|| {
+                    http_result
+                        .file_name
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| s.to_string())
+                })
+                .unwrap_or_else(|| "attachment".to_string());
+            let suggested = suggested_owned.as_str();
+            match pick_save_file_path(suggested, &downloads_dir).await? {
+                Some(dest_path) => {
+                    if let Err(err) = move_staged_file_to_destination(&staged_path, &dest_path).await {
+                        let _ = std::fs::remove_file(&staged_path);
+                        return Err(err);
+                    }
+                    let final_name = dest_path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(suggested)
+                        .to_string();
+                    let opened = open_downloaded_attachment(&app, &dest_path).await;
+                    http_result.file_name = Some(final_name);
+                    http_result.saved_path = Some(dest_path.to_string_lossy().to_string());
+                    http_result.opened = opened;
+                }
+                None => {
+                    let _ = std::fs::remove_file(&staged_path);
+                    return Ok(SiteAttachmentDownloadResult::err(0, "cancelled", "已取消保存"));
+                }
+            }
         }
     } else {
         bridge::record_native_diag_ring(
@@ -4077,6 +4458,7 @@ pub fn run() {
             generate_qr_login,
             open_in_app_forum_panel,
             download_and_open_site_attachment,
+            save_binary_file,
             save_preferences,
             record_read_floor,
             clear_read_history,
@@ -5091,6 +5473,98 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn attachment_proxy_follows_macos_https_settings_and_per_host_exclusions() {
+        extern "C" {
+            fn lindo_macos_test_attachment_proxy() -> i32;
+        }
+        assert_eq!(unsafe { lindo_macos_test_attachment_proxy() }, 0);
+    }
+
+    #[test]
+    fn attachment_lookup_does_not_retry_denials_rate_limits_or_interrupted_bodies() {
+        for (status, kind) in [
+            (0, "redirect_failed"),
+            (0, "cancelled"),
+            (200, "error"),
+            (401, "auth_required"),
+            (403, "error"),
+            (404, "not_found"),
+            (413, "too_large"),
+            (429, "challenge"),
+            (429, "error"),
+            (502, "error"),
+        ] {
+            assert!(!should_resolve_short_attachment(
+                &SiteAttachmentDownloadResult::err(status, kind, "")
+            ));
+        }
+        assert!(should_resolve_short_attachment(
+            &SiteAttachmentDownloadResult::err(403, "challenge", "")
+        ));
+    }
+
+    #[tokio::test]
+    async fn attachment_connection_error_resolves_zip_once_and_stages_without_cookies() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // Everything stays on loopback. Fail the first CONNECT before TLS (HTTP 0),
+        // then serve a synthetic empty ZIP at the injected local download endpoint.
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let client = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::https(format!("http://{addr}")).unwrap())
+            .build()
+            .unwrap();
+        let original =
+            validate_site_attachment_url("https://linux.do/uploads/short-url/abc.zip?dl=1").unwrap();
+        let snapshot = bridge::AttachmentSessionSnapshot {
+            cookie_header: "_t=fixture".into(),
+            user_agent: "test".into(),
+            is_logged_in: true,
+            bootstrap_challenged: false,
+            origin_ready: true,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let serve = async {
+            for expected in ["CONNECT linux.do:443 ", "GET /file.zip "] {
+                let (mut socket, _) = server.accept().await.unwrap();
+                let mut buf = Vec::new();
+                while !buf.ends_with(b"\r\n\r\n") {
+                    buf.push(socket.read_u8().await.unwrap());
+                    assert!(buf.len() < 8192);
+                }
+                let request = String::from_utf8(buf).unwrap();
+                assert!(request.starts_with(expected));
+                assert!(!request.contains("_t=fixture"));
+                if expected.starts_with("CONNECT") {
+                    socket
+                        .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                        .await
+                        .unwrap();
+                } else {
+                    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: 22\r\n\r\nPK\x05\x06").await.unwrap();
+                    socket.write_all(&[0; 18]).await.unwrap();
+                }
+            }
+        };
+        let download =
+            download_attachment_with_lookup(&client, &original, &snapshot, dir.path(), |key| async move {
+                assert_eq!(key, "abc.zip");
+                Some(url::Url::parse(&format!("http://{addr}/file.zip")).unwrap())
+            });
+        let ((), result) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(serve, download)
+        })
+        .await
+        .unwrap();
+        let result = result.unwrap();
+        assert!(result.ok && !result.opened, "{result:?}");
+        assert_eq!(result.bytes, 22);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(std::fs::read(result.saved_path.unwrap()).unwrap().len(), 22);
+    }
+
     #[test]
     fn site_attachment_url_classification_and_redirect_guard_are_strict_and_accurate() {
         // Accepted attachment URLs
@@ -5594,8 +6068,19 @@ mod tests {
             let mac_mem = collect_macos_memory_diag().expect("macOS RSS reading should succeed");
             assert!(mac_mem.starts_with("macOS host pid="), "unexpected: {mac_mem}");
             assert!(mac_mem.contains("rss="), "unexpected: {mac_mem}");
+            assert!(mac_mem.contains("cpu="), "expected CPU time in diag summary: {mac_mem}");
             assert!(!mac_mem.contains("rss=0.0MB"), "expected non-zero RSS: {mac_mem}");
         }
+    }
+
+    #[test]
+    fn sanitize_save_dialog_filename_strips_traversal_and_controls() {
+        assert_eq!(sanitize_save_dialog_filename("report.log.txt", "download"), "report.log.txt");
+        assert_eq!(sanitize_save_dialog_filename("../../etc/passwd", "download"), "passwd");
+        assert_eq!(sanitize_save_dialog_filename("bad:name*?.pdf", "download"), "bad_name__.pdf");
+        assert_eq!(sanitize_save_dialog_filename("   ", "download"), "download");
+        assert_eq!(sanitize_save_dialog_filename("...", "download"), "download");
+        assert_eq!(sanitize_save_dialog_filename(".hidden", "download"), "hidden");
     }
 
     #[test]

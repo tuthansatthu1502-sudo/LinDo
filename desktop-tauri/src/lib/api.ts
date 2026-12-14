@@ -79,6 +79,7 @@ export class SiteError extends Error {
   readonly isVerification: boolean;
   readonly isChallenge429: boolean;
   readonly isAuthRequired: boolean;
+  readonly isCancelled: boolean;
   readonly status: number;
   readonly retryAfterMs: number;
 
@@ -88,6 +89,7 @@ export class SiteError extends Error {
       isVerification?: boolean;
       isChallenge429?: boolean;
       isAuthRequired?: boolean;
+      isCancelled?: boolean;
       status?: number;
       retryAfterMs?: number;
     } = {}
@@ -97,6 +99,7 @@ export class SiteError extends Error {
     this.isVerification = Boolean(opts.isVerification);
     this.isChallenge429 = Boolean(opts.isChallenge429);
     this.isAuthRequired = Boolean(opts.isAuthRequired);
+    this.isCancelled = Boolean(opts.isCancelled);
     this.status = opts.status ?? 0;
     this.retryAfterMs = opts.retryAfterMs ?? 0;
   }
@@ -147,13 +150,17 @@ export async function bootstrapApp(): Promise<BootstrapPayload> {
   return invoke<BootstrapPayload>("bootstrap_state");
 }
 
-function extractDiagPath(rawUrl: string): string {
-  try {
-    const u = new URL(rawUrl);
-    return `${u.pathname}${u.search}` || "/";
-  } catch {
-    return rawUrl.replace(/^https?:\/\/[^/]+/i, "") || rawUrl;
-  }
+function responseEndpoint(method: string, url: string, res: SiteHttpResponse) {
+  if (res.diag?.responseSource === "csrf") return { method: "GET", path: "/session/csrf.json" };
+  return { method, path: normalizeApiPathForDiag(url) };
+}
+
+function isLocalResponse(res: SiteHttpResponse): boolean {
+  return Boolean(res.diag?.localCooldown || res.diag?.responseSource === "local");
+}
+
+function hasChallengeHeader(res: SiteHttpResponse): boolean {
+  return res.diag?.cfMitigated?.trim().toLowerCase() === "challenge";
 }
 
 function summarizeDiagBody(rawBody: string, maxLen = 680): string {
@@ -180,14 +187,18 @@ function formatHttpDiagDetail(
   includeBody = true
 ): string {
   const d = res.diag;
+  const endpoint = responseEndpoint(method, url, res);
+  const local = isLocalResponse(res);
   const lines: string[] = [
-    `url: ${url}`,
-    `meta: method=${method} status=${res.status} duration=${ms}ms lane=${bgKey} bodyBytes=${d?.bodyBytes ?? (res.body ? res.body.length : 0)}`,
+    `url: ${endpoint.path}`,
+    `meta: method=${endpoint.method} status=${res.status} duration=${ms}ms lane=${bgKey} bodyBytes=${d?.bodyBytes ?? new TextEncoder().encode(res.body ?? "").length}`,
   ];
+  if (d?.responseSource === "csrf") lines.push(`operation=${method} ${normalizeApiPathForDiag(url)}`);
   const hdrParts: string[] = [];
   if (d?.cfMitigated) hdrParts.push(`cf-mitigated=${d.cfMitigated}`);
   if (d?.cfRay) hdrParts.push(`cf-ray=${d.cfRay}`);
   if (d?.retryAfter) hdrParts.push(`retry-after=${d.retryAfter}`);
+  if (d?.rateLimitReset) hdrParts.push(`rate-limit-reset=${d.rateLimitReset}`);
   if (d?.contentType) hdrParts.push(`content-type=${d.contentType}`);
   if (d?.requestId) hdrParts.push(`x-request-id=${d.requestId}`);
   if (hdrParts.length > 0) {
@@ -195,8 +206,14 @@ function formatHttpDiagDetail(
   }
   const bridgeParts: string[] = [];
   if (d?.localCooldown) bridgeParts.push("localCooldown=true");
+  if (d?.responseSource) bridgeParts.push(`source=${d.responseSource}`);
+  if (d?.sharedCsrf) bridgeParts.push("sharedCsrf=true");
+  if (d?.targetDispatched != null) bridgeParts.push(`targetDispatched=${d.targetDispatched}`);
+  if (!local && hasChallengeHeader(res)) bridgeParts.push("challengeSource=header");
+  else if (!local && res.isChallenge) bridgeParts.push("challengeSource=client");
   if (d?.isChallenge429) bridgeParts.push("challenge429=true");
-  if (res.rateLimitedMs) bridgeParts.push(`cooldownSet=${res.rateLimitedMs}ms`);
+  if (!local && res.status === 429) bridgeParts.push(`waitSource=${d?.waitSource ?? "unknown"}`);
+  if (res.rateLimitedMs != null) bridgeParts.push(`${local ? "localRemainingMs" : "waitHintMs"}=${res.rateLimitedMs}`);
   if (d?.cooldownWaitMs) bridgeParts.push(`cooldownWait=${d.cooldownWaitMs}ms`);
   if (d?.paceWaitMs) bridgeParts.push(`paceWait=${d.paceWaitMs}ms`);
   if (d?.retried) bridgeParts.push("retried=true");
@@ -210,7 +227,11 @@ function formatHttpDiagDetail(
   if (bridgeParts.length > 0) {
     lines.push(`bridge: ${bridgeParts.join(" | ")}`);
   }
-  if (includeBody && res.body) {
+  if (d?.routeStart) lines.push(`routeStart: ${d.routeStart}`);
+  if (d?.routeEnd) lines.push(`routeEnd: ${d.routeEnd}`);
+  const sensitive = res.isChallenge || res.isUnauthenticated || [401, 403, 429].includes(res.status)
+    || endpoint.path.startsWith("/session/") || endpoint.path.startsWith("/uploads");
+  if (includeBody && !sensitive && res.body) {
     const snippet = summarizeDiagBody(res.body);
     if (snippet) {
       lines.push(`body: ${snippet}`);
@@ -246,7 +267,7 @@ export async function siteRequest(
   const bgKey = headers?.["Discourse-Background"] === "true" ? "bg" : "fg";
   // A manual read skips stale cache entries, but simultaneous taps share one live request.
   const dedupeKey = isGet ? `${opts?.readOwner ?? ""}:${bgKey}:${isForceRetry ? "manual" : "auto"}:${url}` : null;
-  const diagPath = extractDiagPath(url);
+  const diagPath = normalizeApiPathForDiag(url);
 
   if (dedupeKey) {
     const existing = inflightGetRequests.get(dedupeKey);
@@ -261,74 +282,69 @@ export async function siteRequest(
         url, method, form, headers, ...(opts?.expectedSession && { expectedSession: opts.expectedSession })
       });
       const ms = Math.round(performance.now() - t0);
-      if (res.isChallenge || res.isUnauthenticated || res.status === 429) recoveryEpoch++;
-      recordApiTraffic(method, url, res.status, ms, bgKey, Boolean(res.isChallenge));
+      // A poll skipped by the native bridge is neither a network response nor
+      // a new failure of the visible reader's recovery.
+      const localPause = isLocalResponse(res);
+      const endpoint = responseEndpoint(method, url, res);
+      const label = `${endpoint.method} ${endpoint.path}`;
+      const reportFailure = !silent || (!localPause && (res.status === 403 || res.status === 429));
+      if (res.isUnauthenticated || ((bgKey === "fg" || !localPause) && (res.isChallenge || res.status === 429))) {
+        recoveryEpoch++;
+      }
+      if (!localPause && !res.diag?.sharedCsrf) recordApiTraffic(endpoint.method, endpoint.path, res.status, ms, bgKey, Boolean(res.isChallenge));
       const withTrafficTrail = (baseDetail: string): string => {
         const trail = formatLast10sApiTraffic();
         return trail ? `${baseDetail}\nlast10s_requests: ${trail}` : baseDetail;
       };
       if (res.isChallenge) {
-        const isLocalGuardShortCircuit =
-          Boolean(res.diag?.localCooldown) ||
-          (typeof res.body === "string" &&
-            (res.body.startsWith("<!--lindo-cf-challenge-->verifying") ||
-              res.body.startsWith("<!--lindo-cf-challenge-->cooldown")));
-        if (!silent && !isLocalGuardShortCircuit) {
+        if (reportFailure && !localPause) {
           diagLog(
             "WARN",
             "NETWORK",
-            "Cloudflare",
-            `${method} ${url} -> HTTP ${res.status} (站点验证挑战, ${ms}ms)`,
+            hasChallengeHeader(res) ? "Cloudflare" : "Challenge",
+            `${label} -> HTTP ${res.status} (站点验证挑战, ${ms}ms)`,
             withTrafficTrail(formatHttpDiagDetail(url, method, res, ms, bgKey, true)),
-            { method, path: diagPath, status: res.status, durationMs: ms, note: "需站点验证挑战" }
+            { ...endpoint, status: res.status, durationMs: ms, note: "需站点验证挑战" }
           );
         }
       } else if (res.isUnauthenticated) {
-        if (!silent) {
+        if (reportFailure) {
           diagLog(
             "WARN",
             "AUTH",
             "Session",
-            `${method} ${url} -> HTTP ${res.status} (未授权或登录态失效, ${ms}ms)`,
+            `${label} -> HTTP ${res.status} (未授权或登录态失效, ${ms}ms)`,
             formatHttpDiagDetail(url, method, res, ms, bgKey, true),
-            { method, path: diagPath, status: res.status, durationMs: ms, note: "未授权或登录态失效" }
+            { ...endpoint, status: res.status, durationMs: ms, note: "未授权或登录态失效" }
           );
         }
       } else if (res.status === 429) {
-        const isLocalCooldown =
-          Boolean(res.diag?.localCooldown) ||
-          (typeof res.body === "string" && res.body.includes('"localCooldown":true'));
-        const isActionOnly429 =
-          isWrite &&
-          !res.diag?.isChallenge429 &&
-          !isLocalCooldown &&
-          !(res.body || "").trimStart().startsWith("<");
         const wait = res.rateLimitedMs ? ` · 等待 ${Math.ceil(res.rateLimitedMs / 1000)} 秒` : "";
-        if (!silent && (!isLocalCooldown || (isWrite && bgKey === "fg"))) {
-          const source = isLocalCooldown ? "本地冷却" : isActionOnly429 ? "站点操作限流" : "站点限流";
+        if (reportFailure && (!localPause || (isWrite && bgKey === "fg"))) {
+          const source = localPause ? "本地冷却" : res.diag?.sharedCsrf ? "复用会话检查结果" : "收到限流响应";
           const sourceNote = source + wait;
           diagLog(
             "WARN",
             "NETWORK",
-            isLocalCooldown ? "LocalCooldown" : isActionOnly429 ? "ActionRateLimit" : "RateLimit",
-            `${method} ${url} -> HTTP 429 (${sourceNote}, ${ms}ms)`,
+            localPause ? "LocalCooldown" : "RateLimit",
+            `${label} -> ${localPause ? "本地暂停" : "HTTP 429"} (${sourceNote}, ${ms}ms)`,
             withTrafficTrail(formatHttpDiagDetail(url, method, res, ms, bgKey, true)),
-            { method, path: diagPath, status: 429, durationMs: ms, note: sourceNote }
+            { ...endpoint, status: localPause ? undefined : 429, durationMs: ms, note: sourceNote }
           );
         }
-      } else if ((res.status < 200 || res.status >= 300) && !silent) {
-        const errHint = extractDiscourseError(safeJson(res.body));
+      } else if ((res.status < 200 || res.status >= 300) && reportFailure) {
+        const errHint = [401, 403].includes(res.status) || endpoint.path.startsWith("/session/")
+          ? undefined : extractDiscourseError(safeJson(res.body));
         const rawDetail = formatHttpDiagDetail(url, method, res, ms, bgKey, true);
         diagLog(
           res.status >= 500 ? "ERROR" : "WARN",
           "NETWORK",
           "HttpStatus",
-          `${method} ${url} -> HTTP ${res.status} (${ms}ms)`,
+          `${label} -> ${localPause ? "本地暂停" : `HTTP ${res.status}`} (${ms}ms)`,
           res.status >= 500 || res.status === 403 ? withTrafficTrail(rawDetail) : rawDetail,
           {
-            method,
-            path: diagPath,
-            status: res.status,
+            ...endpoint,
+            status: localPause ? undefined : res.status,
             durationMs: ms,
             note: errHint || undefined,
           }
@@ -370,7 +386,7 @@ export async function siteRequest(
             "WARN",
             "NETWORK",
             "SlowRequest",
-            `${method} ${url} -> HTTP ${res.status} (慢请求 ${ms}ms)`,
+            `${method} ${diagPath} -> HTTP ${res.status} (慢请求 ${ms}ms)`,
             formatHttpDiagDetail(url, method, res, ms, bgKey, false),
             {
               method,
@@ -385,16 +401,16 @@ export async function siteRequest(
       return res;
     } catch (err: any) {
       const ms = Math.round(performance.now() - t0);
-      recordApiTraffic(method, url, 0, ms, bgKey, false);
       if (err === FORUM_CONNECTION_PENDING) throw new SiteError(FORUM_CONNECTION_PENDING);
+      recordApiTraffic(method, url, 0, ms, bgKey, false);
       if (!silent) {
-        const errMsg = String(err?.message || err || "未知异常");
+        const errMsg = String(err?.message || err || "未知异常").replaceAll(url, diagPath);
         diagLog(
           "ERROR",
           "NETWORK",
           "BridgeIPC",
-          `${method} ${url} 调用异常 (${ms}ms)`,
-          `url: ${url}\nmeta: method=${method} lane=${bgKey} duration=${ms}ms\nerror: ${errMsg}`,
+          `${method} ${diagPath} 调用异常 (${ms}ms)`,
+          `url: ${diagPath}\nmeta: method=${method} lane=${bgKey} duration=${ms}ms\nerror: ${errMsg}`,
           { method, path: diagPath, durationMs: ms, note: errMsg }
         );
       }
@@ -699,7 +715,7 @@ export function isSiteAttachmentUrl(rawUrl: string): boolean {
 export interface SiteAttachmentDownloadOutcome {
   ok: boolean;
   status: number;
-  errorKind?: "challenge" | "auth_required" | "not_found" | "too_large" | "invalid_url" | "error" | string | null;
+  errorKind?: "challenge" | "auth_required" | "cancelled" | "not_found" | "too_large" | "invalid_url" | "error" | string | null;
   errorMessage?: string | null;
   fileName?: string | null;
   savedPath?: string | null;
@@ -719,7 +735,8 @@ export interface DownloadedSiteAttachment {
 const inflightSiteAttachmentDownloads = new Map<string, Promise<DownloadedSiteAttachment>>();
 
 export async function downloadAndOpenSiteAttachment(
-  rawUrl: string
+  rawUrl: string,
+  suggestedFileName?: string
 ): Promise<DownloadedSiteAttachment> {
   const normalizedUrl = normalizeSiteAttachmentUrl(rawUrl);
   if (!normalizedUrl) {
@@ -730,22 +747,28 @@ export async function downloadAndOpenSiteAttachment(
 
   const run = (async (): Promise<DownloadedSiteAttachment> => {
     const t0 = performance.now();
-    const diagPath = extractDiagPath(normalizedUrl);
+    const diagPath = normalizeApiPathForDiag(normalizedUrl);
     try {
+      const payload: { url: string; suggestedFileName?: string } = { url: normalizedUrl };
+      const cleanSuggested = (suggestedFileName || "").trim();
+      if (cleanSuggested) payload.suggestedFileName = cleanSuggested;
       const res = await invoke<SiteAttachmentDownloadOutcome>(
         "download_and_open_site_attachment",
-        { url: normalizedUrl }
+        payload
       );
       const ms = Math.round(performance.now() - t0);
       if (!res?.ok) {
         const kind = res?.errorKind || "error";
         const msg = res?.errorMessage || "附件下载失败，请稍后重试";
+        if (kind === "cancelled") {
+          throw new SiteError(msg || "已取消保存", { isCancelled: true, status: 0 });
+        }
         diagLog(
           "WARN",
           kind === "auth_required" ? "AUTH" : "NETWORK",
           "AttachmentDownload",
           `GET ${diagPath} -> ${kind} (HTTP ${res?.status ?? 0}, ${ms}ms)`,
-          `url: ${normalizedUrl}\nerrorKind: ${kind}\nmessage: ${msg}`,
+          `path: ${diagPath}\nerrorKind: ${kind}\nmessage: ${msg}`,
           { method: "GET", path: diagPath, status: res?.status ?? 0, durationMs: ms, note: msg }
         );
         if (kind === "challenge") {
@@ -763,8 +786,8 @@ export async function downloadAndOpenSiteAttachment(
         "INFO",
         "NETWORK",
         "AttachmentDownload",
-        `附件已下载：${fileName} (${Math.max(1, Math.round((res.bytes || 0) / 1024))}KB, ${ms}ms)`,
-        `path: ${normalizeApiPathForDiag(normalizedUrl)}\nsavedFile: ${safeBasename}\nopened: ${Boolean(res.opened)}`,
+        `附件已保存：${fileName} (${Math.max(1, Math.round((res.bytes || 0) / 1024))}KB, ${ms}ms)`,
+        `path: ${diagPath}\nsavedFile: ${safeBasename}\nopened: false`,
         { method: "GET", path: diagPath, status: res.status || 200, durationMs: ms, note: fileName }
       );
       return {
@@ -772,7 +795,7 @@ export async function downloadAndOpenSiteAttachment(
         savedPath,
         contentType: String(res.contentType || ""),
         bytes: Number(res.bytes || 0),
-        opened: Boolean(res.opened),
+        opened: false,
       };
     } catch (err) {
       if (err instanceof SiteError) throw err;
@@ -789,6 +812,17 @@ export async function downloadAndOpenSiteAttachment(
       inflightSiteAttachmentDownloads.delete(normalizedUrl);
     }
   }
+}
+
+export async function saveBinaryFileInRust(
+  fileName: string,
+  dataBase64: string
+): Promise<string | null> {
+  const saved = await invoke<string | null>("save_binary_file", {
+    fileName,
+    dataBase64,
+  });
+  return saved ? String(saved) : null;
 }
 
 export async function openInAppForumPanel(
@@ -985,63 +1019,68 @@ export async function uploadMediaToSite(
   filename: string,
   mime: string,
   dataBase64: string,
-  expectedSession?: ExpectedSession
+  expectedSession?: ExpectedSession,
+  uploadType?: string
 ): Promise<{ uploadId?: number; shortUrl: string; url: string; width: number; height: number; originalFilename: string }> {
   const t0 = performance.now();
   const approxBytes = Math.floor((dataBase64.length * 3) / 4);
   const res = await invoke<SiteHttpResponse>("site_upload", {
-    filename, mime, dataBase64, ...(expectedSession && { expectedSession })
+    filename,
+    mime,
+    dataBase64,
+    ...(expectedSession && { expectedSession }),
+    ...(uploadType && { uploadType }),
   }).catch(err => {
     if (err === FORUM_CONNECTION_PENDING) throw new SiteError(FORUM_CONNECTION_PENDING);
     throw typeof err === "string" ? new SiteError(err) : err;
   });
   const durationMs = Math.round(performance.now() - t0);
-  if (res.status === 429) throw siteRateLimitError(res);
-  if (res.isChallenge) {
-    diagLog(
-      "WARN",
-      "NETWORK",
-      "Upload",
-      `POST /uploads.json 需要安全确认 (${filename}, ${durationMs}ms)`,
-      `filename: ${filename}\nmime: ${mime}\nsizeBytes: ${approxBytes}\nstatus: ${res.status}`,
-      { method: "POST", path: "/uploads.json", status: res.status, durationMs, note: "需要安全确认" }
-    );
-    throw buildChallengeSiteError(res, "需要完成安全确认");
-  }
-  if (res.isUnauthenticated) {
-    diagLog(
-      "WARN",
-      "AUTH",
-      "Upload",
-      `POST /uploads.json 未登录 (${filename}, ${durationMs}ms)`,
-      undefined,
-      { method: "POST", path: "/uploads.json", status: res.status, durationMs }
-    );
-    throw new SiteError("请先登录账号", { isAuthRequired: true, status: res.status });
-  }
   const parsed = safeJson(res.body);
-  if (res.status < 200 || res.status >= 300 || !parsed) {
-    const errMsg = extractDiscourseError(parsed) || `文件上传失败 (${res.status})`;
-    diagLog(
-      "WARN",
-      "NETWORK",
-      "Upload",
-      `POST /uploads.json -> HTTP ${res.status} (${filename}, ${durationMs}ms)`,
-      `filename: ${filename}\nmime: ${mime}\nsizeBytes: ${approxBytes}\nstatus: ${res.status}\nerror: ${errMsg}`,
-      { method: "POST", path: "/uploads.json", status: res.status, durationMs, note: errMsg }
-    );
-    throw new SiteError(errMsg, { status: res.status });
+  const endpoint = responseEndpoint("POST", "/uploads.json", res);
+  const local = isLocalResponse(res);
+  const failed = res.isChallenge || res.isUnauthenticated || res.status < 200 || res.status >= 300 || !parsed;
+  if (!local) recordApiTraffic(endpoint.method, endpoint.path, res.status, durationMs, "fg", Boolean(res.isChallenge));
+  const details = [`sizeBytesApprox=${approxBytes}`];
+  if (failed) {
+    details.push(formatHttpDiagDetail("/uploads.json", "POST", res, durationMs, "fg", false));
+    const trail = formatLast10sApiTraffic();
+    if (trail) details.push(`last10s_requests: ${trail}`);
   }
   diagLog(
-    "INFO",
-    "NETWORK",
+    failed ? "WARN" : "INFO",
+    res.isUnauthenticated ? "AUTH" : "NETWORK",
     "Upload",
-    `POST /uploads.json -> HTTP ${res.status} (${filename}, ${Math.max(1, Math.round(approxBytes / 1024))}KB, ${durationMs}ms)`,
-    undefined,
-    { method: "POST", path: "/uploads.json", status: res.status, durationMs, note: `${Math.max(1, Math.round(approxBytes / 1024))}KB` }
+    `${endpoint.method} ${endpoint.path} -> ${local ? "本地暂停" : `HTTP ${res.status}`} (${durationMs}ms)`,
+    details.join("\n"),
+    { ...endpoint, status: local ? undefined : res.status, durationMs }
   );
+  if (res.status === 429) throw siteRateLimitError(res);
+  if (res.isChallenge) throw buildChallengeSiteError(res, "需要完成安全确认");
+  if (res.isUnauthenticated) {
+    throw new SiteError("请先登录账号", { isAuthRequired: true, status: res.status });
+  }
+  if (res.status < 200 || res.status >= 300 || !parsed) {
+    const serverReason = extractDiscourseError(parsed);
+    const errMsg =
+      serverReason ||
+      (res.status === 413
+        ? "文件过大，超出社区上传大小限制（HTTP 413），请压缩或更换较小的文件"
+        : res.status === 415
+          ? "不支持该文件格式（HTTP 415），请更换社区允许的图片或附件类型"
+          : `文件上传失败 (HTTP ${res.status})`);
+    throw new SiteError(errMsg, { status: res.status });
+  }
   const shortUrl = String(parsed.short_url || parsed.url || "");
-  const url = String(parsed.url || parsed.short_url || "");
+  const shortPath = typeof parsed.short_path === "string" ? parsed.short_path.trim() : "";
+  const rawUrl = typeof parsed.url === "string" ? parsed.url.trim() : "";
+  const url =
+    rawUrl && !/^upload:\/\//i.test(rawUrl)
+      ? rawUrl
+      : shortPath.startsWith("/")
+        ? shortPath
+        : /^upload:\/\//i.test(shortUrl)
+          ? "/uploads/short-url/" + shortUrl.slice("upload://".length).replace(/^\/+/, "")
+          : rawUrl || shortUrl;
   if (shortUrl.startsWith("upload://") && url && !url.includes("/uploads/short-url/")) {
     rememberUploadShortUrl(shortUrl, url);
   }
@@ -1163,13 +1202,24 @@ function safeJson(raw: string): any {
   }
 }
 
+function stripErrorHtml(raw: string): string {
+  return raw.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+}
+
 function extractDiscourseError(obj: any): string | null {
   if (!obj || typeof obj !== "object") return null;
   if (Array.isArray(obj.errors) && obj.errors.length > 0) {
-    return String(obj.errors[0]);
+    const joined = obj.errors
+      .map((item: unknown) => (typeof item === "string" ? stripErrorHtml(item) : String(item ?? "")))
+      .filter((item: string) => item.length > 0)
+      .join("；");
+    if (joined) return joined.slice(0, 400);
   }
-  if (typeof obj.error === "string" && obj.error) {
-    return obj.error;
+  if (typeof obj.error === "string" && obj.error.trim()) {
+    return stripErrorHtml(obj.error).slice(0, 400);
+  }
+  if (typeof obj.message === "string" && obj.message.trim()) {
+    return stripErrorHtml(obj.message).slice(0, 400);
   }
   return null;
 }
@@ -2113,7 +2163,13 @@ export async function fetchTopicFeed(params: {
     usersMap.set(Number(u.id), u);
   }
 
-  const rawTopics: any[] = data?.topic_list?.topics ?? data?.topics ?? [];
+  // A 200 error envelope is not a successful empty ranking. Keep the previous
+  // list available for manual retry, but accept a real empty topics array.
+  const receivedTopics = data?.topic_list?.topics ?? data?.topics;
+  if (sort === "top" && !Array.isArray(receivedTopics)) {
+    throw new SiteError("热门话题响应不完整，请稍后重试");
+  }
+  const rawTopics: any[] = receivedTopics ?? [];
   const topics = rawTopics.map((t) => mapTopicListEntry(t, usersMap));
   const moreUrl = data?.topic_list?.more_topics_url;
   const result = {
@@ -3691,7 +3747,7 @@ export function normalizeNotificationsLoadMoreUrl(raw: unknown): string | null {
 export async function fetchChatHistory(owner: string, channel: number, before?: number) {
   const url = "https://linux.do/chat/api/channels/" + channel + "/messages?page_size=30&direction=past" +
     (before ? "&target_message_id=" + before : "");
-  return messageRows(await getJsonOrThrow(url, false, undefined, owner), channel);
+  return messageRows(await getJsonOrThrow(url, false, { Referer: "https://linux.do/chat/c/-/" + channel }, owner), channel);
 }
 
 export const LINDO_AUTHOR_USERNAME = "jedilus";
@@ -3726,7 +3782,7 @@ export async function sendDiagnosticReport(
   username: string,
   report: { generation?: number; content: string; fileName: string }
 ): Promise<number> {
-  if (!username.trim() || username.toLowerCase() === LINDO_AUTHOR_USERNAME) {
+  if (!username.trim() || username === "linuxdo_user") {
     throw new DiagnosticSendError("已导出，账号已切换");
   }
   const generation = report.generation;
@@ -3752,7 +3808,7 @@ export async function sendDiagnosticReport(
       chunks.push(String.fromCharCode(...bytes.subarray(i, i + 0x4000)));
     }
     const upload = await uploadMediaToSite(report.fileName.replace(/\.log$/, ".txt"), "text/plain",
-      btoa(chunks.join("")), session);
+      btoa(chunks.join("")), session, "chat-composer");
     const file = chatFile(upload.uploadId, upload.originalFilename, upload.url);
     if (!file) throw new DiagnosticSendError("已导出，未发送");
     fileId = file.id;
@@ -3773,14 +3829,20 @@ export async function sendChatMessage(channel: number, message: string, replyTo?
   const form: Record<string, string> = { message };
   if (replyTo) form.in_reply_to_id = String(replyTo);
   if (uploadId) form["upload_ids[]"] = String(uploadId);
-  const data = await mutateJsonOrThrow("https://linux.do/chat/" + channel + ".json", "POST", form, undefined, expectedSession);
+  const data = await mutateJsonOrThrow(
+    "https://linux.do/chat/" + channel + ".json",
+    "POST",
+    form,
+    { Referer: "https://linux.do/chat/c/-/" + channel },
+    expectedSession
+  );
   if (!Number.isSafeInteger(data?.message_id) || data.message_id <= 0) throw new Error("未确认发送结果，请先刷新核对");
   return data.message_id;
 }
 
 export async function markChatRead(channel: number, messageId: number) {
   const result = await mutateJsonOrThrow("https://linux.do/chat/api/channels/" + channel + "/read", "PUT",
-    { message_id: String(messageId) }, { "Discourse-Background": "true" });
+    { message_id: String(messageId) }, { "Discourse-Background": "true", Referer: "https://linux.do/chat/c/-/" + channel });
   if (result.success !== true && result.success !== "OK") throw new Error("未能确认已读状态");
 }
 

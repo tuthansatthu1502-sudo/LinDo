@@ -482,9 +482,19 @@ class AdaptiveTokenBucket(
     fun total429s(): Int = total429Count
 
     @Synchronized
+    private fun effectiveBurst(): Double {
+        if (total429Count == 0 || rate >= initialRate) return maxBurst
+        val scaled = maxBurst * (rate / initialRate.coerceAtLeast(0.1))
+        return max(2.0, min(maxBurst, scaled))
+    }
+
+    @Synchronized
+    fun currentMaxBurst(): Double = effectiveBurst()
+
+    @Synchronized
     fun reserveDelayMs(nowMs: Long = System.currentTimeMillis(), cost: Double = 1.0): Long {
         val elapsedSec = ((nowMs - lastRefillMs).coerceAtLeast(0L)) / 1000.0
-        tokens = min(maxBurst, tokens + elapsedSec * rate)
+        tokens = min(effectiveBurst(), tokens + elapsedSec * rate)
         lastRefillMs = nowMs
         tokens -= cost
         return if (tokens >= 0.0) {
@@ -520,14 +530,14 @@ class AdaptiveTokenBucket(
 /**
  * 精确滑动时间窗速率限制器（3s 滑窗最多 6 个请求）：
  * - 任意 3s 窗口内的前 6 个请求 0ms 零延迟直通，兼顾首屏/点帖秒开体感；
- * - 第 7 个及以上请求按最早槽位虚拟时间平滑排期（并发协程自动阶梯错峰，无惊群），
- *   从根源杜绝密集请求触发 `linux.do` Cloudflare `HTTP 429 [cf-mitigated: challenge]` 速率限制盾。
+ * - 超出预算的请求按最早可用时间排队，避免等待结束后同时唤醒。
  */
 class SlidingWindowPacer(
     private val maxPerWindow: Int = 6,
     private val windowMs: Long = 3_000L
 ) {
     private val scheduledDeparturesMs = ArrayDeque<Long>()
+    private var nextQueuedSlotMs: Long? = null
 
     @Synchronized
     fun reserveDelayMs(nowMs: Long = System.currentTimeMillis()): Long {
@@ -535,19 +545,20 @@ class SlidingWindowPacer(
         while (scheduledDeparturesMs.isNotEmpty() && scheduledDeparturesMs.first() <= cutoff) {
             scheduledDeparturesMs.removeFirst()
         }
-        if (scheduledDeparturesMs.size < maxPerWindow) {
-            scheduledDeparturesMs.addLast(nowMs)
-            return 0L
-        }
-        val oldest = scheduledDeparturesMs.removeFirst()
-        val departureAt = max(nowMs, oldest + windowMs)
+        val available = if (scheduledDeparturesMs.size >= maxPerWindow)
+            scheduledDeparturesMs.removeFirst() + windowMs else nowMs
+        // Equal timestamps expire together. Space only the queued tail, including
+        // arrivals just as a delayed request wakes. Leave the idle burst intact.
+        val departureAt = maxOf(nowMs, available, nextQueuedSlotMs ?: nowMs)
+        nextQueuedSlotMs = if (departureAt > nowMs) departureAt + 100L else null
         scheduledDeparturesMs.addLast(departureAt)
-        return (departureAt - nowMs).coerceAtLeast(0L)
+        return departureAt - nowMs
     }
 
     @Synchronized
     fun reset() {
         scheduledDeparturesMs.clear()
+        nextQueuedSlotMs = null
     }
 }
 
@@ -592,7 +603,9 @@ class PriorityGate(
     suspend fun acquire(priority: RequestPriority, nowMs: Long = System.currentTimeMillis()): Permit {
         val waiter: Waiter = synchronized(lock) {
             val isLow = priority == RequestPriority.LOW
-            val canEnter = inflight < maxInflight && (!isLow || lowInflight < maxLowInflight) && waiters.isEmpty()
+            // A queue of LOW requests at its own cap cannot use a free foreground slot.
+            val canEnter = inflight < maxInflight && (!isLow || lowInflight < maxLowInflight) &&
+                (waiters.isEmpty() || pickNextEligibleIndexLocked(nowMs) < 0)
             if (canEnter) {
                 inflight += 1
                 if (isLow) lowInflight += 1
@@ -755,6 +768,12 @@ class ActiveCallDeadlineContext(
     companion object Key : CoroutineContext.Key<ActiveCallDeadlineContext>
 }
 
+class ActiveUploadTypeContext(
+    val uploadType: String
+) : AbstractCoroutineContextElement(ActiveUploadTypeContext) {
+    companion object Key : CoroutineContext.Key<ActiveUploadTypeContext>
+}
+
 /**
  * 协程级单次桥接调用边缘与凭据诊断收集槽（零并发串扰、零 ThreadLocal 跨挂起点丢失）：
  * 供平台 WebView 桥接回填真实 `cf-ray`、`server`、`Retry-After`、短指纹 `cfTag`、`_rt` 与 CSRF 来源。
@@ -764,6 +783,11 @@ class BridgeCallDiagSink : AbstractCoroutineContextElement(BridgeCallDiagSink) {
 
     @Volatile var targetDispatched: Boolean? = null
     @Volatile var challengeHeader: Boolean = false
+    @Volatile var requestTag: String? = null
+    @Volatile var responseSource: String? = null
+    @Volatile var rateLimitReset: String? = null
+    @Volatile var queueWaitMs: Long? = null
+    @Volatile var readyWaitMs: Long? = null
     @Volatile var cfRay: String? = null
     @Volatile var server: String? = null
     @Volatile var retryAfter: String? = null
@@ -773,12 +797,19 @@ class BridgeCallDiagSink : AbstractCoroutineContextElement(BridgeCallDiagSink) {
     @Volatile var refPath: String? = null
     @Volatile var isBackground: Boolean? = null
 
+    // HTML heuristics can also trigger the local classifier. Only a captured
+    // response header can be reported as evidence from the server.
+    internal fun challengeEvidence(): String =
+        if (challengeHeader) "cfMitigated=challenge" else "challengeSource=client"
+
     fun formatCompactMeta(): String = buildList {
         cfTag?.takeIf { it.isNotBlank() }?.let { add("cf=$it") }
         hasRt?.let { add("rt=$it") }
         csrfMode?.takeIf { it.isNotBlank() }?.let { add("csrf=$it") }
-        retryAfter?.takeIf { it.isNotBlank() }?.let { add("retryAfter=$it") } ?: add("retryAfter=none")
-        server?.takeIf { it.isNotBlank() }?.let { add("server=$it") }
+        requestTag?.let { add("request=$it") }
+        add("source=${responseSource ?: "unknown"}")
+        queueWaitMs?.let { add("bridgeQueueMs=$it") }
+        readyWaitMs?.let { add("bridgeReadyMs=$it") }
         refPath?.takeIf { it.isNotBlank() }?.let { add("ref=$it") }
         isBackground?.let { add("bg=$it") }
         targetDispatched?.let { add("targetDispatched=$it") }
@@ -1444,7 +1475,7 @@ object NetworkPolicyEngine {
     val verifyCoordinator = VerifyCoordinator()
     val cf429Classifier = Cf429AdaptiveClassifier()
     val slidingWindowPacer = SlidingWindowPacer(maxPerWindow = 6, windowMs = 3_000L)
-    val apiTokenBucket = AdaptiveTokenBucket(initialRate = 2.0, minRate = 0.8, maxRate = 2.0, maxBurst = 6.0)
+    val apiTokenBucket = AdaptiveTokenBucket(initialRate = 2.0, minRate = 0.5, maxRate = 2.0, maxBurst = 6.0)
     val mediaTokenBucket = AdaptiveTokenBucket(initialRate = 5.0, minRate = 1.2, maxRate = 6.5, maxBurst = 6.0)
     val priorityGate = PriorityGate(maxInflight = 3, maxLowInflight = 1)
     val timeoutBlackholeDetector = TimeoutBlackholeDetector()
@@ -1620,12 +1651,23 @@ object NetworkPolicyEngine {
         }
     }
 
+    @Volatile
+    private var foregroundWriteChallengePending: Boolean = false
+
+    fun noteForegroundWriteChallenge() {
+        foregroundWriteChallengePending = true
+    }
+
+    fun hasUnresolvedForegroundWriteChallenge(): Boolean = foregroundWriteChallengePending
+
     fun clearVerifyAttentionAndSnooze() {
         val hadAttentionOrSnooze = verifyAttentionNeeded ||
             synchronized(snoozeLock) { userDismissedUntilMs > 0L } ||
-            pendingInteractiveVerifyFromBackground
+            pendingInteractiveVerifyFromBackground ||
+            foregroundWriteChallengePending
         clearUserDismissedVerify()
         pendingInteractiveVerifyFromBackground = false
+        foregroundWriteChallengePending = false
         updateVerifyAttentionNeeded(false)
         if (!verifyCoordinator.isActive()) {
             if (hadAttentionOrSnooze) {
@@ -1801,7 +1843,7 @@ object NetworkPolicyEngine {
     }
 
     /**
-     * 完整 4 来源 `Retry-After` 解析（与 PC Rust `parse_retry_after_secs` 完全对齐）：
+     * 按与桌面端相同的优先级选择首个正等待时长。
      * 1. `Retry-After` 响应头（秒数或 RFC-7231 HTTP-Date）；
      * 2. `X-RateLimit-Reset` 响应头（Unix epoch 秒或相对秒数）；
      * 3. Discourse JSON `extras.wait_seconds` / `extras.time_left`；
@@ -1815,6 +1857,19 @@ object NetworkPolicyEngine {
     ): Long = serverRetryAfterMillis(retryAfterHeader, rateLimitResetHeader, bodyText, nowMs) ?: 2_000L
 
 
+    // Consumers with a single Retry-After slot must never treat a reset epoch as a duration.
+    // Keep the raw pair separately for diagnostics.
+    internal fun effectiveRetryAfter(
+        status: Int,
+        retryAfter: String,
+        rateLimitReset: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): String {
+        if (status != 429) return retryAfter
+        val wait = serverRetryAfterMillis(retryAfter, rateLimitReset, nowMs = nowMs) ?: return ""
+        return (wait / 1000L).toString()
+    }
+
     /** Returns null when the response gives no usable wait duration. */
     fun serverRetryAfterMillis(
         retryAfterHeader: String? = null,
@@ -1827,24 +1882,16 @@ object NetworkPolicyEngine {
         // 1. Retry-After header (seconds, RFC-7231 HTTP-Date, or RFC 3339 timestamp)
         val ra = retryAfterHeader?.trim().orEmpty()
         if (ra.isNotEmpty()) {
-            ra.toLongOrNull()?.let { secs ->
-                if (secs >= 0) return secs.coerceAtMost(604_800L) * 1000L
+            // Match Rust's whole-second clock. A zero or expired hint must not mask a
+            // positive reset window or Discourse wait_seconds in the same response.
+            val seconds = ra.toLongOrNull() ?: run {
+                val target = runCatching {
+                    ZonedDateTime.parse(ra, DateTimeFormatter.RFC_1123_DATE_TIME).toEpochSecond()
+                }.getOrNull() ?: runCatching { OffsetDateTime.parse(ra).toEpochSecond() }.getOrNull()
+                    ?: runCatching { Instant.parse(ra).epochSecond }.getOrNull()
+                target?.minus(nowSec)
             }
-            runCatching {
-                val targetMs = ZonedDateTime.parse(ra, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
-                val diff = (targetMs - nowMs).coerceIn(0L, 604_800_000L)
-                return diff
-            }
-            runCatching {
-                val targetMs = OffsetDateTime.parse(ra).toInstant().toEpochMilli()
-                val diff = (targetMs - nowMs).coerceIn(0L, 604_800_000L)
-                return diff
-            }
-            runCatching {
-                val targetMs = Instant.parse(ra).toEpochMilli()
-                val diff = (targetMs - nowMs).coerceIn(0L, 604_800_000L)
-                return diff
-            }
+            if (seconds != null && seconds > 0L) return seconds.coerceAtMost(604_800L) * 1000L
         }
 
         // 2. X-RateLimit-Reset header (Unix epoch or delta seconds)

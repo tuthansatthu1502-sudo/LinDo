@@ -276,6 +276,7 @@ object ScreenTrackEngine {
     private var onscreenPosts: Set<Int> = emptySet()
     private var consecutiveFailures: Int = 0
     private var blockSendingUntilEpochMs: Long = 0L
+    private var lastPacedDispatchMs: Long? = null
 
     // UI 可观测的实时活跃度指标（让用户直观看到每次阅读与刷帖都在实时同步）
     var sessionTopicsEntered by mutableIntStateOf(0)
@@ -492,6 +493,10 @@ object ScreenTrackEngine {
         flushCurrentTopicLocked(nowMs)
     }
 
+    internal fun enqueueCurrentTopic(nowMs: Long = System.currentTimeMillis()) = synchronized(lock) {
+        enqueueCurrentTopicTimingsLocked(nowMs)
+    }
+
     private fun enqueueCurrentTopicTimingsLocked(nowMs: Long = System.currentTimeMillis()): Boolean {
         val topicId = currentTopicId ?: return false
         val newTimings = LinkedHashMap<Int, Int>()
@@ -606,8 +611,19 @@ object ScreenTrackEngine {
         consolidatedQueue.isNotEmpty()
     }
 
-    fun popNextSendableBatch(nowMs: Long = System.currentTimeMillis()): ConsolidatedTimingBatch? = synchronized(lock) {
-        popNextSendableBatchLocked(nowMs)
+    fun popNextSendableBatch(
+        nowMs: Long = System.currentTimeMillis(),
+        minSpacingMs: Long = 0L
+    ): ConsolidatedTimingBatch? = synchronized(lock) {
+        // Activity pause and the Compose drain may both be awake. Reserve the slot
+        // under the queue lock, only when a batch actually leaves the queue.
+        if (minSpacingMs > 0L) {
+            val last = lastPacedDispatchMs
+            if (last != null && nowMs - last in 0L until minSpacingMs) return null
+        }
+        popNextSendableBatchLocked(nowMs)?.also {
+            if (minSpacingMs > 0L) lastPacedDispatchMs = nowMs
+        }
     }
 
     private fun popNextSendableBatchLocked(nowMs: Long): ConsolidatedTimingBatch? {
@@ -741,6 +757,7 @@ object ScreenTrackEngine {
         sessionReadingMilliseconds = 0L
         consecutiveFailures = 0
         blockSendingUntilEpochMs = 0L
+        lastPacedDispatchMs = null
         runUiSafeStateWrite {
             if (hadLocalReads) localReadVersion += 1L
             if (hadConfirmed) {
@@ -775,6 +792,7 @@ object ScreenTrackEngine {
         sessionReadingMilliseconds = 0L
         consecutiveFailures = 0
         blockSendingUntilEpochMs = 0L
+        lastPacedDispatchMs = null
         runUiSafeStateWrite {
             localReadVersion = 0L
             serverConfirmedReadVersion = 0L
