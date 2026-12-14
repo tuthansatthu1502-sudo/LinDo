@@ -48,6 +48,7 @@ import do_.linux.lindo.core.model.UserFullProfileSummary
 import do_.linux.lindo.core.model.UserNotificationItem
 import do_.linux.lindo.core.model.UserStatus
 import do_.linux.lindo.core.model.decodeDiscourseHtmlSnippet
+import do_.linux.lindo.core.site.AuthorFeedbackSpec
 import do_.linux.lindo.core.site.LinuxDoEmojiCatalog
 import do_.linux.lindo.core.site.LinuxDoSiteRules
 import io.ktor.client.HttpClient
@@ -78,6 +79,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -1568,8 +1570,9 @@ object UserApiKeyAuthManager {
         expiredSessionUsername = null
     }
 
-    fun handleServerAuthInvalidated() {
-        if (SavedAccounts.busy || !isAuthorized()) return
+    fun handleServerAuthInvalidated(expectedGeneration: Long = sessionGeneration) {
+        if (expectedGeneration != sessionGeneration || NetworkRecoveryPolicy.androidSigningIn ||
+            SavedAccounts.busy || !isAuthorized()) return
         if (!invalidatingServerAuth.compareAndSet(false, true)) return
         try {
             val expiredName = currentUser?.username?.takeIf { it.isNotBlank() && it != "linuxdo_user" }
@@ -1579,7 +1582,8 @@ object UserApiKeyAuthManager {
                 "Server confirmed session expired for ${expiredName ?: "account"}; switching to guest"
             )
             SavedAccounts.markExpired(currentUser)
-            expiredSessionUsername = expiredName
+            // null means deliberate logout. Confirmed expiry may precede profile loading.
+            expiredSessionUsername = expiredName.orEmpty()
             logout(removeSavedAccount = false)
         } finally {
             invalidatingServerAuth.set(false)
@@ -1598,15 +1602,13 @@ object UserApiKeyAuthManager {
         expiredSessionUsername = null
         lastAuthenticatedAtEpochMs = System.currentTimeMillis()
         val prevUsername = currentUser?.username
-        val prevToken = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["_t"]?.value
         if (!rawCookies.isNullOrBlank()) {
             CookieSentinel.ingestRawCookieString(rawCookies, domain = "linux.do", hostOnly = false)
         }
-        val newToken = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["_t"]?.value
+        // The browser can sync _t before this callback. An explicit sign-in is a
+        // new session even for the same account and the same observed cookie.
+        sessionGeneration++
         val accountChanged = prevUsername.isNullOrBlank() || !prevUsername.equals(profile.username, ignoreCase = true)
-        if (accountChanged || (newToken != null && newToken != prevToken)) {
-            sessionGeneration++
-        }
         if (accountChanged) {
             fullProfileCache = null
             cachedUnreadNotificationCount = 0
@@ -1617,7 +1619,7 @@ object UserApiKeyAuthManager {
             activeUserApiKey = null
         }
         currentUser = profile
-        if (profile.userId > 0 && hasValidWebSessionCookie()) LinuxDoRepository.noteConfirmedLogin()
+        if (profile.userId > 0 && hasValidWebSessionCookie()) LinuxDoRepository.noteConfirmedLogin(explicit = true)
         SavedAccounts.restoreExpiredDrafts(profile)
         onPersistSession?.invoke(profile, activeUserApiKey)
         SavedAccounts.captureCurrent()
@@ -2641,6 +2643,8 @@ object LinuxDoRepository {
         lastAuthLaunch.set(null)
         lastBackgroundConfirmation = null
         recentHomeProof = null
+        latestPrivateRead.set(null)
+        passiveMiss.set(null)
         ScreenTrackEngine.resetSessionState()
         clearPollVoteState()
         topicExcerptCache.clear()
@@ -3388,8 +3392,33 @@ object LinuxDoRepository {
     @Volatile private var lastBackgroundConfirmation: AuthCheck? = null
     @Volatile private var recentHomeProof: AuthCheck? = null
 
-    internal fun noteConfirmedLogin() {
+    private val passiveMiss = java.util.concurrent.atomic.AtomicReference<String?>(null)
+    private val latestPrivateRead = java.util.concurrent.atomic.AtomicReference<AuthCheck?>(null)
+
+    internal fun noteConfirmedLogin(explicit: Boolean = false) {
+        if (explicit) {
+            activeAuthVerifyJob?.cancel()
+            lastAuthLaunch.set(null)
+            lastBackgroundConfirmation = null
+            clearAuthFailureCooldown()
+        }
+        passiveMiss.set(null)
         recentHomeProof = AuthCheck(authCheckKey())
+    }
+
+    // Only parsed, account-only data can supersede an older negative probe.
+    // Record dispatch time so a delayed response from before that probe cannot win.
+    private fun notePrivateRead(read: AuthCheck) {
+        val generation = UserApiKeyAuthManager.sessionGeneration
+        val token = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["_t"]?.value
+        if (NetworkRecoveryPolicy.androidSigningIn || !UserApiKeyAuthManager.isAuthorized() ||
+            read.key != authCheckKey()) return
+        latestPrivateRead.updateAndGet { old ->
+            if (old != null && old.key == read.key && old.at > read.at) old else read
+        }
+        passiveMiss.set(null)
+        clearAuthFailureCooldown()
+        if (token != null) sessionReseedGuard.noteConfirmed(token, generation)
     }
 
     // Use a process-local digest rather than retaining cookie or API-key values in a cooldown.
@@ -3418,6 +3447,7 @@ object LinuxDoRepository {
     private suspend fun spaceHomeRead(url: String, generation: Long) {
         val path = url.removePrefix("https://linux.do").substringBefore('?')
         if (path != "/notifications.json" && path != "/chat/api/me/channels" && path != "/site.json" &&
+            !path.startsWith("/posts/by_number/") &&
             !(path.startsWith("/u/") && path.endsWith("/card.json"))) return
         homeReadMutex.withLock {
             if (generation != UserApiKeyAuthManager.sessionGeneration) return
@@ -3438,8 +3468,9 @@ object LinuxDoRepository {
         authFailureUntilMs.set(0L)
     }
 
-    internal fun scheduleAuthVerificationIfNeeded() {
-        if (!UserApiKeyAuthManager.isAuthorized()) return
+    internal fun scheduleAuthVerificationIfNeeded(passive: Boolean = false) {
+        if (!UserApiKeyAuthManager.isAuthorized() || NetworkRecoveryPolicy.androidSigningIn ||
+            (NetworkRecoveryPolicy.enabled && NetworkRecoveryPolicy.verifying)) return
         val now = System.currentTimeMillis()
         val expectedGen = UserApiKeyAuthManager.sessionGeneration
         authFailureGeneration.set(expectedGen)
@@ -3451,7 +3482,7 @@ object LinuxDoRepository {
         activeAuthVerifyJob?.cancel()
         activeAuthVerifyJob = authVerifyScope.launch(DetachedSessionGenerationContext(expectedGen)) {
             if (UserApiKeyAuthManager.sessionGeneration != expectedGen || key != authCheckKey()) return@launch
-            runCatching { checkBackgroundSession(includeProfile = false, authFailure = true) }
+            runCatching { checkBackgroundSession(includeProfile = false, authFailure = true, passive = passive) }
         }
     }
 
@@ -4034,7 +4065,7 @@ object LinuxDoRepository {
             nowMs = now
         )
         if (status == 429) {
-            NetworkPolicyEngine.noteChallenge429ForLoop(now)
+            NetworkPolicyEngine.noteChallenge429ForLoop(now, background = true)
         }
         if (decision.invalidateClearance && status != 429 && !carriedCf.isNullOrBlank()) {
             CfClearanceAuthority.noteChallenged(carriedCf)
@@ -4087,7 +4118,9 @@ object LinuxDoRepository {
     internal fun localRateLimitResponse(): Pair<Int, String> =
         429 to """{"errors":["Gửi yêu cầu quá nhanh, hãy thử lại sau"],"localCooldown":true}"""
 
-    internal suspend fun testForumConnection(): String {
+    internal data class ForumProbeResult(val status: Int, val challenge: Boolean = false, val deferred: Boolean = false)
+
+    internal suspend fun testForumConnection(): ForumProbeResult {
         val response = kotlinx.coroutines.withTimeoutOrNull(15_000L) {
             AccountSessionGate.read {
                 executeHttpUncoalesced(
@@ -4097,12 +4130,10 @@ object LinuxDoRepository {
                     connectionProbe = true
                 )
             }
-        } ?: return platformCopy("站点连接未完成，请检查当前网络", "Chưa kết nối được trang, hãy kiểm tra mạng")
+        } ?: return ForumProbeResult(0)
         val (status, body) = response
-        if (status <= 0) return platformCopy("站点连接未完成，请检查当前网络", "Chưa kết nối được trang, hãy kiểm tra mạng")
-        if (status == 429 && body.contains("\"localCooldown\":true")) return platformCopy("请求暂缓，请在冷却结束后再试", "Yêu cầu tạm hoãn, hãy thử lại khi hết thời gian chờ")
-        val challenge = if (looksLikeCloudflareChallenge(body)) platformCopy(" · 当前请求需要验证", " · Yêu cầu hiện tại cần xác minh") else ""
-        return platformCopy("站点已响应 · HTTP $status$challenge", "Trang đã phản hồi · HTTP $status$challenge")
+        val deferred = status == 429 && body.contains("\"localCooldown\":true")
+        return ForumProbeResult(status, status > 0 && !deferred && looksLikeCloudflareChallenge(body), deferred)
     }
 
     /**
@@ -4244,10 +4275,11 @@ object LinuxDoRepository {
         extraHeaders: Map<String, String> = emptyMap(), preserveFailure: Boolean = false,
         clientOverride: HttpClient = sharedClient,
         explicitAuthExchange: Boolean = false,
+        sessionCheck: String? = null,
         onPreSendFailure: ((String) -> Unit)? = null
     ): Pair<Int, String>? = AccountSessionGate.read {
         if (!NetworkRecoveryPolicy.enabled || method.uppercase() !in setOf("GET", "HEAD")) {
-            return@read executeHttpUncoalesced(url, method, formParams, extraHeaders, preserveFailure, clientOverride, explicitAuthExchange, onPreSendFailure)
+            return@read executeHttpUncoalesced(url, method, formParams, extraHeaders, preserveFailure, clientOverride, explicitAuthExchange, onPreSendFailure, sessionCheck = sessionCheck)
         }
         if (extraHeaders["Discourse-Background"] == "true" && url.startsWith("https://linux.do/")) {
             val nowMs = System.currentTimeMillis()
@@ -4263,7 +4295,7 @@ object LinuxDoRepository {
         NetworkRecoveryPolicy.shareRead(key) {
             val sendBlock: suspend () -> Pair<Int, String>? = {
                 if (generation != UserApiKeyAuthManager.sessionGeneration) throw CancellationException("Session changed while waiting")
-                executeHttpUncoalesced(url, method, formParams, extraHeaders, true, clientOverride, onPreSendFailure = onPreSendFailure)
+                executeHttpUncoalesced(url, method, formParams, extraHeaders, true, clientOverride, onPreSendFailure = onPreSendFailure, sessionCheck = sessionCheck)
             }
             val result = if (UserApiKeyAuthManager.platformHandlesChallengeAndRateLimit) {
                 sendBlock()
@@ -4283,7 +4315,8 @@ object LinuxDoRepository {
         clientOverride: HttpClient = sharedClient,
         explicitAuthExchange: Boolean = false,
         onPreSendFailure: ((String) -> Unit)? = null,
-        connectionProbe: Boolean = false
+        connectionProbe: Boolean = false,
+        sessionCheck: String? = null
     ): Pair<Int, String>? = withContext(Dispatchers.IO) {
         // A fresh user-authorized OTP gets one attempt; explicit foreground writes (publish/reply/boost)
         // when no verification modal is open also proceed so they can trigger interactive verification on demand.
@@ -4517,6 +4550,7 @@ object LinuxDoRepository {
                             diagSink.isBackground = overrideHeaders["Discourse-Background"].equals("true", ignoreCase = true)
                         }
                         val combinedMeta = listOfNotNull(
+                            sessionCheck?.let { "sessionCheck=$it" },
                             diagSink.formatCompactMeta().takeIf { it.isNotBlank() },
                             "challengeBody=true".takeIf { looksLikeCloudflareChallenge(cleanSnippet) },
                             diagMeta
@@ -4613,7 +4647,9 @@ object LinuxDoRepository {
                     writeResult != null &&
                     isDiscourseNotLoggedInResponse(writeResult.first, writeResult.second)
                 ) {
-                    scheduleAuthVerificationIfNeeded()
+                    if (entrySessionGen == UserApiKeyAuthManager.sessionGeneration) {
+                        scheduleAuthVerificationIfNeeded()
+                    }
                 }
                 return@withContext writeResult?.takeIf {
                     preserveFailure || isSuccessfulApiResponse(it.first, it.second)
@@ -4631,7 +4667,8 @@ object LinuxDoRepository {
                     val rateLimitEpochAtDispatch = rateLimitEpoch.get()
                     var candidate = callWebView()
                     if (candidate != null && !isSessionProbeUrl && isDiscourseNotLoggedInResponse(candidate.first, candidate.second)) {
-                        scheduleAuthVerificationIfNeeded()
+                        if (entrySessionGen != UserApiKeyAuthManager.sessionGeneration) return@withContext null
+                        scheduleAuthVerificationIfNeeded(passive = !isForegroundRequest && isAuthOnlyReadUrl(url))
                         if (!connectionProbe && isReadMethod && mergedHeaders.containsKey("Discourse-Logged-In") && !isAuthOnlyReadUrl(url)) {
                             val guestHeaders = mergedHeaders.toMutableMap().apply { remove("Discourse-Logged-In") }
                             val strippedRetry = callWebView(guestHeaders)
@@ -5010,6 +5047,7 @@ object LinuxDoRepository {
 
         var sessionRes = executeHttp(
             url = "https://linux.do/session/current.json",
+            sessionCheck = "otp",
             extraHeaders = headers,
             preserveFailure = true
         ) ?: return@withContext null
@@ -5019,6 +5057,7 @@ object LinuxDoRepository {
             runCatching { SavedAccounts.refreshBrowserCookies?.invoke() }
             sessionRes = executeHttp(
                 url = "https://linux.do/session/current.json",
+                sessionCheck = "otp-confirm",
                 extraHeaders = headers,
                 preserveFailure = true
             ) ?: return@withContext null
@@ -5583,9 +5622,10 @@ object LinuxDoRepository {
         trackVisit: Boolean = true,
         filterUsername: String? = null,
         targetPostNumber: Int? = null,
-        filterSummary: Boolean = false
+        filterSummary: Boolean = false,
+        background: Boolean = false
     ): TopicDetailModel = withContext(Dispatchers.IO) {
-        markForegroundPriority(2_600L)
+        if (!background) markForegroundPriority(2_600L)
         val s = summaryFallback
         if (topicId <= 0) {
             return@withContext TopicDetailModel(
@@ -5603,7 +5643,7 @@ object LinuxDoRepository {
         }
         val effectiveFilterSummary = filterSummary && filterUsername.isNullOrBlank()
         val queryParts = mutableListOf<String>()
-        if (trackVisit) queryParts.add("track_visit=true")
+        if (trackVisit && !background) queryParts.add("track_visit=true")
         if (!filterUsername.isNullOrBlank()) queryParts.add("username_filters=${encodeUrlSegment(filterUsername)}")
         if (effectiveFilterSummary) queryParts.add("filter=summary")
         val querySuffix = if (queryParts.isNotEmpty()) "?${queryParts.joinToString("&")}" else ""
@@ -5613,7 +5653,9 @@ object LinuxDoRepository {
             "$topicId.json"
         }
         val url = "https://linux.do/t/$pathSegment$querySuffix"
-        val extraHeaders = if (trackVisit) {
+        val extraHeaders = if (background) {
+            mapOf("Discourse-Background" to "true")
+        } else if (trackVisit) {
             mapOf(
                 "Discourse-Track-View" to "1",
                 "Discourse-Track-View-Topic-Id" to topicId.toString()
@@ -5623,7 +5665,7 @@ object LinuxDoRepository {
         }
 
         var res = executeHttp(url = url, method = "GET", extraHeaders = extraHeaders, preserveFailure = true)
-        if (res != null && res.first == 404 && !looksLikeCloudflareChallenge(res.second) && UserApiKeyAuthManager.isAuthorized()) {
+        if (!background && res != null && res.first == 404 && !looksLikeCloudflareChallenge(res.second) && UserApiKeyAuthManager.isAuthorized()) {
             // Private messages & restricted categories return 404 when WebView transiently misses `_t`.
             // Force one auth-cookie recovery sync and replay once before declaring the topic unavailable.
             runCatching { UserApiKeyAuthManager.onPrepareManualRecovery?.invoke() }
@@ -5637,7 +5679,7 @@ object LinuxDoRepository {
                 res = recovered
             }
         }
-        if (trackVisit && res != null && res.first in setOf(502, 503, 504) && !looksLikeCloudflareChallenge(res.second)) {
+        if (!background && trackVisit && res != null && res.first in setOf(502, 503, 504) && !looksLikeCloudflareChallenge(res.second)) {
             // Discourse track_visit=true 写计数锁偶发返回 502/503/504（不含 500 帖子级异常，避免 4 连发触发 Cloudflare 429 挑战），清理连接池后降级为纯只读路径重试一次
             evictHttpConnectionPools()
             val fallbackParts = mutableListOf<String>()
@@ -5726,12 +5768,14 @@ object LinuxDoRepository {
         topicId: Int,
         postIds: List<Int>,
         knownAuthorBadges: Map<Int, List<GrantedBadge>> = emptyMap(),
-        lastReadPostNumber: Int? = getServerConfirmedReadFloor(topicId)
+        lastReadPostNumber: Int? = getServerConfirmedReadFloor(topicId),
+        background: Boolean = false
     ): List<PostItemModel> {
         if (postIds.isEmpty()) return emptyList()
-        markForegroundPriority(2_200L)
+        if (!background) markForegroundPriority(2_200L)
         val query = postIds.take(20).joinToString("&") { "post_ids[]=$it" }
-        return fetchTopicPostsPage(topicId, query, knownAuthorBadges, lastReadPostNumber)
+        val headers = if (background) mapOf("Discourse-Background" to "true") else emptyMap()
+        return fetchTopicPostsPage(topicId, query, knownAuthorBadges, lastReadPostNumber, headers)
     }
 
     suspend fun fetchNewTopicReplies(
@@ -5805,7 +5849,10 @@ object LinuxDoRepository {
                 .orEmpty()
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Throwable) {
+        } catch (error: Exception) {
+            // A challenge or rate limit is not evidence of an unsupported post_ids route.
+            if (error is ApiReadException && (error.kind == ApiFailureKind.Verification ||
+                    error.kind == ApiFailureKind.RateLimited || error.kind == ApiFailureKind.Authentication)) throw error
             // 降级路径：某些代理/站端版本未开放 post_ids.json 时改读尾部 stream
             val tailUrl = "https://linux.do/t/$topicId/$safeFloor.json?track_visit=false"
             val tailRoot = readApiObject(executeHttp(url = tailUrl, method = "GET", preserveFailure = true))
@@ -5931,11 +5978,11 @@ object LinuxDoRepository {
     // A restored session needs confirmation. A just-authenticated browser does not.
     // A real denial always goes through the independent auth recovery path.
     internal suspend fun confirmHomeSession() {
-        if (UserApiKeyAuthManager.isAuthorized()) checkBackgroundSession(includeProfile = false)
+        if (UserApiKeyAuthManager.isAuthorized()) checkBackgroundSession(includeProfile = false, passive = true)
     }
 
     private suspend fun checkBackgroundSession(
-        includeProfile: Boolean, authFailure: Boolean = false
+        includeProfile: Boolean, authFailure: Boolean = false, passive: Boolean = false
     ): UserFullProfileSummary? {
         // The delayed home sync can arrive after both GETs from an auth failure have finished.
         // Share the complete check. Never suppress an explicit foreground refresh or a new credential.
@@ -5943,14 +5990,23 @@ object LinuxDoRepository {
         val started = System.nanoTime()
         return backgroundProfileMutex.withLock {
             if (key != authCheckKey()) return@withLock null
-            if (!includeProfile && !authFailure && recentHomeProof?.recentFor(key) == true) return@withLock null
+            if (!includeProfile && !authFailure) {
+                if (recentHomeProof?.recentFor(key) == true) return@withLock null
+                // The home job joins unread sync. A parsed, private response for these
+                // credentials is enough for this passive check, never for a real denial.
+                if (passive && NetworkRecoveryPolicy.androidEnabled && !isAuthFailureCooldownActive() &&
+                    UserApiKeyAuthManager.hasValidWebSessionCookie() && (UserApiKeyAuthManager.currentUser?.userId ?: 0) > 0 &&
+                    passiveMiss.get() != key && latestPrivateRead.get()?.recentFor(key) == true
+                ) return@withLock null
+            }
             val prior = lastBackgroundConfirmation
             if (prior != null && prior.key == key && (prior.at >= started || prior.recentFor(key))) {
                 return@withLock UserApiKeyAuthManager.fullProfileCache
             }
             var confirmedKey: String? = null
             var sessionOnlySuccess = false
-            val result = loadCurrentUserProfile(true, includeProfile) { success ->
+            val firstPassive = passive && NetworkRecoveryPolicy.androidEnabled && passiveMiss.get() != key
+            val result = loadCurrentUserProfile(true, includeProfile, firstPassive = firstPassive, authFailure = authFailure) { success ->
                 confirmedKey = authCheckKey()
                 sessionOnlySuccess = success && !includeProfile
             }
@@ -5966,11 +6022,13 @@ object LinuxDoRepository {
     }
 
     private suspend fun loadCurrentUserProfile(
-        background: Boolean, includeProfile: Boolean = true, onConfirmation: (Boolean) -> Unit = {}
+        background: Boolean, includeProfile: Boolean = true, firstPassive: Boolean = false,
+        authFailure: Boolean = false,
+        onConfirmation: (Boolean) -> Unit = {}
     ): UserFullProfileSummary? = withContext(Dispatchers.IO) {
         // The dedicated browser owns session recovery until it finishes. An old
         // transport's background 404 must not log out and cancel that recovery.
-        if (NetworkRecoveryPolicy.enabled && NetworkRecoveryPolicy.verifying) {
+        if (NetworkRecoveryPolicy.androidSigningIn || (NetworkRecoveryPolicy.enabled && NetworkRecoveryPolicy.verifying)) {
             return@withContext UserApiKeyAuthManager.fullProfileCache
         }
         if (!background) {
@@ -5981,9 +6039,13 @@ object LinuxDoRepository {
         val initialToken = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["_t"]?.value
         val initialApiKey = UserApiKeyAuthManager.getApiKey()
         var checkedToken = initialToken
+        val probe = AuthCheck(authCheckKey())
         fun sameSession() = generation == UserApiKeyAuthManager.sessionGeneration &&
             checkedToken == CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["_t"]?.value &&
             initialApiKey == UserApiKeyAuthManager.getApiKey()
+        fun denialStillCurrent() = sameSession() && !NetworkRecoveryPolicy.androidSigningIn &&
+            !(NetworkRecoveryPolicy.enabled && NetworkRecoveryPolicy.verifying) &&
+            latestPrivateRead.get()?.let { it.key == probe.key && it.at > probe.at } != true
         val headers = if (background) mapOf("Discourse-Background" to "true") else emptyMap()
         val cachedAccount = UserApiKeyAuthManager.currentUser
 
@@ -5993,6 +6055,12 @@ object LinuxDoRepository {
         //      失败期间凭证轮换或重新登录，旧请求不得清除新会话。
         var sessionRes = executeHttp(
             url = "https://linux.do/session/current.json",
+            sessionCheck = when {
+                authFailure -> "auth-denial"
+                !includeProfile -> "home"
+                background -> "profile-bg"
+                else -> "profile"
+            },
             extraHeaders = headers,
             preserveFailure = true
         ) ?: return@withContext UserApiKeyAuthManager.fullProfileCache
@@ -6006,26 +6074,36 @@ object LinuxDoRepository {
             sessionRes.second.contains("invalid_access", ignoreCase = true) &&
             sameSession()
         ) {
-            UserApiKeyAuthManager.handleServerAuthInvalidated()
+            UserApiKeyAuthManager.handleServerAuthInvalidated(generation)
             return@withContext null
         }
 
         if (isConfirmedDiscourseUnauthenticatedSessionResponse(sessionRes.first, sessionRes.second)) {
-            if (!sameSession()) return@withContext UserApiKeyAuthManager.fullProfileCache
+            if (!denialStillCurrent()) return@withContext UserApiKeyAuthManager.fullProfileCache
             initialToken?.let { sessionReseedGuard.noteSuspect(it, generation) }
+            // One automatic home check or notification/chat denial must not cause a burst
+            // of two session reads and a homepage load. A subsequent denial or
+            // explicit check still goes through full independent confirmation.
+            if (firstPassive && !initialToken.isNullOrBlank()) {
+                passiveMiss.set(probe.key)
+                onConfirmation(false)
+                return@withContext UserApiKeyAuthManager.fullProfileCache
+            }
             // A platform restore must finish before a second probe. A timed sleep is not a cookie-write barrier.
             try {
                 UserApiKeyAuthManager.onPrepareManualRecovery?.invoke()
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { return@withContext UserApiKeyAuthManager.fullProfileCache }
-            if (!sameSession()) return@withContext UserApiKeyAuthManager.fullProfileCache
+            if (!denialStillCurrent()) return@withContext UserApiKeyAuthManager.fullProfileCache
             kotlinx.coroutines.delay(1_000L)
+            if (!denialStillCurrent()) return@withContext UserApiKeyAuthManager.fullProfileCache
             val confirmRes = executeHttp(
                 url = "https://linux.do/session/current.json",
+                sessionCheck = "confirm",
                 extraHeaders = headers,
                 preserveFailure = true
             ) ?: return@withContext UserApiKeyAuthManager.fullProfileCache
-            if (!sameSession()) return@withContext UserApiKeyAuthManager.fullProfileCache
+            if (!denialStillCurrent()) return@withContext UserApiKeyAuthManager.fullProfileCache
             if (isConfirmedDiscourseUnauthenticatedSessionResponse(confirmRes.first, confirmRes.second)) {
                 onConfirmation(false)
                 // An endpoint 404/403 can be a gateway or route restriction, not an expired account.
@@ -6033,7 +6111,7 @@ object LinuxDoRepository {
                 val page = executeHttp("https://linux.do/", extraHeaders = headers + mapOf(
                     "Accept" to "text/html", "Cache-Control" to "no-cache"), preserveFailure = true)
                     ?: return@withContext UserApiKeyAuthManager.fullProfileCache
-                if (!sameSession()) return@withContext UserApiKeyAuthManager.fullProfileCache
+                if (!denialStillCurrent()) return@withContext UserApiKeyAuthManager.fullProfileCache
                 when (val identity = readDiscourseSessionPage(page.first, page.second)) {
                     is DiscourseSessionPage.Authenticated -> sessionRes = 200 to buildJsonObject {
                         put("current_user", identity.user)
@@ -6055,6 +6133,7 @@ object LinuxDoRepository {
                             CookieSentinel.ingestRawCookieString("_t=$fallbackT", domain = "linux.do", hostOnly = true)
                             syncCookieHeaderPairsToPlatform("_t=$fallbackT")
                             fun fallbackCurrent() = generation == UserApiKeyAuthManager.sessionGeneration &&
+                                !NetworkRecoveryPolicy.androidSigningIn && !NetworkRecoveryPolicy.verifying &&
                                 CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["_t"]?.value == fallbackT
                             try {
                                 UserApiKeyAuthManager.onPrepareManualRecovery?.invoke()
@@ -6067,6 +6146,7 @@ object LinuxDoRepository {
                             val fallbackHeaders = headers + ("Discourse-Background" to "true")
                             val fallbackRes = executeHttp(
                                 url = "https://linux.do/session/current.json",
+                                sessionCheck = "fallback",
                                 extraHeaders = fallbackHeaders,
                                 preserveFailure = true
                             )
@@ -6082,7 +6162,7 @@ object LinuxDoRepository {
                                     ?: return@withContext UserApiKeyAuthManager.fullProfileCache
                                 if (fallbackCurrent() && readDiscourseSessionPage(fallbackPage.first, fallbackPage.second) == DiscourseSessionPage.Guest) {
                                     sessionReseedGuard.noteRevoked(fallbackT, generation)
-                                    UserApiKeyAuthManager.handleServerAuthInvalidated()
+                                    UserApiKeyAuthManager.handleServerAuthInvalidated(generation)
                                     return@withContext null
                                 }
                                 return@withContext UserApiKeyAuthManager.fullProfileCache
@@ -6091,7 +6171,7 @@ object LinuxDoRepository {
                             checkedToken = fallbackT
                             sessionRes = fallbackRes
                         } else {
-                            UserApiKeyAuthManager.handleServerAuthInvalidated()
+                            UserApiKeyAuthManager.handleServerAuthInvalidated(generation)
                             return@withContext null
                         }
                     }
@@ -6122,6 +6202,8 @@ object LinuxDoRepository {
         val sameCachedUser = cachedAccount?.username?.equals(currentUsername, ignoreCase = true) == true
         if (!includeProfile && !sameCachedUser) return@withContext null
         onConfirmation(true)
+        if (sameCachedUser) notePrivateRead(probe)
+        passiveMiss.set(null)
         checkedToken?.let { sessionReseedGuard.noteConfirmed(it, generation) }
         clearAuthFailureCooldown()
         var displayName = cu["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
@@ -6976,6 +7058,7 @@ object LinuxDoRepository {
         expectedGeneration: Long = UserApiKeyAuthManager.sessionGeneration
     ): List<UserNotificationItem>? {
         if (isAuthFailureCooldownActive()) return null
+        val read = AuthCheck(authCheckKey())
         val pageZeroUrl = "https://linux.do/notifications.json?limit=60&silent=true"
         val res = executeHttp(
             url = pageZeroUrl,
@@ -6987,7 +7070,9 @@ object LinuxDoRepository {
         if (!looksLikeCloudflareChallenge(res.second) &&
             (res.first == 401 || (res.first == 403 && bodyTrimmed.contains("\"not_logged_in\"")))
         ) {
-            scheduleAuthVerificationIfNeeded()
+            if (expectedGeneration == UserApiKeyAuthManager.sessionGeneration && read.key == authCheckKey()) {
+                scheduleAuthVerificationIfNeeded(passive = extraHeaders["Discourse-Background"] == "true")
+            }
             return null
         }
         if (res.first !in 200..299 || !bodyTrimmed.startsWith("{") || looksLikeCloudflareChallenge(res.second)) {
@@ -6999,6 +7084,7 @@ object LinuxDoRepository {
             root["load_more_notifications"]?.jsonPrimitive?.contentOrNull
         )?.takeUnless { it == pageZeroUrl }
         return if (UserApiKeyAuthManager.isAuthorized() && UserApiKeyAuthManager.sessionGeneration == expectedGeneration) {
+            notePrivateRead(read)
             storeRecentNotificationsCache(expectedUsername, parsedItems, nextPageUrl)
         } else {
             resolveOverlayedNotifications(expectedUsername, parsedItems)
@@ -7019,6 +7105,87 @@ object LinuxDoRepository {
         val url = "https://linux.do/chat/api/channels/$channel/messages?page_size=30&direction=past" +
             (before?.let { "&target_message_id=$it" } ?: "")
         parseChatMessages(readApiObject(executeHttp(url, preserveFailure = true)), channel)
+    }
+
+    internal fun diagnosticSender(): String? = UserApiKeyAuthManager.currentUser?.username?.takeIf {
+        UserApiKeyAuthManager.isAuthorized() && it.isNotBlank() && it != "linuxdo_user" &&
+            !it.equals(AuthorFeedbackSpec.AUTHOR_USERNAME, ignoreCase = true)
+    }
+
+    internal suspend fun sendDiagnosticReport(
+        owner: String, generation: Long, fileName: String, report: String
+    ): Int = withContext(Dispatchers.IO) {
+        var messageDispatched = false
+        var confirmedChannelId: Int? = null
+        fun ensureSameSender() {
+            if (generation != UserApiKeyAuthManager.sessionGeneration || owner != diagnosticSender()) {
+                throw DiagnosticSendException(platformCopy("已导出，账号已切换", "Đã xuất, tài khoản đã thay đổi"))
+            }
+        }
+        fun classifyFailure(error: Throwable, duringMessagePost: Boolean): DiagnosticSendException {
+            if (error is DiagnosticSendException) return error
+            if (generation != UserApiKeyAuthManager.sessionGeneration || owner != diagnosticSender()) {
+                return DiagnosticSendException(platformCopy("已导出，账号已切换", "Đã xuất, tài khoản đã thay đổi"), error)
+            }
+            if (error is ApiReadException) {
+                return when (error.kind) {
+                    ApiFailureKind.Authentication -> DiagnosticSendException(platformCopy("已导出，账号已切换", "Đã xuất, tài khoản đã thay đổi"), error)
+                    ApiFailureKind.Verification -> DiagnosticSendException(platformCopy("已导出，需完成站点验证后再发送", "Đã xuất, cần hoàn tất xác minh trang rồi mới gửi"), error)
+                    ApiFailureKind.RateLimited -> DiagnosticSendException(
+                        if (error.isChallenge429) platformCopy("已导出，需完成站点验证后再发送", "Đã xuất, cần hoàn tất xác minh trang rồi mới gửi") else platformCopy("已导出，请求较频繁，未发送", "Đã xuất, yêu cầu quá dày nên chưa gửi"),
+                        error
+                    )
+                    ApiFailureKind.PermissionDenied -> DiagnosticSendException(platformCopy("已导出，未发送", "Đã xuất, chưa gửi"), error)
+                    ApiFailureKind.Connection, ApiFailureKind.Server, ApiFailureKind.InvalidPayload ->
+                        DiagnosticSendException(
+                            if (duringMessagePost) platformCopy("已导出，发送未确认，请查看聊天", "Đã xuất, chưa xác nhận đã gửi, hãy xem trò chuyện") else platformCopy("已导出，未发送", "Đã xuất, chưa gửi"),
+                            error
+                        )
+                }
+            }
+            if (error is ApiMutationException) {
+                return DiagnosticSendException(platformCopy("已导出，未发送", "Đã xuất, chưa gửi"), error)
+            }
+            return DiagnosticSendException(
+                if (duringMessagePost) platformCopy("已导出，发送未确认，请查看聊天", "Đã xuất, chưa xác nhận đã gửi, hãy xem trò chuyện") else platformCopy("已导出，未发送", "Đã xuất, chưa gửi"),
+                error
+            )
+        }
+        try {
+            AccountSessionGate.read {
+                ensureSameSender()
+                val author = AuthorFeedbackSpec.AUTHOR_USERNAME
+                val response = executeHttp(
+                    "https://linux.do/chat/api/direct-message-channels", "POST",
+                    mapOf("target_usernames[]" to author), preserveFailure = true
+                )
+                val channel = requireMutationObject(response)["channel"] as? JsonObject
+                val id = channel?.get("id")?.jsonPrimitive?.intOrNull
+                val chat = channel?.get("chatable") as? JsonObject
+                val users = chat?.get("users") as? JsonArray
+                val peer = users?.singleOrNull() as? JsonObject
+                // The direct-message serializer excludes the sender. Never trust a title or a cached room.
+                if (id == null || id <= 0 || channel["chatable_type"]?.jsonPrimitive?.contentOrNull != "DirectMessage" ||
+                    chat?.get("group") != JsonPrimitive(false) ||
+                    !peer?.get("username")?.jsonPrimitive?.contentOrNull.equals(author, ignoreCase = true)
+                ) {
+                    throw DiagnosticSendException(platformCopy("已导出，未发送", "Đã xuất, chưa gửi"))
+                }
+                ensureSameSender()
+                val file = uploadChatFile(owner, id, fileName.removeSuffix(".log") + ".txt", "text/plain", report.encodeToByteArray())
+                ensureSameSender()
+                messageDispatched = true
+                sendChatMessage(owner, id, "Lindo 诊断日志", uploadId = file.id)
+                confirmedChannelId = id
+                id
+            }
+        } catch (cancelled: CancellationException) {
+            confirmedChannelId?.let { return@withContext it }
+            ensureActive()
+            throw classifyFailure(cancelled, duringMessagePost = messageDispatched)
+        } catch (error: Throwable) {
+            throw classifyFailure(error, duringMessagePost = messageDispatched)
+        }
     }
 
     internal suspend fun uploadChatFile(owner: String, channel: Int, name: String, mime: String, bytes: ByteArray) =
@@ -7067,11 +7234,12 @@ object LinuxDoRepository {
         fun sameAccount() = UserApiKeyAuthManager.isAuthorized() && UserApiKeyAuthManager.currentUser?.username == username
         if (!sameAccount() || isRateLimitedNow() || shouldDeferBackgroundNotificationDrain()) return@withContext null
         val generation = UserApiKeyAuthManager.sessionGeneration
+        val read = AuthCheck(authCheckKey())
         val res = executeHttp("https://linux.do/chat/api/me/channels",
             extraHeaders = mapOf("Discourse-Background" to "true"), preserveFailure = true) ?: return@withContext null
         if (res.first !in 200..299 || !sameAccount() || UserApiKeyAuthManager.sessionGeneration != generation) return@withContext null
         val data = runCatching { json.parseToJsonElement(res.second) as? JsonObject }.getOrNull() ?: return@withContext null
-        parseDirectChatSnapshot(data, userId)
+        parseDirectChatSnapshot(data, userId)?.also { notePrivateRead(read) }
     }
 
     suspend fun refreshUnreadNotifications(background: Boolean = true): Int? = withContext(Dispatchers.IO) {
@@ -7104,6 +7272,7 @@ object LinuxDoRepository {
         markForegroundPriority(1_800L)
         val startGen = UserApiKeyAuthManager.sessionGeneration
         val expectedUsername = UserApiKeyAuthManager.currentUser?.username
+        val read = AuthCheck(authCheckKey())
         val isFirstPage = nextPageUrl.isNullOrBlank()
         val targetUrl = if (isFirstPage) {
             "https://linux.do/notifications.json?limit=60&silent=true"
@@ -7121,6 +7290,7 @@ object LinuxDoRepository {
                 root["load_more_notifications"]?.jsonPrimitive?.contentOrNull
             )?.takeUnless { it == targetUrl }
             val overlayedItems = if (isFirstPage && UserApiKeyAuthManager.isAuthorized() && UserApiKeyAuthManager.sessionGeneration == startGen) {
+                notePrivateRead(read)
                 val cached = storeRecentNotificationsCache(expectedUsername, parsedItems, resolvedNextUrl)
                 val resolved = NotificationReadCoordinator.resolveAuthoritativeUnreadCount(
                     pageZeroItems = cached,
@@ -11663,11 +11833,12 @@ object LinuxDoRepository {
     /**
      * 按话题 ID 与楼层号拉取单楼完整内容 (`/posts/by_number/{topicId}/{postNumber}.json`)，用于跨帖/摘要引用行内展开
      */
-    suspend fun fetchPostByNumber(topicId: Int, postNumber: Int): PostItemModel? = withContext(Dispatchers.IO) {
+    suspend fun fetchPostByNumber(topicId: Int, postNumber: Int, background: Boolean = false): PostItemModel? = withContext(Dispatchers.IO) {
         if (topicId <= 0 || postNumber <= 0) return@withContext null
         val res = executeHttp(
             url = "https://linux.do/posts/by_number/$topicId/$postNumber.json",
             method = "GET",
+            extraHeaders = if (background) mapOf("Discourse-Background" to "true") else emptyMap(),
             preserveFailure = true
         ) ?: return@withContext null
         if (res.first !in 200..299 || looksLikeCloudflareChallenge(res.second)) return@withContext null

@@ -69,12 +69,24 @@ class LoginQrAndFoldableSplitRegressionTest {
     }
 
     private fun resetGlobals() {
+        GuestStartup.persist = null
+        GuestStartup.choice = GuestChoice.WELCOME
+        GuestStartup.deferred = false
         isAndroidRuntimeOverrideForTest = null
         PlatformQrScanner.scannerContent = null
         PlatformQrScanner.pickImageAndDecodeQr = null
         SavedAccounts.resetForTest()
         QrLoginManager.resetForTest()
         PlatformWebLoginHost.webLoginRenderer = null
+        // A previous test may have left an in-flight connection check or a retained verification.
+        PlatformSessionRecovery.forumConnection.reset()
+        PlatformSessionRecovery.checkForumConnection = null
+        PlatformSessionRecovery.preferredVerifyPageUrl = null
+        PlatformSessionRecovery.openEmbeddedVerifyModal = null
+        PlatformSessionRecovery.onSilentVerifyPassed = null
+        do_.linux.lindo.core.network.NetworkRecoveryPolicy.androidEnabled = false
+        do_.linux.lindo.core.network.NetworkRecoveryPolicy.androidVerifying = false
+        do_.linux.lindo.core.network.NetworkPolicyEngine.resetForTesting()
         PlatformSessionRecovery.loginSession = null
         PlatformSessionRecovery.verifySession = null
         PlatformSessionRecovery.verificationMessage = null
@@ -157,6 +169,93 @@ class LoginQrAndFoldableSplitRegressionTest {
         edt { onAllNodesWithText("继续以游客浏览").onLast().performClick() }
         waitForTextGone("继续以游客浏览")
     }
+
+    @Test
+    fun rememberedGuestReentersOnceWithoutSessionChecks() =
+        runDesktopComposeUiTest(width = 390, height = 840) {
+            val calls = CopyOnWriteArrayList<String>()
+            UserApiKeyAuthManager.webViewHttpExecutor = { url, method, form, _ ->
+                calls.add(url)
+                handleHttp(url, method, form)
+            }
+            isAndroidRuntimeOverrideForTest = true
+            val boot = androidx.compose.runtime.mutableIntStateOf(0)
+            var stored = GuestChoice.WELCOME
+            GuestStartup.persist = { stored = it }
+            setContent { androidx.compose.runtime.key(boot.intValue) { LinDoApp(systemAnimationsEnabled = false) } }
+            waitForText("先逛逛")
+            edt {
+                onNodeWithText("下次打开直接看帖").performClick()
+                onNodeWithText("先逛逛").performClick()
+            }
+            waitForText("折叠屏沉浸阅读测试主帖")
+            assertEquals(GuestChoice.BROWSE, stored)
+            assertEquals(1, calls.count { it.contains("/latest.json") })
+            calls.clear()
+            edt { boot.intValue++ }
+            waitForIdle()
+            waitForText("折叠屏沉浸阅读测试主帖")
+            edt {
+                onAllNodesWithText("先逛逛").assertCountEquals(0)
+                onNodeWithText("消息").performClick()
+            }
+            waitForText("去登录")
+            assertTrue(calls.none { it.contains("/session/") || it.contains("/notifications") || it.contains("/chat/") }, calls.toString())
+            assertTrue(calls.count { it.contains("/latest.json") } <= 1)
+        }
+
+    @Test
+    fun guestDoesNotStartWhileCredentialsUnavailableOrTurn429IntoLogin() =
+        runDesktopComposeUiTest(width = 390, height = 840) {
+            val calls = CopyOnWriteArrayList<String>()
+            UserApiKeyAuthManager.webViewHttpExecutor = { url, _, _, _ ->
+                calls.add(url)
+                429 to """{"errors":["busy"]}"""
+            }
+            GuestStartup.choice = GuestChoice.BROWSE
+            GuestStartup.deferred = true
+            setContent { LinDoApp(systemAnimationsEnabled = false) }
+            waitForText("暂时无法读取账号", substring = true)
+            assertTrue(calls.isEmpty(), calls.toString())
+            edt { GuestStartup.deferred = false }
+            waitUntil(timeoutMillis = 5000L) { calls.any { it.contains("/latest.json") } }
+            waitForIdle()
+            assertEquals(1, calls.count { it.contains("/latest.json") })
+            assertTrue(calls.none { it.contains("/session/") || it.contains("/notifications") || it.contains("/chat/") })
+            assertTrue(openedWebUrls.isEmpty())
+            assertEquals(GuestChoice.BROWSE, GuestStartup.choice)
+            edt { onAllNodesWithText("先逛逛").assertCountEquals(0) }
+        }
+
+    @Test
+    fun guestFloorReplyReturnsToEditorOnlyAfterSignIn() =
+        runDesktopComposeUiTest(width = 390, height = 840) {
+            isAndroidRuntimeOverrideForTest = true
+            GuestStartup.choice = GuestChoice.BROWSE
+            val requests = CopyOnWriteArrayList<String>()
+            UserApiKeyAuthManager.webViewHttpExecutor = { url, method, form, _ ->
+                requests.add("$method $url")
+                handleHttp(url, method, form)
+            }
+            setContent { LinDoApp(systemAnimationsEnabled = false) }
+            waitForText("折叠屏沉浸阅读测试主帖")
+            edt { onNodeWithText("折叠屏沉浸阅读测试主帖").performClick() }
+            waitForContentDescription("登录后参与回复")
+            assertTrue(requests.none { it.contains("track_visit=true") }, requests.toString())
+            edt { onNodeWithTag("post_reply_btn_2").performScrollTo().performClick() }
+            waitForText("登录后回复 2 楼")
+            edt { onNodeWithText("继续以游客浏览").performClick() }
+            waitForTextGone("登录后回复 2 楼")
+            edt { onNodeWithTag("post_reply_btn_2").performClick() }
+            waitForText("登录后回复 2 楼")
+            edt { UserApiKeyAuthManager.onSessionAuthenticated(
+                AuthenticatedUserProfile(userId = 42, username = "lucas", displayName = "Lucas", trustLevel = 3),
+                rawCookies = "_t=valid_session_cookie"
+            ) }
+            waitForContentDescription("发送")
+            assertTrue(requests.none { it.startsWith("POST ") && it.contains("/posts") }, requests.toString())
+            assertEquals(GuestChoice.WELCOME, GuestStartup.choice)
+        }
 
     @Test
     fun allGenericGuestLoginEntriesOpenGuideSheetWhileQrShortcutOpensScanDirectly() =
@@ -798,6 +897,20 @@ class LoginQrAndFoldableSplitRegressionTest {
             val blockTopicWithChallenge429 = java.util.concurrent.atomic.AtomicBoolean(true)
             val embeddedVerifyOpens = java.util.concurrent.atomic.AtomicInteger(0)
             val useRecentPassShortCircuit = java.util.concurrent.atomic.AtomicBoolean(false)
+            val started = kotlin.time.TimeSource.Monotonic.markNow()
+            fun awaitStage(text: String, substring: Boolean = false) {
+                try {
+                    waitForText(text, substring)
+                    waitForIdle()
+                    println("[message-recovery] ${started.elapsedNow().inWholeMilliseconds}ms · $text · reads=${topicFetchAttempts.get()}")
+                } catch (error: ComposeTimeoutException) {
+                    captureVerificationScreenshot("failed-message-recovery")
+                    throw AssertionError("Missing '$text', reads=${topicFetchAttempts.get()}, " +
+                        "windows=${embeddedVerifyOpens.get()}, recent=${useRecentPassShortCircuit.get()}, " +
+                        "stage=${PlatformSessionRecovery.forumConnection.stage}, " +
+                        "serverWait=${LinuxDoRepository.hasActiveServerRateLimitWait()}", error)
+                }
+            }
             val baseExecutor = UserApiKeyAuthManager.webViewHttpExecutor!!
             UserApiKeyAuthManager.webViewHttpExecutor = { url, method, formParams, headers ->
                 val path = URI(url).path ?: "/"
@@ -813,11 +926,11 @@ class LoginQrAndFoldableSplitRegressionTest {
                 }
             }
 
-            var completeEmbeddedVerify: (() -> Unit)? = null
+            val completeEmbeddedVerify = java.util.concurrent.atomic.AtomicReference<() -> Unit>()
             PlatformWebLoginHost.webLoginRenderer = { _, _, onSuccess, _ ->
                 androidx.compose.runtime.LaunchedEffect(Unit) {
                     embeddedVerifyOpens.incrementAndGet()
-                    completeEmbeddedVerify = onSuccess
+                    completeEmbeddedVerify.set(onSuccess)
                 }
                 androidx.compose.material3.Text("EMBEDDED_VERIFY_WEBVIEW")
             }
@@ -839,19 +952,19 @@ class LoginQrAndFoldableSplitRegressionTest {
             }
 
             setContent { LinDoApp(systemAnimationsEnabled = false) }
-            waitForText("折叠屏沉浸阅读测试主帖")
+            awaitStage("折叠屏沉浸阅读测试主帖")
 
             // 1. Open topic 901 from Messages tab so currentTab == MainTab.MESSAGES (not HOME).
             edt { onNodeWithText("消息").performClick() }
-            waitForText("来自消息页的通知回复主帖")
+            awaitStage("来自消息页的通知回复主帖")
             edt { onNodeWithText("来自消息页的通知回复主帖").performClick() }
-            waitForText("站点安全检查返回 HTTP 429，可直接重试")
+            awaitStage("站点安全检查返回 HTTP 429，可直接重试")
             val attemptsBeforeVerify = topicFetchAttempts.get()
             assertTrue(attemptsBeforeVerify >= 1)
 
             // 2. Tap 「去验证」 -> interactive WebView verify passes -> topic MUST auto-reload despite currentTab == MESSAGES!
             edt { onNodeWithText("去验证").performClick() }
-            waitForText("EMBEDDED_VERIFY_WEBVIEW")
+            awaitStage("EMBEDDED_VERIFY_WEBVIEW")
             assertEquals(1, embeddedVerifyOpens.get())
             assertEquals(
                 "https://linux.do/t/901",
@@ -859,25 +972,28 @@ class LoginQrAndFoldableSplitRegressionTest {
                 "Manual [去验证] from a topic error card must preserve the canonical topic verification target"
             )
             blockTopicWithChallenge429.set(false)
-            edt { completeEmbeddedVerify?.invoke() }
-            waitForText("这是用于验证宽屏分栏与沉浸阅读收折控制的正文内容。", substring = true)
+            edt { checkNotNull(completeEmbeddedVerify.get()).invoke() }
+            waitForTextGone("EMBEDDED_VERIFY_WEBVIEW")
+            awaitStage("这是用于验证宽屏分栏与沉浸阅读收折控制的正文内容。", substring = true)
             assertEquals(null, PlatformSessionRecovery.preferredVerifyPageUrl, "Preferred verify target must clear after verification completes")
             assertTrue(
                 topicFetchAttempts.get() > attemptsBeforeVerify,
                 "Passing verification while viewing a topic opened from Messages must immediately reload the topic"
             )
 
+            val readsAfterVerify = topicFetchAttempts.get()
             // 3. Return to Messages, re-enter topic under challenge-429, and verify RecentPass (no WebView reopen) ALSO reloads!
             assertTrue(edt { BackNavigationBridge.dispatchBack() })
-            waitForText("来自消息页的通知回复主帖")
+            awaitStage("来自消息页的通知回复主帖")
             blockTopicWithChallenge429.set(true)
             useRecentPassShortCircuit.set(true)
             edt { onNodeWithText("来自消息页的通知回复主帖").performClick() }
-            waitForText("站点安全检查返回 HTTP 429，可直接重试")
+            awaitStage("站点安全检查返回 HTTP 429，可直接重试")
             val attemptsBeforeRecentPass = topicFetchAttempts.get()
+            assertTrue(attemptsBeforeRecentPass > readsAfterVerify, "The second 429 must come from a new read")
             blockTopicWithChallenge429.set(false)
             edt { onNodeWithText("去验证").performClick() }
-            waitForText("这是用于验证宽屏分栏与沉浸阅读收折控制的正文内容。", substring = true)
+            awaitStage("这是用于验证宽屏分栏与沉浸阅读收折控制的正文内容。", substring = true)
             assertEquals(1, embeddedVerifyOpens.get(), "RecentPass path should not have reopened embedded WebView")
             assertTrue(
                 topicFetchAttempts.get() > attemptsBeforeRecentPass,

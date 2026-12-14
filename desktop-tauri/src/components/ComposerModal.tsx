@@ -1,3 +1,4 @@
+import { pastedFeature } from "../lib/guestAndLinks";
 import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MentionSuggestions } from "./MentionSuggestions";
 import { ForumComposerTools } from "./ForumComposerTools";
@@ -61,7 +62,7 @@ import {
 } from "../lib/composerMedia";
 import { optimizePanguSpacing, prepareCookedHtml } from "../lib/cooked";
 import { renderDiscourseMarkdownPreview } from "../lib/markdownPreview";
-import { getCachedUploadShortUrl, observeCookedForumImages } from "../lib/forumMedia";
+import { getCachedUploadShortUrl, observeCookedForumImages, useForumImageSrc } from "../lib/forumMedia";
 import { observeCookedRichContent } from "../lib/richDecorators";
 import { formatCompactCount, resolveCategoryVisual, resolveForumAssetUrl } from "../lib/palette";
 import { AvatarWithFlair, ConfirmDialog, isValidSearchQuery } from "./SecondaryScreens";
@@ -529,6 +530,7 @@ const ComposerHeader = React.memo<{
   isDrawer: boolean;
   headerTitle: string;
   drawerSubtitle: string;
+  thumbnail?: string;
   showDrawerAvatar: boolean;
   effectiveReplyUsername: string;
   effectiveAvatarTemplate: string;
@@ -550,6 +552,7 @@ const ComposerHeader = React.memo<{
   isDrawer,
   headerTitle,
   drawerSubtitle,
+  thumbnail,
   showDrawerAvatar,
   effectiveReplyUsername,
   effectiveAvatarTemplate,
@@ -602,6 +605,7 @@ const ComposerHeader = React.memo<{
         >
           {headerTitle}
         </span>
+        {isDrawer && thumbnail && <img src={thumbnail} className="size-7 shrink-0 rounded object-cover object-top" alt="原楼缩略图" />}
         {isDrawer && drawerSubtitle && (
           <span
             className="hidden sm:inline-block max-w-[260px] truncate text-[12px]"
@@ -710,6 +714,7 @@ const ComposerReplyContext = React.memo<{
   action: ComposerLaunchRequest["action"];
   replyToPostNumber?: number;
   replyToSnippet?: string;
+  thumbnail?: string;
   effectiveTopicTitle: string;
   effectiveReplyUsername: string;
   effectiveReplyDisplayName?: string;
@@ -721,6 +726,7 @@ const ComposerReplyContext = React.memo<{
   action,
   replyToPostNumber,
   replyToSnippet,
+  thumbnail,
   effectiveTopicTitle,
   effectiveReplyUsername,
   effectiveReplyDisplayName,
@@ -735,7 +741,7 @@ const ComposerReplyContext = React.memo<{
     (effectiveReplyUsername ? `@${effectiveReplyUsername}` : "");
   const hasTargetAvatar = Boolean(effectiveReplyUsername);
   const quoteText = isFloorReply
-    ? (replyToSnippet || "").trim() || effectiveTopicTitle
+    ? (replyToSnippet || "").trim() || (thumbnail ? "" : effectiveTopicTitle)
     : effectiveTopicTitle;
   const canExpandQuote = quoteText.length > 68;
 
@@ -814,6 +820,7 @@ const ComposerReplyContext = React.memo<{
               </>
             )}
           </div>
+          {thumbnail && <img src={thumbnail} className="size-9 shrink-0 rounded-md object-cover object-top" alt="原楼缩略图" />}
           {canExpandQuote && (
             <span
               className="inline-flex shrink-0 items-center gap-0.5 text-[11px]"
@@ -883,7 +890,7 @@ const ComposerToolbar = React.memo<{
 }) {
   return (
     <div
-      className={`flex shrink-0 items-center justify-between transition-colors ${
+      className={`flex min-w-0 shrink-0 flex-col transition-colors ${
         isDrawer ? "px-3.5 py-1" : "px-4 py-1.5"
       }`}
       style={{
@@ -892,7 +899,7 @@ const ComposerToolbar = React.memo<{
           : "0.5px solid var(--hairline)",
       }}
     >
-      <div className="no-scrollbar flex items-center gap-0.5 overflow-x-auto">
+      <div role="group" aria-label="插入内容" className="lindo-composer-tools no-scrollbar">
         <input
           ref={imageInputRef}
           type="file"
@@ -912,6 +919,7 @@ const ComposerToolbar = React.memo<{
         />
         <button
           type="button"
+          disabled={uploading}
           title="上传图片（仅支持图片格式，支持粘贴 / 拖拽）"
           aria-label="上传图片"
           onClick={() => imageInputRef.current?.click()}
@@ -927,6 +935,7 @@ const ComposerToolbar = React.memo<{
         </button>
         <button
           type="button"
+          disabled={uploading}
           title="上传附件（文档、压缩包、音视频等，支持拖拽）"
           aria-label="上传附件"
           onClick={() => attachmentInputRef.current?.click()}
@@ -971,6 +980,62 @@ const ComposerToolbar = React.memo<{
         </button>
         <button
           type="button"
+          title="可视化插入表格 (行 × 列)"
+          onClick={() => onTogglePicker("TABLE")}
+          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+          style={{
+            color: activePicker === "TABLE" ? "var(--brand-gold)" : "var(--ink-secondary)",
+          }}
+        >
+          <LinDoIcons.Table size={17.5} />
+        </button>
+        <button
+          type="button"
+          title="可视化投票构造器"
+          onClick={() => onTogglePicker("POLL")}
+          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+          style={{
+            color: activePicker === "POLL" ? "var(--brand-gold)" : "var(--ink-secondary)",
+          }}
+        >
+          <LinDoIcons.BarChartPoll size={17.5} />
+        </button>
+        <button
+          type="button"
+          title="折叠详情"
+          onClick={() =>
+            onInsertBlockSnippet('[details="摘要"]\n详细内容\n[/details]', "摘要")
+          }
+          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+          style={{ color: "var(--ink-secondary)" }}
+        >
+          <LinDoIcons.ChevronDown size={16.5} />
+        </button>
+        <button
+          type="button"
+          title="剧透模糊"
+          onClick={() => onInsertAroundSelection("[spoiler]", "[/spoiler]", "剧透内容")}
+          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+          style={{ color: "var(--ink-secondary)" }}
+        >
+          <LinDoIcons.EyeOff size={17.5} />
+        </button>
+        <button
+          type="button"
+          title="插入提示卡片 (5 种 Callout)"
+          onClick={() => onTogglePicker("CALLOUT")}
+          className="lindo-interactive flex h-9 shrink-0 items-center justify-center rounded-lg px-2 text-[12px] font-medium"
+          style={{
+            color: activePicker === "CALLOUT" ? "var(--brand-gold)" : "var(--ink-secondary)",
+          }}
+        >
+          <LinDoIcons.InfoCircle size={17.5} />
+          <span className="sr-only">提示框</span>
+        </button>
+      </div>
+      <div role="group" aria-label="设置格式" className="lindo-composer-tools no-scrollbar">
+        <button
+          type="button"
           title={isNonMac ? "粗体 (Ctrl+B)" : "粗体 (⌘+B)"}
           onClick={() => onInsertAroundSelection("**", "**", "粗体文字")}
           className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
@@ -1005,7 +1070,8 @@ const ComposerToolbar = React.memo<{
             color: activePicker === "HEADING" ? "var(--brand-gold)" : "var(--ink-secondary)",
           }}
         >
-          H1–4
+          <LinDoIcons.Heading size={17.5} />
+          <span className="sr-only">H1–4</span>
         </button>
         <button
           type="button"
@@ -1052,60 +1118,8 @@ const ComposerToolbar = React.memo<{
           className="lindo-interactive flex h-9 shrink-0 items-center justify-center rounded-lg px-2 text-[12px] font-medium"
           style={{ color: "var(--ink-secondary)" }}
         >
-          ☑
-        </button>
-        <button
-          type="button"
-          title="插入提示卡片 (5 种 Callout)"
-          onClick={() => onTogglePicker("CALLOUT")}
-          className="lindo-interactive flex h-9 shrink-0 items-center justify-center rounded-lg px-2 text-[12px] font-medium"
-          style={{
-            color: activePicker === "CALLOUT" ? "var(--brand-gold)" : "var(--ink-secondary)",
-          }}
-        >
-          提示框
-        </button>
-        <button
-          type="button"
-          title="可视化插入表格 (行 × 列)"
-          onClick={() => onTogglePicker("TABLE")}
-          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-          style={{
-            color: activePicker === "TABLE" ? "var(--brand-gold)" : "var(--ink-secondary)",
-          }}
-        >
-          <LinDoIcons.Table size={17.5} />
-        </button>
-        <button
-          type="button"
-          title="可视化投票构造器"
-          onClick={() => onTogglePicker("POLL")}
-          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-          style={{
-            color: activePicker === "POLL" ? "var(--brand-gold)" : "var(--ink-secondary)",
-          }}
-        >
-          <LinDoIcons.BarChartPoll size={17.5} />
-        </button>
-        <button
-          type="button"
-          title="折叠详情"
-          onClick={() =>
-            onInsertBlockSnippet('[details="摘要"]\n详细内容\n[/details]', "摘要")
-          }
-          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-          style={{ color: "var(--ink-secondary)" }}
-        >
-          <LinDoIcons.ChevronDown size={16.5} />
-        </button>
-        <button
-          type="button"
-          title="剧透模糊"
-          onClick={() => onInsertAroundSelection("[spoiler]", "[/spoiler]", "剧透内容")}
-          className="lindo-interactive flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-          style={{ color: "var(--ink-secondary)" }}
-        >
-          <LinDoIcons.EyeOff size={17.5} />
+          <LinDoIcons.CheckSquare size={17} />
+          <span className="sr-only">任务清单</span>
         </button>
         <button
           type="button"
@@ -1115,11 +1129,8 @@ const ComposerToolbar = React.memo<{
           style={{ color: "var(--ink-secondary)" }}
         >
           <LinDoIcons.TypeAa size={16} />
-          <span>中英空格</span>
+          <span className="sr-only">中英空格</span>
         </button>
-      </div>
-
-      <div className="flex shrink-0 items-center gap-2 pl-2">
         <button
           type="button"
           title="更多创作工具"
@@ -1129,19 +1140,19 @@ const ComposerToolbar = React.memo<{
           style={{ color: moreToolsOpen ? "var(--brand-gold)" : "var(--ink-secondary)" }}
           onClick={onToggleMoreTools}
         >
-          <LinDoIcons.Plus size={18} />
+          <LinDoIcons.AppsGrid size={18} />
         </button>
-        {uploading && (
-          <span className="text-[12px] tabular-nums" style={{ color: "var(--brand-gold)" }}>
-            {uploadProgressLabel || "正在上传..."}
-          </span>
-        )}
-        {showBodyError && (
-          <span className="text-[12px] font-medium" style={{ color: "var(--error-fg)" }}>
-            {bodyErrorMsg}
-          </span>
-        )}
       </div>
+      {(uploading || showBodyError) && (
+        <div role="status" className="flex flex-wrap items-center gap-x-2 px-2 pb-1 text-[12px]">
+          {uploading && <span className="tabular-nums" style={{ color: "var(--brand-gold)" }}>
+            {uploadProgressLabel || "正在上传..."}
+          </span>}
+          {showBodyError && <span className="font-medium" style={{ color: "var(--error-fg)" }}>
+            {bodyErrorMsg}
+          </span>}
+        </div>
+      )}
     </div>
   );
 });
@@ -3401,7 +3412,12 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   const showDrawerAvatar = Boolean(
     isDrawer && effectiveReplyUsername && (request.action === "REPLY" || (request.action === "EDIT" && !isEditingOp))
   );
-  const drawerSubtitle = isDrawer ? (request.replyToSnippet || effectiveTopicTitle || "") : "";
+  const source = request.action === "REPLY" && request.replyToPostNumber ? request.replyToThumbnail : undefined;
+  const safeSource = source && /^https:\/\/(?:linux\.do|(?:[a-z0-9-]+\.)*ldstatic\.com)(?::443)?\/[^?#]+\.(?:png|jpe?g|gif|webp|avif|bmp|heic)(?:[?#]|$)/i.test(source)
+    ? source : undefined;
+  const thumbnail = useForumImageSrc(safeSource, "");
+  const replySnippet = safeSource && request.replyToSnippet === "[图片]" ? "" : request.replyToSnippet;
+  const drawerSubtitle = isDrawer ? (replySnippet || (safeSource ? "" : effectiveTopicTitle) || "") : "";
 
   function applyInlineChoice(index: number) {
     if (!inlineSuggest) return;
@@ -3462,6 +3478,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
         isDrawer={isDrawer}
         headerTitle={headerTitle}
         drawerSubtitle={drawerSubtitle}
+        thumbnail={isDrawer ? thumbnail : undefined}
         showDrawerAvatar={showDrawerAvatar}
         effectiveReplyUsername={effectiveReplyUsername}
         effectiveAvatarTemplate={effectiveAvatarTemplate}
@@ -3488,7 +3505,8 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
           <ComposerReplyContext
             action={request.action}
             replyToPostNumber={request.replyToPostNumber}
-            replyToSnippet={request.replyToSnippet}
+            replyToSnippet={replySnippet}
+            thumbnail={thumbnail}
             effectiveTopicTitle={effectiveTopicTitle}
             effectiveReplyUsername={effectiveReplyUsername}
             effectiveReplyDisplayName={effectiveReplyDisplayName}
@@ -5149,7 +5167,15 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
                     }
                   });
                 }}
-                onPaste={(e) =>
+                onPaste={(e) => {
+                  const el = e.currentTarget;
+                  const markup = pastedFeature(e.clipboardData.getData("text/plain"), el.value.slice(0, el.selectionStart),
+                    el.value.slice(el.selectionEnd), el.value.slice(el.selectionStart, el.selectionEnd));
+                  if (markup && !e.clipboardData.files.length) {
+                    e.preventDefault();
+                    insertTextAtCursor(markup);
+                    return;
+                  }
                   handleComposerTextareaPaste(e, {
                     textarea: bodyTextareaRef.current,
                     value: rawRef.current,
@@ -5158,8 +5184,8 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
                     },
                     onInsertText: insertTextAtCursor,
                     onWrapSelectionWithUrl: wrapSelectionWithUrl,
-                  })
-                }
+                  });
+                }}
                 placeholder={
                   request.action === "NEW_TOPIC"
                     ? `写下正文（支持粘贴或拖拽图片、键入 @提及 / :表情、Markdown 与 Discourse 语法，${submitShortcutLabel} 快速提交）`

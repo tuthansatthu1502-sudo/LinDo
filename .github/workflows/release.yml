@@ -560,7 +560,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-          cache: gradle
+      - uses: ./.github/actions/gradle-dependencies
 
       - name: Ensure Ninja & CMake for BoringSSL Android NDK build
         run: |
@@ -644,6 +644,7 @@ jobs:
               exit 1
             fi
           fi
+          python3 scripts/verify_android_bytecode.py --apk "$APK_SRC" --require-apk
           cp "$APK_SRC" "dist-android/lindo-${VER_NAME}-build${VER_CODE}.apk"
           ls -lh dist-android/
 

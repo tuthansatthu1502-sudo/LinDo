@@ -1146,6 +1146,22 @@ impl BootstrapFlights {
     }
 }
 
+// WebView2's Unknown is a real failure with value zero when IsSuccess is false.
+// Reserve a distinct value for a new navigation or a received HTTP response.
+#[cfg(any(windows, test))]
+pub(crate) const NO_NAVIGATION_ERROR: i32 = -1;
+
+#[cfg(any(windows, test))]
+pub(crate) fn windows_navigation_notice(code: i32, stage: Option<&str>) -> String {
+    if code == NO_NAVIGATION_ERROR { return String::new(); }
+    if matches!(code, 0 | 9) {
+        let reason = if code == 9 { "连接中断" } else { "连接未完成" };
+        let action = if stage.is_some() { "请检查系统代理后重试" } else { "请检查网络后重试" };
+        return format!("{reason}，{action}（WebView2 {code}）");
+    }
+    format!("WebView2 导航失败 ({code})")
+}
+
 fn bootstrap_navigation_error(status: &Value) -> Option<&str> {
     status.get("error").and_then(Value::as_str).filter(|error| !error.trim().is_empty())
 }
@@ -1154,6 +1170,23 @@ struct SessionRecoveryResult {
     key: [u8; 32],
     finished: Instant,
     recovered: bool,
+}
+
+#[derive(Deserialize)]
+pub struct ExpectedSession {
+    username: String,
+    generation: u64,
+}
+
+impl ExpectedSession {
+    fn check(&self, state: &PersistedState, generation: u64) -> Result<(), String> {
+        if state.account_change_pending || self.generation != generation || self.username.is_empty()
+            || !state.current_user.as_ref().is_some_and(|u| u.username == self.username)
+        {
+            return Err("账号已切换，发送已取消".into());
+        }
+        Ok(())
+    }
 }
 
 pub struct BridgeEngine {
@@ -3004,6 +3037,25 @@ impl BridgeEngine {
         )
     }
 
+    // WebView2 keeps the same local gateway for the process lifetime. If Windows
+    // proxy settings changed since a failed document load, rebind that gateway
+    // before the next navigation instead of waiting for the 15/45s watcher.
+    #[cfg(windows)]
+    fn sync_windows_navigation_route(&self) {
+        if lindo_ech::current_gateway_port() == 0 { return; } // init configures the first WebView
+        let pref = self.state.lock().unwrap().preferences.ech_routing_mode.clone();
+        let previous = crate::ech_desktop::current_snapshot();
+        let current = crate::ech_desktop::refresh_status_snapshot(&pref);
+        if previous.active != current.active || previous.http_proxy != current.http_proxy ||
+            previous.proxy_or_vpn_active != current.proxy_or_vpn_active
+        {
+            if let Some(app) = GLOBAL_APP_HANDLE.get() {
+                crate::ech_desktop::notify_ui_ech_updated(app, &current);
+                emit_diag(app, "INFO", "NET", "NavigationRoute", "已同步系统网络变更", None);
+            }
+        }
+    }
+
     async fn bootstrap_once(&self, force_reload: bool, key: BootstrapKey) -> Result<(), String> {
         let _guard = self.bootstrap_lock.lock().await;
         if self.bootstrap_key() != key {
@@ -3036,6 +3088,10 @@ impl BridgeEngine {
             }
             native_call("init", json!({}), 10).await?;
             self.inner.lock().unwrap().initialized = true;
+        }
+        #[cfg(windows)]
+        if !need_init && !force_reload {
+            self.sync_windows_navigation_route();
         }
         self.seed_session().await?;
 
@@ -3641,11 +3697,23 @@ impl BridgeEngine {
         form: Option<HashMap<String, String>>,
         headers: Option<HashMap<String, String>>,
     ) -> Result<SiteHttpResponse, String> {
+        self.request_for_session(app, url, method, form, headers, None).await
+    }
+
+    pub async fn request_for_session(
+        &self,
+        app: &AppHandle,
+        url: &str,
+        method: &str,
+        form: Option<HashMap<String, String>>,
+        headers: Option<HashMap<String, String>>,
+        expected_session: Option<&ExpectedSession>,
+    ) -> Result<SiteHttpResponse, String> {
         let connection_probe = method == "GET" && url == "https://linux.do/about.json" &&
             headers.as_ref().is_some_and(|headers| {
                 headers.iter().any(|(key, value)| key.eq_ignore_ascii_case("x-lindo-connection-probe") && value == "1")
             });
-        let request = self.request_unlocked(app, url, method, form, headers, false);
+        let request = self.request_unlocked(app, url, method, form, headers, false, expected_session);
         let response = if connection_probe {
             tokio::time::timeout(Duration::from_secs(15), request).await
                 .map_err(|_| "站点连接测试已超时，请稍后重试".to_string())??
@@ -3666,6 +3734,7 @@ impl BridgeEngine {
         form: Option<HashMap<String, String>>,
         headers: Option<HashMap<String, String>>,
         in_verification: bool,
+        expected_session: Option<&ExpectedSession>,
     ) -> Result<SiteHttpResponse, String> {
         if !Self::is_allowed_forum_url(url) {
             return Err("Blocked non-forum URL".to_string());
@@ -3674,6 +3743,9 @@ impl BridgeEngine {
         let method_upper = method.to_uppercase();
         let (is_logged_in, csrf_owner) = {
             let st = self.state.lock().unwrap();
+            if let Some(expected) = expected_session {
+                expected.check(&st, session_gen)?;
+            }
             match st.current_user.as_ref() {
                 Some(u) if !u.username.trim().is_empty() => (true, u.username.to_ascii_lowercase()),
                 Some(_) => (true, "__auth__".to_string()),
@@ -3787,8 +3859,14 @@ impl BridgeEngine {
         if joined_active_verify {
             return Err("请先完成已打开的站点验证，再重试操作".into());
         }
+        // Reuse failures on the same route. Only an explicit probe on a changed
+        // network may discard a cached failure. It still joins a live flight.
+        #[cfg(windows)]
+        let fresh_probe = connection_probe && !is_background && crate::ech_desktop::windows_route_change_pending();
+        #[cfg(not(windows))]
+        let fresh_probe = false;
         let mut bootstrap_ticket = (!in_verification && !self.has_ready_origin())
-            .then(|| self.queue_bootstrap(explicit_retry));
+            .then(|| self.queue_bootstrap(explicit_retry || fresh_probe));
 
         if !expects_html {
             safe_headers
@@ -4269,7 +4347,7 @@ impl BridgeEngine {
                     self.challenge_loop_detector
                         .lock()
                         .unwrap()
-                        .note_challenge_429(now_epoch_ms());
+                        .note_background_challenge_429(now_epoch_ms());
                     self.emit_challenge_loop_hint_if_changed(app);
                 }
                 if bg_escalated && !is_challenge_429 {
@@ -4845,8 +4923,12 @@ impl BridgeEngine {
         filename: &str,
         mime: &str,
         data_base64: &str,
+        expected_session: Option<&ExpectedSession>,
     ) -> Result<SiteHttpResponse, String> {
         let session_gen = self.session_generation.load(Ordering::Acquire);
+        if let Some(expected) = expected_session {
+            expected.check(&self.state.lock().unwrap(), session_gen)?;
+        }
         let cfg = json!({
             "name": filename,
             "mime": mime,
@@ -5671,6 +5753,10 @@ impl BridgeEngine {
         is_dark: bool,
     ) -> Result<SiteWindowResult, String> {
         let started = Instant::now();
+        #[cfg(windows)]
+        if matches!(window, SiteWindow::Login | SiteWindow::Otp(_)) {
+            self.sync_windows_navigation_route();
+        }
         native_call("init", json!({}), 10).await?;
         self.inner.lock().unwrap().initialized = true;
         let needs_user = !matches!(window, SiteWindow::Verification);
@@ -5687,7 +5773,7 @@ impl BridgeEngine {
             }
             SiteWindow::ImportedAccount(cookies) => {
                 self.replace_account_cookies_locked(cookies).await?;
-                let me = self.request_unlocked(app, "https://linux.do/session/current.json", "GET", None, None, true).await?;
+                let me = self.request_unlocked(app, "https://linux.do/session/current.json", "GET", None, None, true, None).await?;
                 if !me.is_challenge {
                     let data: Value = serde_json::from_str(&me.body).unwrap_or(Value::Null);
                     let profile = Self::user_from_json(&data["current_user"])
@@ -5758,6 +5844,10 @@ impl BridgeEngine {
             if closed && needs_user { return Ok(SiteWindowResult::Closed); }
             if !loading && status["error"].as_str().is_some_and(|error| !error.is_empty()) {
                 if closed { return Ok(SiteWindowResult::Closed); }
+                #[cfg(windows)]
+                if let Some(code @ (0 | 9)) = status["navigationErrorCode"].as_i64() {
+                    return Err(windows_navigation_notice(code as i32, lindo_ech::proxy::recent_forum_proxy_stage()));
+                }
                 return Err("站点页面未能加载，请检查连接后重试".into());
             }
             // If verification targeted a restricted/deleted sub-path (e.g. /t/3304843) and Discourse origin
@@ -7564,6 +7654,74 @@ pub(crate) fn resolve_proactive_cf_presentation(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    #[ignore = "Run only in the disposable Windows proxy lab"]
+    async fn windows_loopback_webview_retry_rechecks_a_removed_proxy_before_navigation() {
+        use crate::ech_desktop::{build_system_route_for_env, detect_net_env};
+        let mut initial = PersistedState::default();
+        initial.preferences.ech_routing_mode = "system_default".to_string();
+        let engine = BridgeEngine::new(initial);
+        {
+            // Failed bootstrap, then the user disabled the proxy before the watcher tick.
+            let mut rt = engine.inner.lock().unwrap();
+            rt.initialized = true;
+            rt.last_seeded_token.clear();
+        }
+        let current = detect_net_env();
+        let mut stale = current.clone();
+        stale.sys_proxy = true;
+        stale.http_proxy = Some("127.0.0.1:10808".parse().unwrap());
+        stale.upstream_proxy = None;
+        stale.pac_url = None;
+        let (cert, key) = lindo_ech::ca::generate_root_ca_pem().unwrap();
+        let old = build_system_route_for_env(&stale);
+        let expected = build_system_route_for_env(&current);
+        assert_ne!(old, expected);
+        lindo_ech::start_gateway_with_mode(&cert, &key, 0, false, old).unwrap();
+        // No AppHandle here. Exercise the real production path up to the WebView boundary.
+        let err = engine.ensure_ready(false).await.unwrap_err();
+        assert!(err.contains("AppHandle"), "{err}");
+        let selected = lindo_ech::current_gateway_route_mode();
+        lindo_ech::stop_gateway();
+        assert_eq!(selected, Some(expected), "manual retry retained the previous proxy");
+    }
+
+    #[test]
+    fn diagnostic_chat_sender_guard_rejects_logout_switch_and_stale_generation() {
+        let bound = ExpectedSession { username: "alice".into(), generation: 15 };
+        let mut state = PersistedState::default();
+        assert!(bound.check(&state, 15).is_err());
+        state.current_user = Some(serde_json::from_value(json!({
+            "userId": 8, "username": "alice", "displayName": "Alice", "avatarTemplate": ""
+        })).unwrap());
+        assert!(bound.check(&state, 15).is_ok());
+        assert!(bound.check(&state, 16).is_err());
+        state.account_change_pending = true;
+        assert!(bound.check(&state, 15).is_err());
+        state.account_change_pending = false;
+        state.current_user.as_mut().unwrap().username = "other".into();
+        assert!(bound.check(&state, 15).is_err());
+    }
+
+    #[test]
+    fn proxy_retry_keeps_server_and_challenge_limits_and_does_not_open_verification() {
+        let engine = BridgeEngine::new(PersistedState::default());
+        let now = Instant::now();
+        let mut rt = engine.inner.lock().unwrap();
+        rt.extend_rate_limit(now, Duration::from_secs(60));
+        rt.fg_challenge_until = Some(now + Duration::from_secs(90));
+        rt.fg_challenge_operation = Some(8);
+        drop(rt);
+        engine.reset_network_route_state(true);
+        let rt = engine.inner.lock().unwrap();
+        assert!(rt.request_backoff_for_dispatch(now, Some(8), true).is_some());
+        let after_server_wait = now + Duration::from_secs(61);
+        assert!(rt.request_backoff_for_dispatch(after_server_wait, None, false).is_some());
+        assert!(rt.request_backoff_for_dispatch(after_server_wait, Some(9), false).is_some());
+        assert!(!rt.verifying && !rt.cf_attention_notified);
+    }
+
     #[tokio::test]
     async fn startup_failure_is_available_to_late_automatic_callers_and_manual_retry_starts_a_new_flight() {
         let flights = super::BootstrapFlights::default();
@@ -7605,6 +7763,36 @@ mod tests {
         }}).await;
         drop(round);
         assert!(next.join(key, false, now + super::BOOTSTRAP_FAILURE_COALESCE).result.get().is_none());
+    }
+
+    #[test]
+    fn windows_unknown_failure_is_distinct_from_idle_and_from_a_real_response() {
+        assert!(super::windows_navigation_notice(-1, None).is_empty());
+        for code in [0, 9] {
+            let message = super::windows_navigation_notice(code, Some("closed_before_reply"));
+            assert!(message.contains("系统代理"));
+            assert!(super::bootstrap_navigation_error(&json!({
+                "mainFrameStatus":0, "error":message,
+            })).is_some());
+        }
+        let idle = super::windows_navigation_notice(-1, Some("established"));
+        for code in [200, 403, 429] {
+            assert!(super::bootstrap_navigation_error(&json!({
+                "mainFrameStatus":code, "error":idle,
+            })).is_none());
+        }
+    }
+
+    #[test]
+    fn windows_abort_is_not_a_challenge_or_an_authorization_response() {
+        assert!(super::windows_navigation_notice(9, Some("closed_before_reply")).contains("系统代理"));
+        assert!(!super::windows_navigation_notice(9, None).contains("系统代理"));
+        assert_eq!(super::windows_navigation_notice(7, Some("established")), "WebView2 导航失败 (7)");
+        for code in [403, 429] {
+            assert!(super::bootstrap_navigation_error(&json!({
+                "mainFrameStatus":code, "mainFrameChallenge":true, "error":""
+            })).is_none());
+        }
     }
 
     #[test]

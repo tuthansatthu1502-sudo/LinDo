@@ -1,6 +1,8 @@
 package do_.linux.lindo.ui
 
 import do_.linux.lindo.core.copy.platformCopy
+import do_.linux.lindo.core.links.BARE_FEATURE
+import do_.linux.lindo.core.links.resolveFeature
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -39,7 +41,7 @@ internal fun TextFieldValue.chatInsert(text: String, end: String = "", placehold
     return TextFieldValue(this.text.replaceRange(start, stop, text + content + end), TextRange(index, index + content.length))
 }
 
-private val marks = Regex("""\*\*[^*\n]+\*\*|~~[^~\n]+~~|`[^`\n]+`|(?<!\*)\*[^*\n]+\*(?!\*)|\[[^\]\n]+\]\(https?://[^\s()]+\)""")
+private val marks = Regex("""\*\*[^*\n]+\*\*|~~[^~\n]+~~|`[^`\n]+`|(?<!\*)\*[^*\n]+\*(?!\*)|\[[^\]\n]+\]\((?:https?://|#lindo-go-|lindo://go/)[^\s()]+\)|$BARE_FEATURE""")
 
 private val dateTag = Regex("""\[date=(\d{4}-\d\d-\d\d)(?: time=(\d\d:\d\d):00)? timezone="([^"]{1,80})"\]""")
 internal fun chatDisplay(raw: String, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): AnnotatedString {
@@ -75,22 +77,36 @@ internal object ChatRichText : VisualTransformation {
         }
         for (match in marks.findAll(raw)) {
             val token = match.value
-            val inset = if (token.startsWith("**") || token.startsWith("~~")) 2 else 1
+            val bare = token.startsWith("lindo://go/")
+            val href = when {
+                bare -> token
+                token.startsWith("[") -> token.substringAfter("](").dropLast(1)
+                else -> null
+            }
+            val link = href?.let { resolveFeature(it)?.anchor ?: it.takeIf { value ->
+                value.startsWith("https://") || value.startsWith("http://")
+            } }
+            if (href != null && link == null) continue
+            val inset = when {
+                bare -> 0
+                token.startsWith("**") || token.startsWith("~~") -> 2
+                else -> 1
+            }
             val end = match.range.last + 1
             val style = when {
                 token.startsWith("**") -> SpanStyle(fontWeight = FontWeight.Bold)
                 token.startsWith("~~") -> SpanStyle(textDecoration = TextDecoration.LineThrough)
                 token.startsWith("`") -> SpanStyle(fontFamily = FontFamily.Monospace)
-                token.startsWith("[") -> SpanStyle(textDecoration = TextDecoration.Underline)
+                link != null -> SpanStyle(textDecoration = TextDecoration.Underline)
                 else -> SpanStyle(fontStyle = FontStyle.Italic)
             }
             consume(match.range.first, true)
             consume(match.range.first + inset, false)
-            if (token.startsWith("[")) result.pushLink(LinkAnnotation.Url(token.substringAfter("](").dropLast(1)))
+            if (link != null) result.pushLink(LinkAnnotation.Url(link))
             result.pushStyle(style)
             consume(if (token.startsWith("[")) match.range.first + token.indexOf(']') else end - inset, true)
             result.pop()
-            if (token.startsWith("[")) result.pop()
+            if (link != null) result.pop()
             consume(end, false)
         }
         consume(raw.length, true)
@@ -125,11 +141,11 @@ internal fun ChatFormatBar(value: TextFieldValue, enabled: Boolean, edit: (TextF
     }
 }
 
-internal enum class ChatTool { MENU, DATE, TEMPLATE }
+internal enum class ChatTool { MENU, DATE, TEMPLATE, FEATURE }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ChatToolSheet(timeline: ChatTimeline, tool: ChatTool, pick: () -> Unit, insert: (String) -> Unit) {
+internal fun ChatToolSheet(timeline: ChatTimeline, tool: ChatTool, selected: String = "", pick: () -> Unit, insert: (String) -> Unit) {
     val state = timeline.state
     val p = LocalPalette.current
     val id = timeline.id
@@ -145,6 +161,7 @@ internal fun ChatToolSheet(timeline: ChatTimeline, tool: ChatTool, pick: () -> U
             Text(when (tool) {
                 ChatTool.MENU -> platformCopy("聊天工具", "Công cụ trò chuyện")
                 ChatTool.DATE -> platformCopy("插入日期/时间", "Chèn ngày/giờ")
+                ChatTool.FEATURE -> platformCopy("插入功能链接", "Chèn liên kết tính năng")
                 ChatTool.TEMPLATE -> platformCopy("插入模板", "Chèn mẫu")
             }, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
             IconButton(onClick = close) { Icon(LinDoIcons.Close, platformCopy("关闭聊天工具", "Đóng công cụ trò chuyện"), Modifier.size(18.dp)) }
@@ -161,11 +178,13 @@ internal fun ChatToolSheet(timeline: ChatTimeline, tool: ChatTool, pick: () -> U
                 }
                 entry(platformCopy("附加文件", "Đính kèm tệp"), LinDoIcons.Paperclip, !state.paused && !timeline.uploading && state.attachments[id] == null) { close(); pick() }
                 entry(platformCopy("插入日期/时间", "Chèn ngày/giờ"), LinDoIcons.Calendar) { timeline.tool = ChatTool.DATE }
+                entry(platformCopy("插入功能链接", "Chèn liên kết tính năng"), LinDoIcons.Link) { timeline.tool = ChatTool.FEATURE }
                 entry(platformCopy("插入模板", "Chèn mẫu"), LinDoIcons.FileText, !state.paused || state.chatTemplates != null) { timeline.tool = ChatTool.TEMPLATE }
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), .5.dp, p.hairline)
                 SettingsToggleRow(LinDoIcons.Edit, platformCopy("富文本", "Văn bản định dạng"), state.chatRich) { state.chatRich = it }
                 SettingsToggleRow(LinDoIcons.Sliders, platformCopy("格式工具栏", "Thanh công cụ định dạng"), state.chatBar) { state.chatBar = it }
             }
+            ChatTool.FEATURE -> FeaturePicker(selected, insert)
             ChatTool.DATE -> Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
                 ForumInsertionPanel(WorkbenchSubPanel.DATE_TIME, "", context, {}, { date, _ -> insert(date) })
             }

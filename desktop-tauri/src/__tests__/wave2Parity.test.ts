@@ -693,8 +693,9 @@ describe("P1-4, P1-5, P1-6: Composer drafts/conflicts, interactive builders, [bg
     act(() => {
       discardTrigger.click();
     });
-    expect(el.textContent).toContain("放弃当前草稿？");
-    const confirmBtns = Array.from(el.querySelectorAll("button")).filter((b) =>
+    const discardDialog = document.querySelector<HTMLDialogElement>('dialog[aria-label="放弃当前草稿？"]')!;
+    expect(discardDialog.textContent).toContain("放弃当前草稿？");
+    const confirmBtns = Array.from(discardDialog.querySelectorAll("button")).filter((b) =>
       (b.textContent || "").trim() === "放弃草稿"
     );
     await act(async () => {
@@ -823,6 +824,9 @@ describe("P1-7 & P1-8: PM composer/pagination + filtered Notifications, Bookmark
     const notifUrls: string[] = [];
     const mailboxReads: string[] = [];
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === "site_upload") {
+        return jsonResponse({ original_filename: args.filename, short_url: "upload://logfile", url: "https://linux.do/uploads/logs.zip" });
+      }
       if (cmd !== "site_request") return {};
       const url = String(args?.url || "");
       if (url.includes("/notifications.json")) {
@@ -947,6 +951,28 @@ describe("P1-7 & P1-8: PM composer/pagination + filtered Notifications, Bookmark
       el.querySelector<HTMLButtonElement>('button[aria-label="写私信"]')!.click();
     });
     expect(el.querySelector('button[title="粗体"]')).toBeTruthy();
+    const insert = el.querySelector('[role="group"][aria-label="插入内容"]')!;
+    const format = el.querySelector('[role="group"][aria-label="设置格式"]')!;
+    expect(format.querySelector('button[title="粗体"]')).toBeTruthy();
+    for (const kind of ["图片", "附件"]) {
+      const input = el.querySelector<HTMLInputElement>(`input[aria-label="选择${kind}文件"]`)!;
+      expect(input.multiple).toBe(true);
+      expect(input.getAttribute("accept")).toBe(kind === "附件" ? null : "image/*,.heic,.heif");
+      const pick = vi.spyOn(input, "click").mockImplementation(() => {});
+      act(() => { insert.querySelector<HTMLButtonElement>(`button[aria-label="上传${kind}"]`)!.click(); });
+      expect(pick).toHaveBeenCalledTimes(1);
+      pick.mockRestore();
+    }
+    const zip = new File(["diagnostic"], "logs.zip", { type: "application/zip" });
+    for (const kind of ["图片", "附件"]) {
+      const input = el.querySelector<HTMLInputElement>(`input[aria-label="选择${kind}文件"]`)!;
+      Object.defineProperty(input, "files", { value: [zip], configurable: true });
+      act(() => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+      await flushPromises(8);
+      const uploads = invokeMock.mock.calls.filter(([cmd]) => cmd === "site_upload");
+      expect(uploads).toHaveLength(kind === "附件" ? 1 : 0);
+    }
+    expect(el.querySelector("textarea")!.value).toContain("[logs.zip|attachment](upload://logfile)");
     act(() => {
       el.querySelector<HTMLButtonElement>('button[title="粗体"]')!.click();
     });
@@ -957,7 +983,8 @@ describe("P1-7 & P1-8: PM composer/pagination + filtered Notifications, Bookmark
     act(() => {
       el.querySelector<HTMLButtonElement>('button[aria-label="返回私信箱"]')!.click();
     });
-    expect(el.textContent).toContain("放弃未发送的私信？");
+    const discardPM = document.querySelector<HTMLDialogElement>('dialog[aria-label="放弃未发送的私信？"]')!;
+    expect(discardPM.textContent).toContain("放弃未发送的私信？");
   });
 
   it("renders rich bookmark note/reminder + pagination, deduplicated drafts + clear-all, and badge tier filters in ProfileSettingsView", async () => {
@@ -1105,7 +1132,8 @@ describe("P1-7 & P1-8: PM composer/pagination + filtered Notifications, Bookmark
       findButtonByText(el, "清空全部草稿")!.click();
     });
     await act(async () => {
-      findButtonByText(el, "全部清空")!.click();
+      const dialog = document.querySelector<HTMLDialogElement>('dialog[aria-label="清空全部草稿？"]')!;
+      findButtonByText(dialog, "全部清空")!.click();
       await Promise.resolve();
     });
     await flushPromises();
@@ -1632,6 +1660,19 @@ describe("Composer Link Picker default tab (引用社区帖子 default + recents
     const ta = el.querySelector("textarea") as HTMLTextAreaElement;
     expect(ta.value).toContain("[官方文档](<https://example.org/docs>)");
 
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(ta, "去这里。");
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    ta.setSelectionRange(1, 3);
+    const paste = new Event("paste", {bubbles:true, cancelable:true});
+    Object.defineProperty(paste, "clipboardData", { value: {
+      files: [], items: [], getData: (kind: string) => kind === "text/plain" ? "lindo://go/diagnostics" : ""
+    }});
+    act(() => { ta.dispatchEvent(paste); });
+    expect(ta.value).toBe("去[这里](#lindo-go-diagnostics)。");
+    expect(paste.defaultPrevented).toBe(true);
+
     // 4) Re-opening via toolbar or Cmd+K ALWAYS defaults back to 引用社区帖子
     act(() => {
       ta.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true }));
@@ -1688,6 +1729,14 @@ describe("Composer Link Picker default tab (引用社区帖子 default + recents
       })
     );
     await flushPromises();
+
+    const share = el.querySelector<HTMLButtonElement>('button[title="插入功能链接"]')!;
+    expect(share).toBeTruthy();
+    act(() => share.click());
+    expect(el.querySelector('input[aria-label="搜索功能"]')).toBeTruthy();
+    act(() => findButtonByText(el, "Beta 版本")!.click());
+    expect(el.querySelector("textarea")!.value).toBe("[LinDo · 我的 → Beta 版本](#lindo-go-beta)");
+    expect(el.querySelector('input[aria-label="搜索功能"]')).toBeNull();
 
     const pmLinkBtn = el.querySelector<HTMLButtonElement>('button[title="引用社区帖子或插入链接"]')!;
     expect(pmLinkBtn).toBeTruthy();

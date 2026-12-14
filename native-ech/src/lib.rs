@@ -96,6 +96,9 @@ struct GatewayStatusPayload {
     last_ech_accepted: bool,
     #[serde(rename = "lastBindErrno")]
     last_bind_errno: i32,
+    #[cfg(any(windows, test))]
+    #[serde(rename = "forumProxyStage", skip_serializing_if = "Option::is_none")]
+    forum_proxy_stage: Option<&'static str>,
     #[serde(rename = "lastError")]
     last_error: String,
 }
@@ -431,6 +434,8 @@ pub fn get_status_json() -> String {
         };
         GatewayStatusPayload {
             active: true,
+            #[cfg(any(windows, test))]
+            forum_proxy_stage: proxy::recent_forum_proxy_stage(),
             listen_port,
             route_mode: route_mode_name.to_string(),
             sticky_ip,
@@ -446,6 +451,8 @@ pub fn get_status_json() -> String {
     } else {
         GatewayStatusPayload {
             active: false,
+            #[cfg(any(windows, test))]
+            forum_proxy_stage: None,
             listen_port: 0,
             route_mode: "stopped".to_string(),
             sticky_ip: String::new(),
@@ -1315,6 +1322,67 @@ mod tests {
         );
 
         server.stop();
+    }
+
+    #[tokio::test]
+    async fn loopback_proxy_records_connect_stage_without_reply_or_credentials() {
+        let _serial = global_test_lock().lock().await;
+        let (cert, key) = ca::generate_root_ca_pem().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = listener.local_addr().unwrap();
+        let mode = proxy::GatewayRouteMode::SystemPassThroughSpec {
+            spec: proxy::SystemProxySpec::Proxy {
+                proxy: proxy::UpstreamProxy::from_socket_addr(proxy_addr),
+                bypass: vec![],
+            },
+        };
+        let port = start_gateway_with_mode(&cert, &key, 0, false, mode).unwrap();
+        let upstream = tokio::spawn(async move {
+            for accepted in [false, true] {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut req = Vec::new();
+                while !req.ends_with(b"\r\n\r\n") {
+                    req.push(sock.read_u8().await.unwrap());
+                }
+                assert!(req.starts_with(b"CONNECT linux.do:443 HTTP/1.1"));
+                if accepted {
+                    sock.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").await.unwrap();
+                    let mut buf = [0; 5];
+                    sock.read_exact(&mut buf).await.unwrap();
+                } else {
+                    sock.write_all(b"HTTP/1.1 407 private-proxy-message\r\n\r\n").await.unwrap();
+                }
+            }
+        });
+        for (stage, code) in [("connect_rejected", 502), ("closed_before_reply", 200)] {
+            let mut client = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            client.write_all(b"CONNECT linux.do:443 HTTP/1.1\r\nHost: linux.do:443\r\n\r\n").await.unwrap();
+            let mut reply = Vec::new();
+            while !reply.ends_with(b"\r\n\r\n") {
+                reply.push(client.read_u8().await.unwrap());
+            }
+            assert!(reply.starts_with(format!("HTTP/1.1 {code}").as_bytes()));
+            if code == 200 { client.write_all(b"hello").await.unwrap(); }
+            client.shutdown().await.unwrap();
+            client.read_to_end(&mut reply).await.unwrap();
+            // Peer EOF can arrive before the copy task publishes its final byte counts.
+            let status = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                loop {
+                    let status = get_status_json();
+                    if status.contains(stage) { break status; }
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            }).await.unwrap();
+            assert!(!status.contains("private-proxy-message"));
+            let data: serde_json::Value = serde_json::from_str(&status).unwrap();
+            assert_eq!(data["forumProxyStage"], stage);
+            assert_eq!(data["routeMode"], "system_passthrough");
+        }
+        upstream.await.unwrap();
+        notify_network_changed();
+        let status: serde_json::Value = serde_json::from_str(&get_status_json()).unwrap();
+        assert!(status["forumProxyStage"].is_null());
+        stop_gateway();
     }
 
     #[tokio::test]

@@ -1,6 +1,7 @@
 package do_.linux.lindo.ui
 
 import do_.linux.lindo.core.copy.platformCopy
+import do_.linux.lindo.core.links.NativeFeature
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -91,11 +92,12 @@ internal fun MiniAppsPanel(owner: String, back: () -> Unit, web: (String) -> Uni
     LaunchedEffect(tab, filter) { list.scrollToItem(0) }
     LinDoFullScreenPage(onBack = back) {
         LinDoPageTopBar(platformCopy("应用广场", "Kho ứng dụng"), back) {
+            CopyFeatureLink(NativeFeature.APPS)
             IconButton(onClick = { adding = true }) {
                 Icon(I.Plus, platformCopy("通过链接添加", "Thêm bằng liên kết"), Modifier.size(22.dp), palette.activeChipText)
             }
         }
-        DirectoryField(query, { query = it }, platformCopy("搜索本地或粘贴微应用链接", "Tìm trên máy hoặc dán liên kết ứng dụng mini"), "app-search", platformCopy("搜索微应用", "Tìm ứng dụng mini"),
+        LinDoCompactField(query, { query = it }, platformCopy("搜索本地或粘贴微应用链接", "Tìm trên máy hoặc dán liên kết ứng dụng mini"), "app-search", platformCopy("搜索微应用", "Tìm ứng dụng mini"),
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp), search = true)
         Box(Modifier.padding(horizontal = 15.dp)) {
             LinDoSectionTabs(tabs, tab) { select(it) }
@@ -168,7 +170,7 @@ internal fun MiniAppsPanel(owner: String, back: () -> Unit, web: (String) -> Uni
 }
 
 @Composable
-private fun DirectoryField(
+internal fun LinDoCompactField(
     text: String, change: (String) -> Unit, hint: String, tag: String, label: String,
     modifier: Modifier = Modifier, search: Boolean = false
 ) {
@@ -320,12 +322,12 @@ private fun AppEditor(
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (current == null) {
                     Text(platformCopy("微应用链接", "Liên kết ứng dụng mini"), color = p.inkSecondary, fontSize = 13.sp)
-                    DirectoryField(url, { url = it }, "https://linux.do/apps/…", "app-url", platformCopy("微应用链接", "Liên kết ứng dụng mini"))
+                    LinDoCompactField(url, { url = it }, "https://linux.do/apps/…", "app-url", platformCopy("微应用链接", "Liên kết ứng dụng mini"))
                     if (url.isNotBlank() && parsed == null) Text(platformCopy("请填写有效的 LINUX DO 微应用链接", "Hãy nhập liên kết ứng dụng mini LINUX DO hợp lệ"),
                         color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                 }
                 Text(platformCopy("本地名称", "Tên trên máy"), color = p.inkSecondary, fontSize = 13.sp)
-                DirectoryField(name, { typedName = it.take(64) }, platformCopy("选填，默认使用应用 ID", "Không bắt buộc, mặc định dùng ID ứng dụng"), "app-name", platformCopy("应用名称", "Tên ứng dụng"))
+                LinDoCompactField(name, { typedName = it.take(64) }, platformCopy("选填，默认使用应用 ID", "Không bắt buộc, mặc định dùng ID ứng dụng"), "app-name", platformCopy("应用名称", "Tên ứng dụng"))
                 if (current != null) {
                     Text(current.url, color = p.inkTertiary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     TextButton(onClick = remove) {

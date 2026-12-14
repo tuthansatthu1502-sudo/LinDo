@@ -605,13 +605,12 @@ internal fun ChallengeLoopGuidanceNotice(
     val env = NetworkPolicyEngine.currentChallengeLoopNetworkEnv()
     val hintText = when (env) {
         ChallengeLoopNetworkEnv.SIDE_ROUTER_FAKE_IP ->
-            platformCopy("检测到路由器/旁路由代理，当前节点多人共用导致站点频繁要求验证（并非 LinDo 故障）。建议换一个固定的冷门节点，或在路由器规则中为 linux.do 与 challenges.cloudflare.com 指定固定单节点。", "Phát hiện proxy qua router/router phụ. Nút hiện tại dùng chung nhiều người nên trang liên tục yêu cầu xác minh (không phải lỗi LinDo). Nên đổi sang một nút cố định ít người dùng, hoặc trong quy tắc router chỉ định một nút cố định cho linux.do và challenges.cloudflare.com.")
-        ChallengeLoopNetworkEnv.LOCAL_VPN ->
-            platformCopy("检测到当前代理/VPN 节点可能多人共用，导致站点频繁要求验证（并非 LinDo 故障）。建议换一个固定的冷门节点，或在梯子分应用代理中排除 LinDo。", "Nút proxy/VPN hiện tại có thể dùng chung nhiều người nên trang liên tục yêu cầu xác minh (không phải lỗi LinDo). Nên đổi sang một nút cố định ít người dùng, hoặc loại LinDo khỏi proxy theo ứng dụng của VPN.")
+            platformCopy("近期多次验证。检测到 Fake-IP，请检查 linux.do 和 challenges.cloudflare.com 是否使用同一出口。", "Gần đây phải xác minh nhiều lần. Phát hiện Fake-IP, hãy kiểm tra linux.do và challenges.cloudflare.com có dùng cùng một đường ra không.")
+        ChallengeLoopNetworkEnv.LOCAL_VPN,
         ChallengeLoopNetworkEnv.SYSTEM_PROXY ->
-            platformCopy("检测到当前系统代理节点可能多人共用，导致站点频繁要求验证（并非 LinDo 故障）。建议换一个固定的冷门节点，或在系统 Wi-Fi 设置中关闭代理后使用内置直连。", "Nút proxy hệ thống hiện tại có thể dùng chung nhiều người nên trang liên tục yêu cầu xác minh (không phải lỗi LinDo). Nên đổi sang một nút cố định ít người dùng, hoặc tắt proxy trong cài đặt Wi-Fi rồi dùng kết nối trực tiếp tích hợp.")
+            platformCopy("近期多次验证。请检查代理或 VPN 的分流规则，验证期间尽量保持同一出口。", "Gần đây phải xác minh nhiều lần. Hãy kiểm tra quy tắc chia luồng của proxy hoặc VPN, giữ cùng một đường ra trong lúc xác minh.")
         ChallengeLoopNetworkEnv.DIRECT ->
-            platformCopy("当前网络出口近期频繁触发站点安全检查，建议稍后再试或切换网络环境。", "Đường mạng hiện tại gần đây liên tục kích hoạt kiểm tra bảo mật của trang. Hãy thử lại sau hoặc đổi mạng.")
+            platformCopy("近期多次验证。若验证后仍反复出现，请导出全部诊断日志以便排查。", "Gần đây phải xác minh nhiều lần. Nếu vẫn lặp lại sau khi xác minh, hãy xuất toàn bộ nhật ký chẩn đoán để kiểm tra.")
     }
     Column(
         modifier = modifier

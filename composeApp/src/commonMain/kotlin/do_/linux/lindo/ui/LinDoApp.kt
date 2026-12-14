@@ -1,6 +1,8 @@
 package do_.linux.lindo.ui
 
 import do_.linux.lindo.core.copy.platformCopy
+import do_.linux.lindo.core.links.NativeFeature
+import do_.linux.lindo.core.links.resolveFeature
 
 import do_.linux.lindo.core.update.AppUpdateManager
 import do_.linux.lindo.core.network.QrLoginManager
@@ -270,6 +272,8 @@ import do_.linux.lindo.core.diagnostics.DiagnosticCategory
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
 import do_.linux.lindo.core.badge.UniversalBadgeEngine
 import do_.linux.lindo.core.render.postPreviewText
+import do_.linux.lindo.core.render.InlineReplyPreview
+import do_.linux.lindo.core.render.inlineReplyPreview
 import do_.linux.lindo.core.render.postQuoteMarkup
 import do_.linux.lindo.core.render.DiscourseAstParser
 import do_.linux.lindo.core.render.PostBlockNode
@@ -471,16 +475,16 @@ internal fun buildLinDoPalette(
                 inkSecondary = Color(0xFF525866),
                 inkTertiary = Color(0xFF687080),
                 hairline = Color(0xFFE9ECF0),
-                accent = Color(0xFF111827),
-                brandGold = Color(0xFF111827),
-                logoDoColor = Color(0xFF525866),
-                tabIndicatorColor = Color(0xFF111827),
-                activeChipBg = Color(0xFFEEF0F4),
-                activeChipText = Color(0xFF111827),
-                publishBtnBg = Color(0xFF111827),
+                accent = option.lightChipText,
+                brandGold = option.lightChipText,
+                logoDoColor = option.swatchColor,
+                tabIndicatorColor = option.lightChipText,
+                activeChipBg = androidx.compose.ui.graphics.lerp(Color.White, option.lightChipText, 0.08f),
+                activeChipText = option.lightChipText,
+                publishBtnBg = option.lightChipText,
                 publishBtnContent = Color(0xFFFFFFFF),
-                successContainer = Color(0xFFF3F4F6),
-                onSuccessContainer = Color(0xFF111827),
+                successContainer = Color(0xFFE6F5ED),
+                onSuccessContainer = Color(0xFF166343),
                 visualStyle = LinDoVisualStyle.LIGHTWEIGHT
             )
         } else {
@@ -501,16 +505,16 @@ internal fun buildLinDoPalette(
                 inkSecondary = Color(0xFF949BA8),
                 inkTertiary = Color(0xFF7D8492),
                 hairline = Color(0xFF23262E),
-                accent = Color(0xFFECEEF2),
-                brandGold = Color(0xFFECEEF2),
-                logoDoColor = Color(0xFF9CA3AF),
-                tabIndicatorColor = Color(0xFFECEEF2),
-                activeChipBg = Color(0xFF22252C),
-                activeChipText = Color(0xFFECEEF2),
-                publishBtnBg = Color(0xFFECEEF2),
+                accent = option.darkChipText,
+                brandGold = option.darkChipText,
+                logoDoColor = option.swatchColor,
+                tabIndicatorColor = option.darkChipText,
+                activeChipBg = androidx.compose.ui.graphics.lerp(Color(0xFF111214), option.darkChipText, 0.13f),
+                activeChipText = option.darkChipText,
+                publishBtnBg = option.darkChipText,
                 publishBtnContent = Color(0xFF111214),
-                successContainer = Color(0xFF1A1D22),
-                onSuccessContainer = Color(0xFFECEEF2),
+                successContainer = Color(0xFF15352D),
+                onSuccessContainer = Color(0xFF77DAB1),
                 visualStyle = LinDoVisualStyle.LIGHTWEIGHT
             )
         }
@@ -1572,7 +1576,7 @@ internal fun LinDoCategoryLabel(
             imageVector = categoryIcon,
             contentDescription = null,
             modifier = Modifier.size(iconSize),
-            tint = if (palette.isLightweight) palette.inkTertiary else officialColor
+            tint = officialColor
         )
         if (isRestricted) {
             Icon(
@@ -1620,7 +1624,7 @@ internal fun LinDoTopicTagBadge(
                 imageVector = tagVisual.first,
                 contentDescription = null,
                 modifier = Modifier.size(11.dp),
-                tint = if (palette.isLightweight) palette.inkTertiary else tagVisual.second
+                tint = tagVisual.second
             )
         } else {
             Icon(
@@ -2302,8 +2306,14 @@ internal fun LinDoApp(
             UserApiKeyAuthManager.currentUser?.username?.takeIf { it.isNotBlank() && it != "linuxdo_user" }
         )
     }
-    var isGuestMode by remember { mutableStateOf(false) }
-    var sessionExpiredBannerUser by remember { mutableStateOf<String?>(UserApiKeyAuthManager.expiredSessionUsername) }
+    val guestReturn = remember { GuestReturn() }
+    var feature by remember { mutableStateOf<NativeFeature?>(null) }
+    var isGuestMode by remember {
+        mutableStateOf(guestBoot(GuestStartup.choice, wasAuthorized, GuestStartup.deferred || SavedAccounts.busy || otpExchangeInProgress))
+    }
+    var sessionExpiredBannerUser by remember {
+        mutableStateOf(UserApiKeyAuthManager.expiredSessionUsername ?: "".takeIf { GuestStartup.choice == GuestChoice.EXPIRED })
+    }
     var guestLoginPrompt by remember { mutableStateOf<GuestLoginPrompt?>(null) }
     var activeWebLoginUrl by remember { mutableStateOf<String?>(null) }
     val loginPageOpen = remember(activeWebLoginUrl) { activeWebLoginUrl?.let(::webPagePurpose) == WebPagePurpose.LOGIN }
@@ -2516,7 +2526,18 @@ internal fun LinDoApp(
         PlatformSessionRecovery.preferredVerifyPageUrl = null
     }
 
+    fun openDiagnosticChat(channel: Int) {
+        showAboutSheet = false
+        community.open("https://linux.do/chat/c/-/$channel")
+    }
+
+    fun openFeature(item: NativeFeature) {
+        if (authCompleting || SavedAccounts.busy || showSiteVerifySheet) return
+        if (item == NativeFeature.APPS) community.open(CommunityPage.APPS.web) else feature = item
+    }
+
     fun openWebPage(url: String) {
+        resolveFeature(url)?.let { openFeature(it); return }
         rootFocusManager.clearFocus(force = true)
         rootKeyboardController?.hide()
         guestLoginPrompt = null
@@ -2569,6 +2590,7 @@ internal fun LinDoApp(
     }
 
     fun requestGuestLogin(scenario: GuestGateScenario) {
+        if (scenario == GuestGateScenario.PUBLISH_TOPIC) guestReturn.newTopic = true
         requestGuestLogin(scenario.titleCopy.text, scenario.subtitleCopy.text)
     }
 
@@ -3284,7 +3306,7 @@ internal fun LinDoApp(
                     LinuxDoRepository.prepareForManualRecovery()
                 }
                 val dispatchNowMs = System.currentTimeMillis()
-                val shouldTrackVisit = isManualRetry || (dispatchNowMs - lastTopicVisitTrackedAtMs >= 1_800L)
+                val shouldTrackVisit = isAuthorized && (isManualRetry || dispatchNowMs - lastTopicVisitTrackedAtMs >= 1_800L)
                 if (shouldTrackVisit) {
                     lastTopicVisitTrackedAtMs = dispatchNowMs
                 }
@@ -3767,6 +3789,7 @@ internal fun LinDoApp(
 
     LaunchedEffect(SavedAccounts.busy) {
         if (SavedAccounts.busy) {
+            guestReturn.clear()
             resetSessionUiState()
             wasAuthorized = false
             lastAuthenticatedUsername = null
@@ -3820,17 +3843,40 @@ internal fun LinDoApp(
             lastAuthenticatedUsername = nowUsername
             isGuestMode = false
             sessionExpiredBannerUser = null
+            GuestStartup.select(GuestChoice.WELCOME)
             UserApiKeyAuthManager.clearExpiredSessionNotice()
             guestLoginPrompt = null
             cancelPendingVerifyModalIfAny()
             activeWebLoginUrl = null
             showAuthSheet = false
+            val resume = guestReturn.waiting?.takeIf { !switchedUser && activeTopicSummary?.id == it.topic &&
+                (mobileShowingDetail || isWideLayout) }
+            val recipient = guestReturn.resumeRecipient(nowUsername, switchedUser)
+            if (recipient != null) {
+                inspectedUsername = null
+                returnToGlobalSearchAfterInspect = false
+                pmInitialDraft = null
+                pmStart = null
+                pmInitialRecipient = recipient
+                showPrivateMessagesSheet = true
+            }
+            if (!switchedUser && guestReturn.newTopic) showCreateTopicSheet = true
+            if (!switchedUser && guestReturn.restrictedCategory != null) {
+                selectedCategoryId = guestReturn.restrictedCategory
+                selectedTag = null
+                currentTab = MainTab.HOME
+            }
+            guestReturn.clear()
             loadTopics(currentSort, selectedCategoryId, selectedTag, currentTopPeriod)
             if (!switchedUser) {
                 topicDetailUiCache.clear()
-                activeTopicSummary?.let { openTopic(it, activeTargetPostNumber, bypassCache = true) }
+                activeTopicSummary?.takeIf { recipient == null && (mobileShowingDetail || isWideLayout) }?.let {
+                    openTopic(it, resume?.floor ?: activeTargetPostNumber, bypassCache = true)
+                    guestReturn.ready = resume
+                }
             }
         } else if (!nowAuth && wasAuthorized) {
+            guestReturn.clear()
             val expiredUser = UserApiKeyAuthManager.expiredSessionUsername
             wasAuthorized = false
             lastAuthenticatedUsername = null
@@ -3841,11 +3887,25 @@ internal fun LinDoApp(
             if (expiredUser != null) {
                 // 被动会话过期：保留当前公开阅读现场并平滑切入访客模式，同时弹出统一「登录已过期 · 重新登录」提示条
                 sessionExpiredBannerUser = expiredUser
+                if (GuestStartup.persist != null) GuestStartup.select(GuestChoice.EXPIRED)
+                topicDetailUiCache.clear()
+                // Do not issue a second homepage request merely because the session expired.
+                topics = topics.filter { LinuxDoRepository.findCategoryById(it.categoryId)?.readRestricted == false }
+                    .map { it.copy(unreadPosts = 0, unseen = false) }
+                discoverHotTopics = emptyList()
+                if (activeTopicDetail?.archetype != "regular" || activeTopicSummary?.let {
+                        LinuxDoRepository.findCategoryById(it.categoryId)?.readRestricted
+                    } != false) {
+                    activeTopicSummary = null
+                    activeTopicDetail = null
+                    mobileShowingDetail = false
+                }
                 isGuestMode = true
                 if (currentTab !in setOf(MainTab.HOME, MainTab.DISCOVER)) {
                     currentTab = MainTab.HOME
                 }
-                if (topics.isEmpty()) {
+                if (topics.isEmpty() && !LinuxDoRepository.isRateLimitedNow() &&
+                    !LinuxDoRepository.isChallengeCooldownActive() && !NetworkRecoveryPolicy.verifying) {
                     loadTopics(currentSort, selectedCategoryId, selectedTag, currentTopPeriod)
                 }
             } else {
@@ -3966,11 +4026,11 @@ internal fun LinDoApp(
     suspend fun refreshEditedTopic(topicId: Int) {
         val previous = activeTopicDetail?.takeIf { it.id == topicId } ?: return
         val summary = activeTopicSummary?.takeIf { it.id == topicId } ?: return
-        val refreshed = LinuxDoRepository.fetchTopicDetail(topicId, summary, trackVisit = false)
+        val refreshed = LinuxDoRepository.fetchTopicDetail(topicId, summary, trackVisit = false, background = true)
         if (refreshed.loadError != null || refreshed.posts.isEmpty()) return
         val knownIds = previous.streamIds.toHashSet().also { ids -> refreshed.posts.forEach { ids.add(it.id) } }
         val tailIds = refreshed.streamIds.filterNot { it in knownIds }.takeLast(20)
-        val tail = if (tailIds.isEmpty()) emptyList() else LinuxDoRepository.fetchMoreTopicPosts(topicId, tailIds)
+        val tail = if (tailIds.isEmpty()) emptyList() else LinuxDoRepository.fetchMoreTopicPosts(topicId, tailIds, background = true)
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
         if (activeTopicDetail === previous && activeTopicSummary?.id == topicId) {
             syncUpdatedTopicDetail(mergeMessageBusTopicRefresh(previous, refreshed, tail))
@@ -3989,6 +4049,7 @@ internal fun LinDoApp(
         activeWebLoginUrl = null
         PlatformWebLoginHost.armOneShotForceRefresh(false)
         if (closedUrl?.let(::webPagePurpose) == WebPagePurpose.LOGIN) {
+            if (!UserApiKeyAuthManager.isAuthorized()) guestReturn.clear()
             LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "WebLogin", "用户关闭了登录页")
         }
         if (closedUrl != null && do_.linux.lindo.core.network.webPagePurpose(closedUrl) == do_.linux.lindo.core.network.WebPagePurpose.VERIFICATION) {
@@ -4008,6 +4069,7 @@ internal fun LinDoApp(
             }
             return
         }
+        if (closedUrl?.let(::webPagePurpose) == WebPagePurpose.LOGIN && !UserApiKeyAuthManager.isAuthorized()) return
         if (wasEditingProfile) syncUserProfile()
         if (wasLinuxDoPage && !isConnectWebUrl(closedUrl.orEmpty())) {
             scope.launch {
@@ -4127,6 +4189,7 @@ internal fun LinDoApp(
         if (cid != null) {
             val catMeta = LinuxDoRepository.findCategoryById(cid)
             if (shouldGateCategoryForGuest(isAuthorized = isAuthorized, category = catMeta)) {
+                guestReturn.restrictedCategory = cid
                 requestGuestLogin(
                     title = LinDoAuthCopy.GUEST_RESTRICTED_CATEGORY_TITLE.format(catMeta!!.displayName),
                     subtitle = LinDoAuthCopy.GUEST_RESTRICTED_CATEGORY_SUBTITLE.text
@@ -4170,6 +4233,7 @@ internal fun LinDoApp(
 
     // 站内链接原生智能路由：点击帖子内的话题、标签、分类、用户名片链接时直接在 App 原生界面打开，避免跳转 WebView 触发 Cloudflare 验证
     fun openSmartUrl(rawUrl: String, returnSheet: MobileDetailReturnSheet? = null) {
+        resolveFeature(rawUrl)?.let { openFeature(it); return }
         val rawTrimmed = rawUrl.trim()
         if (rawTrimmed.isEmpty()) return
         val trimmed = when {
@@ -4329,9 +4393,31 @@ internal fun LinDoApp(
         }
     }
 
+    LaunchedEffect(activeTopicSummary?.id, currentTab, mobileShowingDetail, isWideLayout) {
+        val target = guestReturn.waiting ?: guestReturn.ready ?: return@LaunchedEffect
+        if (target.topic != activeTopicSummary?.id || currentTab != MainTab.HOME || (!mobileShowingDetail && !isWideLayout)) {
+            guestReturn.clear()
+        }
+    }
+    LaunchedEffect(isAuthorized, GuestStartup.deferred, SavedAccounts.busy, authCompleting) {
+        if (isAuthorized) {
+            if (!authCompleting && !SavedAccounts.busy) GuestStartup.select(GuestChoice.WELCOME)
+        } else if (guestBoot(GuestStartup.choice, false, GuestStartup.deferred || SavedAccounts.busy || authCompleting) &&
+            !showAuthSheet && !wasAuthorized) {
+            isGuestMode = true
+        }
+    }
+    LaunchedEffect(homeReady, isGuestMode, isAuthorized, authCompleting, SavedAccounts.busy) {
+        if (!homeReady || !isGuestMode || isAuthorized || authCompleting || SavedAccounts.busy) return@LaunchedEffect
+        if (!LinuxDoRepository.isRateLimitedNow() && !LinuxDoRepository.isChallengeCooldownActive() &&
+            !NetworkRecoveryPolicy.verifying) LinuxDoRepository.syncSiteCategories()
+    }
     var initialFeedBootstrapped by remember { mutableStateOf(false) }
     LaunchedEffect(isAuthorized, isGuestMode) {
-        if (!isAuthorized && !isGuestMode) return@LaunchedEffect
+        if (!isAuthorized && !isGuestMode) {
+            initialFeedBootstrapped = false
+            return@LaunchedEffect
+        }
         if (initialFeedBootstrapped) return@LaunchedEffect
         initialFeedBootstrapped = true
         if (topics.isEmpty() && loadTopicsJob?.isActive != true) {
@@ -4737,6 +4823,9 @@ internal fun LinDoApp(
         LocalIsWebModalActive provides (activeWebLoginUrl != null),
         LocalOpenInAppWebUrl provides ::openWebPage,
         LocalRequestGuestLogin provides ::requestGuestLogin,
+        LocalGuestReturn provides guestReturn,
+        LocalFeatureOpen provides rememberUpdatedFeatureOpen(::openFeature),
+        androidx.compose.ui.platform.LocalUriHandler provides featureUriHandler(::openFeature),
         LocalMacTitleBarInset provides macTitleBarInset,
         LocalDensity provides scaledDensity
     ) {
@@ -5172,6 +5261,7 @@ internal fun LinDoApp(
                                         pmInitialRecipient = AuthorFeedbackSpec.AUTHOR_USERNAME
                                         showPrivateMessagesSheet = true
                                     } else {
+                                        guestReturn.privateRecipient = AuthorFeedbackSpec.AUTHOR_USERNAME
                                         requestGuestLogin(
                                             title = LinDoAuthCopy.GUEST_PRIVATE_MESSAGE_TITLE.text,
                                             subtitle = LinDoAuthCopy.GUEST_PRIVATE_MESSAGE_SUBTITLE.format(
@@ -5247,6 +5337,7 @@ internal fun LinDoApp(
                         if (!useWideLayout || !autoOpenFirstTopic || !canAutoOpenFirstTopic(readerClosed, readerManuallyCollapsed) || currentTab != MainTab.HOME ||
                             (!isAuthorized && !isGuestMode) || activeTopicSummary != null) return@LaunchedEffect
                         val first = topics.firstOrNull { !it.pinned } ?: topics.firstOrNull() ?: return@LaunchedEffect
+                        if (!isAuthorized && LinuxDoRepository.findCategoryById(first.categoryId)?.readRestricted != false) return@LaunchedEffect
                         isReaderPaneCollapsed = false
                         activeTopicSummary = first
                         openTabs?.open(first)
@@ -5281,15 +5372,10 @@ internal fun LinDoApp(
                                 secondaryActionIcon = LinDoIcons.Globe,
                                 onToggleDark = { updateThemePref(!isDarkTheme) },
                                 onGuestBrowse = {
-                                    isGuestMode = true
-                                    if (currentSort !in setOf(FeedSortFilter.LATEST, FeedSortFilter.TOP)) {
+                                    if (!GuestStartup.deferred && !SavedAccounts.busy && !authCompleting && !UserApiKeyAuthManager.isAuthorized()) {
                                         currentSort = FeedSortFilter.LATEST
-                                    }
-                                    if (topics.isEmpty() && !isLoadingTopics) {
-                                        loadTopics(FeedSortFilter.LATEST, null)
-                                    }
-                                    scope.launch {
-                                        runCatching { LinuxDoRepository.syncSiteCategories() }
+                                        isGuestMode = true
+                                        sessionExpiredBannerUser = null
                                     }
                                 }
                             )
@@ -6231,6 +6317,8 @@ internal fun LinDoApp(
                     )
                 }
 
+                FeatureOverlay(feature, themeStyle, ::updateThemeStyle, ::openDiagnosticChat) { feature = null }
+
                 val pendingMobileUpdate = if (AppUpdateManager.betaDialogVisible) {
                     AppUpdateManager.betaUpdateInfo
                 } else {
@@ -6248,11 +6336,12 @@ internal fun LinDoApp(
 
                 if (showDebugDiagnosticsSheet) {
                     DebugDiagnosticsSheet(
+                        onChat = ::openDiagnosticChat,
                         onDismiss = { showDebugDiagnosticsSheet = false }
                     )
                 }
 
-                if (showPrivateMessagesSheet) {
+                if (showPrivateMessagesSheet && isAuthorized) {
                     val uname = fullUserProfile?.username ?: currentUser?.username.orEmpty()
                     UserPrivateMessagesSheet(
                         username = uname,
@@ -6364,6 +6453,7 @@ internal fun LinDoApp(
                                 pmInitialRecipient = targetUser
                                 showPrivateMessagesSheet = true
                             } else {
+                                guestReturn.privateRecipient = targetUser
                                 requestGuestLogin(
                                     title = LinDoAuthCopy.GUEST_PRIVATE_MESSAGE_TITLE.text,
                                     subtitle = LinDoAuthCopy.GUEST_PRIVATE_MESSAGE_SUBTITLE.format(targetUser)
@@ -6411,7 +6501,7 @@ internal fun LinDoApp(
                             openQrLoginInstead()
                         },
                         onOpenSavedAccounts = (::openAccountManagement).takeIf { SavedAccounts.accounts.isNotEmpty() },
-                        onDismiss = { guestLoginPrompt = null }
+                        onDismiss = { guestReturn.clear(); guestLoginPrompt = null }
                     )
                 }
 
@@ -6441,7 +6531,7 @@ internal fun LinDoApp(
                             showLogoutConfirm = true
                             showAuthSheet = false
                         },
-                        onDismiss = { showAuthSheet = false }
+                        onDismiss = { guestReturn.clear(); showAuthSheet = false }
                     )
                 }
 
@@ -6494,6 +6584,7 @@ internal fun LinDoApp(
                 if (showLogoutConfirm) LinDoConfirmDialog(
                     title = LinDoAuthCopy.CONFIRM_LOGOUT_TITLE.text,
                     confirmLabel = LinDoAuthCopy.CONFIRM_LOGOUT_ACTION.text,
+                    destructive = true,
                     onDismiss = { showLogoutConfirm = false }, onConfirm = {
                         showLogoutConfirm = false
                         wasAuthorized = false
@@ -6501,6 +6592,8 @@ internal fun LinDoApp(
                         sessionExpiredBannerUser = null
                         UserApiKeyAuthManager.clearExpiredSessionNotice()
                         isGuestMode = false
+                        GuestStartup.select(GuestChoice.WELCOME)
+                        guestReturn.clear()
                         resetSessionUiState()
                         UserApiKeyAuthManager.logout()
                         selectedCategoryId = null
@@ -6527,6 +6620,7 @@ internal fun LinDoApp(
                         animatedAvatar = fullUserProfile?.animatedAvatar ?: currentUser?.animatedAvatar,
                         initialMode = initialQrMode,
                         onDismiss = {
+                            guestReturn.clear()
                             qrLoginSheetMode = null
                             if (SavedAccounts.adding) {
                                 scope.launch { runCatching { SavedAccounts.cancelAdd() } }
@@ -6591,7 +6685,7 @@ internal fun LinDoApp(
                                     if (completingLogin && UserApiKeyAuthManager.isAuthorized()) {
                                         windowOtp?.let(LinuxDoRepository::completeQrLogin)
                                         windowOtp = null
-                                        if (wasAlreadyAuth || activeTopicSummary == null) {
+                                        if (wasAlreadyAuth || (activeTopicSummary == null && !isGuestMode)) {
                                             currentTab = MainTab.HOME
                                             LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "WebLogin", "已关闭登录页并返回首页")
                                             mobileShowingDetail = false
@@ -9890,12 +9984,13 @@ internal fun CommunityHomeFeedPane(
     }
 }
 
+private val ChatUnreadDotSize = 8.dp
+
 @Composable
 private fun ChatUnreadDot(modifier: Modifier = Modifier) {
     val palette = LocalPalette.current
-    val dotColor = if (palette.isLightweight) palette.inkPrimary else Color(0xFFEF4444)
-    val dotShape = if (palette.isLightweight) RectangleShape else CircleShape
-    Box(modifier.size(8.dp).background(dotColor, dotShape)
+    val dotColor = if (palette.isLightweight) Color(0xFFE05A56) else Color(0xFFEF4444)
+    Box(modifier.size(ChatUnreadDotSize).background(dotColor, CircleShape)
         .semantics { contentDescription = platformCopy("有未读聊天", "Có tin nhắn chưa đọc") })
 }
 
@@ -9904,7 +9999,8 @@ internal fun LinDoSectionTabs(
     labels: List<String>,
     selectedIndex: Int,
     fontSize: TextUnit = 15.sp,
-    unreadIndex: Int? = null,
+    unreadTabIndex: Int? = null,
+    showUnreadDot: Boolean = false,
     spacing: Dp = 18.dp,
     onSelect: (Int) -> Unit
 ) {
@@ -9915,6 +10011,8 @@ internal fun LinDoSectionTabs(
     ) {
         labels.forEachIndexed { index, label ->
             val selected = index == selectedIndex
+            // Reserve space inside the scroll viewport even after the dot clears.
+            val badgeSpace = if (index == unreadTabIndex) ChatUnreadDotSize + 2.dp else 0.dp
             val interactionSource = remember { MutableInteractionSource() }
             val hovered by interactionSource.collectIsHoveredAsState()
             Box(
@@ -9933,6 +10031,7 @@ internal fun LinDoSectionTabs(
             ) {
                 Text(
                     text = label,
+                    modifier = Modifier.padding(end = badgeSpace),
                     fontSize = fontSize,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     color = when {
@@ -9943,11 +10042,11 @@ internal fun LinDoSectionTabs(
                     maxLines = 1,
                     softWrap = false
                 )
-                if (index == unreadIndex) {
-                    ChatUnreadDot(Modifier.align(Alignment.TopEnd).offset(x = 5.dp, y = 8.dp))
+                if (index == unreadTabIndex && showUnreadDot) {
+                    ChatUnreadDot(Modifier.align(Alignment.TopEnd).padding(top = 8.dp))
                 }
                 if (selected) {
-                    Box(Modifier.align(Alignment.BottomCenter).width(14.dp).height(3.dp)
+                    Box(Modifier.align(Alignment.BottomCenter).padding(end = badgeSpace).width(14.dp).height(3.dp)
                         .background(palette.tabIndicatorColor, CircleShape))
                 }
             }
@@ -11032,6 +11131,31 @@ internal fun CommunityTopicReaderPane(
     val readerGuestLoginGate = LocalRequestGuestLogin.current
     var solutionBusyPostId by remember(summary.id) { mutableStateOf<Int?>(null) }
     var readerActionNotice by remember(summary.id) { mutableStateOf<String?>(null) }
+    val guestResume = LocalGuestReturn.current
+    fun requestReplyLogin(post: PostItemModel? = null, quote: String = "") {
+        guestResume?.waiting = GuestReply(summary.id, post?.postNumber, post?.id, quote)
+        readerGuestLoginGate?.invoke(
+            post?.let { platformCopy("登录后回复 ${it.postNumber} 楼", "Đăng nhập để trả lời tầng ${it.postNumber}") } ?: GuestGateScenario.REPLY_TOPIC.titleCopy.text,
+            post?.let { platformCopy("登录后回到这里，继续回复 @${it.username}。", "Sau khi đăng nhập, quay lại đây để tiếp tục trả lời @${it.username}.") } ?: GuestGateScenario.REPLY_TOPIC.subtitleCopy.text
+        ) ?: onRequestLogin()
+    }
+    LaunchedEffect(isAuthorized, guestResume?.ready, detail, isLoading) {
+        val waiting = guestResume?.ready ?: return@LaunchedEffect
+        if (!isAuthorized || waiting.topic != summary.id || isLoading || detail == null) return@LaunchedEffect
+        guestResume.ready = null
+        val target = posts.firstOrNull { it.id == waiting.post && it.postNumber == waiting.floor }
+        if (detail.loadError != null || detail.unavailable || detail.closed || detail.archived ||
+            detail.archetype != "regular" || (waiting.post != null && target == null)) {
+            readerActionNotice = platformCopy("暂时无法回复原楼层，请确认帖子状态", "Chưa thể trả lời bài gốc, hãy kiểm tra trạng thái chủ đề")
+        } else {
+            replyTargetPostNumber = target?.postNumber
+            replyTargetUsername = target?.username
+            replyInitialQuote = if (target != null && waiting.quote.isNotBlank())
+                postQuoteMarkup(target.username, target.postNumber, summary.id, waiting.quote) else ""
+            replyCloudDraft = null
+            showReplySheet = true
+        }
+    }
     LaunchedEffect(readerActionNotice) {
         if (readerActionNotice != null) {
             delay(2_400L)
@@ -12057,7 +12181,7 @@ internal fun CommunityTopicReaderPane(
 
     fun openTopicReply() {
         if (!readerAuthorized) {
-            onRequestLogin()
+            requestReplyLogin()
             return
         }
         replyTargetPostNumber = null
@@ -12947,10 +13071,7 @@ internal fun CommunityTopicReaderPane(
                     },
                     onReplyFloor = { targetPost ->
                         if (!UserApiKeyAuthManager.isAuthorized()) {
-                            requestGuestLogin?.invoke(
-                                GuestGateScenario.REPLY_TOPIC.titleCopy.text,
-                                GuestGateScenario.REPLY_TOPIC.subtitleCopy.text
-                            ) ?: onRequestLogin()
+                            requestReplyLogin(targetPost)
                         } else {
                             replyTargetPostNumber = targetPost.postNumber
                             replyTargetUsername = targetPost.username
@@ -12961,10 +13082,7 @@ internal fun CommunityTopicReaderPane(
                     },
                     onQuoteFloor = { targetPost, selection ->
                         if (!UserApiKeyAuthManager.isAuthorized()) {
-                            requestGuestLogin?.invoke(
-                                GuestGateScenario.REPLY_TOPIC.titleCopy.text,
-                                GuestGateScenario.REPLY_TOPIC.subtitleCopy.text
-                            ) ?: onRequestLogin()
+                            requestReplyLogin(targetPost, selection ?: postPreviewText(targetPost.cookedHtml).take(160))
                         } else {
                             val quote = selection ?: postPreviewText(targetPost.cookedHtml).take(160)
                             replyTargetPostNumber = targetPost.postNumber
@@ -13262,10 +13380,7 @@ internal fun CommunityTopicReaderPane(
                                     color = palette.brandGold.copy(alpha = 0.88f),
                                     modifier = Modifier.clickable {
                                         if (!UserApiKeyAuthManager.isAuthorized()) {
-                                            requestGuestLogin?.invoke(
-                                                GuestGateScenario.REPLY_TOPIC.titleCopy.text,
-                                                GuestGateScenario.REPLY_TOPIC.subtitleCopy.text
-                                            ) ?: onRequestLogin()
+                                            requestReplyLogin()
                                         } else {
                                             replyTargetPostNumber = null
                                             replyTargetUsername = null
@@ -13579,7 +13694,7 @@ internal fun CommunityTopicReaderPane(
                             .clip(RoundedCornerShape(19.dp))
                             .background(palette.subtleSurface.copy(alpha = 0.72f))
                             .border(0.5.dp, palette.hairline, RoundedCornerShape(19.dp))
-                            .clickable { onRequestLogin() }
+                            .clickable { requestReplyLogin() }
                             .padding(horizontal = 14.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -13943,9 +14058,8 @@ internal fun CommunityTopicReaderPane(
             }
         }
         val effectiveTopicTitle = detail?.title ?: summary.title
-        val replyPreviewSnippet = remember(targetPost, targetFloorNum, effectiveTopicTitle, summary.excerpt) {
-            val postBodyText = targetPost?.let { postPreviewText(it.cookedHtml) }.orEmpty()
-            postBodyText.ifBlank { if (targetFloorNum == null) effectiveTopicTitle else "" }
+        val replyPreview = remember(targetPost?.cookedHtml, targetFloorNum) {
+            if (targetFloorNum == null) null else targetPost?.cookedHtml?.let(::inlineReplyPreview)
         }
         val summaryHasRealOp = op.username.isNotBlank() && (op.username != "linuxdo" || op.avatarTemplate.isNotBlank())
         val replyAvatarUrl = if (targetFloorNum != null && targetFloorNum > 1) {
@@ -13986,7 +14100,7 @@ internal fun CommunityTopicReaderPane(
             replyToDisplayName = replyDisplayName,
             replyToAvatarUrl = replyAvatarUrl,
             replyToAnimatedAvatar = replyAnimatedAvatar,
-            replyToContentSnippet = replyPreviewSnippet,
+            replyToPreview = replyPreview,
             initialRaw = if (replyCloudDraft != null) "" else replyInitialQuote,
             initialDraft = replyCloudDraft,
             exitInterceptor = composerExitInterceptor,
@@ -16446,7 +16560,7 @@ internal fun CommunityPostContent(
                 if (repliedHtml == null && resolvedTopicId > 0 && fetchedParentPost == null) {
                     loadingUnloadedParent = true
                     fetchedParentPost = runCatching {
-                        LinuxDoRepository.fetchPostByNumber(resolvedTopicId, targetReplyFloorNum)
+                        LinuxDoRepository.fetchPostByNumber(resolvedTopicId, targetReplyFloorNum, background = true)
                     }.getOrNull()
                     loadingUnloadedParent = false
                 }
@@ -16457,17 +16571,8 @@ internal fun CommunityPostContent(
                 ?: fetchedParentPost?.displayName?.takeIf { it.isNotBlank() }
                 ?: effectiveParentUsername
             val effectiveParentAvatar = targetReplyAvatarTemplate.ifBlank { fetchedParentPost?.avatarTemplate.orEmpty() }
-            val repliedSnippet = remember(effectiveParentHtml) {
-                effectiveParentHtml?.let(::postPreviewText)?.take(200).orEmpty()
-            }
-            val parentThumbnailUrl = remember(effectiveParentHtml) {
-                effectiveParentHtml?.let { html ->
-                    Regex("""<img[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-                        .find(html)?.groupValues?.getOrNull(1)
-                        ?.takeIf { !it.contains("/images/emoji/") && !it.contains("user_avatar") }
-                        ?.let { LinuxDoSiteRules.resolveUrl(it) }
-                }
-            }
+            val reference = remember(effectiveParentHtml) { effectiveParentHtml?.let(::inlineReplyPreview) }
+            val repliedSnippet = reference?.referenceText.orEmpty().take(200)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -16533,17 +16638,7 @@ internal fun CommunityPostContent(
                             )
                         }
                     }
-                    if (!parentThumbnailUrl.isNullOrBlank()) {
-                        AsyncImage(
-                            model = parentThumbnailUrl,
-                            contentDescription = platformCopy("原楼缩略图", "Ảnh thu nhỏ của bài gốc"),
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(palette.subtleSurface)
-                        )
-                    }
+                    reference?.media?.firstOrNull()?.let { ReplyPreviewMark(it) }
                     Icon(LinDoIcons.ChevronRight, null, Modifier.size(13.dp), tint = palette.inkTertiary)
                 }
             }
@@ -17780,7 +17875,7 @@ internal fun CommunityMessagesScreen(
                 if (isAuthorized) {
                     val subTabs = MessagesSubTab.entries
                     LinDoSectionTabs(subTabs.map { it.labelCopy.text }, subTabs.indexOf(subTab),
-                        unreadIndex = subTabs.indexOf(MessagesSubTab.CHAT).takeIf { chatUnread }) { idx ->
+                        unreadTabIndex = subTabs.indexOf(MessagesSubTab.CHAT), showUnreadDot = chatUnread) { idx ->
                         val target = subTabs.getOrElse(idx) { MessagesSubTab.NOTIFICATIONS }
                         if (target == MessagesSubTab.CHAT) {
                             onOpenWebUrl("https://linux.do/chat")
@@ -17855,8 +17950,11 @@ internal fun CommunityMessagesScreen(
                 )
             }
         } else if (subTab == MessagesSubTab.PRIVATE_MESSAGES) {
-            // 私信列表与写私信入口
-            if (isLoading && privateMessages.isEmpty()) {
+            // Freeze the rows and branch conditions before creating the lazy item provider.
+            // A refresh can start between composition and measure while the old list is still mounted.
+            val rows = privateMessages
+            val error = loadError
+            if (isLoading && rows.isEmpty()) {
                 Box(Modifier.fillMaxSize().padding(top = messagesTopClearance)) {
                     LinearShimmerTopicSkeletonList()
                 }
@@ -17868,7 +17966,7 @@ internal fun CommunityMessagesScreen(
                         .background(palette.cardSurface),
                     contentPadding = PaddingValues(top = messagesTopClearance + 2.dp, bottom = 128.dp)
                 ) {
-                    if (loadError != null && privateMessages.isEmpty()) {
+                    if (error != null && rows.isEmpty()) {
                         item(key = "pm_error") {
                             Box(
                                 modifier = Modifier
@@ -17878,7 +17976,7 @@ internal fun CommunityMessagesScreen(
                             ) {
                                 LinDoStatePanel(
                                     state = LinDoMascotState.NetworkError,
-                                    detail = loadError!!,
+                                    detail = error,
                                     onRetry = {
                                         manualRecoveryRequested = true
                                         reloadToken++
@@ -17886,7 +17984,7 @@ internal fun CommunityMessagesScreen(
                                 )
                             }
                         }
-                    } else if (privateMessages.isEmpty() && !isLoading) {
+                    } else if (rows.isEmpty()) {
                         item(key = "pm_empty") {
                             Box(
                                 modifier = Modifier
@@ -17897,10 +17995,10 @@ internal fun CommunityMessagesScreen(
                                 LinDoEmptyState(message = LinDoMessagesCopy.EMPTY_PRIVATE_MESSAGES.text, showMascot = true)
                             }
                         }
-                    } else if (privateMessages.isNotEmpty()) {
-                        itemsIndexed(privateMessages, key = { _, m -> m.id }, contentType = { _, _ -> "topic" }) { idx, msg ->
+                    } else {
+                        itemsIndexed(rows, key = { _, m -> m.id }, contentType = { _, _ -> "topic" }) { idx, msg ->
                             PrivateMessageRow(message = msg, owner = username, onOpen = { onSelectMessageTopic(msg) })
-                            if (idx < privateMessages.lastIndex) {
+                            if (idx < rows.lastIndex) {
                                 HorizontalDivider(
                                     modifier = Modifier.padding(horizontal = 14.dp),
                                     thickness = 0.5.dp,
@@ -17912,7 +18010,7 @@ internal fun CommunityMessagesScreen(
                             LinearPulseLoadingFooter(
                                 isLoadingMore = isLoadingMorePm,
                                 hasMore = hasMorePm,
-                                loadedCount = privateMessages.size,
+                                loadedCount = rows.size,
                                 isError = loadMorePmError,
                                 onLoadMore = { loadMorePrivateMessages(isManualRetry = loadMorePmError) }
                             )
@@ -17921,7 +18019,12 @@ internal fun CommunityMessagesScreen(
                 }
             }
         } else {
-            if (isLoading && notifications.isEmpty()) {
+            // Keep the skeleton outside LazyColumn. Its previous provider must not drop
+            // all intervals when the loading flag flips before the next composition.
+            val error = loadError
+            val total = notifications.size
+            val more = hasMoreNotifications
+            if (isLoading && filteredNotifications.isEmpty()) {
                 Box(Modifier.fillMaxSize().padding(top = messagesTopClearance)) {
                     LinearShimmerTopicSkeletonList()
                 }
@@ -17933,8 +18036,7 @@ internal fun CommunityMessagesScreen(
                         .background(palette.cardSurface),
                     contentPadding = PaddingValues(top = messagesTopClearance + 2.dp, bottom = 128.dp)
                 ) {
-                    val error = loadError
-                    if (error != null && notifications.isNotEmpty()) {
+                    if (error != null && total > 0) {
                         item(key = "notif_refresh_error") {
                             LinDoLoadFailure(error) {
                                 manualRecoveryRequested = true
@@ -17942,7 +18044,7 @@ internal fun CommunityMessagesScreen(
                             }
                         }
                     }
-                    if (error != null && notifications.isEmpty()) {
+                    if (error != null && total == 0) {
                         item(key = "notif_error") {
                             Box(
                                 modifier = Modifier
@@ -17960,8 +18062,8 @@ internal fun CommunityMessagesScreen(
                                 )
                             }
                         }
-                    } else if (filteredNotifications.isEmpty() && !isLoading) {
-                        if (categoryFilter != NotificationCategoryFilter.ALL && hasMoreNotifications) {
+                    } else if (filteredNotifications.isEmpty()) {
+                        if (categoryFilter != NotificationCategoryFilter.ALL && more) {
                             item(key = "notif_filter_load_more") {
                                 Column(
                                     modifier = Modifier
@@ -18001,7 +18103,7 @@ internal fun CommunityMessagesScreen(
                                 }
                             }
                         }
-                    } else if (filteredNotifications.isNotEmpty()) {
+                    } else {
                         itemsIndexed(filteredNotifications, key = { _, item -> item.id }, contentType = { _, _ -> "notification" }) { _, item ->
                             val actor = item.actorUsername
                             LinDoNotificationRow(
@@ -18053,7 +18155,7 @@ internal fun CommunityMessagesScreen(
                             )
                         }
                         item(key = "notifications_end_footer") {
-                            if (categoryFilter != NotificationCategoryFilter.ALL && hasMoreNotifications && filteredNotifications.size < 10) {
+                            if (categoryFilter != NotificationCategoryFilter.ALL && more && filteredNotifications.size < 10) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -18080,8 +18182,8 @@ internal fun CommunityMessagesScreen(
                             } else {
                                 LinearPulseLoadingFooter(
                                     isLoadingMore = isLoadingMoreNotifications,
-                                    hasMore = hasMoreNotifications,
-                                    loadedCount = notifications.size,
+                                    hasMore = more,
+                                    loadedCount = total,
                                     isError = loadMoreNotifError,
                                     onLoadMore = { loadMoreNotifications(isManualRetry = loadMoreNotifError) }
                                 )
@@ -18635,7 +18737,7 @@ internal fun CommunityProfileScreen(
                     ExpandableSetting(
                         LinDoIcons.Layers,
                         platformCopy("界面主题", "Giao diện"),
-                        themeStyle.label
+                        themeStyle.label, share = NativeFeature.APPEARANCE
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             SettingsChoices(
@@ -18654,7 +18756,7 @@ internal fun CommunityProfileScreen(
                             )
                             Text(
                                 text = if (themeStyle == LinDoVisualStyle.LIGHTWEIGHT) {
-                                    platformCopy("轻量主题：直角纯平、零动效、统一单色按钮，并自动隐藏全部零度娘元素", "Giao diện nhẹ: góc vuông phẳng, không hiệu ứng, nút đơn sắc và tự ẩn mọi thành phần linh vật")
+                                    platformCopy("保留主题色，关闭装饰动效并隐藏零度娘", "Giữ màu chủ đề, tắt hiệu ứng trang trí và ẩn linh vật")
                                 } else {
                                     platformCopy("标准主题（默认）：保留毛玻璃质感、品牌主题色与完整社区视觉特效", "Giao diện tiêu chuẩn (mặc định): giữ hiệu ứng kính mờ, màu thương hiệu và đầy đủ hiệu ứng hình ảnh")
                                 },
@@ -18667,30 +18769,10 @@ internal fun CommunityProfileScreen(
                     ExpandableSetting(
                         LinDoIcons.Palette,
                         LinDoMessagesCopy.ROW_THEME_COLOR.text,
-                        if (themeStyle == LinDoVisualStyle.LIGHTWEIGHT) platformCopy("中性墨色（轻量）", "Mực trung tính (nhẹ)") else themeOption.label,
-                        valueVisual = {
-                            if (themeStyle == LinDoVisualStyle.LIGHTWEIGHT) {
-                                Box(
-                                    Modifier.size(18.dp)
-                                        .background(palette.inkPrimary, RectangleShape)
-                                        .border(0.5.dp, palette.hairline, RectangleShape)
-                                )
-                            } else {
-                                SettingsThemeSwatch(themeOption)
-                            }
-                        }
+                        themeOption.label,
+                        valueVisual = { SettingsThemeSwatch(themeOption) }
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            SettingsThemeChoices(themeOption, onSelectThemeOption)
-                            if (themeStyle == LinDoVisualStyle.LIGHTWEIGHT) {
-                                Text(
-                                    text = platformCopy("轻量主题下自动收敛为中性墨色；切回标准主题后恢复所选主题色", "Giao diện nhẹ tự dùng màu mực trung tính; chuyển lại giao diện tiêu chuẩn sẽ khôi phục màu đã chọn"),
-                                    fontSize = 12.sp,
-                                    lineHeight = 17.sp,
-                                    color = palette.inkTertiary
-                                )
-                            }
-                        }
+                        SettingsThemeChoices(themeOption, onSelectThemeOption)
                     }
                     if (onOpenAppIcon != null) {
                         val icon = LocalLinDoAppIcon.current ?: LinDoAppIcon.Classic
@@ -18746,6 +18828,7 @@ internal fun CommunityProfileScreen(
                     CustomizationSetting()
                     HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
                     LinDoGroupHeader(text = platformCopy("通用", "Chung"))
+                    if (!isAuthorized) GuestPreferenceRow()
                     NetworkRoutingSetting()
 
                     SettingsToggleRow(
@@ -18933,47 +19016,7 @@ internal fun CommunityProfileScreen(
                         }
                     }
                     if (showBetaConfirmDialog) {
-                        LinDoConfirmDialog(
-                            title = platformCopy("体验 Beta 测试版", "Dùng thử bản Beta"),
-                            detail = buildString {
-                                appendLine(platformCopy("• Beta 版本包含尚未正式发布的新功能与问题修复，可能存在不稳定、闪退或界面调整等情况，建议按需体验。", "• Bản Beta có tính năng mới và bản sửa lỗi chưa phát hành chính thức, có thể không ổn định, bị thoát đột ngột hoặc thay đổi giao diện. Chỉ dùng thử khi cần."))
-                                appendLine(platformCopy("• Beta 版本仅支持在此手动获取，不会触发全局更新弹窗提醒。", "• Bản Beta chỉ tải thủ công tại đây, không hiện hộp thoại nhắc cập nhật chung."))
-                                append(platformCopy("• 正式版发布后，应用仍会照常推送正式版更新提示，并可直接覆盖升级回正式版，不影响现有数据。", "• Khi có bản chính thức, ứng dụng vẫn nhắc cập nhật như thường và có thể cài đè về bản chính thức, không ảnh hưởng dữ liệu hiện có."))
-                            },
-                            dismissLabel = platformCopy("取消", "Hủy"),
-                            confirmLabel = platformCopy("确定", "Xác nhận"),
-                            onDismiss = { showBetaConfirmDialog = false },
-                            onConfirm = {
-                                showBetaConfirmDialog = false
-                                betaCheckFeedback = null
-                                settingScope.launch {
-                                    val res = AppUpdateManager.checkBetaUpdate()
-                                    res.onSuccess { info ->
-                                        if (info.hasUpdate) {
-                                            AppUpdateManager.openBetaDownloadDialog(info)
-                                            AppUpdateManager.downloadAndInstall(
-                                                info = info,
-                                                onFallbackOpenBrowser = { targetUrl ->
-                                                    UserApiKeyAuthManager.openExternalUrlLauncher?.invoke(targetUrl)
-                                                        ?: onOpenWebUrl(targetUrl)
-                                                }
-                                            )
-                                        } else {
-                                            betaCheckFeedback = if (
-                                                info.latestVersionName.isNotBlank() &&
-                                                LinDoDiagnosticLogger.APP_VERSION_NAME.contains('-')
-                                            ) {
-                                                platformCopy("当前已是最新测试版", "Đang dùng bản thử nghiệm mới nhất")
-                                            } else {
-                                                platformCopy("当前暂无可用的新版 Beta 测试版", "Hiện chưa có bản Beta mới")
-                                            }
-                                        }
-                                    }.onFailure {
-                                        betaCheckFeedback = platformCopy("检查失败，请稍后重试", "Kiểm tra thất bại, vui lòng thử lại sau")
-                                    }
-                                }
-                            }
-                        )
+                        BetaCheckPrompt({ showBetaConfirmDialog = false }) { betaCheckFeedback = it }
                     }
 
                     LinDoSettingRow(
@@ -20145,7 +20188,7 @@ private fun TopicReplyComposerSheet(
     replyToDisplayName: String? = null,
     replyToAvatarUrl: String? = null,
     replyToAnimatedAvatar: String? = null,
-    replyToContentSnippet: String? = null,
+    replyToPreview: InlineReplyPreview? = null,
     initialRaw: String = "",
     initialDraft: CloudDraftItem? = null,
     exitInterceptor: ComposerExitInterceptor? = null,
@@ -20163,7 +20206,7 @@ private fun TopicReplyComposerSheet(
         replyToDisplayName = replyToDisplayName,
         replyToAvatarUrl = replyToAvatarUrl,
         replyToAnimatedAvatar = replyToAnimatedAvatar,
-        replyToContentSnippet = replyToContentSnippet,
+        replyToPreview = replyToPreview,
         initialRaw = initialRaw,
         initialDraft = initialDraft,
         exitInterceptor = exitInterceptor,
@@ -20229,6 +20272,7 @@ internal enum class WorkbenchSubPanel(val titleCopy: LinDoComposerCopy?) {
     HEADINGS(LinDoComposerCopy.PANEL_HEADINGS),
     CALLOUT(LinDoComposerCopy.PANEL_CALLOUT),
     TABLE(LinDoComposerCopy.PANEL_INSERT_TABLE),
+    FEATURE(null),
     TEMPLATES(LinDoComposerCopy.INSERT_SITE_TEMPLATE),
     AI_CONTENT(LinDoComposerCopy.LABEL_AI_CONTENT),
     DATE_TIME(LinDoComposerCopy.INSERT_DATE_TIME),
@@ -20236,7 +20280,7 @@ internal enum class WorkbenchSubPanel(val titleCopy: LinDoComposerCopy?) {
     WRAP(LinDoComposerCopy.APPLY_WRAP),
     QUOTE_POST(LinDoComposerCopy.QUOTE_WHOLE_POST);
 
-    val title: String get() = titleCopy?.text.orEmpty()
+    val title: String get() = if (this == FEATURE) platformCopy("插入功能链接", "Chèn liên kết tính năng") else titleCopy?.text.orEmpty()
 }
 
 private data class WorkbenchDrawerToolItem(
@@ -20608,7 +20652,7 @@ internal fun LinDoMarkdownWorkbench(
     }
 
     fun pickMedia(mimeFilter: String) {
-        if (!currentEnabled) return
+        if (!currentEnabled || activeUploadCount > 0) return
         val multiPicker = if (mimeFilter.startsWith("image")) PlatformRichMediaBridge.pickMultipleMedia else null
         if (multiPicker != null) {
             multiPicker(mimeFilter) { pickedList ->
@@ -20633,128 +20677,44 @@ internal fun LinDoMarkdownWorkbench(
     @Composable
     fun renderToolbarRow() {
         if (activeViewMode == WorkbenchViewMode.SOURCE) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("composer_toolbar_dock")
-                    .heightIn(min = if (dockAtBottom) 50.dp else 46.dp)
-                    .background(if (dockAtBottom) palette.cardSurface else Color.Transparent)
-                    .padding(horizontal = if (dockAtBottom) 6.dp else if (fillAvailableHeight) 8.dp else 0.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    WorkbenchDockIconButton(LinDoIcons.Image, LinDoComposerCopy.TOOLBAR_IMAGE.text, isUploadingMedia, enabled && !isUploadingMedia, compact = dockAtBottom) {
-                        pickMedia("image/*")
+            WorkbenchToolbar(
+                dockAtBottom = dockAtBottom,
+                enabled = enabled,
+                uploading = isUploadingMedia,
+                activePanel = activeSubPanel,
+                canUndo = canUndo,
+                canRedo = canRedo,
+                onPickImage = { pickMedia("image/*") },
+                onPickAttachment = { pickMedia("*/*") },
+                onOpenPanel = { openDrawerPanel(it) },
+                onUndo = {
+                    if (undoStack.isNotEmpty()) {
+                        val previous = undoStack.removeLast()
+                        redoStack.addLast(tfvState.value)
+                        syncHistoryFlags()
+                        updateTfv(previous, false)
                     }
-                    WorkbenchDockIconButton(LinDoIcons.Smile, LinDoComposerCopy.TOOLBAR_EMOJI.text, activeSubPanel == WorkbenchSubPanel.EMOJI, enabled, compact = dockAtBottom) {
-                        openDrawerPanel(WorkbenchSubPanel.EMOJI)
+                },
+                onRedo = {
+                    if (redoStack.isNotEmpty()) {
+                        val next = redoStack.removeLast()
+                        undoStack.addLast(tfvState.value)
+                        syncHistoryFlags()
+                        updateTfv(next, false)
                     }
-                    WorkbenchDockIconButton(LinDoIcons.AtSign, LinDoComposerCopy.TOOLBAR_MENTION.text, activeSubPanel == WorkbenchSubPanel.MENTION, enabled, compact = dockAtBottom) {
-                        openDrawerPanel(WorkbenchSubPanel.MENTION)
-                    }
-                    WorkbenchDockIconButton(LinDoIcons.Link, LinDoComposerCopy.TOOLBAR_LINK.text, activeSubPanel == WorkbenchSubPanel.LINK, enabled, compact = dockAtBottom) {
-                        openDrawerPanel(WorkbenchSubPanel.LINK)
-                    }
-                    WorkbenchDockIconButton(LinDoIcons.Bold, LinDoComposerCopy.TOOLBAR_BOLD.text, false, enabled, compact = dockAtBottom) {
-                        wrapSelection("**", "**")
-                    }
-                    WorkbenchDockIconButton(LinDoIcons.Code, LinDoComposerCopy.TOOLBAR_CODE_BLOCK.text, activeSubPanel == WorkbenchSubPanel.CODE_LANG, enabled, compact = dockAtBottom) {
-                        openDrawerPanel(WorkbenchSubPanel.CODE_LANG)
-                    }
-                    WorkbenchDockIconButton(LinDoIcons.Undo, LinDoComposerCopy.TOOLBAR_UNDO.text, enabled = enabled && canUndo, compact = dockAtBottom) {
-                        if (undoStack.isNotEmpty()) {
-                            val previous = undoStack.removeLast()
-                            redoStack.addLast(tfvState.value)
-                            syncHistoryFlags()
-                            updateTfv(previous, false)
-                        }
-                    }
-                    WorkbenchDockIconButton(LinDoIcons.Redo, LinDoComposerCopy.TOOLBAR_REDO.text, enabled = enabled && canRedo, compact = dockAtBottom) {
-                        if (redoStack.isNotEmpty()) {
-                            val next = redoStack.removeLast()
-                            undoStack.addLast(tfvState.value)
-                            syncHistoryFlags()
-                            updateTfv(next, false)
-                        }
-                    }
-                }
-                if (!dockAtBottom && visibleHint != null) {
-                    Text(
-                        visibleHint,
-                        fontSize = 11.5.sp,
-                        fontWeight = if (validationError) FontWeight.Medium else FontWeight.Normal,
-                        color = if (validationError) MaterialTheme.colorScheme.error else palette.inkSecondary,
-                        maxLines = 1,
-                        modifier = Modifier.widthIn(max = 128.dp).padding(end = 6.dp)
-                    )
-                }
-                val moreToolsActive = activeSubPanel != WorkbenchSubPanel.NONE &&
-                    activeSubPanel != WorkbenchSubPanel.EMOJI &&
-                    activeSubPanel != WorkbenchSubPanel.MENTION &&
-                    activeSubPanel != WorkbenchSubPanel.LINK
-                val moreToolsFg = when {
-                    !enabled -> palette.inkTertiary.copy(alpha = 0.4f)
-                    moreToolsActive -> palette.brandGold
-                    else -> palette.inkSecondary
-                }
-                if (dockAtBottom) {
-                    WorkbenchDockIconButton(
-                        icon = LinDoIcons.AppsGrid,
-                        label = LinDoComposerCopy.TOOLBAR_MORE_TOOLS.text,
-                        active = moreToolsActive,
-                        enabled = enabled,
-                        compact = true
-                    ) {
-                        openDrawerPanel(WorkbenchSubPanel.MORE_TOOLS)
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .padding(horizontal = 2.dp)
-                            .height(42.dp)
-                            .pointerHoverIcon(PointerIcon.Hand)
-                            .clickable(enabled = enabled) {
-                                openDrawerPanel(WorkbenchSubPanel.MORE_TOOLS)
-                            }
-                            .padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = LinDoIcons.AppsGrid,
-                            contentDescription = LinDoComposerCopy.TOOLBAR_MORE_TOOLS.text,
-                            modifier = Modifier.size(16.dp),
-                            tint = moreToolsFg
-                        )
-                        Text(
-                            text = LinDoComposerCopy.TOOLBAR_TOOLS_SHORT.text,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = moreToolsFg,
-                            maxLines = 1
-                        )
-                    }
-                }
-                if (bottomDockTrailingActions != null) {
-                    Box(
-                        modifier = Modifier
-                            .padding(horizontal = 4.dp)
-                            .width(0.6.dp)
-                            .height(20.dp)
-                            .background(palette.hairline)
-                    )
-                    bottomDockTrailingActions()
-                } else if (externalViewMode == null) {
-                    WorkbenchDockIconButton(LinDoIcons.Eye, LinDoCommonCopy.PREVIEW.text, enabled = enabled, compact = dockAtBottom) {
-                        keyboardBeforePreview = imeVisible
-                        internalViewMode = WorkbenchViewMode.PREVIEW
-                        keyboard?.hide()
-                    }
-                }
-            }
+                },
+                onBold = { wrapSelection("**", "**") },
+                onItalic = { wrapSelection("*", "*") },
+                onQuote = { toggleLinePrefix("> ") },
+                onList = { toggleLinePrefix("- ") },
+                onPreview = if (externalViewMode == null) ({
+                    keyboardBeforePreview = imeVisible
+                    internalViewMode = WorkbenchViewMode.PREVIEW
+                    keyboard?.hide()
+                    Unit
+                }) else null,
+                trailingActions = bottomDockTrailingActions
+            )
         } else if (previewBottomDockBar != null) {
             previewBottomDockBar()
         } else if (externalViewMode == null) {
@@ -20762,8 +20722,9 @@ internal fun LinDoMarkdownWorkbench(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.End
             ) {
-                WorkbenchDockIconButton(LinDoIcons.Edit, LinDoCommonCopy.CONTINUE_EDIT.text) {
-                    internalViewMode = WorkbenchViewMode.SOURCE
+                IconButton(onClick = { internalViewMode = WorkbenchViewMode.SOURCE }) {
+                    Icon(LinDoIcons.Edit, LinDoCommonCopy.CONTINUE_EDIT.text,
+                        modifier = Modifier.size(18.dp), tint = palette.inkSecondary)
                 }
             }
         }
@@ -20771,8 +20732,8 @@ internal fun LinDoMarkdownWorkbench(
 
     @Composable
     fun renderAuxiliaryBars() {
-        // 校验 / 字数提示条（底部 Dock 模式时置于底栏上方，避免窄屏截断或挤占工具按钮）
-        if (dockAtBottom && activeViewMode == WorkbenchViewMode.SOURCE && visibleHint != null) {
+        // 提示独占一行，避免窄屏私信和底栏工具被挤出屏幕。
+        if (activeViewMode == WorkbenchViewMode.SOURCE && visibleHint != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -21050,7 +21011,7 @@ internal fun LinDoMarkdownWorkbench(
                 WorkbenchSourceEditorHost(
                     tfvState = tfvState,
                     onValueChange = { newVal ->
-                        updateTfv(newVal)
+                        updateTfv(featurePaste(tfvState.value, newVal))
                         // 仅在非 IME 组合态时用 O(1) 光标尾部零分配预扫描检测 @提及 / :表情
                         if (newVal.composition == null) {
                             val (mentionTerm, emojiTerm) = detectInlineComposerTriggers(
@@ -21168,37 +21129,6 @@ internal fun LinDoMarkdownWorkbench(
                 uploadStatusText = if (changed) LinDoComposerCopy.PANGU_OPTIMIZED.text else LinDoComposerCopy.PANGU_ALREADY_CLEAN.text
             },
             onDismiss = { closeTools() }
-        )
-    }
-}
-
-@Composable
-private fun WorkbenchDockIconButton(
-    icon: ImageVector,
-    label: String,
-    active: Boolean = false,
-    enabled: Boolean = true,
-    compact: Boolean = false,
-    onClick: () -> Unit
-) {
-    val palette = LocalPalette.current
-    val fg = when {
-        !enabled -> palette.inkTertiary.copy(alpha = 0.4f)
-        active -> palette.brandGold
-        else -> palette.inkSecondary
-    }
-    Box(
-        modifier = Modifier
-            .then(if (compact) Modifier.width(38.dp).height(40.dp) else Modifier.size(42.dp))
-            .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
-            .clickable(enabled = enabled, onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            modifier = Modifier.size(17.5.dp),
-            tint = fg
         )
     }
 }
@@ -21560,7 +21490,7 @@ internal fun WorkbenchDrawerContent(
             HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
 
             when (subPanel) {
-                WorkbenchSubPanel.TEMPLATES, WorkbenchSubPanel.QUOTE_POST, WorkbenchSubPanel.AI_CONTENT,
+                WorkbenchSubPanel.FEATURE, WorkbenchSubPanel.TEMPLATES, WorkbenchSubPanel.QUOTE_POST, WorkbenchSubPanel.AI_CONTENT,
                 WorkbenchSubPanel.CHART, WorkbenchSubPanel.DATE_TIME, WorkbenchSubPanel.WRAP -> forumPanel(subPanel)
                 WorkbenchSubPanel.MORE_TOOLS -> {
                     val formatTools = remember(onNavigateSubPanel, onWrapSelection, onInsertSnippet, onOptimizePangu) {
@@ -21592,6 +21522,7 @@ internal fun WorkbenchDrawerContent(
                             add(WorkbenchDrawerToolItem(label, icon, onClick = action))
                         }
                         if (UserApiKeyAuthManager.currentUser?.canUseTemplates != false) {
+                            tool(WorkbenchSubPanel.FEATURE.title, LinDoIcons.Link) { onNavigateSubPanel(WorkbenchSubPanel.FEATURE) }
                             tool(WorkbenchSubPanel.TEMPLATES.title, LinDoIcons.FileText) { onNavigateSubPanel(WorkbenchSubPanel.TEMPLATES) }
                         }
                         if (forumContext.quoteFloor != null) tool(WorkbenchSubPanel.QUOTE_POST.title, LinDoIcons.Quote) { onNavigateSubPanel(WorkbenchSubPanel.QUOTE_POST) }

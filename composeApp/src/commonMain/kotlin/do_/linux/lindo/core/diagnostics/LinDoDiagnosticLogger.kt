@@ -1,5 +1,8 @@
 package do_.linux.lindo.core.diagnostics
 
+import do_.linux.lindo.core.copy.platformCopy
+
+import do_.linux.lindo.core.links.redactLegacyHost
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
@@ -33,6 +36,14 @@ enum class DiagnosticCategory(val labelZh: String) {
     SYSTEM(LinDoMessagesCopy.DIAG_TAB_SYSTEM.text)
 }
 
+enum class DiagnosticTimeRange(val hours: Int, val label: String) {
+    ALL(0, platformCopy("全部时间", "Mọi thời điểm")), HOUR(1, platformCopy("近 1 小时", "1 giờ qua")), SIX_HOURS(6, platformCopy("近 6 小时", "6 giờ qua")),
+    DAY(24, platformCopy("近 24 小时", "24 giờ qua")), WEEK(168, platformCopy("近 7 天", "7 ngày qua")), MONTH(720, platformCopy("近 30 天", "30 ngày qua"));
+
+    fun includes(timestampMs: Long, nowMs: Long): Boolean =
+        this == ALL || timestampMs in (nowMs - hours * 3_600_000L)..nowMs
+}
+
 data class DiagnosticLogEntry(
     val id: Long,
     val timestampMs: Long,
@@ -51,8 +62,8 @@ data class DiagnosticLogEntry(
  * 3. 本地双文件滚动持久化（上限约 1.5 MB），支持跨重启保留上次崩溃现场，并支持一键导出 `.log` 或在清理缓存时一并清空。
  */
 object LinDoDiagnosticLogger {
-    const val DEFAULT_APP_VERSION_NAME: String = "1.1.61"
-    const val DEFAULT_APP_BUILD: Int = 164
+    const val DEFAULT_APP_VERSION_NAME: String = "1.1.62"
+    const val DEFAULT_APP_BUILD: Int = 172
 
     @Volatile
     var APP_VERSION_NAME: String = DEFAULT_APP_VERSION_NAME
@@ -358,7 +369,7 @@ object LinDoDiagnosticLogger {
 
     fun sanitizeUrl(rawUrl: String): String {
         if (rawUrl.isBlank()) return ""
-        return rawUrl.trim()
+        return redactLegacyHost(rawUrl.trim())
             .replace(otpPathRegex) { "${it.groupValues[1]}<REDACTED_OTP>" }
             .replace(sensitiveQueryParamRegex) { "${it.groupValues[1]}<REDACTED>" }
             .take(420)
@@ -366,7 +377,7 @@ object LinDoDiagnosticLogger {
 
     fun redactSecrets(raw: String): String {
         if (raw.isEmpty()) return ""
-        return raw
+        return redactLegacyHost(raw)
             .replace(otpPathRegex) { "${it.groupValues[1]}<REDACTED_OTP>" }
             .replace(sensitiveQueryParamRegex) { "${it.groupValues[1]}<REDACTED>" }
             .replace(sensitiveCookiePairRegex) { "${it.groupValues[1]}=<REDACTED>" }
@@ -1123,14 +1134,13 @@ object LinDoDiagnosticLogger {
         return true
     }
 
-    fun buildExportReport(categoryFilter: DiagnosticCategory? = null): String {
+    fun buildExportReport(range: DiagnosticTimeRange = DiagnosticTimeRange.ALL): String {
         val nowMs = clockMsProvider()
         val (snap, recentTrafficLine, breadcrumbSnap) = synchronized(lock) {
-            val list = if (categoryFilter == null) entries.toList() else entries.filter { it.category == categoryFilter }
             Triple(
-                list,
+                entries.filter { range.includes(it.timestampMs, nowMs) },
                 summarizeRecentTrafficLocked(nowMs),
-                breadcrumbs.toList()
+                breadcrumbs.filter { range.includes(it.timestampMs, nowMs) }
             )
         }
         val winningCookies = runCatching { CookieSentinel.resolveWinningCookies(targetHost = "linux.do") }.getOrDefault(emptyMap())
@@ -1163,6 +1173,7 @@ object LinDoDiagnosticLogger {
             appendLine("Lindo Diagnostic & Crash Log Report")
             appendLine("Version: $APP_VERSION_DISPLAY")
             appendLine("Generated At : $nowIso")
+            appendLine("Time range   : " + if (range == DiagnosticTimeRange.ALL) "all retained" else "last ${range.hours}h")
             appendLine("Platform     : $platformSummary")
             appendLine("Transport    : $transportMode (browserOnly=${UserApiKeyAuthManager.requireBrowserTransportOnly})")
             appendLine(
@@ -1205,10 +1216,10 @@ object LinDoDiagnosticLogger {
             if (!recentTrafficLine.isNullOrBlank()) {
                 appendLine("Traffic(60s) : $recentTrafficLine")
             }
-            appendLine("Log Entries  : ${snap.size} (All tokens, cookies, emails & search queries redacted)")
+            appendLine("Log Entries  : ${snap.size} scope=ALL (All tokens, cookies, emails & search queries redacted)")
             appendLine("============================================================")
             appendLine()
-            if (breadcrumbSnap.isNotEmpty() && (categoryFilter == null || categoryFilter == DiagnosticCategory.SYSTEM)) {
+            if (breadcrumbSnap.isNotEmpty()) {
                 appendLine("--- Recent Breadcrumbs (last ${breadcrumbSnap.size}) ---")
                 for (bc in breadcrumbSnap) {
                     append('[')
@@ -1267,6 +1278,6 @@ object LinDoDiagnosticLogger {
                     idx += runCount
                 }
             }
-        }
+        }.let(::redactLegacyHost)
     }
 }

@@ -1,3 +1,4 @@
+import type { GuestTarget } from "../lib/guestAndLinks";
 import { MascotIllustration } from "./MascotIllustration";
 import { useUiVisualMode } from "../lib/uiVisualMode";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -164,7 +165,7 @@ interface TopicReaderPaneProps {
   onSelectTag?: (tag: string) => void;
   onOpenInAppUrl?: (url: string, opts?: { compact?: boolean; appTitle?: string }) => void;
   onPmArchiveChanged?: () => void;
-  onRequestGuestLogin: (title: string, subtitle: string) => void;
+  onRequestGuestLogin: (title: string, subtitle: string, target?: GuestTarget) => void;
   onTriggerVerify: () => void;
   isPinned?: boolean;
   onTogglePin?: () => void;
@@ -749,6 +750,7 @@ function replaceQuote(quote: HTMLElement, html: string) {
  */
 const MemoizedCookedBody = React.memo<{
   rawHtml: string;
+  inlineReply?: boolean;
   stripPolls: boolean;
   currentTopicId?: number;
   onCookedClick: (e: React.MouseEvent<HTMLDivElement>) => void;
@@ -758,6 +760,7 @@ const MemoizedCookedBody = React.memo<{
 }>(
   ({
     rawHtml,
+    inlineReply,
     stripPolls,
     currentTopicId,
     onCookedClick,
@@ -767,8 +770,8 @@ const MemoizedCookedBody = React.memo<{
   }) => {
     const bodyRef = useRef<HTMLDivElement | null>(null);
     const sanitized = useMemo(
-      () => prepareCookedHtml(rawHtml, { stripPolls, currentTopicId }),
-      [rawHtml, stripPolls, currentTopicId]
+      () => prepareCookedHtml(rawHtml, { stripPolls, currentTopicId, inlineReply }),
+      [rawHtml, stripPolls, currentTopicId, inlineReply]
     );
     useEffect(() => {
       const body = bodyRef.current;
@@ -793,6 +796,7 @@ const MemoizedCookedBody = React.memo<{
   },
   (prev, next) =>
     prev.rawHtml === next.rawHtml &&
+    prev.inlineReply === next.inlineReply &&
     prev.stripPolls === next.stripPolls &&
     prev.currentTopicId === next.currentTopicId &&
     prev.onCookedClick === next.onCookedClick &&
@@ -4273,6 +4277,8 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
               const parentPreviewMeta = repliedPost
                 ? extractPostReplyPreview(repliedPost.id, repliedPost.cookedHtml)
                 : null;
+              const parentText = parentPreviewMeta?.firstImageUrl && parentPreviewMeta.snippet === "[图片]"
+                ? "" : parentPreviewMeta?.snippet;
               const isParentPreviewLoading = Boolean(
                 targetReplyFloor && !repliedPost && loadingParentFloors.has(targetReplyFloor)
               );
@@ -4649,14 +4655,14 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                         parentPreviewMeta?.firstImageUrl ||
                         isParentPreviewLoading) && (
                         <div className="mt-0.5 flex items-center justify-between gap-2 pl-[24px]">
-                          <p
+                          {(isParentPreviewLoading || parentText) && <p
                             className="min-w-0 flex-1 line-clamp-2 text-[12.5px] leading-[1.48]"
                             style={{ color: "var(--ink-secondary)" }}
                           >
                             {isParentPreviewLoading
                               ? "正在加载原楼内容…"
-                              : parentPreviewMeta?.snippet || "[图片]"}
-                          </p>
+                              : parentText}
+                          </p>}
                           {parentPreviewMeta?.firstImageUrl && (
                             <ReplyThumbPreview
                               url={parentPreviewMeta.firstImageUrl}
@@ -4945,7 +4951,8 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
 
                       const quoteThisFloor = () => {
                         if (!isAuthorized) {
-                          onRequestGuestLogin("登录后回复话题", "登录后可引用楼层参与讨论");
+                          onRequestGuestLogin("登录后引用并回复", "登录后回到原楼层", {kind:"reply", topic:summary.id, floor:post.postNumber, post:post.id,
+                            quote: selectionQuote?.post.id === post.id ? selectionQuote.text : extractPostReplyPreview(post.id,post.cookedHtml).snippet.slice(0,180)});
                           return;
                         }
                         const capturedSel =
@@ -5499,10 +5506,8 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                 return;
                               }
                               if (!isAuthorized) {
-                                onRequestGuestLogin(
-                                  "登录后参与回复",
-                                  "登录后即可回复楼主或任意楼层"
-                                );
+                                onRequestGuestLogin(`登录后回复 ${post.postNumber} 楼`, `登录后回到这里，继续回复 @${post.username}。`,
+                                        { kind:"reply", topic:summary.id, floor:post.postNumber, post:post.id });
                                 return;
                               }
                               onOpenComposer({
@@ -5630,12 +5635,13 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
 
                                 <MemoizedCookedBody
                                   rawHtml={rep.cookedHtml}
+                                  inlineReply
                                   stripPolls={false}
                                   currentTopicId={summary.id}
                                   onCookedClick={handleCookedClick}
                                   quotePostId={rep.id}
                                   quoteFloor={rep.postNumber}
-                                  className="lindo-cooked lindo-cooked-reply mt-1 text-[13.5px]"
+                                  className="lindo-cooked lindo-cooked-reply lindo-cooked-inline mt-1 text-[13.5px]"
                                 />
 
                                 <div className="mt-1.5 flex items-center justify-end gap-2">
@@ -5750,10 +5756,8 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                     title={`回复 ${rep.displayName || rep.username} · #${rep.postNumber} 楼`}
                                     onClick={() => {
                                       if (!isAuthorized) {
-                                        onRequestGuestLogin(
-                                          "登录后参与回复",
-                                          "登录后即可回复楼主或任意楼层"
-                                        );
+                                        onRequestGuestLogin(`登录后回复 ${rep.postNumber} 楼`, `登录后回到这里，继续回复 @${rep.username}。`,
+                                        { kind:"reply", topic:summary.id, floor:rep.postNumber, post:rep.id });
                                         return;
                                       }
                                       const repMeta = extractPostReplyPreview(rep.id, rep.cookedHtml);
@@ -5767,6 +5771,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                         replyToAvatarTemplate: rep.avatarTemplate,
                                         replyToAnimatedAvatar: rep.animatedAvatar,
                                         replyToSnippet: repMeta.snippet.slice(0, 180),
+                                        replyToThumbnail: repMeta.firstImageUrl || undefined,
                                       });
                                     }}
                                     className="lindo-interactive inline-flex h-6 w-6 items-center justify-center rounded-full cursor-pointer"
@@ -6081,7 +6086,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                         type="button"
                         onClick={() => {
                           if (!isAuthorized) {
-                            onRequestGuestLogin("登录后回复话题", "登录后即可参与社区讨论");
+                            onRequestGuestLogin("登录后回复话题", "登录后回到原帖", {kind:"reply",topic:summary.id});
                             return;
                           }
                           onOpenComposer({
@@ -6295,7 +6300,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                   setSelectionQuote(null);
                   window.getSelection()?.removeAllRanges();
                   if (!isAuthorized) {
-                    onRequestGuestLogin("登录后引用并回复", "登录后即可摘录帖子段落并发表见解");
+                    onRequestGuestLogin("登录后引用并回复", "登录后回到原楼层", {kind:"reply",topic:summary.id,floor:captured.post.postNumber,post:captured.post.id,quote:captured.text});
                     return;
                   }
                   onOpenComposer({
@@ -6465,7 +6470,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
             disabled={isReplyLocked}
             onClick={() => {
               if (!isAuthorized) {
-                onRequestGuestLogin("登录后回复话题", "登录后即可参与社区讨论");
+                onRequestGuestLogin("登录后回复话题", "登录后回到原帖", {kind:"reply",topic:summary.id});
                 return;
               }
               onOpenComposer({
