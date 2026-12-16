@@ -16,6 +16,7 @@ import type {
   ConnectMetricItem,
   ConnectTrustLevelReport,
   CustomEmojiItem,
+  CustomTopOrder,
   DesktopUpdateInfo,
   EchDesktopSnapshot,
   FlairInfo,
@@ -40,6 +41,9 @@ import type {
   TagChoiceOption,
   TagChoiceResult,
   TopicDetailModel,
+  TopicMapInfo,
+  TopicMapLink,
+  TopicMapParticipant,
   TopicPoster,
   TopicSummary,
   UserAccountPreferencesSnapshot,
@@ -48,7 +52,7 @@ import type {
   UserProfile,
 } from "./types";
 import { clearCookedMemoryCaches, parseInternalTopicLink } from "./cooked";
-import { extractUsernameFromAvatarUrl, resolveForumAssetUrl } from "./palette";
+import { extractUsernameFromAvatarUrl, resolveAvatarUrl, resolveForumAssetUrl } from "./palette";
 import {
   diagLog,
   formatLast10sApiTraffic,
@@ -80,6 +84,8 @@ export class SiteError extends Error {
   readonly isChallenge429: boolean;
   readonly isAuthRequired: boolean;
   readonly isCancelled: boolean;
+  readonly isLocalCooldown: boolean;
+  readonly localCooldownMs: number;
   readonly status: number;
   readonly retryAfterMs: number;
 
@@ -90,6 +96,8 @@ export class SiteError extends Error {
       isChallenge429?: boolean;
       isAuthRequired?: boolean;
       isCancelled?: boolean;
+      isLocalCooldown?: boolean;
+      localCooldownMs?: number;
       status?: number;
       retryAfterMs?: number;
     } = {}
@@ -100,6 +108,8 @@ export class SiteError extends Error {
     this.isChallenge429 = Boolean(opts.isChallenge429);
     this.isAuthRequired = Boolean(opts.isAuthRequired);
     this.isCancelled = Boolean(opts.isCancelled);
+    this.isLocalCooldown = Boolean(opts.isLocalCooldown);
+    this.localCooldownMs = opts.localCooldownMs ?? 0;
     this.status = opts.status ?? 0;
     this.retryAfterMs = opts.retryAfterMs ?? 0;
   }
@@ -825,6 +835,10 @@ export async function saveBinaryFileInRust(
   return saved ? String(saved) : null;
 }
 
+export async function printMainWebviewInRust(): Promise<void> {
+  await invoke("print_main_webview");
+}
+
 export async function openInAppForumPanel(
   url: string,
   isDark: boolean,
@@ -1019,12 +1033,18 @@ export async function readDroppedFilesInRust(paths: string[]): Promise<Clipboard
   }
 }
 
+export async function cancelSiteUploadInRust(uploadId: string): Promise<void> {
+  if (!uploadId) return;
+  await invoke("cancel_site_upload", { uploadId }).catch(() => {});
+}
+
 export async function uploadMediaToSite(
   filename: string,
   mime: string,
   dataBase64: string,
   expectedSession?: ExpectedSession,
-  uploadType?: string
+  uploadType?: string,
+  uploadId?: string
 ): Promise<{ uploadId?: number; shortUrl: string; url: string; width: number; height: number; originalFilename: string }> {
   const t0 = performance.now();
   const approxBytes = Math.floor((dataBase64.length * 3) / 4);
@@ -1034,6 +1054,7 @@ export async function uploadMediaToSite(
     dataBase64,
     ...(expectedSession && { expectedSession }),
     ...(uploadType && { uploadType }),
+    ...(uploadId && { uploadId }),
   }).catch(err => {
     if (err === FORUM_CONNECTION_PENDING) throw new SiteError(FORUM_CONNECTION_PENDING);
     throw typeof err === "string" ? new SiteError(err) : err;
@@ -1229,6 +1250,8 @@ function extractDiscourseError(obj: any): string | null {
 }
 
 function siteRateLimitError(res: SiteHttpResponse): SiteError {
+  const isPureLocalCooldown = Boolean(res.diag?.localCooldown && !res.diag?.isChallenge429 && !res.isChallenge);
+  const localWaitMs = isPureLocalCooldown ? Math.max(0, res.rateLimitedMs ?? 0) : 0;
   const wait = res.diag?.localCooldown ? 0 : res.rateLimitedMs ?? 0;
   const serverErr = extractDiscourseError(safeJson(res.body));
   const localChallengeBackoff = res.diag?.localCooldown && res.diag.isChallenge429;
@@ -1236,7 +1259,13 @@ function siteRateLimitError(res: SiteHttpResponse): SiteError {
   const reason = res.isChallenge ? "站点安全检查返回 HTTP 429" : "请求过于频繁";
   const fallback = wait > 0 ? `${reason}，请在 ${Math.ceil(wait / 1000)} 秒后再试` : `${reason}，请稍后再试`;
   const message = isChallenge429 ? "站点安全检查返回 HTTP 429，可直接重试" : serverErr || fallback;
-  return new SiteError(message, { status: 429, retryAfterMs: wait, isChallenge429 });
+  return new SiteError(message, {
+    status: 429,
+    retryAfterMs: wait,
+    isChallenge429,
+    isLocalCooldown: isPureLocalCooldown,
+    localCooldownMs: localWaitMs,
+  });
 }
 
 async function getJsonOrThrow(
@@ -2192,6 +2221,187 @@ export async function fetchTopicFeed(params: {
   return result;
 }
 
+export function buildCustomRangeTopSearchQuery(params: {
+  after?: string;
+  before?: string;
+  order?: CustomTopOrder;
+  categorySlug?: string | null;
+  categoryId?: number | null;
+  tag?: string | null;
+}): string {
+  const parts: string[] = ["in:first"];
+  const cleanAfter = (params.after || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(cleanAfter)) {
+    parts.push(`after:${cleanAfter}`);
+  }
+  const cleanBefore = (params.before || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(cleanBefore)) {
+    parts.push(`before:${cleanBefore}`);
+  }
+  let resolvedCatSlug = (params.categorySlug || "").trim().replace(/^#/, "");
+  if (!resolvedCatSlug && params.categoryId) {
+    const cat = findCategoryMeta(params.categoryId);
+    if (cat) {
+      resolvedCatSlug =
+        cat.hasServerParent && cat.parentSlug && !cat.slug.includes("/")
+          ? `${cat.parentSlug}:${cat.slug}`
+          : cat.slug.replace("/", ":");
+    }
+  }
+  if (resolvedCatSlug) {
+    parts.push(`category:${resolvedCatSlug}`);
+  }
+  const cleanTag = (params.tag || "").trim().replace(/^#/, "");
+  if (cleanTag) {
+    parts.push(`tags:${cleanTag}`);
+  }
+  const order: CustomTopOrder =
+    params.order === "views" || params.order === "posts" ? params.order : "likes";
+  parts.push(`order:${order}`);
+  return parts.join(" ");
+}
+
+export async function fetchCustomRangeTopTopics(params: {
+  after?: string;
+  before?: string;
+  order?: CustomTopOrder;
+  categorySlug?: string | null;
+  categoryId?: number | null;
+  tag?: string | null;
+  page?: number;
+  bypassShortCache?: boolean;
+}): Promise<{ topics: TopicSummary[]; hasMore: boolean }> {
+  const safePage = Math.max(1, Math.floor(params.page ?? 1));
+  const query = buildCustomRangeTopSearchQuery(params);
+  const url = `https://linux.do/search.json?q=${encodeURIComponent(query)}&page=${safePage}`;
+
+  const canUseShortCache =
+    safePage === 1 &&
+    !params.bypassShortCache &&
+    Date.now() >= forceNextRetryUntilMs;
+  if (canUseShortCache) {
+    const hit = shortFeedCache.get(url);
+    if (hit && Date.now() - hit.ts <= SHORT_LIST_CACHE_TTL_MS) {
+      return hit.data;
+    }
+  }
+
+  // Strictly background=true (`Discourse-Background: true`) so custom-range searches NEVER trigger foreground CF popups
+  const data = await getJsonOrThrow(url, true);
+
+  const topicsMap = new Map<number, any>();
+  for (const t of data?.topics ?? []) {
+    const tid = Number(t?.id || 0);
+    if (tid > 0) topicsMap.set(tid, t);
+  }
+  const usersMap = new Map<number, any>();
+  for (const u of data?.users ?? []) {
+    const uid = Number(u?.id || 0);
+    if (uid > 0) usersMap.set(uid, u);
+  }
+
+  const seenTopicIds = new Set<number>();
+  const topics: TopicSummary[] = [];
+
+  const mapSearchTopicAndPost = (t: any, p?: any): TopicSummary | null => {
+    const tid = Number(t?.id || p?.topic_id || 0);
+    if (!(tid > 0) || seenTopicIds.has(tid)) return null;
+    seenTopicIds.add(tid);
+
+    if (t && Array.isArray(t.posters) && t.posters.length > 0 && usersMap.size > 0) {
+      const mapped = mapTopicListEntry(t, usersMap);
+      if (p?.blurb && !mapped.excerpt) {
+        mapped.excerpt = stripHtmlTags(String(p.blurb)).slice(0, 180) || undefined;
+      }
+      if (p?.like_count != null && mapped.likeCount === 0) {
+        mapped.likeCount = Number(p.like_count || 0);
+      }
+      return mapped;
+    }
+
+    const catId = t?.category_id != null ? Number(t.category_id) : undefined;
+    const catMeta = findCategoryMeta(catId);
+    const fallbackCatName = catId ? CANONICAL_NAME_BY_ID.get(catId) : undefined;
+    const postsCount = Math.max(1, Number(t?.posts_count || 1));
+    const replyCount = Math.max(0, postsCount - 1, Number(t?.reply_count || 0));
+    const tags: string[] = Array.isArray(t?.tags)
+      ? t.tags
+          .map((tg: any) => (typeof tg === "string" ? tg : String(tg?.name || "")))
+          .filter(Boolean)
+      : [];
+    const opUsername = String(
+      p?.username || t?.last_poster_username || "linuxdo"
+    ).trim() || "linuxdo";
+    const opName = p?.name ? String(p.name).trim() || undefined : undefined;
+    const opAvatar = String(p?.avatar_template || "");
+    const rawTitle = String(
+      t?.title || t?.fancy_title || p?.topic_title_headline || `话题 #${tid}`
+    );
+
+    return {
+      id: tid,
+      title: stripHtmlTags(rawTitle) || `话题 #${tid}`,
+      slug: String(t?.slug || "topic"),
+      excerpt: stripHtmlTags(String(p?.blurb || t?.excerpt || "")).slice(0, 180) || undefined,
+      postsCount,
+      replyCount,
+      views: Number(t?.views || 0),
+      likeCount: Math.max(Number(t?.like_count || 0), Number(p?.like_count || 0)),
+      highestPostNumber: Number(t?.highest_post_number || postsCount),
+      lastReadPostNumber:
+        t?.last_read_post_number != null ? Number(t.last_read_post_number) : undefined,
+      unreadPosts: Number(t?.unread_posts || t?.unread || 0),
+      unseen: Boolean(t?.unseen),
+      pinned: Boolean(t?.pinned || t?.pinned_globally),
+      closed: Boolean(t?.closed),
+      archived: Boolean(t?.archived),
+      bookmarked: Boolean(t?.bookmarked),
+      hasAcceptedAnswer: Boolean(t?.has_accepted_answer),
+      categoryId: catId,
+      categoryName: catMeta?.displayName || fallbackCatName,
+      categoryColorHex: catMeta?.colorHex,
+      tags,
+      createdAt: String(t?.created_at || p?.created_at || ""),
+      lastPostedAt: String(t?.last_posted_at || t?.bumped_at || t?.created_at || p?.created_at || ""),
+      originalPoster: {
+        userId: Number(p?.user_id || 0),
+        username: opUsername,
+        name: opName,
+        avatarTemplate: opAvatar,
+        animatedAvatar: p?.animated_avatar ? String(p.animated_avatar) : null,
+        primaryGroupName: p?.primary_group_name ? String(p.primary_group_name) : null,
+        flair: p ? parseFlairFromObj(p) : null,
+      },
+    };
+  };
+
+  for (const p of data?.posts ?? []) {
+    const tid = Number(p?.topic_id || 0);
+    if (!(tid > 0)) continue;
+    const item = mapSearchTopicAndPost(topicsMap.get(tid), p);
+    if (item) topics.push(item);
+  }
+  for (const t of data?.topics ?? []) {
+    const item = mapSearchTopicAndPost(t, undefined);
+    if (item) topics.push(item);
+  }
+
+  const result = {
+    topics,
+    hasMore: Boolean(data?.grouped_search_result?.more_full_page_results),
+  };
+
+  if (safePage === 1 && topics.length > 0) {
+    const nowMs = Date.now();
+    for (const [k, v] of shortFeedCache.entries()) {
+      if (nowMs - v.ts > SHORT_LIST_CACHE_TTL_MS) shortFeedCache.delete(k);
+    }
+    setBoundedMapEntry(shortFeedCache, url, { ts: nowMs, data: result }, MAX_SHORT_FEED_CACHE);
+  }
+
+  return result;
+}
+
 /* ==================== 4. 话题阅读器、投票、嵌套回复、小火箭助力与解答采纳 ==================== */
 
 function parsePollsOnPost(p: any): PostPollModel[] {
@@ -2412,6 +2622,7 @@ export function parsePostModel(
     isDeletedTombstone,
     acceptedAnswer: Boolean(p.accepted_answer),
     canAcceptAnswer: Boolean(p.can_accept_answer),
+    userSignature: typeof p.user_signature === "string" && p.user_signature.trim() ? p.user_signature.trim() : null,
   };
 }
 
@@ -2877,8 +3088,49 @@ export async function fetchTopicDetail(
   const posts = rawPosts.map((p) =>
     parsePostModel(p, topicId, authorBadgesMap, lastReadPostNum)
   );
+  const rawTopicBookmarks: any[] = Array.isArray(data?.bookmarks) ? data.bookmarks : [];
+  let topicLevelBm: {
+    id: number;
+    name: string | null;
+    reminderAt: string | null;
+    bookmarkableId: number;
+    bookmarkableType: "Post" | "Topic";
+  } | null = null;
+  for (const bm of rawTopicBookmarks) {
+    const bmId = Number(bm?.id || 0);
+    const bmTargetId = Number(bm?.bookmarkable_id || 0);
+    const bmType = String(bm?.bookmarkable_type || "");
+    if (!(bmId > 0) || !(bmTargetId > 0)) continue;
+    const bmName = bm?.name ? String(bm.name).trim() || null : null;
+    const bmReminder = bm?.reminder_at ? String(bm.reminder_at).trim() || null : null;
+    if (bmType === "Post") {
+      const targetPost = posts.find((pt) => pt.id === bmTargetId);
+      if (targetPost) {
+        targetPost.bookmarked = true;
+        targetPost.bookmarkId = targetPost.bookmarkId || bmId;
+        targetPost.bookmarkName = targetPost.bookmarkName ?? bmName;
+        targetPost.bookmarkReminderAt = targetPost.bookmarkReminderAt ?? bmReminder;
+        if (targetPost.postNumber === 1 && !topicLevelBm) {
+          topicLevelBm = { id: bmId, name: bmName, reminderAt: bmReminder, bookmarkableId: bmTargetId, bookmarkableType: "Post" };
+        }
+      } else if (streamIds[0] === bmTargetId && !topicLevelBm) {
+        topicLevelBm = { id: bmId, name: bmName, reminderAt: bmReminder, bookmarkableId: bmTargetId, bookmarkableType: "Post" };
+      }
+    } else if (bmType === "Topic" && bmTargetId === Number(data.id || topicId)) {
+      topicLevelBm = { id: bmId, name: bmName, reminderAt: bmReminder, bookmarkableId: bmTargetId, bookmarkableType: "Topic" };
+    }
+  }
   const createdByObj = data?.details?.created_by;
   const opFloorPost = posts.find((p) => p.postNumber === 1);
+  if (!topicLevelBm && opFloorPost?.bookmarked && opFloorPost.bookmarkId) {
+    topicLevelBm = {
+      id: opFloorPost.bookmarkId,
+      name: opFloorPost.bookmarkName ?? null,
+      reminderAt: opFloorPost.bookmarkReminderAt ?? null,
+      bookmarkableId: opFloorPost.id,
+      bookmarkableType: "Post",
+    };
+  }
   const opUsername = String(createdByObj?.username || opFloorPost?.username || posts[0]?.username || "");
   const opDisplayName = String(
     createdByObj?.name || opFloorPost?.displayName || opUsername || ""
@@ -2922,6 +3174,69 @@ export async function fetchTopicDetail(
   const participantUsernames: string[] = rawParticipants
     .filter((p: any) => Boolean(p?.username) && Number(p?.post_count ?? 1) > 0)
     .map((p: any) => String(p.username).trim().toLowerCase());
+  const topicMapParticipants: TopicMapParticipant[] = rawParticipants
+    .filter((p: any) => Boolean(p?.username) && Number(p?.post_count ?? 1) > 0)
+    .map((p: any) => {
+      const username = String(p.username).trim();
+      const avatarTemplate = String(p.avatar_template || "");
+      return {
+        id: Number(p.id || 0),
+        username,
+        name: String(p.name || username).trim() || username,
+        avatarUrl: resolveAvatarUrl(avatarTemplate, 64),
+        avatarTemplate,
+        animatedAvatar: p.animated_avatar ? String(p.animated_avatar) : null,
+        primaryGroupName: p.primary_group_name ? String(p.primary_group_name) : null,
+        flair: parseFlairFromObj(p),
+        postCount: Math.max(1, Number(p.post_count ?? 1)),
+      };
+    });
+  const rawTopicLinks: any[] = Array.isArray(data?.details?.links)
+    ? data.details.links
+    : [];
+  const topicMapLinks: TopicMapLink[] = rawTopicLinks
+    .filter((l: any) => Boolean(l?.url) && !l?.reflection)
+    .map((l: any): TopicMapLink => {
+      const rawUrl = String(l.url || "").trim();
+      const normalizedUrl = rawUrl.startsWith("/")
+        ? `https://linux.do${rawUrl}`
+        : rawUrl.startsWith("//")
+          ? `https:${rawUrl}`
+          : rawUrl;
+      let domain = String(l.domain || l.root_domain || "").trim();
+      if (!domain) {
+        try {
+          domain = new URL(normalizedUrl, "https://linux.do").hostname;
+        } catch {
+          domain = "";
+        }
+      }
+      return {
+        url: normalizedUrl,
+        title: stripHtmlTags(String(l.title || "")).trim(),
+        domain,
+        clicks: Math.max(0, Number(l.clicks || 0)),
+        internal: Boolean(l.internal),
+        attachment: Boolean(l.attachment),
+      };
+    })
+    .sort((a, b) => b.clicks - a.clicks);
+  const topicMap: TopicMapInfo = {
+    createdAt: String(data.created_at || opFloorPost?.createdAt || ""),
+    lastPostedAt: String(
+      data.last_posted_at ||
+        posts[posts.length - 1]?.createdAt ||
+        data.created_at ||
+        opFloorPost?.createdAt ||
+        ""
+    ),
+    participantCount: Math.max(
+      Number(data.participant_count || 0),
+      topicMapParticipants.length
+    ),
+    participants: topicMapParticipants,
+    links: topicMapLinks,
+  };
   const replyCost = resolveTopicReplyCost(data.reply_cost, tags, opFloorPost?.cookedHtml);
   const viewerParticipated =
     Boolean(data?.posted) || posts.some((p) => Boolean(p.yours));
@@ -2937,7 +3252,12 @@ export async function fetchTopicDetail(
     views: Number(data.views || 0),
     postsCount: Number(data.posts_count || posts.length || 1),
     likeCount: Number(data.like_count || 0),
-    bookmarked: Boolean(data.bookmarked),
+    bookmarked: Boolean(data.bookmarked || topicLevelBm),
+    bookmarkId: topicLevelBm?.id ?? null,
+    bookmarkName: topicLevelBm?.name ?? null,
+    bookmarkReminderAt: topicLevelBm?.reminderAt ?? null,
+    bookmarkableId: topicLevelBm?.bookmarkableId ?? (opFloorPost?.id || streamIds[0] || null),
+    bookmarkableType: topicLevelBm?.bookmarkableType ?? ((opFloorPost?.id || streamIds[0]) ? "Post" : "Topic"),
     closed: Boolean(data.closed),
     archived: Boolean(data.archived),
     notificationLevel: Number(data?.details?.notification_level ?? 1),
@@ -2962,6 +3282,7 @@ export async function fetchTopicDetail(
     replyCost,
     viewerParticipated,
     participantUsernames,
+    topicMap,
   };
   if (lastReadPostNum != null && lastReadPostNum > 0) {
     recordConfirmedTopicFloorForNotifications(detail.id, lastReadPostNum);
@@ -3461,23 +3782,50 @@ export async function deleteBookmarkById(bookmarkId: number): Promise<void> {
   await mutateJsonOrThrow(`https://linux.do/bookmarks/${bookmarkId}.json`, "DELETE");
 }
 
+export async function removeTopicBookmarks(topicId: number): Promise<void> {
+  await mutateJsonOrThrow(`https://linux.do/t/${topicId}/remove_bookmarks.json`, "PUT");
+}
+
+export async function openOrCreateDirectMessageChannel(
+  targetUsername: string
+): Promise<{ id: number; rawChannel: any }> {
+  const clean = targetUsername.trim().replace(/^[@＠]+/, "").trim();
+  if (!clean) throw new SiteError("目标用户名无效");
+  const data = await mutateJsonOrThrow(
+    "https://linux.do/chat/api/direct-message-channels",
+    "POST",
+    { "target_usernames[]": clean }
+  );
+  const ch = data?.channel;
+  const id = Number(ch?.id || 0);
+  if (!(id > 0)) {
+    throw new SiteError("无法向该用户发起聊天");
+  }
+  return { id, rawChannel: ch };
+}
+
 export async function saveBookmarkWithDetails(params: {
   postId: number;
+  bookmarkableType?: "Post" | "Topic";
   existingBookmarkId?: number | null;
   name?: string;
   reminderAt?: string | null;
   autoDeletePreference?: number;
 }): Promise<{ id: number; name?: string | null; reminderAt?: string | null }> {
+  const isUpdate = Boolean(params.existingBookmarkId && params.existingBookmarkId > 0);
+  const cleanName = (params.name || "").trim();
   const form: Record<string, string> = {
     bookmarkable_id: String(params.postId),
-    bookmarkable_type: "Post",
-    name: (params.name || "").trim(),
+    bookmarkable_type: params.bookmarkableType === "Topic" ? "Topic" : "Post",
+    name: cleanName,
     auto_delete_preference: String(params.autoDeletePreference ?? 3),
   };
   if (params.reminderAt) {
     form.reminder_at = params.reminderAt;
+  } else if (isUpdate) {
+    form.reminder_at = "";
   }
-  if (params.existingBookmarkId) {
+  if (isUpdate && params.existingBookmarkId) {
     const res = await mutateJsonOrThrow(
       `https://linux.do/bookmarks/${params.existingBookmarkId}.json`,
       "PUT",
@@ -3485,14 +3833,14 @@ export async function saveBookmarkWithDetails(params: {
     );
     return {
       id: Number(res?.id || params.existingBookmarkId),
-      name: (params.name || "").trim() || null,
+      name: cleanName || null,
       reminderAt: params.reminderAt || null,
     };
   }
   const data = await mutateJsonOrThrow("https://linux.do/bookmarks.json", "POST", form);
   return {
     id: createdBookmarkId(data),
-    name: (params.name || "").trim() || null,
+    name: cleanName || null,
     reminderAt: params.reminderAt || null,
   };
 }
@@ -3642,6 +3990,9 @@ export async function sendTopicTimingsBatch(
 
 export const desktopScreenTrack = new ScreenTrackController({
   sendBatch: sendTopicTimingsBatch,
+  minSendIntervalMs: 15_000,
+  postVerifyQuietMs: 20_000,
+  startupQuietMs: 15_000,
   onConfirmed: (topicId, maxPostNum) => {
     recordConfirmedTopicFloorForNotifications(topicId, maxPostNum);
   },
@@ -3755,10 +4106,18 @@ export function normalizeNotificationsLoadMoreUrl(raw: unknown): string | null {
   return `https://linux.do/notifications.json?${query}`;
 }
 
-export async function fetchChatHistory(owner: string, channel: number, before?: number) {
+export async function fetchChatHistory(
+  owner: string,
+  channel: number,
+  before?: number,
+  opts?: { background?: boolean }
+) {
   const url = "https://linux.do/chat/api/channels/" + channel + "/messages?page_size=30&direction=past" +
     (before ? "&target_message_id=" + before : "");
-  return messageRows(await getJsonOrThrow(url, false, { Referer: "https://linux.do/chat/c/-/" + channel }, owner), channel);
+  return messageRows(
+    await getJsonOrThrow(url, Boolean(opts?.background), { Referer: "https://linux.do/chat/c/-/" + channel }, owner),
+    channel
+  );
 }
 
 export const LINDO_AUTHOR_USERNAME = "jedilus";
@@ -3857,8 +4216,8 @@ export async function markChatRead(channel: number, messageId: number) {
   if (result.success !== true && result.success !== "OK") throw new Error("未能确认已读状态");
 }
 
-export function fetchChatChannels(owner: string): Promise<unknown> {
-  return getJsonOrThrow("https://linux.do/chat/api/me/channels", true, undefined, owner);
+export function fetchChatChannels(owner: string, foreground = false): Promise<unknown> {
+  return getJsonOrThrow("https://linux.do/chat/api/me/channels", !foreground, undefined, owner);
 }
 
 export async function fetchNotificationsPage(
@@ -5290,6 +5649,7 @@ export async function fetchPublicUserProfile(username: string): Promise<PublicUs
     badgeCount: Math.max(Number(u.badge_count ?? 0), mergedBadges.length),
     badges: mergedBadges,
     canFollow: u.can_follow !== false,
+    canChatUser: u.can_chat_user !== false,
     isFollowedHint:
       typeof u.is_followed === "boolean"
         ? u.is_followed

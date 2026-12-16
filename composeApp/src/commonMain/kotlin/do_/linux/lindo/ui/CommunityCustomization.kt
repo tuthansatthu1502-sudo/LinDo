@@ -38,12 +38,14 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import do_.linux.lindo.core.copy.LinDoFeedCopy
+import do_.linux.lindo.core.links.PlatformAndroidSystemSettings
 import do_.linux.lindo.core.model.TopicDetailModel
 import do_.linux.lindo.core.model.TopicRepliesFilterMode
 import do_.linux.lindo.core.model.TopicSummary
@@ -96,6 +98,28 @@ internal enum class DiscoverSection(val key: String, val label: String) {
     }
 }
 
+internal fun normalizeReaderFontFamily(raw: String?): String = when (raw?.trim()?.lowercase()) {
+    "serif" -> "serif"
+    "mono" -> "mono"
+    else -> "sans"
+}
+
+internal fun normalizeReaderFontStep(step: Int): Int = step.coerceIn(-2, 6)
+
+internal fun normalizeReaderWidthMode(raw: String?): String = when (raw?.trim()?.lowercase()) {
+    "narrow" -> "narrow"
+    "wide" -> "wide"
+    "full" -> "full"
+    else -> "standard"
+}
+
+internal fun normalizeReaderPaperMode(raw: String?): String = when (raw?.trim()?.lowercase()) {
+    "light" -> "light"
+    "sepia" -> "sepia"
+    "dark" -> "dark"
+    else -> "theme"
+}
+
 internal data class CustomizationPreferences(
     val showHomeMotto: Boolean = false,
     val keepOpenTopics: Boolean = false,
@@ -109,7 +133,18 @@ internal data class CustomizationPreferences(
     val floatingRefreshButton: Boolean = false,
     val floatingRefreshOnRight: Boolean = true,
     val floatingRefreshYRatio: Float = FLOATING_REFRESH_DEFAULT_Y_RATIO,
-    val showExactPostTime: Boolean = false
+    val showExactPostTime: Boolean = false,
+    val flatPostStreamLayout: Boolean = false,
+    val quickSilentBookmark: Boolean = false,
+    val showPostSignatures: Boolean = true,
+    val playAnimatedSignatures: Boolean = true,
+    val readerFontFamily: String = "sans",
+    val readerFontStep: Int = 0,
+    val readerWidthMode: String = "standard",
+    val readerPaperMode: String = "theme",
+    val openExternalLinksInAppTab: Boolean = true,
+    val lockPhonePortrait: Boolean = false,
+    val pendingFeedNewTopicsOnly: Boolean = false
 )
 
 internal object CommunityCustomization {
@@ -130,11 +165,22 @@ internal object CommunityCustomization {
         floatingRefreshYRatio: Float = FLOATING_REFRESH_DEFAULT_Y_RATIO,
         expandFloorRepliesByDefault: Boolean = false,
         compactAdjacentReplyQuote: Boolean = true,
-        showExactPostTime: Boolean = false
+        showExactPostTime: Boolean = false,
+        flatPostStreamLayout: Boolean = false,
+        quickSilentBookmark: Boolean = false,
+        showPostSignatures: Boolean = true,
+        playAnimatedSignatures: Boolean = true,
+        readerFontFamily: String = "sans",
+        readerFontStep: Int = 0,
+        readerWidthMode: String = "standard",
+        readerPaperMode: String = "theme",
+        openExternalLinksInAppTab: Boolean = true,
+        lockPhonePortrait: Boolean = false,
+        pendingFeedNewTopicsOnly: Boolean = false
     ) {
         preferences = CustomizationPreferences(
             showHomeMotto = showMotto,
-            keepOpenTopics = keepTopics,
+            keepOpenTopics = false,
             navOrder = NavigationItem.restore(order),
             autoOpenFirstTopic = autoOpenFirstTopic,
             rememberReadingFloor = rememberReadingFloor,
@@ -145,13 +191,31 @@ internal object CommunityCustomization {
             compactAdjacentReplyQuote = compactAdjacentReplyQuote,
             floatingRefreshButton = floatingRefreshButton,
             floatingRefreshOnRight = floatingRefreshOnRight,
-            floatingRefreshYRatio = clampFloatingRefreshYRatio(floatingRefreshYRatio)
+            floatingRefreshYRatio = clampFloatingRefreshYRatio(floatingRefreshYRatio),
+            flatPostStreamLayout = flatPostStreamLayout,
+            quickSilentBookmark = quickSilentBookmark,
+            showPostSignatures = showPostSignatures,
+            playAnimatedSignatures = playAnimatedSignatures,
+            readerFontFamily = normalizeReaderFontFamily(readerFontFamily),
+            readerFontStep = normalizeReaderFontStep(readerFontStep),
+            readerWidthMode = normalizeReaderWidthMode(readerWidthMode),
+            readerPaperMode = normalizeReaderPaperMode(readerPaperMode),
+            openExternalLinksInAppTab = openExternalLinksInAppTab,
+            lockPhonePortrait = lockPhonePortrait,
+            pendingFeedNewTopicsOnly = pendingFeedNewTopicsOnly
         )
     }
 
     fun update(next: CustomizationPreferences) {
-        preferences = next
-        onPersist?.invoke(next)
+        val sanitized = next.copy(
+            keepOpenTopics = false,
+            readerFontFamily = normalizeReaderFontFamily(next.readerFontFamily),
+            readerFontStep = normalizeReaderFontStep(next.readerFontStep),
+            readerWidthMode = normalizeReaderWidthMode(next.readerWidthMode),
+            readerPaperMode = normalizeReaderPaperMode(next.readerPaperMode)
+        )
+        preferences = sanitized
+        onPersist?.invoke(sanitized)
     }
 }
 
@@ -179,17 +243,56 @@ internal fun CustomizationSetting() {
             SettingsToggleRow(null, platformCopy("自动打开首页第一帖", "Tự động mở bài đầu tiên trên trang chủ"), prefs.autoOpenFirstTopic) {
                 CommunityCustomization.update(prefs.copy(autoOpenFirstTopic = it))
             }
-            SettingsToggleRow(null, platformCopy("保留多个打开的帖子", "Giữ nhiều bài viết đang mở"), prefs.keepOpenTopics) {
-                CommunityCustomization.update(prefs.copy(keepOpenTopics = it))
-            }
             SettingsToggleRow(null, "Nhớ tầng đang đọc gần nhất", prefs.rememberReadingFloor) {
                 CommunityCustomization.update(prefs.copy(rememberReadingFloor = it))
             }
-            SettingsToggleRow(null, platformCopy("默认展开楼层关联回复", "Mặc định mở rộng các trả lời liên quan"), prefs.expandFloorRepliesByDefault) {
+            SettingsToggleRow(
+                icon = null,
+                title = platformCopy("原站顺序（平铺阅读）", "Thứ tự như trang gốc (đọc phẳng)"),
+                checked = prefs.flatPostStreamLayout,
+                hint = platformCopy("按 #1 → #N 线性展示，可按需原地展开父楼与子回复", "Hiển thị tuần tự #1 → #N, có thể mở tại chỗ bài gốc và trả lời con")
+            ) {
+                CommunityCustomization.update(prefs.copy(flatPostStreamLayout = it))
+            }
+            SettingsToggleRow(
+                icon = null,
+                title = platformCopy("默认展开楼层关联回复", "Mặc định mở rộng các trả lời liên quan"),
+                checked = prefs.expandFloorRepliesByDefault && !prefs.flatPostStreamLayout,
+                hint = if (prefs.flatPostStreamLayout) platformCopy("平铺阅读模式下默认收起关联回复，避免重复阅读", "Ở chế độ đọc phẳng, trả lời liên quan được thu gọn để tránh đọc lặp") else null,
+                enabled = !prefs.flatPostStreamLayout
+            ) {
                 CommunityCustomization.update(prefs.copy(expandFloorRepliesByDefault = it))
             }
             SettingsToggleRow(null, platformCopy("精简紧邻上一楼引用", "Rút gọn trích dẫn bài ngay phía trên"), prefs.compactAdjacentReplyQuote) {
                 CommunityCustomization.update(prefs.copy(compactAdjacentReplyQuote = it))
+            }
+            SettingsToggleRow(
+                icon = null,
+                title = platformCopy("单击静默收藏", "Lưu nhanh bằng một chạm"),
+                checked = prefs.quickSilentBookmark,
+                hint = platformCopy("开启后点击收藏直接添加书签；关闭时点击直出备注与提醒编辑", "Bật: chạm Lưu là thêm dấu trang ngay. Tắt: chạm sẽ mở phần ghi chú và nhắc nhở")
+            ) {
+                CommunityCustomization.update(prefs.copy(quickSilentBookmark = it))
+            }
+            SettingsToggleRow(
+                icon = null,
+                title = platformCopy("显示帖子与回复个人签名", "Hiện chữ ký cá nhân ở bài viết và trả lời"),
+                checked = prefs.showPostSignatures,
+                hint = platformCopy("展示楼层底部的小尾巴签名", "Hiện chữ ký ở cuối mỗi tầng")
+            ) {
+                CommunityCustomization.update(prefs.copy(showPostSignatures = it))
+            }
+            if (prefs.showPostSignatures) {
+                val forceStaticSig = palette.isLightweight
+                SettingsToggleRow(
+                    icon = null,
+                    title = platformCopy("播放动态签名", "Phát chữ ký động"),
+                    checked = prefs.playAnimatedSignatures && !forceStaticSig,
+                    hint = if (forceStaticSig) platformCopy("轻量主题已自动静态展示", "Giao diện nhẹ tự hiển thị tĩnh") else platformCopy("视口停滚后按需 GPU 加速播放（离屏自动暂停）", "Phát bằng GPU khi ngừng cuộn (tự dừng khi ra khỏi màn hình)"),
+                    enabled = !forceStaticSig
+                ) {
+                    CommunityCustomization.update(prefs.copy(playAnimatedSignatures = it))
+                }
             }
             SettingsToggleRow(null, platformCopy("悬浮刷新按钮", "Nút làm mới nổi"), prefs.floatingRefreshButton) {
                 CommunityCustomization.update(prefs.copy(floatingRefreshButton = it))
@@ -202,6 +305,72 @@ internal fun CustomizationSetting() {
                 enabled = !palette.isLightweight
             ) {
                 CommunityCustomization.update(prefs.copy(hideMascot = it))
+            }
+            SettingsToggleRow(
+                icon = null,
+                title = platformCopy("仅提示新建主题", "Chỉ báo chủ đề mới tạo"),
+                checked = prefs.pendingFeedNewTopicsOnly,
+                hint = platformCopy("首页「动态」流仅在出现全新话题时提示，忽略旧帖回帖顶起", "Luồng «Mới nhất» chỉ báo khi có chủ đề hoàn toàn mới, bỏ qua bài cũ được đẩy lên do có trả lời")
+            ) {
+                CommunityCustomization.update(prefs.copy(pendingFeedNewTopicsOnly = it))
+            }
+            if (isAndroidRuntime) {
+                SettingsToggleRow(
+                    icon = null,
+                    title = platformCopy("应用内打开外部链接", "Mở liên kết ngoài trong ứng dụng"),
+                    checked = prefs.openExternalLinksInAppTab,
+                    hint = platformCopy("使用系统安全隔离标签页打开外链，不共享客户端登录凭据", "Mở liên kết ngoài bằng thẻ cách ly an toàn của hệ thống, không chia sẻ thông tin đăng nhập của ứng dụng")
+                ) {
+                    CommunityCustomization.update(prefs.copy(openExternalLinksInAppTab = it))
+                }
+                SettingsToggleRow(
+                    icon = null,
+                    title = platformCopy("手机端锁定竖屏", "Khóa màn hình dọc trên điện thoại"),
+                    checked = prefs.lockPhonePortrait,
+                    hint = platformCopy("避免侧躺刷帖时自动横屏；平板与折叠屏展开态自动豁免", "Tránh tự xoay ngang khi nằm nghiêng đọc bài; máy tính bảng và màn hình gập khi mở được miễn")
+                ) {
+                    CommunityCustomization.update(prefs.copy(lockPhonePortrait = it))
+                }
+                if (PlatformAndroidSystemSettings.supportsAppLinkDefaultSetting) {
+                    val defaultOpenEnabled = PlatformAndroidSystemSettings.isLinuxDoDefaultOpenEnabled
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .testTag("customization_default_open_links_row")
+                            .clickable(role = Role.Button) {
+                                PlatformAndroidSystemSettings.openAppLinkDefaultSettings?.invoke()
+                            }
+                            .heightIn(min = 48.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(platformCopy("默认打开站内链接", "Mở liên kết trang mặc định"), fontSize = 15.sp, color = palette.inkPrimary)
+                            Text(
+                                platformCopy("在系统设置中勾选 linux.do 域名，点击分享链接直接进入 Lindo", "Chọn tên miền linux.do trong cài đặt hệ thống để chạm liên kết chia sẻ là vào thẳng Lindo"),
+                                fontSize = 11.5.sp,
+                                lineHeight = 15.sp,
+                                color = palette.inkTertiary
+                            )
+                        }
+                        Text(
+                            text = if (defaultOpenEnabled) platformCopy("已开启", "Đã bật") else platformCopy("去系统设置开启", "Bật trong cài đặt hệ thống"),
+                            fontSize = 13.sp,
+                            fontWeight = if (defaultOpenEnabled) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (defaultOpenEnabled) palette.brandGold else palette.activeChipText
+                        )
+                        Icon(
+                            LinDoIcons.ChevronRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                            tint = palette.inkSecondary
+                        )
+                    }
+                    androidx.compose.material3.HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = palette.hairline
+                    )
+                }
             }
             var editingOrder by remember { mutableStateOf(false) }
             Row(
@@ -418,11 +587,59 @@ internal class OpenTopicTabs {
         floors.remove(id)
         views.remove(id)
     }
+
+    fun clearAll() {
+        topics.clear()
+        floors.clear()
+        views.clear()
+    }
+
+    fun retainOnly(keepIds: Set<Int>) {
+        topics.removeAll { it.id !in keepIds }
+        floors.keys.retainAll(keepIds)
+        views.keys.retainAll(keepIds)
+    }
+}
+
+internal class TopicReaderBackStack<R>(private val maxDepth: Int = 10) {
+    data class Entry<R>(
+        val summary: TopicSummary,
+        val view: OpenTopicView?,
+        val floor: Int?,
+        val returnSheet: R?
+    )
+
+    val entries = mutableStateListOf<Entry<R>>()
+    val isNotEmpty: Boolean get() = entries.isNotEmpty()
+
+    fun push(entry: Entry<R>) {
+        entries.removeAll { it.summary.id == entry.summary.id }
+        while (entries.size >= maxDepth) {
+            entries.removeAt(0)
+        }
+        entries.add(entry)
+    }
+
+    fun pop(): Entry<R>? = if (entries.isEmpty()) null else entries.removeAt(entries.lastIndex)
+
+    fun clear() {
+        entries.clear()
+    }
+
+    fun removeTopic(topicId: Int) {
+        entries.removeAll { it.summary.id == topicId }
+    }
+
+    fun topicIds(): Set<Int> = entries.mapTo(linkedSetOf()) { it.summary.id }
 }
 
 @Composable
 internal fun OpenTopicBar(
-    tabs: OpenTopicTabs, activeId: Int?, select: (TopicSummary) -> Unit, close: (Int) -> Unit
+    tabs: OpenTopicTabs,
+    activeId: Int?,
+    select: (TopicSummary) -> Unit,
+    close: (Int) -> Unit,
+    closeAll: (() -> Unit)? = null
 ) {
     if (tabs.topics.isEmpty()) return
     val palette = LocalPalette.current
@@ -453,6 +670,28 @@ internal fun OpenTopicBar(
                 }
                 IconButton(onClick = { close(topic.id) }, modifier = Modifier.size(48.dp)) {
                     Icon(LinDoIcons.Close, platformCopy("关闭帖子：", "Đóng bài viết: ") + topic.title, Modifier.size(17.dp), tint = palette.inkSecondary)
+                }
+            }
+        }
+        if (closeAll != null && tabs.topics.size >= 2) {
+            item(key = "__close_all_tabs__") {
+                Box(
+                    Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("open_topics_close_all_btn")
+                        .floatingGlass(palette, shape, elevation = 2.dp)
+                        .clip(shape)
+                        .clickable(role = Role.Button, onClick = closeAll)
+                        .padding(horizontal = 13.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = platformCopy("关闭全部", "Đóng tất cả"),
+                        color = palette.inkSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1
+                    )
                 }
             }
         }

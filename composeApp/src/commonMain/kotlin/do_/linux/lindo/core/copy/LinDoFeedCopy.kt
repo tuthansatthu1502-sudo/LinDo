@@ -32,8 +32,10 @@ enum class LinDoFeedCopy(original: String, vietnamese: String = original) : LinD
     PERIOD_DAILY("今日", "Hôm nay"),
     PERIOD_WEEKLY("本周", "Tuần này"),
     PERIOD_MONTHLY("本月", "Tháng này"),
+    PERIOD_QUARTERLY("本季", "Quý này"),
     PERIOD_YEARLY("今年", "Năm nay"),
     PERIOD_ALL("全部", "Tất cả"),
+    PERIOD_CUSTOM("自定义", "Tùy chỉnh"),
 
     // 首页信息流与筛选栏
     NOTIFICATIONS_DESC("消息通知", "Thông báo"),
@@ -59,6 +61,7 @@ enum class LinDoFeedCopy(original: String, vietnamese: String = original) : LinD
     CLEAR_CATEGORY_FILTER_LABEL("清除分类筛选", "Xóa bộ lọc danh mục"),
     CLEAR_TAG_FILTER_LABEL("清除标签筛选", "Xóa bộ lọc thẻ"),
     NEW_ACTIVITY_BANNER("{0} 条新动态", "{0} cập nhật mới"),
+    NEW_CREATED_TOPICS_BANNER("{0} 篇新主题", "{0} chủ đề mới"),
     NEW_TOPICS_BANNER("{0} 篇新帖", "{0} bài đăng mới"),
     NEW_UNREAD_BANNER("{0} 条未读更新", "{0} cập nhật chưa đọc"),
     EMPTY_TOPICS("暂无话题", "Chưa có chủ đề"),

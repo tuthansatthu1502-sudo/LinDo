@@ -4,6 +4,19 @@ export type DiscoverSectionId = "hot-topics" | "categories" | "tags" | "ecosyste
 
 export type FeedSort = "latest" | "top" | "new" | "unread" | "follow";
 export type TopPeriod = "daily" | "weekly" | "monthly" | "quarterly" | "yearly" | "all";
+export type CustomTopOrder = "likes" | "views" | "posts";
+
+export interface CustomTopDateRange {
+  after: string;
+  before: string;
+  order: CustomTopOrder;
+}
+
+export type ReaderFontFamily = "sans" | "serif" | "mono";
+export type ReaderWidthMode = "narrow" | "standard" | "wide" | "full";
+export type ReaderPaperMode = "theme" | "light" | "sepia" | "dark";
+
+export type ProfileWorkbenchSection = "bookmarks" | "history" | "drafts" | "activity";
 
 export interface UserProfile {
   userId: number;
@@ -48,6 +61,17 @@ export interface UserPreferences {
   expandFloorRepliesByDefault?: boolean;
   showExactPostTime?: boolean;
   compactAdjacentReplyQuote?: boolean;
+  flatPostStreamLayout?: boolean;
+  quickSilentBookmark?: boolean;
+  showPostSignatures?: boolean;
+  playAnimatedSignatures?: boolean;
+  mouseSideButtonToggleFeed?: boolean;
+  multiTabBrowserClickMode?: boolean;
+  pendingFeedNewTopicsOnly?: boolean;
+  readerFontFamily?: ReaderFontFamily;
+  readerFontStep?: number;
+  readerWidthMode?: ReaderWidthMode;
+  readerPaperMode?: ReaderPaperMode;
   floatingRefreshButton?: boolean;
   floatingRefreshEdge?: FloatingRefreshEdge;
   floatingRefreshYRatio?: number;
@@ -163,7 +187,7 @@ export interface EchDesktopSnapshot {
 
 export interface ChallengeLoopHintEvent {
   visible: boolean;
-  env: "tun" | "system_proxy" | "direct";
+  env: "fake_ip" | "tun" | "system_proxy" | "direct";
   echMode: string;
 }
 
@@ -455,6 +479,36 @@ export interface PostItemModel {
   isDeletedTombstone?: boolean;
   acceptedAnswer: boolean;
   canAcceptAnswer: boolean;
+  userSignature?: string | null;
+}
+
+export interface TopicMapParticipant {
+  id: number;
+  username: string;
+  name: string;
+  avatarUrl: string;
+  avatarTemplate?: string;
+  animatedAvatar?: string | null;
+  primaryGroupName?: string | null;
+  flair?: FlairInfo | null;
+  postCount: number;
+}
+
+export interface TopicMapLink {
+  url: string;
+  title: string;
+  domain: string;
+  clicks: number;
+  internal: boolean;
+  attachment: boolean;
+}
+
+export interface TopicMapInfo {
+  createdAt: string;
+  lastPostedAt: string;
+  participantCount: number;
+  participants: TopicMapParticipant[];
+  links: TopicMapLink[];
 }
 
 export interface TopicDetailModel {
@@ -469,6 +523,11 @@ export interface TopicDetailModel {
   postsCount: number;
   likeCount: number;
   bookmarked: boolean;
+  bookmarkId?: number | null;
+  bookmarkName?: string | null;
+  bookmarkReminderAt?: string | null;
+  bookmarkableId?: number | null;
+  bookmarkableType?: "Post" | "Topic" | null;
   closed: boolean;
   archived: boolean;
   notificationLevel: number;
@@ -492,6 +551,7 @@ export interface TopicDetailModel {
   replyCost?: number;
   viewerParticipated?: boolean;
   participantUsernames?: string[];
+  topicMap?: TopicMapInfo;
 }
 
 export interface ConnectMetricItem {
@@ -642,6 +702,7 @@ export interface PublicUserProfile {
   badgeCount: number;
   badges: GrantedBadge[];
   canFollow: boolean;
+  canChatUser?: boolean;
   isFollowedHint?: boolean;
 }
 

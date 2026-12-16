@@ -9,13 +9,15 @@ import {
   NavigationOrderSettings,
 } from "./NavigationOrderSettings";
 import { KeyboardIcon, ShortcutGuide } from "./ShortcutGuide";
+import { BookmarkReminderModal } from "./ReaderEnhancements";
+import { ingestBookmarkNamesIntoHistory, parseBookmarkName } from "../lib/bookmarkTags";
 import { discoverSectionOrder } from "../lib/customization";
-import type { DiscoverSectionId } from "../lib/types";
+import type { DiscoverSectionId, ProfileWorkbenchSection } from "../lib/types";
 import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { isImeComposingEvent } from "../lib/imeGuard";
+import { isImeComposingEvent, matchesShortcutCode } from "../lib/imeGuard";
 import { readRecentSearches, saveRecentSearches, withRecentSearch } from "../lib/recentSearches";
 import { SearchResultLruCache, useImeSearchInput } from "../lib/imeSearch";
 import {
@@ -1492,9 +1494,10 @@ export const WelcomeLoginScreen: React.FC<{
       {showHeader && (
         <header
           onMouseDown={handleTitlebarMouseDown}
-          className={`flex h-12 w-full items-center justify-between pr-4 ${
+          className={`flex h-12 w-full items-center justify-between ${
             isMacos ? "pl-[80px]" : "pl-5"
           }`}
+          style={{ paddingRight: "calc(16px + var(--win-caption-width))" }}
         >
           <div className="flex items-center gap-2">
             <BrandMarkIcon sizePx={28} alt="Lindo" />
@@ -1610,12 +1613,12 @@ export const WelcomeLoginScreen: React.FC<{
   );
 };
 
-type SubLoadErrorState = {
+export type SubLoadErrorState = {
   message: string;
   needsVerify: boolean;
 };
 
-function classifyVerifyRecoveryError(err: unknown, fallbackMessage: string): SubLoadErrorState {
+export function classifyVerifyRecoveryError(err: unknown, fallbackMessage: string): SubLoadErrorState {
   const message =
     err instanceof Error && err.message.trim()
       ? err.message.trim()
@@ -1633,7 +1636,7 @@ function classifyVerifyRecoveryError(err: unknown, fallbackMessage: string): Sub
   return { message, needsVerify };
 }
 
-function resolveVerifyRecoveryLabel(err: SubLoadErrorState | null): string | null {
+export function resolveVerifyRecoveryLabel(err: SubLoadErrorState | null): string | null {
   if (!err) return null;
   return forumRecoveryAction(err.message) ?? (err.needsVerify ? "去验证" : null);
 }
@@ -1685,12 +1688,18 @@ export function createDiscoverSession() {
 export const DiscoverView: React.FC<{
   session?: ReturnType<typeof createDiscoverSession>;
   readerCollapsed?: boolean;
+  winCaptionInset?: boolean;
   onToggleReaderCollapse?: () => void;
   selectedTopicId?: number;
   categories: CategoryMeta[];
   isAuthorized: boolean;
+  keepOpenTopics?: boolean;
   sectionOrder?: readonly string[];
-  onSelectTopic: (topic: TopicSummary) => void;
+  onSelectTopic: (
+    topic: TopicSummary,
+    resumeFloor?: number | null,
+    opts?: { newTab?: boolean }
+  ) => void;
   onSelectCategoryInHome: (categoryId: number) => void;
   onSelectTagInHome: (tag: string) => void;
   onOpenGlobalSearch: () => void;
@@ -1707,10 +1716,12 @@ export const DiscoverView: React.FC<{
 }> = ({
   session,
   readerCollapsed = false,
+  winCaptionInset = false,
   onToggleReaderCollapse,
   selectedTopicId,
   categories,
   isAuthorized,
+  keepOpenTopics = false,
   sectionOrder,
   onSelectTopic,
   onSelectCategoryInHome,
@@ -1863,7 +1874,10 @@ export const DiscoverView: React.FC<{
     >
       <header
         onMouseDown={handleTitlebarMouseDown}
-        className="lindo-hairline-b flex h-[50px] shrink-0 items-center justify-between px-5"
+        className="lindo-hairline-b flex h-[50px] shrink-0 items-center justify-between pl-5"
+        style={{
+          paddingRight: winCaptionInset ? "calc(20px + var(--win-caption-width))" : "20px",
+        }}
       >
         <h1
           className="text-[19px] font-bold tracking-tight"
@@ -2052,7 +2066,22 @@ export const DiscoverView: React.FC<{
                   <button
                     key={t.id}
                     type="button"
-                    onClick={() => onSelectTopic(t)}
+                    onMouseDown={(e) => {
+                      if (e.button === 1 && keepOpenTopics) e.preventDefault();
+                    }}
+                    onAuxClick={(e) => {
+                      if (e.button === 1) {
+                        e.preventDefault();
+                        onSelectTopic(t, undefined, { newTab: true });
+                      }
+                    }}
+                    onClick={(e) => {
+                      if (e.metaKey || e.ctrlKey) {
+                        onSelectTopic(t, undefined, { newTab: true });
+                      } else {
+                        onSelectTopic(t);
+                      }
+                    }}
                     aria-current={selectedTopicId === t.id || undefined}
                     style={{ backgroundColor: selectedTopicId === t.id ? "var(--active-chip-bg)" : undefined }}
                     className="cursor-pointer flex w-full items-center gap-3 px-4 py-3 text-left"
@@ -2322,10 +2351,12 @@ export const MessagesView: React.FC<{
   onOpenAuth: () => void;
   chatUnread?: boolean;
   onOpenChat: (id?: number) => void;
+  chat?: { list: React.ReactNode; loading?: boolean; failed?: boolean; onRefresh?: () => void; onWeb: () => void; onLeave: () => void };
   onTriggerVerify?: () => void;
   cfAttentionNeeded?: boolean;
   lastVerifiedAtMs?: number | null;
   readerCollapsed?: boolean;
+  winCaptionInset?: boolean;
   centeredFeedMaxWidthPx?: number;
   onToggleReaderCollapse?: () => void;
 }> = ({
@@ -2351,13 +2382,16 @@ export const MessagesView: React.FC<{
   onOpenAuth,
   chatUnread,
   onOpenChat,
+  chat,
   onTriggerVerify,
   lastVerifiedAtMs = null,
   readerCollapsed = false,
+  winCaptionInset = false,
   centeredFeedMaxWidthPx,
   onToggleReaderCollapse,
 }) => {
-  const [subTab, setSubTab] = useState<"NOTIFICATIONS" | "PM" | "COMPOSE_PM">("NOTIFICATIONS");
+  const [mailTab, setSubTab] = useState<"NOTIFICATIONS" | "PM" | "COMPOSE_PM">("NOTIFICATIONS");
+  const subTab = chat ? "CHAT" : mailTab;
   const [catFilter, setCatFilter] = useState<
     "ALL" | "UNREAD" | "REPLY" | "REACTION" | "MENTION" | "SYSTEM"
   >("ALL");
@@ -2933,7 +2967,7 @@ export const MessagesView: React.FC<{
       lastJump.current = jumpNonce;
       pendingJump.current = list;
     }
-    if (pendingJump.current !== list || !isAuthorized || subTab === "COMPOSE_PM" || loadError) {
+    if (pendingJump.current !== list || !isAuthorized || subTab === "COMPOSE_PM" || subTab === "CHAT" || loadError) {
       pendingJump.current = null;
     } else if (!loading) {
       pendingJump.current = null;
@@ -2943,7 +2977,7 @@ export const MessagesView: React.FC<{
 
   const msgSelectedInList =
     selectedTopicId !== null &&
-    subTab !== "COMPOSE_PM" &&
+    subTab !== "COMPOSE_PM" && subTab !== "CHAT" &&
     (subTab === "PM"
       ? pmList.some((pm) => pm.id === selectedTopicId)
       : filteredItems.some((n) => n.topicId === selectedTopicId));
@@ -2984,21 +3018,28 @@ export const MessagesView: React.FC<{
     <div
       data-reader-collapsed={readerCollapsed ? "true" : "false"}
       className="lindo-pane-divider-r relative flex h-full w-full flex-col"
-      style={{ backgroundColor: "var(--feed-surface)" }}
+      style={{
+        backgroundColor: "var(--feed-surface)",
+        ...(centeredFeedMaxWidthPx ? { ["--centered-track-max" as string]: `${centeredFeedMaxWidthPx}px` } : {}),
+      }}
     >
       <div
         onMouseDown={handleTitlebarMouseDown}
         className="lindo-hairline-b shrink-0"
       >
         <div className="lindo-feed-centered-track px-4 pt-3 pb-0" style={centeredTrackStyle}>
-        <div className="flex h-9 items-center justify-between">
+        <div
+          className={`flex h-9 items-center justify-between${
+            winCaptionInset ? " lindo-win-top-edge" : ""
+          }`}
+        >
           <h2
             className="text-[19px] font-bold tracking-tight"
             style={{ color: "var(--ink-primary)" }}
           >
             {isAuthorized && subTab === "PM" && pmBox === "archive" ? "已归档" : "消息"}
           </h2>
-          {isAuthorized && subTab !== "COMPOSE_PM" && !loading && !loadError && (scrolled || unreadIndex > 0) && (
+          {isAuthorized && subTab !== "COMPOSE_PM" && subTab !== "CHAT" && !loading && !loadError && (scrolled || unreadIndex > 0) && (
             <button
               type="button"
               onClick={jumpToLatest}
@@ -3018,6 +3059,29 @@ export const MessagesView: React.FC<{
               >
                 登录
               </button>
+            ) : chat ? (
+              <>
+                <button
+                  type="button"
+                  onClick={chat.onWeb}
+                  className="lindo-interactive flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12px]"
+                  style={{ color: "var(--ink-secondary)" }}
+                >
+                  网页版聊天<LinDoIcons.ExternalLink size={14} />
+                </button>
+                {chat.onRefresh && (
+                  <button
+                    type="button"
+                    onClick={chat.onRefresh}
+                    title="刷新聊天"
+                    aria-label="刷新聊天"
+                    className="lindo-interactive flex h-7 w-7 items-center justify-center rounded-full"
+                    style={{ color: "var(--ink-secondary)" }}
+                  >
+                    <SmoothRefreshIcon spinning={Boolean(chat.loading)} failed={Boolean(chat.failed)} size={15} />
+                  </button>
+                )}
+              </>
             ) : subTab === "NOTIFICATIONS" ? (
               <>
                 <button
@@ -3110,21 +3174,25 @@ export const MessagesView: React.FC<{
 
         {isAuthorized && (
           <div className="lindo-no-drag mt-2 flex select-none items-center gap-5 text-[13.5px]">
-            {[
+            {([
               { key: "NOTIFICATIONS", label: "通知" },
               { key: "PM", label: "私信" },
               { key: "CHAT", label: "聊天" },
-            ].map((t) => {
+            ] as const).map((t) => {
               const active =
                 t.key === "PM" ? subTab === "PM" || subTab === "COMPOSE_PM" : subTab === t.key;
               return (
                 <button
                   key={t.key}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => {
                     const go = () => {
                       if (t.key === "CHAT") onOpenChat();
-                      else setSubTab(t.key as any);
+                      else {
+                        chat?.onLeave();
+                        setSubTab(t.key);
+                      }
                     };
                     if (subTab === "COMPOSE_PM") guardPmExit(go);
                     else go();
@@ -3268,7 +3336,7 @@ export const MessagesView: React.FC<{
             去登录
           </button>
         </div>
-      ) : (
+      ) : chat ? chat.list : (
         <div
           ref={msgScrollRef}
           className="lindo-scroll flex-1 min-h-0"
@@ -4390,9 +4458,16 @@ const AuthorFeedbackModal: React.FC<{
     Boolean(currentUsername) &&
     currentUsername!.toLowerCase() === LINDO_AUTHOR_USERNAME.toLowerCase();
 
+  const handleSubmitRef = useRef<() => Promise<void>>(async () => {});
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (isImeComposingEvent(e)) return;
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === "Enter" && !e.defaultPrevented) {
+        e.preventDefault();
+        void handleSubmitRef.current();
+        return;
+      }
       if (e.key === "Escape" && !sending && !uploading) {
         e.preventDefault();
         onClose();
@@ -4546,6 +4621,7 @@ const AuthorFeedbackModal: React.FC<{
       setSending(false);
     }
   };
+  handleSubmitRef.current = handleSubmit;
 
   return (
     <div
@@ -4817,7 +4893,16 @@ export const ProfileSettingsView: React.FC<{
   onOpenInAppUrl: (url: string) => void;
   onDiagnosticChat?: (channel: number) => void;
   onRequestLogout: () => void;
-  onOpenTopicById: (topicId: number, title: string, postNumber?: number) => void;
+  onOpenTopicById: (
+    topicId: number,
+    title: string,
+    postNumber?: number,
+    opts?: { newTab?: boolean }
+  ) => void;
+  onOpenWorkbench?: (
+    section: ProfileWorkbenchSection,
+    opts?: { activityFilter?: "1,4,5" | "4" | "5" | "1" | "pending" }
+  ) => void;
   onResumeComposerDraft: (req: ComposerLaunchRequest) => void;
   onInspectUser: (username: string) => void;
   onInspectBadge?: (badge: GrantedBadge) => void;
@@ -4873,6 +4958,7 @@ export const ProfileSettingsView: React.FC<{
   onDiagnosticChat,
   onRequestLogout,
   onOpenTopicById,
+  onOpenWorkbench,
   onResumeComposerDraft,
   onInspectUser,
   onInspectBadge,
@@ -5070,6 +5156,7 @@ export const ProfileSettingsView: React.FC<{
   const [subRetryNonce, setSubRetryNonce] = useState(0);
   const [subLoading, setSubLoading] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [editingBookmarkRow, setEditingBookmarkRow] = useState<any | null>(null);
   const lastHandledVerifyAtRef = useRef<number | null>(lastVerifiedAtMs);
 
   useEffect(() => {
@@ -5086,12 +5173,16 @@ export const ProfileSettingsView: React.FC<{
   useEffect(() => {
     if (!openSheetRequest) return;
     if (openSheetRequest.sheet === "activity") {
-      setActivityFilter(openSheetRequest.activityFilter);
-      setSubSheet("activity");
-      setSubRetryNonce((n) => n + 1);
+      if (onOpenWorkbench) {
+        onOpenWorkbench("activity", { activityFilter: openSheetRequest.activityFilter });
+      } else {
+        setActivityFilter(openSheetRequest.activityFilter);
+        setSubSheet("activity");
+        setSubRetryNonce((n) => n + 1);
+      }
     }
     onConsumeOpenSheetRequest?.();
-  }, [openSheetRequest, onConsumeOpenSheetRequest]);
+  }, [openSheetRequest, onConsumeOpenSheetRequest, onOpenWorkbench]);
 
   useEffect(() => {
     if (!toast) return;
@@ -5118,6 +5209,10 @@ export const ProfileSettingsView: React.FC<{
           if (cancelled) return;
           setBookmarks(res.bookmarks);
           setBookmarksHasMore(res.hasMore);
+          ingestBookmarkNamesIntoHistory(
+            currentUser.username,
+            res.bookmarks.map((b: any) => b?.name)
+          );
         })
         .catch((err: any) => {
           if (cancelled) return;
@@ -5373,7 +5468,8 @@ export const ProfileSettingsView: React.FC<{
       {/* 顶栏：我的 + 昼夜切换 */}
       <header
         onMouseDown={handleTitlebarMouseDown}
-        className="lindo-hairline-b flex h-[50px] shrink-0 items-center justify-between px-5"
+        className="lindo-hairline-b flex h-[50px] shrink-0 items-center justify-between pl-5"
+        style={{ paddingRight: "calc(20px + var(--win-caption-width))" }}
       >
         <h1
           className="text-[19px] font-bold tracking-tight"
@@ -5536,6 +5632,8 @@ export const ProfileSettingsView: React.FC<{
                     onClick={() => {
                       if ((item.key === "bookmarks" || item.key === "activity") && !isAuthorized) {
                         onRequestGuestLogin(item.guestTitle, item.guestSub);
+                      } else if (onOpenWorkbench) {
+                        onOpenWorkbench(item.key as ProfileWorkbenchSection);
                       } else {
                         setSubSheet(item.key as any);
                       }
@@ -5802,8 +5900,39 @@ export const ProfileSettingsView: React.FC<{
                   checked={Boolean(preferences.keepOpenTopics)}
                   onChange={(keepOpenTopics) => onUpdatePreferences({ ...preferences, keepOpenTopics })} />
                 <ToggleSettingRow
+                  title="左键覆盖当前标签（中键 / ⌘+点击新开）"
+                  hint={
+                    preferences.keepOpenTopics
+                      ? "左键在当前标签切换话题，中键或 ⌘/Ctrl+点击新开标签"
+                      : "需先开启「保留多个打开的帖子」"
+                  }
+                  checked={Boolean(preferences.keepOpenTopics && preferences.multiTabBrowserClickMode)}
+                  disabled={!preferences.keepOpenTopics}
+                  onChange={(multiTabBrowserClickMode) =>
+                    onUpdatePreferences({ ...preferences, multiTabBrowserClickMode })
+                  }
+                />
+                <ToggleSettingRow
+                  title="仅提示新建主题"
+                  hint="首页「动态」流顶部更新提示条仅统计新发布话题，忽略旧帖新回复"
+                  checked={preferences.pendingFeedNewTopicsOnly === true}
+                  onChange={(pendingFeedNewTopicsOnly) =>
+                    onUpdatePreferences({ ...preferences, pendingFeedNewTopicsOnly })
+                  }
+                />
+                <ToggleSettingRow
+                  title="原站顺序（平铺阅读）"
+                  hint="按 #1 → #N 线性展示，支持按需原地展开上下文回复"
+                  checked={preferences.flatPostStreamLayout === true}
+                  onChange={(flatPostStreamLayout) =>
+                    onUpdatePreferences({ ...preferences, flatPostStreamLayout })
+                  }
+                />
+                <ToggleSettingRow
                   title="默认展开楼层关联回复"
-                  checked={preferences.expandFloorRepliesByDefault === true}
+                  hint={preferences.flatPostStreamLayout === true ? "平铺阅读模式下已隐藏楼层嵌套回复" : undefined}
+                  checked={preferences.expandFloorRepliesByDefault === true && preferences.flatPostStreamLayout !== true}
+                  disabled={preferences.flatPostStreamLayout === true}
                   onChange={(expandFloorRepliesByDefault) =>
                     onUpdatePreferences({ ...preferences, expandFloorRepliesByDefault })
                   }
@@ -5813,6 +5942,49 @@ export const ProfileSettingsView: React.FC<{
                   checked={preferences.compactAdjacentReplyQuote !== false}
                   onChange={(compactAdjacentReplyQuote) =>
                     onUpdatePreferences({ ...preferences, compactAdjacentReplyQuote })
+                  }
+                />
+                <ToggleSettingRow
+                  title="单击静默收藏"
+                  hint="开启后点击收藏直接添加书签；关闭时点击直出备注与提醒编辑"
+                  checked={preferences.quickSilentBookmark === true}
+                  onChange={(quickSilentBookmark) =>
+                    onUpdatePreferences({ ...preferences, quickSilentBookmark })
+                  }
+                />
+                <ToggleSettingRow
+                  title="显示帖子与回复个人签名"
+                  hint="展示楼层底部的小尾巴签名"
+                  checked={preferences.showPostSignatures !== false}
+                  onChange={(showPostSignatures) =>
+                    onUpdatePreferences({ ...preferences, showPostSignatures })
+                  }
+                />
+                {preferences.showPostSignatures !== false && (() => {
+                  const visualMode = resolveUiVisualMode(
+                    preferences.themeStyle,
+                    preferences.hideMascot,
+                    preferences.enableAnimations
+                  );
+                  const forceStaticSig = visualMode.lightweight;
+                  return (
+                    <ToggleSettingRow
+                      title="播放动态签名"
+                      hint={forceStaticSig ? "轻量主题已自动静态展示" : "视口内按需 GPU 加速播放（离屏与滚动自动暂停）"}
+                      checked={preferences.playAnimatedSignatures !== false && !forceStaticSig}
+                      disabled={forceStaticSig}
+                      onChange={(playAnimatedSignatures) =>
+                        onUpdatePreferences({ ...preferences, playAnimatedSignatures })
+                      }
+                    />
+                  );
+                })()}
+                <ToggleSettingRow
+                  title="鼠标返回侧键收起/展开左侧列表"
+                  hint="在宽屏双栏阅读时按鼠标侧键切换左侧列表折叠"
+                  checked={preferences.mouseSideButtonToggleFeed === true}
+                  onChange={(mouseSideButtonToggleFeed) =>
+                    onUpdatePreferences({ ...preferences, mouseSideButtonToggleFeed })
                   }
                 />
                 <ToggleSettingRow
@@ -5939,7 +6111,11 @@ export const ProfileSettingsView: React.FC<{
               onToggle={() => setExpandedRow(expandedRow === "shortcuts" ? null : "shortcuts")}
             >
               <div className="flex justify-end"><CopyFeature id="shortcuts"/></div>
-              <ShortcutGuide platform={platformName} keepOpenTopics={preferences.keepOpenTopics} />
+              <ShortcutGuide
+                platform={platformName}
+                keepOpenTopics={preferences.keepOpenTopics}
+                mouseSideButtonToggleFeed={preferences.mouseSideButtonToggleFeed === true}
+              />
             </ExpandableSetting>
             <SettingRow
               icon={<LinDoIcons.MessageCircle size={19} />}
@@ -6515,7 +6691,9 @@ export const ProfileSettingsView: React.FC<{
                       const catMeta = catId ? findCategoryMeta(catId) : undefined;
                       const cv = catMeta ? resolveCategoryVisual(catMeta.name, catMeta.colorHex) : null;
                       const floorNum = Number(bm.linked_post_number || bm.post_number || 1);
-                      const bmNote = String(bm.name || "").trim();
+                      const parsedBm = parseBookmarkName(String(bm.name || ""));
+                      const bmTags = parsedBm.tags;
+                      const bmNote = parsedBm.note;
                       const reminderIso = String(bm.reminder_at || "").trim();
                       const bmTime = String(bm.updated_at || bm.created_at || "").trim();
                       const excerptText = bm.excerpt
@@ -6567,12 +6745,25 @@ export const ProfileSettingsView: React.FC<{
                                 />
                               )}
                               <span>#{floorNum} 楼</span>
+                              {bmTags.map((tag) => (
+                                <span
+                                  key={tag}
+                                  className="rounded-full px-1.5 py-[0.5px] text-[10.8px] font-medium"
+                                  style={{
+                                    backgroundColor: "var(--active-chip-bg)",
+                                    color: "var(--active-chip-text)",
+                                  }}
+                                >
+                                  #{tag}
+                                </span>
+                              ))}
                               {bmNote && (
                                 <span
                                   className="rounded px-1.5 py-[0.5px] text-[10.8px] font-medium"
                                   style={{
-                                    backgroundColor: "var(--active-chip-bg)",
-                                    color: "var(--active-chip-text)",
+                                    backgroundColor: "var(--subtle-surface)",
+                                    color: "var(--ink-secondary)",
+                                    border: "0.5px solid var(--hairline)",
                                   }}
                                 >
                                   备注：{bmNote}
@@ -6600,23 +6791,34 @@ export const ProfileSettingsView: React.FC<{
                               </p>
                             )}
                           </button>
-                          <button
-                            type="button"
-                            title="移除书签"
-                            onClick={async () => {
-                              try {
-                                await deleteBookmarkById(Number(bm.id));
-                                setBookmarks((prev) => prev.filter((x) => x.id !== bm.id));
-                                setToast("已移除书签");
-                              } catch {
-                                setToast("移除失败");
-                              }
-                            }}
-                            className="lindo-interactive mt-0.5 rounded-full p-1.5"
-                            style={{ color: "var(--ink-tertiary)" }}
-                          >
-                            <LinDoIcons.Trash size={14} />
-                          </button>
+                          <div className="mt-0.5 flex shrink-0 items-center gap-0.5">
+                            <button
+                              type="button"
+                              title="编辑书签"
+                              onClick={() => setEditingBookmarkRow(bm)}
+                              className="lindo-interactive rounded-full p-1.5"
+                              style={{ color: "var(--ink-tertiary)" }}
+                            >
+                              <LinDoIcons.Edit size={13.5} />
+                            </button>
+                            <button
+                              type="button"
+                              title="移除书签"
+                              onClick={async () => {
+                                try {
+                                  await deleteBookmarkById(Number(bm.id));
+                                  setBookmarks((prev) => prev.filter((x) => x.id !== bm.id));
+                                  setToast("已移除书签");
+                                } catch {
+                                  setToast("移除失败");
+                                }
+                              }}
+                              className="lindo-interactive rounded-full p-1.5"
+                              style={{ color: "var(--ink-tertiary)" }}
+                            >
+                              <LinDoIcons.Trash size={14} />
+                            </button>
+                          </div>
                         </div>
                       );
                     })}
@@ -6670,6 +6872,10 @@ export const ProfileSettingsView: React.FC<{
                             setBookmarksError(null);
                             try {
                               const res = await fetchUserBookmarksPage(currentUser.username, nextPage);
+                              ingestBookmarkNamesIntoHistory(
+                                currentUser.username,
+                                res.bookmarks.map((b: any) => b?.name)
+                              );
                               setBookmarks((prev) => {
                                 const seen = new Set(prev.map((x) => x.id));
                                 return [...prev, ...res.bookmarks.filter((x) => !seen.has(x.id))];
@@ -6692,6 +6898,51 @@ export const ProfileSettingsView: React.FC<{
                               : "加载更多书签"}
                         </button>
                       </div>
+                    )}
+                    {editingBookmarkRow && (
+                      <BookmarkReminderModal
+                        postId={Number(editingBookmarkRow.bookmarkable_id || editingBookmarkRow.topic_id || 0)}
+                        postNumber={Number(
+                          editingBookmarkRow.linked_post_number || editingBookmarkRow.post_number || 1
+                        )}
+                        bookmarkableType={
+                          String(editingBookmarkRow.bookmarkable_type || "Post") === "Topic"
+                            ? "Topic"
+                            : "Post"
+                        }
+                        topicId={Number(editingBookmarkRow.topic_id || 0) || null}
+                        isCurrentlyBookmarked={true}
+                        existingBookmarkId={Number(editingBookmarkRow.id)}
+                        initialName={editingBookmarkRow.name ? String(editingBookmarkRow.name) : null}
+                        initialReminderAt={
+                          editingBookmarkRow.reminder_at ? String(editingBookmarkRow.reminder_at) : null
+                        }
+                        accountUsername={currentUser?.username ?? null}
+                        knownBookmarkNames={bookmarks.map((b: any) => b?.name)}
+                        onSaved={({ id, name, reminderAt }) => {
+                          if (!id) {
+                            setBookmarks((prev) =>
+                              prev.filter((x) => Number(x.id) !== Number(editingBookmarkRow.id))
+                            );
+                            setToast("已移除书签");
+                          } else {
+                            setBookmarks((prev) =>
+                              prev.map((x) =>
+                                Number(x.id) === Number(editingBookmarkRow.id)
+                                  ? {
+                                      ...x,
+                                      id,
+                                      name: name ?? "",
+                                      reminder_at: reminderAt ?? null,
+                                    }
+                                  : x
+                              )
+                            );
+                            setToast("已更新书签");
+                          }
+                        }}
+                        onClose={() => setEditingBookmarkRow(null)}
+                      />
                     )}
                   </>
                 )
@@ -8728,9 +8979,28 @@ export function NetworkRoutingSetting({ mode, onSelect, initiallyOpen = false }:
   const working = action === "testing" || action === "clearing";
   const Icon = success ? LinDoIcons.Check : confirm ? LinDoIcons.Close
     : failure || action === "verify" || action === "limited" ? LinDoIcons.AlertTriangle : LinDoIcons.WifiSpeed;
+  const noSystemProxyDetected = status?.proxyOrVpnActive === false && status?.tunActive === false;
+  const showNoProxySystemWarning = selected === "system_default" && noSystemProxyDetected;
   const controls = (
       <div className="lindo-route-controls">
         <SettingsSegmentedChoices options={[...options]} selected={selected} onSelect={key => { if (selected !== key) onSelect(key); }} />
+        {showNoProxySystemWarning && (
+          <div
+            data-testid="no-proxy-system-mode-warning"
+            className="mt-2 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[12px]"
+            style={{ background: "var(--subtle-surface)", color: "var(--ink-secondary)" }}
+          >
+            <span>未检测到系统代理或 VPN，关闭智能直连可能无法连接站点</span>
+            <button
+              type="button"
+              onClick={() => onSelect("smart_auto")}
+              className="lindo-interactive shrink-0 font-medium cursor-pointer"
+              style={{ color: "var(--accent)" }}
+            >
+              切回智能推荐
+            </button>
+          </div>
+        )}
         <div className="mt-2 flex gap-2">
           <button type="button" onClick={() => confirm ? setAction("idle") : void runAction(false)}
             disabled={!confirm && (pending || status?.mode !== selected)}
@@ -10344,7 +10614,7 @@ export const ConfirmDialog: React.FC<{
 );
 
 /* ==================== 7. 全站搜索（支持高级筛选、用户/标签直达、相关性/最新/获赞/浏览排序与分页） ==================== */
-const historyCloudSearchCache = new SearchResultLruCache<SearchableHistoryItem[]>(24, 60_000);
+export const historyCloudSearchCache = new SearchResultLruCache<SearchableHistoryItem[]>(24, 60_000);
 
 const CJK_CHAR_RE = /[\u4e00-\u9fff\u3400-\u4dbf\u3040-\u30ff\uac00-\ud7af]/;
 
@@ -10371,9 +10641,15 @@ export const GlobalSearchModal: React.FC<{
   historyOwner?: string;
   readFloors?: Record<string, number>;
   categories?: CategoryMeta[];
+  keepOpenTopics?: boolean;
   lastVerifiedAtMs?: number | null;
   onTriggerVerify?: () => void;
-  onSelectHit: (topicId: number, title: string, postNumber?: number) => void;
+  onSelectHit: (
+    topicId: number,
+    title: string,
+    postNumber?: number,
+    opts?: { newTab?: boolean }
+  ) => void;
   onInspectUser?: (username: string) => void;
   onSelectTag?: (tag: string) => void;
   onClose: () => void;
@@ -10382,6 +10658,7 @@ export const GlobalSearchModal: React.FC<{
   historyOwner = "guest",
   readFloors = {},
   categories = [],
+  keepOpenTopics = false,
   lastVerifiedAtMs,
   onTriggerVerify,
   onSelectHit,
@@ -10741,7 +11018,9 @@ export const GlobalSearchModal: React.FC<{
 
   return (
     <div
-      role="dialog" aria-label="全站搜索" aria-modal="true"
+      role="dialog" aria-label="全站搜索"
+      aria-modal={visible ? "true" : undefined}
+      aria-hidden={visible ? undefined : true}
       style={visible ? undefined : { display: "none" }}
       className="fixed inset-0 z-50 flex items-start justify-center bg-black/62 pt-12 px-4"
       onClick={onClose}
@@ -11396,9 +11675,28 @@ export const GlobalSearchModal: React.FC<{
                   <button
                     key={h.id}
                     type="button"
-                    onClick={() => {
-                      setOpenedResults(previous => previous.has(resultKey) ? previous : new Set(previous).add(resultKey));
-                      onSelectHit(h.topicId, h.title, h.postNumber);
+                    onMouseDown={(e) => {
+                      if (e.button === 1 && keepOpenTopics) e.preventDefault();
+                    }}
+                    onAuxClick={(e) => {
+                      if (e.button === 1) {
+                        e.preventDefault();
+                        setOpenedResults((previous) =>
+                          previous.has(resultKey) ? previous : new Set(previous).add(resultKey)
+                        );
+                        onSelectHit(h.topicId, h.title, h.postNumber, { newTab: true });
+                        onClose();
+                      }
+                    }}
+                    onClick={(e) => {
+                      setOpenedResults((previous) =>
+                        previous.has(resultKey) ? previous : new Set(previous).add(resultKey)
+                      );
+                      if (e.metaKey || e.ctrlKey) {
+                        onSelectHit(h.topicId, h.title, h.postNumber, { newTab: true });
+                      } else {
+                        onSelectHit(h.topicId, h.title, h.postNumber);
+                      }
                       onClose();
                     }}
                     className="lindo-interactive flex w-full items-start gap-3 px-4 py-3 text-left"
@@ -11531,6 +11829,7 @@ export const PublicUserCardModal: React.FC<{
   lastVerifiedAtMs?: number | null;
   onTriggerVerify?: () => void;
   onStartPm: (recipientUsername: string) => void;
+  onStartChat?: (recipientUsername: string) => Promise<void>;
   onOpenTopic: (topicId: number, title: string, postNumber?: number) => void;
   onInspectUser?: (username: string) => void;
   onInspectBadge?: (badge: GrantedBadge) => void;
@@ -11545,6 +11844,7 @@ export const PublicUserCardModal: React.FC<{
   lastVerifiedAtMs,
   onTriggerVerify,
   onStartPm,
+  onStartChat,
   onOpenTopic,
   onInspectUser,
   onInspectBadge,
@@ -11560,6 +11860,7 @@ export const PublicUserCardModal: React.FC<{
 
   const [following, setFollowing] = useState(false);
   const [togglingFollow, setTogglingFollow] = useState(false);
+  const [startingChat, setStartingChat] = useState(false);
   const [followError, setFollowError] = useState<SubLoadErrorState | null>(null);
 
   const [showMoreStats, setShowMoreStats] = useState(false);
@@ -11802,6 +12103,27 @@ export const PublicUserCardModal: React.FC<{
     onStartPm(profile?.username || username);
   };
 
+  const handleChatClick = async () => {
+    const recipient = profile?.username || username;
+    if (!isAuthorized) {
+      onRequestGuestLogin?.("登录后发起一对一聊天", `登录后即可与 @${recipient} 实时聊天`, { kind: "chat", recipient });
+      return;
+    }
+    if (!onStartChat || startingChat) return;
+    setStartingChat(true);
+    setFollowError(null);
+    try {
+      await onStartChat(recipient);
+      onClose();
+    } catch (err: any) {
+      setFollowError(
+        classifyVerifyRecoveryError(err, err?.message || "无法向该用户发起聊天")
+      );
+    } finally {
+      setStartingChat(false);
+    }
+  };
+
   const handleLoadMoreActions = async () => {
     if (loadingMore || activeTab === "badges") return;
     const curList =
@@ -11912,6 +12234,22 @@ export const PublicUserCardModal: React.FC<{
               >
                 <LinDoIcons.Mail size={13.5} />
                 <span>发私信</span>
+              </button>
+            )}
+            {!isSelf && onStartChat && profile?.canChatUser !== false && (
+              <button
+                type="button"
+                disabled={startingChat}
+                onClick={() => void handleChatClick()}
+                className="lindo-interactive inline-flex items-center gap-1 rounded-full px-3 py-1 text-[12px] font-medium disabled:opacity-55"
+                style={{
+                  backgroundColor: "var(--subtle-surface)",
+                  border: "0.5px solid var(--hairline)",
+                  color: "var(--ink-primary)",
+                }}
+              >
+                <LinDoIcons.MessageCircle size={13.5} />
+                <span>{startingChat ? "打开中..." : "发起聊天"}</span>
               </button>
             )}
             <button
@@ -12618,23 +12956,25 @@ export const ImageLightboxModal: React.FC<{
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (isImeComposingEvent(e)) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "ArrowLeft" && gallery.length > 1) {
         e.preventDefault();
         setIdx((i) => (i - 1 + gallery.length) % gallery.length);
       } else if (e.key === "ArrowRight" && gallery.length > 1) {
         e.preventDefault();
         setIdx((i) => (i + 1) % gallery.length);
-      } else if (e.key === "+" || e.key === "=") {
+      } else if (matchesShortcutCode(e, ["+", "=", "＋", "＝"], ["Equal", "NumpadAdd"])) {
         e.preventDefault();
         setZoom((z) => Math.min(6, Number((z + 0.25).toFixed(2))));
-      } else if (e.key === "-") {
+      } else if (matchesShortcutCode(e, ["-", "－", "—"], ["Minus", "NumpadSubtract"])) {
         e.preventDefault();
         setZoom((z) => {
           const next = Math.max(0.5, Number((z - 0.25).toFixed(2)));
           if (next <= 1) setPan({ x: 0, y: 0 });
           return next;
         });
-      } else if (e.key === "0") {
+      } else if (matchesShortcutCode(e, ["0", "０"], ["Digit0", "Numpad0"])) {
         e.preventDefault();
         setZoom(1);
         setPan({ x: 0, y: 0 });
@@ -13190,20 +13530,36 @@ export const DesktopUpdateModal: React.FC<{
             }}
           >
             <div>{error}</div>
-            <button
-              type="button"
-              onClick={() =>
-                openUrl(
-                  info.dmgUrl ||
+            <div className="mt-1.5 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() =>
+                  openUrl(
+                    info.dmgUrl ||
+                      info.zipUrl ||
+                      "https://github.com/lucaslus/LinDo/releases"
+                  )
+                }
+                className="text-[12px] font-medium hover:underline cursor-pointer"
+                style={{ color: "var(--brand-gold)" }}
+              >
+                使用浏览器下载安装包
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const fallbackUrl =
+                    info.dmgUrl ||
                     info.zipUrl ||
-                    "https://github.com/lucaslus/LinDo/releases"
-                )
-              }
-              className="mt-1.5 text-[12px] font-medium hover:underline cursor-pointer"
-              style={{ color: "var(--brand-gold)" }}
-            >
-              使用浏览器下载安装包
-            </button>
+                    "https://github.com/lucaslus/LinDo/releases";
+                  void navigator.clipboard?.writeText(fallbackUrl).catch(() => {});
+                }}
+                className="text-[12px] font-medium hover:underline cursor-pointer"
+                style={{ color: "var(--ink-secondary)" }}
+              >
+                复制下载链接
+              </button>
+            </div>
           </div>
         )}
 

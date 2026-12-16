@@ -6,10 +6,12 @@ import { BetaUpdateConfirmModal } from "./components/SecondaryScreens";
 import { chooseResumeFloor, createTopicPositions } from "./lib/topicResume";
 import { MascotIllustration } from "./components/MascotIllustration";
 import { normalizeThemeStyle, resolveUiVisualMode, UiVisualModeProvider } from "./lib/uiVisualMode";
+import { ChatPane, ChatWorkspace } from "./components/ChatWorkspace";
 import { CommunityPanel } from "./components/CommunityPanel";
 import { recordApp, type CommunityRoute } from "./lib/communityTools";
 import { useDirectChatUnread } from "./lib/chatUnread";
 import { OpenTopicBar } from "./components/OpenTopicBar";
+import { WindowsWindowControls } from "./components/WindowsWindowControls";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
@@ -17,11 +19,12 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { useUpdatePrompt } from "./lib/useUpdatePrompt";
 import { initialVerificationStatus, verificationStatus, type VerifyPillEvent } from "./lib/verificationStatus";
 import { LinDoIcons } from "./components/LinDoIcons";
-import { ensureGlobalImeTracking, isImeComposingEvent } from "./lib/imeGuard";
+import { ensureGlobalImeTracking, isImeComposingEvent, matchesShortcutCode, matchesShortcutKey } from "./lib/imeGuard";
 import type {
   CategoryMeta,
   ChallengeLoopHintEvent,
   ComposerLaunchRequest,
+  CustomTopDateRange,
   DesktopUpdateInfo,
   FeedSort,
   GrantedBadge,
@@ -29,6 +32,10 @@ import type {
   MainTab,
   PinnedTopicRecord,
   PostItemModel,
+  ProfileWorkbenchSection,
+  ReaderFontFamily,
+  ReaderPaperMode,
+  ReaderWidthMode,
   SavedAccountEntry,
   TopPeriod,
   TopicDetailModel,
@@ -42,6 +49,8 @@ import {
   bootstrapApp,
   checkBetaAppUpdateInRust,
   clearExpiredNoticeInRust,
+  deleteCloudDraft,
+  deleteLocalDraftInRust,
   dismissChallengeLoopHint,
   downloadAndInstallUpdateInRust,
   downloadAndOpenSiteAttachment,
@@ -49,6 +58,7 @@ import {
   resetNotificationReadState,
   drainPendingMarkReads,
   extractTauriErrorMessage,
+  fetchCustomRangeTopTopics,
   fetchPostsByIds,
   fetchSiteCategories,
   fetchTopicDetail,
@@ -67,6 +77,7 @@ import {
   MAX_PINNED_TOPICS,
   normalizePinnedTopicList,
   openInAppForumPanel,
+  openOrCreateDirectMessageChannel,
   parseSessionUnreadCount,
   pauseAndDropPendingTimings,
   putCachedTopicDetail,
@@ -107,11 +118,24 @@ import {
 } from "./lib/postReplyJump";
 import {
   type PendingFeedSnapshot,
+  computeMaxTopicId,
   countEffectivePendingTopics,
   createEmptyPendingFeedSnapshot,
   evaluatePendingFeedPoll,
   resolvePendingFeedApply,
 } from "./lib/pendingFeedState";
+import {
+  clampReaderFontStep,
+  normalizeReaderFontFamily,
+  normalizeReaderPaperMode,
+  normalizeReaderWidthMode,
+} from "./components/ReaderModeFeatures";
+import {
+  ProfileDraftPreviewPane,
+  ProfileWorkbenchPane,
+  type ActivitySubFilter,
+  type ProfileDraftPreviewItem,
+} from "./components/ProfileWorkbench";
 import { diagLog, observeRuntimePerf, recordBreadcrumb, setUiSettingsCollector } from "./lib/diagnostics";
 import {
   measureDisplayRefresh,
@@ -160,7 +184,7 @@ const DEFAULT_PREFS: UserPreferences = {
   splitFraction: 0.42,
   compactFeed: true,
   defaultSearchExpanded: true,
-  enableAnimations: true,
+  enableAnimations: false,
   showHomeMotto: false,
   autoOpenFirstTopic: false,
   hideMascot: false,
@@ -170,6 +194,12 @@ const DEFAULT_PREFS: UserPreferences = {
   floatingRefreshButton: false,
   floatingRefreshEdge: FLOATING_REFRESH_DEFAULT_EDGE,
   floatingRefreshYRatio: FLOATING_REFRESH_DEFAULT_Y_RATIO,
+  multiTabBrowserClickMode: false,
+  pendingFeedNewTopicsOnly: false,
+  readerFontFamily: "sans",
+  readerFontStep: 0,
+  readerWidthMode: "standard",
+  readerPaperMode: "theme",
   echRoutingMode: "smart_auto",
 };
 
@@ -192,6 +222,12 @@ function normalizeUserPreferences(raw?: Partial<UserPreferences> | null): UserPr
   if (!Number.isFinite(merged.fontScale) || merged.fontScale <= 0) {
     merged.fontScale = DEFAULT_PREFS.fontScale;
   }
+  merged.multiTabBrowserClickMode = Boolean(merged.multiTabBrowserClickMode);
+  merged.pendingFeedNewTopicsOnly = Boolean(merged.pendingFeedNewTopicsOnly);
+  merged.readerFontFamily = normalizeReaderFontFamily(merged.readerFontFamily);
+  merged.readerFontStep = clampReaderFontStep(merged.readerFontStep);
+  merged.readerWidthMode = normalizeReaderWidthMode(merged.readerWidthMode);
+  merged.readerPaperMode = normalizeReaderPaperMode(merged.readerPaperMode);
   return merged;
 }
 
@@ -277,6 +313,8 @@ export const App: React.FC = () => {
   const [bootstrapped, setBootstrapped] = useState(false);
   const [platform, setPlatform] = useState<"macos" | "windows" | "linux">("macos");
   const [isAuthorized, setIsAuthorized] = useState(false);
+  const isAuthorizedRef = useRef(isAuthorized);
+  isAuthorizedRef.current = isAuthorized;
   const [isGuestMode, setIsGuestMode] = useState(false);
   const [feature, setFeature] = useState<Destination>();
   const guestTarget = useRef<GuestTarget | undefined>(undefined);
@@ -297,6 +335,8 @@ export const App: React.FC = () => {
   const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFS);
   const [readFloors, setReadFloors] = useState<Record<string, number>>({});
   const [drafts, setDrafts] = useState<Record<string, LocalDraftRecord>>({});
+  const draftsRef = useRef(drafts);
+  draftsRef.current = drafts;
   const [pinnedTopics, setPinnedTopics] = useState<PinnedTopicRecord[]>([]);
   const pinnedTopicsRef = useRef<PinnedTopicRecord[]>([]);
   pinnedTopicsRef.current = pinnedTopics;
@@ -329,11 +369,18 @@ export const App: React.FC = () => {
 
   // Feed state — initialized immediately with canonical Chinese categories so "Develop" NEVER flashes!
   const [categories, setCategories] = useState<CategoryMeta[]>(() => getCachedCategories());
+  const categoriesRef = useRef(categories);
+  categoriesRef.current = categories;
   const [currentSort, setCurrentSort] = useState<FeedSort>("latest");
   const [topPeriod, setTopPeriod] = useState<TopPeriod>("daily");
+  const [customTopUiOpen, setCustomTopUiOpen] = useState(false);
+  const [customTopAppliedRange, setCustomTopAppliedRange] = useState<CustomTopDateRange | null>(null);
   const [selectedCategoryId, setSelectedCategoryId] = useState<number | null>(null);
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [topics, setTopics] = useState<TopicSummary[]>([]);
+  const [baselineMaxTopicId, setBaselineMaxTopicId] = useState(0);
+  const baselineMaxTopicIdRef = useRef(0);
+  baselineMaxTopicIdRef.current = baselineMaxTopicId;
   const [feedPage, setFeedPage] = useState(0);
   const [hasMoreTopics, setHasMoreTopics] = useState(true);
   const [feedLoading, setFeedLoading] = useState(false);
@@ -355,9 +402,15 @@ export const App: React.FC = () => {
   const pendingFeedRef = useRef(pendingFeed);
   pendingFeedRef.current = pendingFeed;
   const feedGenerationRef = useRef(0);
+  const pendingNewTopicsOnlyActive =
+    currentSort === "latest" && preferences.pendingFeedNewTopicsOnly === true;
   const pendingNewCount = useMemo(
-    () => countEffectivePendingTopics(pendingFeed, topics),
-    [pendingFeed, topics]
+    () =>
+      countEffectivePendingTopics(pendingFeed, topics, {
+        newTopicsOnly: pendingNewTopicsOnlyActive,
+        baselineMaxTopicId,
+      }),
+    [pendingFeed, topics, pendingNewTopicsOnlyActive, baselineMaxTopicId]
   );
 
   // Home topic reader state
@@ -369,7 +422,9 @@ export const App: React.FC = () => {
   ]);
   const [homeResumeTop, setHomeResumeTop] = useState<number>();
   const [messageResumeTop, setMessageResumeTop] = useState<number>();
+  const liveScrollTopByTopicRef = useRef(new Map<number, number>());
   const rememberTabScroll = useCallback((id: number, top: number) => {
+    liveScrollTopByTopicRef.current.set(id, top);
     const view = tabViews.get(id);
     if (view) view.scrollTop = top;
   }, [tabViews]);
@@ -415,7 +470,7 @@ export const App: React.FC = () => {
   const [onlyOpFilter, setOnlyOpFilter] = useState(false);
   const [summaryFilter, setSummaryFilter] = useState(false);
   const [homeReaderHistory, setHomeReaderHistory] = useState<
-    Array<{ summary: TopicSummary; floor: number }>
+    Array<{ summary: TopicSummary; floor: number; scrollTop?: number }>
   >([]);
 
   // Messages split-pane reader state (independent from Home reader!)
@@ -437,7 +492,7 @@ export const App: React.FC = () => {
   const [msgOnlyOp, setMsgOnlyOp] = useState(false);
   const [msgSummaryFilter, setMsgSummaryFilter] = useState(false);
   const [msgReaderHistory, setMsgReaderHistory] = useState<
-    Array<{ summary: TopicSummary; floor: number }>
+    Array<{ summary: TopicSummary; floor: number; scrollTop?: number }>
   >([]);
   const [pendingPmRecipient, setPendingPmRecipient] = useState<string | null>(null);
 
@@ -455,6 +510,7 @@ export const App: React.FC = () => {
   const browserAuthWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [switchingBusy, setSwitchingBusy] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
+  const [showCloseAllTabsConfirm, setShowCloseAllTabsConfirm] = useState(false);
   const [guestPrompt, setGuestPrompt] = useState<{ title: string; subtitle: string } | null>(null);
   const [showGlobalSearch, setShowGlobalSearch] = useState<boolean | null>(null);
   const [composerReq, setComposerReq] = useState<ComposerLaunchRequest | null>(null);
@@ -494,32 +550,76 @@ export const App: React.FC = () => {
     activityFilter: "pending";
     nonce: number;
   } | null>(null);
+  const [profileWorkbench, setProfileWorkbench] = useState<ProfileWorkbenchSection | null>(null);
+  const [profileWorkbenchActivityFilter, setProfileWorkbenchActivityFilter] =
+    useState<ActivitySubFilter | undefined>(undefined);
+  const [profileWorkbenchActivityNonce, setProfileWorkbenchActivityNonce] = useState(0);
+  const [profilePreviewDraft, setProfilePreviewDraft] = useState<ProfileDraftPreviewItem | null>(null);
+  const [profileDeletedDraftNonce, setProfileDeletedDraftNonce] = useState<{
+    key: string;
+    nonce: number;
+  } | null>(null);
+  const profileWorkbenchActive = currentTab === "PROFILE" && profileWorkbench !== null;
+  const profileWorkbenchActiveRef = useRef(profileWorkbenchActive);
+  profileWorkbenchActiveRef.current = profileWorkbenchActive;
   const [feedCollapsedState, setFeedCollapsed] = useState(false);
   const isWideLayout = windowWidth >= 860;
   const discoverReading = currentTab === "DISCOVER" && narrowShowingReader && (isWideLayout || !!activeSummary);
-  const feedCollapsed = feedCollapsedState && (currentTab !== "DISCOVER" || (isWideLayout && discoverReading));
+  const communityOwner = isAuthorized ? currentUser?.username ?? "" : "";
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatChannel, setChatChannel] = useState<number>();
+  const [chatCollapsed, setChatCollapsed] = useState(false);
+  const chatRefreshRef = useRef<HTMLButtonElement>(null);
+  const viewingChat = chatOpen && currentTab === "MESSAGES" && !!communityOwner && !switchingBusy && !pendingPmRecipient;
+  const narrowChat = viewingChat && !isWideLayout;
+  useEffect(() => {
+    setChatOpen(false);
+    setChatChannel(undefined);
+  }, [communityOwner, switchingBusy]);
+  useEffect(() => {
+    if (currentTab !== "MESSAGES" || pendingPmRecipient || narrowShowingReader) setChatOpen(false);
+  }, [currentTab, pendingPmRecipient, narrowShowingReader]);
+  const openChat = useCallback((channel?: number) => {
+    setPendingPmRecipient(null);
+    setCurrentTab("MESSAGES");
+    setNarrowShowingReader(false);
+    setFeedCollapsed(false);
+    setChatCollapsed(false);
+    if (channel != null) setChatChannel(channel);
+    setChatOpen(true);
+  }, []);
+  const feedCollapsed = narrowChat ? !!chatChannel : feedCollapsedState && (currentTab !== "DISCOVER" || (isWideLayout && discoverReading));
   const feedCollapsedRef = useRef(feedCollapsed);
   feedCollapsedRef.current = feedCollapsed;
   // Right reader pane is collapsed by default (no topic open) and tracked PER split tab so a topic
   // opened on HOME never leaves an empty expanded placeholder on MESSAGES (and vice versa).
   const [homeReaderCollapsed, setHomeReaderCollapsed] = useState(true);
   const [msgReaderCollapsed, setMsgReaderCollapsed] = useState(true);
+  const [profileReaderCollapsed, setProfileReaderCollapsed] = useState(true);
   const homeReaderCollapsedRef = useRef(homeReaderCollapsed);
   homeReaderCollapsedRef.current = homeReaderCollapsed;
   const msgReaderCollapsedRef = useRef(msgReaderCollapsed);
   msgReaderCollapsedRef.current = msgReaderCollapsed;
+  const profileReaderCollapsedRef = useRef(profileReaderCollapsed);
+  profileReaderCollapsedRef.current = profileReaderCollapsed;
   // True only when the user explicitly collapsed HOME's right pane (so `autoOpenFirstTopic` stays quiet).
   const homeReaderManuallyCollapsedRef = useRef(false);
   const msgReaderManuallyCollapsedRef = useRef(false);
   // The reader is shared with Home, but entering Discover starts with its full list.
-  const readerCollapsed = currentTab === "DISCOVER" ? !discoverReading || !isWideLayout
+  const readerCollapsed = viewingChat ? (narrowChat ? !chatChannel : chatCollapsed)
+    : currentTab === "DISCOVER" ? !discoverReading || !isWideLayout
+    : profileWorkbenchActive ? profileReaderCollapsed
     : currentTab === "MESSAGES" ? msgReaderCollapsed : homeReaderCollapsed;
   const readerCollapsedRef = useRef(readerCollapsed);
   readerCollapsedRef.current = readerCollapsed;
   const setReaderCollapsed = useCallback(
     (next: boolean) => {
-      if (currentTab === "DISCOVER") {
+      if (viewingChat) {
+        setChatCollapsed(next);
+      } else if (currentTab === "DISCOVER") {
         setNarrowShowingReader(!next);
+      } else if (profileWorkbenchActive) {
+        setProfileReaderCollapsed(next);
       } else if (currentTab === "MESSAGES") {
         msgReaderManuallyCollapsedRef.current = next;
         setMsgReaderCollapsed(next);
@@ -528,7 +628,7 @@ export const App: React.FC = () => {
         setHomeReaderCollapsed(next);
       }
     },
-    [currentTab]
+    [currentTab, viewingChat, profileWorkbenchActive]
   );
   const [homeFeedScrollToTopNonce, setHomeFeedScrollToTopNonce] = useState(0);
   const lastHomeTabClickAtRef = useRef(0);
@@ -576,7 +676,6 @@ export const App: React.FC = () => {
     else resumeTimingsAfterVerify();
   }, [pauseTimings]);
   const homeReady = homeReadyAccount === (currentUser?.username ?? "");
-  const communityOwner = isAuthorized ? currentUser?.username ?? "" : "";
   const discoverSession = useMemo(createDiscoverSession, [communityOwner, isAuthorized]);
   const [panel, setPanel] = useState<{ owner: string; route: CommunityRoute } | null>(null);
   const community = !switchingBusy && panel?.owner === communityOwner ? panel.route : null;
@@ -584,7 +683,13 @@ export const App: React.FC = () => {
     setPanel(route ? { owner: communityOwner, route } : null);
   }, [communityOwner]);
   useEffect(() => { setPanel(null); }, [communityOwner, switchingBusy]);
-  const { unread: chatUnread, channels, updates: chatUpdates, chatList } = useDirectChatUnread(isAuthorized && homeReady ? currentUser?.userId : undefined, currentUser?.username, pauseTimings || switchingBusy);
+  const { unread: chatUnread, channels, updates: chatUpdates, chatList, upsertChannel } = useDirectChatUnread(
+    isAuthorized && homeReady ? currentUser?.userId : undefined,
+    currentUser?.username,
+    pauseTimings || switchingBusy,
+    notifRefreshNonce,
+    viewingChat
+  );
   const [cfAttentionDismissed, setCfAttentionDismissed] = useState(false);
   const [challengeLoopHint, setChallengeLoopHint] = useState<ChallengeLoopHintEvent | null>(null);
   const [lastVerifiedAtMs, setLastVerifiedAtMs] = useState<number | null>(null);
@@ -660,7 +765,7 @@ export const App: React.FC = () => {
 
   const prevSearchOpenRef = useRef<boolean>(false);
   useEffect(() => {
-    const isOpen = showGlobalSearch !== null;
+    const isOpen = showGlobalSearch === true;
     if (isOpen && !prevSearchOpenRef.current) {
       recordBreadcrumb("UI", "openSearch");
     }
@@ -675,12 +780,18 @@ export const App: React.FC = () => {
     }
   }, [selectedTag]);
 
-  const readingForum = currentTab === "HOME" || discoverReading;
+  const readingForum = currentTab === "HOME" || discoverReading || profileWorkbenchActive;
   const splitWorkspace = isWideLayout && (readingForum || currentTab === "MESSAGES");
-  const visibleTopic = isWideLayout
-    ? (readingForum ? activeSummary : currentTab === "MESSAGES" ? msgSummary : null)
-    : (narrowShowingReader ? activeSummary : null);
-  const viewingMessage = isWideLayout && currentTab === "MESSAGES";
+  const visibleTopic = viewingChat ? null : isWideLayout
+    ? (profileWorkbenchActive && profilePreviewDraft
+        ? null
+        : readingForum
+          ? activeSummary
+          : currentTab === "MESSAGES"
+            ? msgSummary
+            : null)
+    : (narrowShowingReader && !(profileWorkbenchActive && profilePreviewDraft) ? activeSummary : null);
+  const viewingMessage = isWideLayout && currentTab === "MESSAGES" && !viewingChat;
   const visibleDetail = viewingMessage ? msgDetail : activeDetail;
   const visibleOnlyOp = viewingMessage ? msgOnlyOp : onlyOpFilter;
   const visibleFilteredSummary = viewingMessage ? msgSummaryFilter : summaryFilter;
@@ -741,8 +852,11 @@ export const App: React.FC = () => {
     if (wasNarrow && isWideLayout) {
       if (activeSummary && !homeReaderManuallyCollapsedRef.current) setHomeReaderCollapsed(false);
       if (msgSummary && !msgReaderManuallyCollapsedRef.current) setMsgReaderCollapsed(false);
+      if (profileWorkbenchActive && (activeSummary || profilePreviewDraft)) {
+        setProfileReaderCollapsed(false);
+      }
     }
-  }, [isWideLayout, narrowShowingReader, activeSummary, msgSummary, readingForum]);
+  }, [isWideLayout, narrowShowingReader, activeSummary, msgSummary, readingForum, profileWorkbenchActive, profilePreviewDraft]);
 
   const uiVisualMode = useMemo(
     () =>
@@ -861,6 +975,14 @@ export const App: React.FC = () => {
       setHomeReadyAccount(undefined);
       initialSessionSyncedAccountRef.current = null;
       setTopics([]);
+      baselineMaxTopicIdRef.current = 0;
+      setBaselineMaxTopicId(0);
+      setCustomTopUiOpen(false);
+      setCustomTopAppliedRange(null);
+      setProfileWorkbench(null);
+      setProfileWorkbenchActivityFilter(undefined);
+      setProfilePreviewDraft(null);
+      setProfileReaderCollapsed(true);
       setFeedError(null);
       setFeedErrorIsChallenge429(false);
       setLoadMoreError(null);
@@ -937,7 +1059,7 @@ export const App: React.FC = () => {
       categoryId?: number | null;
       tag?: string | null;
       silent?: boolean;
-      reason?: "verification" | "manual";
+      reason?: "verification" | "manual" | "auto_recover";
       bypassShortCache?: boolean;
     }) => {
       const reqGen = ++feedGenerationRef.current;
@@ -948,6 +1070,18 @@ export const App: React.FC = () => {
       const period = opts?.period ?? topPeriod;
       const catId = opts?.categoryId !== undefined ? opts.categoryId : selectedCategoryId;
       const tg = opts?.tag !== undefined ? opts.tag : selectedTag;
+      const activeCustomRange = sort === "top" ? customTopAppliedRange : null;
+
+      if (activeCustomRange && !isAuthorizedRef.current) {
+        setCustomTopUiOpen(false);
+        setCustomTopAppliedRange(null);
+        setFeedLoading(false);
+        setGuestPrompt({
+          title: "登录后按自定义日期排行",
+          subtitle: "自定义时间段热门排行依赖站内高级检索，登录 LINUX DO 账号后即可使用",
+        });
+        return;
+      }
 
       if (!opts?.silent) {
         feedLoadedOnceRef.current = false;
@@ -965,15 +1099,30 @@ export const App: React.FC = () => {
       const trace = `request=${reqGen} sort=${sort} source=${opts?.reason ?? "view"}`;
       if (opts?.reason) recordBreadcrumb("Feed", `refreshStart(${opts.reason}, sort=${sort})`);
       try {
-        const res = await fetchTopicFeed({
-          sort,
-          page: 0,
-          categoryId: catId,
-          tag: tg,
-          topPeriod: period,
-          username: currentUser?.username,
-          bypassShortCache: opts?.bypassShortCache ?? (sort === "new" || sort === "unread"),
-        });
+        const matchedCatSlug =
+          catId != null
+            ? categoriesRef.current.find((c) => c.id === catId)?.slug ?? null
+            : null;
+        const res = activeCustomRange
+          ? await fetchCustomRangeTopTopics({
+              after: activeCustomRange.after,
+              before: activeCustomRange.before,
+              order: activeCustomRange.order,
+              categoryId: catId,
+              categorySlug: matchedCatSlug,
+              tag: tg,
+              page: 1,
+              bypassShortCache: Boolean(opts?.bypassShortCache),
+            })
+          : await fetchTopicFeed({
+              sort,
+              page: 0,
+              categoryId: catId,
+              tag: tg,
+              topPeriod: period,
+              username: currentUser?.username,
+              bypassShortCache: opts?.bypassShortCache ?? (sort === "new" || sort === "unread"),
+            });
         if (reqGen !== feedGenerationRef.current) return;
         if (opts?.reason) {
           recordBreadcrumb(
@@ -983,6 +1132,9 @@ export const App: React.FC = () => {
         }
         feedLoadedOnceRef.current = true;
         setHomeReadyAccount(currentUser?.username ?? "");
+        const nextBaselineMax = computeMaxTopicId(res.topics);
+        baselineMaxTopicIdRef.current = nextBaselineMax;
+        setBaselineMaxTopicId(nextBaselineMax);
         setTopics(res.topics);
         setFeedPage(0);
         setHasMoreTopics(res.hasMore);
@@ -1006,7 +1158,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [currentSort, topPeriod, selectedCategoryId, selectedTag, currentUser?.username]
+    [currentSort, topPeriod, customTopAppliedRange, selectedCategoryId, selectedTag, currentUser?.username]
   );
 
   const launchOrAppendComposer = useCallback((req: ComposerLaunchRequest) => {
@@ -1113,6 +1265,11 @@ export const App: React.FC = () => {
         bypassGuard?: boolean;
         resumeTab?: boolean;
         focusFooter?: boolean;
+        scrollTop?: number;
+        newTab?: boolean;
+        fromTabBar?: boolean;
+        preserveActiveTab?: boolean;
+        replaceTabId?: number | null;
       }
     ): Promise<{ addedReplies?: number; error?: string } | void> => {
       if (!opts?.inPlace) {
@@ -1120,6 +1277,13 @@ export const App: React.FC = () => {
         if (homeReaderCollapsedRef.current) {
           if (isWideLayout && readingForum) triggerPaneAnim("reader");
           setHomeReaderCollapsed(false);
+        }
+        if (profileWorkbenchActiveRef.current) {
+          setProfilePreviewDraft(null);
+          if (profileReaderCollapsedRef.current) {
+            if (isWideLayout) triggerPaneAnim("reader");
+            setProfileReaderCollapsed(false);
+          }
         }
       }
       if (
@@ -1131,13 +1295,45 @@ export const App: React.FC = () => {
         opts?.summary == null &&
         isWideLayout &&
         readingForum &&
+        !(profileWorkbenchActiveRef.current && profilePreviewDraft !== null) &&
         activeSummary?.id === topic.id &&
         activeDetail?.id === topic.id &&
         !readerError
       ) {
         return;
       }
+      const prevActiveId =
+        opts?.replaceTabId !== undefined ? opts.replaceTabId : activeSummaryRef.current?.id ?? null;
       const curComposer = composerReqRef.current;
+      const openComposerHasUnsentDraft = (() => {
+        if (opts?.preserveActiveTab) return true;
+        if (
+          !curComposer ||
+          curComposer.action === "NEW_TOPIC" ||
+          !curComposer.topicId ||
+          prevActiveId == null ||
+          curComposer.topicId !== prevActiveId
+        ) {
+          return false;
+        }
+        if (curComposer.initialRaw?.trim() || curComposer.replyQuote?.trim()) return true;
+        if (
+          Object.values(draftsRef.current).some(
+            (d) => d.topicId === prevActiveId && Boolean(d.raw?.trim() || d.title?.trim())
+          )
+        ) {
+          return true;
+        }
+        if (typeof document !== "undefined") {
+          const liveTextarea = document.querySelector<HTMLTextAreaElement>(
+            'textarea[aria-autocomplete="list"]'
+          );
+          if (liveTextarea && liveTextarea.value.trim().length > 0) {
+            return true;
+          }
+        }
+        return false;
+      })();
       if (
         !opts?.bypassGuard &&
         curComposer &&
@@ -1147,7 +1343,12 @@ export const App: React.FC = () => {
         composerExitGuardRef.current
       ) {
         composerExitGuardRef.current(() => {
-          void openTopic(topic, { ...opts, bypassGuard: true });
+          void openTopic(topic, {
+            ...opts,
+            bypassGuard: true,
+            preserveActiveTab: openComposerHasUnsentDraft,
+            replaceTabId: prevActiveId,
+          });
         });
         return;
       }
@@ -1211,7 +1412,34 @@ export const App: React.FC = () => {
         }
         setReaderFilterLoading(true);
       } else if (!isInPlace) {
-        setHomeResumeTop(savedView?.scrollTop);
+        if (
+          preferences.keepOpenTopics &&
+          preferences.multiTabBrowserClickMode &&
+          !opts?.newTab &&
+          !opts?.fromTabBar
+        ) {
+          setOpenTopics((previous) => {
+            const alreadyIdx = previous.findIndex((t) => t.id === topic.id);
+            if (alreadyIdx >= 0) {
+              return previous[alreadyIdx].title === topic.title
+                ? previous
+                : previous.map((t) => (t.id === topic.id ? topic : t));
+            }
+            if (
+              !openComposerHasUnsentDraft &&
+              prevActiveId != null &&
+              prevActiveId !== topic.id &&
+              previous.some((t) => t.id === prevActiveId)
+            ) {
+              openFloors.current.delete(prevActiveId);
+              tabViews.delete(prevActiveId);
+              liveScrollTopByTopicRef.current.delete(prevActiveId);
+              return previous.map((t) => (t.id === prevActiveId ? topic : t));
+            }
+            return [...previous, topic];
+          });
+        }
+        setHomeResumeTop(opts?.scrollTop ?? savedView?.scrollTop);
         setTargetInlineReply(null);
         setActiveSummary(topic);
         setOnlyOpFilter(nextOnlyOp);
@@ -1410,9 +1638,13 @@ export const App: React.FC = () => {
       }
     },
     [
-      preferences.keepOpenTopics, tabViews, positions,
+      preferences.keepOpenTopics,
+      preferences.multiTabBrowserClickMode,
+      tabViews,
+      positions,
       activeDetail?.id,
       activeSummary?.id,
+      profilePreviewDraft,
       readingForum,
       currentTab,
       handleFloorSeen,
@@ -1439,9 +1671,11 @@ export const App: React.FC = () => {
         bypassGuard?: boolean;
         resumeTab?: boolean;
         focusFooter?: boolean;
+        scrollTop?: number;
       }
     ): Promise<{ addedReplies?: number; error?: string } | void> => {
       if (!opts?.inPlace) {
+        setChatOpen(false);
         msgReaderManuallyCollapsedRef.current = false;
         if (msgReaderCollapsedRef.current) {
           if (isWideLayout && currentTab === "MESSAGES") triggerPaneAnim("reader");
@@ -1528,7 +1762,7 @@ export const App: React.FC = () => {
         }
         setMsgFilterLoading(true);
       } else if (!isInPlace) {
-        setMessageResumeTop(savedView?.scrollTop);
+        setMessageResumeTop(opts?.scrollTop ?? savedView?.scrollTop);
         setMsgTargetInlineReply(null);
         setMsgSummary(topic);
         setMsgOnlyOp(nextOnlyOp);
@@ -1685,19 +1919,32 @@ export const App: React.FC = () => {
       fallbackTitle: string,
       postNumber?: number,
       forceRefresh = false,
-      focusFooter = false
+      focusFooter = false,
+      openOpts?: { newTab?: boolean; stayInCurrentTab?: boolean }
     ) => {
       const effectiveFloor = postNumber && postNumber > 0 ? postNumber : focusFooter ? 1 : null;
       const summary = makeSummaryById(topicId, fallbackTitle, effectiveFloor ?? undefined);
-      if (isWideLayout && !discoverReading) setCurrentTab("HOME");
-      openTopic(summary, {
+      if (
+        isWideLayout &&
+        !discoverReading &&
+        !profileWorkbenchActive &&
+        !openOpts?.stayInCurrentTab
+      ) {
+        setCurrentTab("HOME");
+      }
+      if (profileWorkbenchActive) {
+        setProfilePreviewDraft(null);
+        setProfileReaderCollapsed(false);
+      }
+      void openTopic(summary, {
         floor: effectiveFloor,
         highlightFloor: Boolean(effectiveFloor && (effectiveFloor > 1 || focusFooter)),
         forceRefresh,
         focusFooter,
+        newTab: openOpts?.newTab,
       });
     },
-    [isWideLayout, discoverReading, makeSummaryById, openTopic]
+    [isWideLayout, discoverReading, profileWorkbenchActive, makeSummaryById, openTopic]
   );
 
   const openMessageTopicById = useCallback(
@@ -1737,9 +1984,10 @@ export const App: React.FC = () => {
         const cur = msgSummaryRef.current;
         if (cur && cur.id !== tid) {
           const curTitle = msgDetailRef.current?.title || cur.title;
+          const savedScrollTop = liveScrollTopByTopicRef.current.get(cur.id);
           setMsgReaderHistory((prev) => [
-            ...prev.slice(-19),
-            { summary: { ...cur, title: curTitle }, floor: fromFloor ?? msgTargetFloorRef.current ?? 1 },
+            ...prev.filter((e) => e.summary.id !== cur.id).slice(-9),
+            { summary: { ...cur, title: curTitle }, floor: fromFloor ?? msgTargetFloorRef.current ?? 1, scrollTop: savedScrollTop },
           ]);
         }
         openMessageTopicById(tid, label, floor, false);
@@ -1747,9 +1995,10 @@ export const App: React.FC = () => {
         const cur = activeSummaryRef.current;
         if (cur && cur.id !== tid) {
           const curTitle = activeDetailRef.current?.title || cur.title;
+          const savedScrollTop = liveScrollTopByTopicRef.current.get(cur.id);
           setHomeReaderHistory((prev) => [
-            ...prev.slice(-19),
-            { summary: { ...cur, title: curTitle }, floor: fromFloor ?? targetFloorRef.current ?? 1 },
+            ...prev.filter((e) => e.summary.id !== cur.id).slice(-9),
+            { summary: { ...cur, title: curTitle }, floor: fromFloor ?? targetFloorRef.current ?? 1, scrollTop: savedScrollTop },
           ]);
         }
         openTopicById(tid, label, floor, false);
@@ -1764,7 +2013,9 @@ export const App: React.FC = () => {
         if (prev.length === 0) return prev;
         const last = prev[prev.length - 1];
         void openMessageTopic(last.summary, {
-          floor: last.floor > 1 ? last.floor : null,
+          floor: last.scrollTop != null && last.floor <= 1 ? null : last.floor,
+          scrollTop: last.scrollTop,
+          resumeTab: true,
           highlightFloor: false,
         });
         return prev.slice(0, -1);
@@ -1774,13 +2025,37 @@ export const App: React.FC = () => {
         if (prev.length === 0) return prev;
         const last = prev[prev.length - 1];
         void openTopic(last.summary, {
-          floor: last.floor > 1 ? last.floor : null,
+          floor: last.scrollTop != null && last.floor <= 1 ? null : last.floor,
+          scrollTop: last.scrollTop,
+          resumeTab: true,
           highlightFloor: false,
         });
         return prev.slice(0, -1);
       });
     }
   }, [isWideLayout, currentTab, openMessageTopic, openTopic]);
+
+  const handleStartDirectChat = useCallback(
+    async (recipientUsername: string): Promise<void> => {
+      const clean = recipientUsername.trim().replace(/^[@＠]+/, "").trim();
+      if (!clean) return;
+      if (currentUser?.username && clean.toLowerCase() === currentUser.username.toLowerCase()) {
+        setGlobalNotice("不能向自己发起一对一聊天");
+        return;
+      }
+      const existing = channels.find(
+        (c) => c.direct && c.peer && c.peer.toLowerCase() === clean.toLowerCase()
+      );
+      if (existing) {
+        openChat(existing.id);
+        return;
+      }
+      const { id, rawChannel } = await openOrCreateDirectMessageChannel(clean);
+      upsertChannel(rawChannel);
+      openChat(id);
+    },
+    [currentUser?.username, channels, openChat, upsertChannel]
+  );
 
   const requestGuestLogin = useCallback(
     (
@@ -2158,16 +2433,25 @@ export const App: React.FC = () => {
   );
 
   const handleSelectTopicFromHomeWide = useCallback(
-    (t: TopicSummary, resumeFloor?: number | null) => {
+    (t: TopicSummary, resumeFloor?: number | null, opts?: { newTab?: boolean }) => {
       setHomeReaderHistory([]);
-      void openTopicRef.current(t, { floor: resumeFloor ?? null, resumeTab: true });
+      void openTopicRef.current(t, {
+        floor: resumeFloor ?? null,
+        resumeTab: true,
+        newTab: opts?.newTab,
+      });
     },
     []
   );
 
   const handleSelectTopicFromHomeNarrow = useCallback(
-    (t: TopicSummary, resumeFloor?: number | null) => {
-      void openTopicRef.current(t, { floor: resumeFloor ?? null, resumeTab: true });
+    (t: TopicSummary, resumeFloor?: number | null, opts?: { newTab?: boolean }) => {
+      setHomeReaderHistory([]);
+      void openTopicRef.current(t, {
+        floor: resumeFloor ?? null,
+        resumeTab: true,
+        newTab: opts?.newTab,
+      });
     },
     []
   );
@@ -2307,7 +2591,7 @@ export const App: React.FC = () => {
       if (blocked.feed === "blocked") blocked.feed = "ready";
       if (blocked.more === "blocked") blocked.more = "ready";
     }
-    if (isWideLayout && currentTab === "MESSAGES" && blocked.message && msgSummary && msgReaderError && !msgReaderLoading) {
+    if (!viewingChat && isWideLayout && currentTab === "MESSAGES" && blocked.message && msgSummary && msgReaderError && !msgReaderLoading) {
       await openMessageTopic(msgSummary, { floor: msgTargetFloor, inPlace: true, onlyOp: msgOnlyOp, summary: msgSummaryFilter, forceRefresh: true });
       return;
     }
@@ -2626,6 +2910,13 @@ export const App: React.FC = () => {
           setNarrowShowingReader(false);
           setCurrentTab("MESSAGES");
         } else setGlobalNotice("不能向自己发送私信");
+      } else if (target.kind === "chat") {
+        setResumeAfterLogin(undefined);
+        if (target.recipient.toLowerCase() !== currentUser?.username?.toLowerCase()) {
+          void handleStartDirectChat(target.recipient).catch((err: any) => {
+            setGlobalNotice(err?.message || "无法向该用户发起聊天");
+          });
+        } else setGlobalNotice("不能向自己发起一对一聊天");
       } else if (target.kind === "new") {
         setResumeAfterLogin(undefined);
         launchOrAppendComposer({action:"NEW_TOPIC", initialCategoryId:selectedCategoryId ?? undefined});
@@ -2745,9 +3036,14 @@ export const App: React.FC = () => {
       ) {
         const nowMs = Date.now();
         lastFeedSyncedAtRef.current = nowMs;
+        const newTopicsOnly =
+          latestCtx.currentSort === "latest" &&
+          preferencesRef.current.pendingFeedNewTopicsOnly === true;
         setPendingFeed((prev) =>
           evaluatePendingFeedPoll(prev, latestCtx.topics, latest.topics, nowMs, {
             allowEmptyCurrent,
+            newTopicsOnly,
+            baselineMaxTopicId: baselineMaxTopicIdRef.current,
           })
         );
       }
@@ -2886,6 +3182,79 @@ export const App: React.FC = () => {
     };
   }, [inMainApp, checkPendingNewFeedSilently]);
 
+  // Auto-heal an empty Home Feed stuck on a plain transport/offline error (e.g. VPN/TUN utun4 blip
+  // while window was hidden) upon window return, browser `online`, or debounced route update.
+  // Strictly excluded when blocked by CF verification, challenge-429, or server Retry-After cooldown.
+  const offlineAutoHealRef = useRef({ attempts: 0, lastAtMs: 0 });
+  useEffect(() => {
+    if (topics.length > 0 || !feedError) {
+      offlineAutoHealRef.current.attempts = 0;
+    }
+  }, [topics.length, feedError]);
+  useEffect(() => {
+    if (!inMainApp) return;
+    let healTimer: ReturnType<typeof setTimeout> | undefined;
+    let unsubEch: (() => void) | undefined;
+    let cancelled = false;
+    const tryAutoHealOfflineFeed = (resetAttempts: boolean, delayMs: number) => {
+      if (resetAttempts) {
+        offlineAutoHealRef.current.attempts = 0;
+      }
+      clearTimeout(healTimer);
+      healTimer = setTimeout(() => {
+        if (cancelled || (typeof document !== "undefined" && document.hidden)) return;
+        const ctx = feedPollCtxRef.current;
+        const now = Date.now();
+        if (
+          ctx.currentTab !== "HOME" ||
+          ctx.topics.length > 0 ||
+          !ctx.feedError ||
+          ctx.feedLoading ||
+          verificationBlocked.current.feed === "blocked" ||
+          feedErrorIsChallenge429 ||
+          pauseTimings ||
+          manualVerifyInFlight.current ||
+          now < feedRetryAt
+        ) {
+          return;
+        }
+        if (
+          offlineAutoHealRef.current.attempts >= 3 ||
+          now - offlineAutoHealRef.current.lastAtMs < 5_000
+        ) {
+          return;
+        }
+        offlineAutoHealRef.current.attempts += 1;
+        offlineAutoHealRef.current.lastAtMs = now;
+        void loadFeed({ reason: "auto_recover", bypassShortCache: true });
+      }, delayMs);
+    };
+    const onForegroundReturn = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      tryAutoHealOfflineFeed(false, 350);
+    };
+    const onBrowserOnline = () => {
+      tryAutoHealOfflineFeed(true, 1_500);
+    };
+    document.addEventListener("visibilitychange", onForegroundReturn);
+    window.addEventListener("focus", onForegroundReturn);
+    window.addEventListener("online", onBrowserOnline);
+    void listen("lindo://ech-updated", () => {
+      if (!cancelled) tryAutoHealOfflineFeed(true, 1_800);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unsubEch = fn;
+    });
+    return () => {
+      cancelled = true;
+      clearTimeout(healTimer);
+      unsubEch?.();
+      document.removeEventListener("visibilitychange", onForegroundReturn);
+      window.removeEventListener("focus", onForegroundReturn);
+      window.removeEventListener("online", onBrowserOnline);
+    };
+  }, [inMainApp, feedErrorIsChallenge429, pauseTimings, feedRetryAt, loadFeed]);
+
   // Also check quietly when switching back to HOME tab after >= 60s
   useEffect(() => {
     if (!inMainApp || !homeReady || currentTab !== "HOME") return;
@@ -2912,6 +3281,12 @@ export const App: React.FC = () => {
     }
     feedGenerationRef.current += 1;
     setLoadingMoreTopics(false);
+    const nextMax = Math.max(
+      baselineMaxTopicIdRef.current,
+      computeMaxTopicId(decision.nextTopics)
+    );
+    baselineMaxTopicIdRef.current = nextMax;
+    setBaselineMaxTopicId(nextMax);
     setTopics(decision.nextTopics);
     if (decision.resetPageToZero) {
       setFeedPage(0);
@@ -2931,6 +3306,10 @@ export const App: React.FC = () => {
         }
         return;
       }
+      if (nextSort !== "top") {
+        setCustomTopUiOpen(false);
+        setCustomTopAppliedRange(null);
+      }
       feedLoadedOnceRef.current = false;
       recordBreadcrumb("UI", `filterSort(${nextSort})`);
       setCurrentSort(nextSort);
@@ -2938,16 +3317,64 @@ export const App: React.FC = () => {
     [currentSort, pendingNewCount, applyPendingNewTopicsNow, loadFeed]
   );
 
-  const canToggleFeed = splitWorkspace &&
-    (feedCollapsed || Boolean(visibleTopic));
+  const handleSelectTopPeriod = useCallback((period: TopPeriod) => {
+    setCustomTopUiOpen(false);
+    setCustomTopAppliedRange(null);
+    setTopPeriod(period);
+  }, []);
+
+  const handleToggleCustomTopMode = useCallback(
+    (open: boolean) => {
+      if (open && !isAuthorized) {
+        requestGuestLogin(
+          "登录后按自定义日期排行",
+          "自定义时间段热门排行依赖站内高级检索，登录 LINUX DO 账号后即可使用"
+        );
+        return;
+      }
+      setCustomTopUiOpen(open);
+      if (!open && customTopAppliedRange) {
+        setCustomTopAppliedRange(null);
+      }
+    },
+    [isAuthorized, requestGuestLogin, customTopAppliedRange]
+  );
+
+  const handleApplyCustomTopRange = useCallback(
+    (range: CustomTopDateRange) => {
+      if (!isAuthorized) {
+        requestGuestLogin(
+          "登录后按自定义日期排行",
+          "自定义时间段热门排行依赖站内高级检索，登录 LINUX DO 账号后即可使用"
+        );
+        return;
+      }
+      setCustomTopUiOpen(true);
+      setCustomTopAppliedRange({ ...range });
+    },
+    [isAuthorized, requestGuestLogin]
+  );
+
+  const handleRequestCustomTopGuestLogin = useCallback(() => {
+    requestGuestLogin(
+      "登录后按自定义日期排行",
+      "自定义时间段热门排行依赖站内高级检索，登录 LINUX DO 账号后即可使用"
+    );
+  }, [requestGuestLogin]);
+
+  const hasDetail = viewingChat
+    ? !!chatChannel
+    : (profileWorkbenchActive && Boolean(profilePreviewDraft)) || !!visibleTopic;
+  const canToggleFeed = splitWorkspace && (feedCollapsed || hasDetail);
   // A collapsed Discover reader is unmounted. Keep its reopen control reachable
   // without mounting or polling the hidden reader.
   const canToggleReader = splitWorkspace || (isWideLayout && currentTab === "DISCOVER");
   useEffect(() => {
-    if (feedCollapsed && splitWorkspace && !visibleTopic) {
+    if (feedCollapsed && splitWorkspace && !hasDetail) {
       setFeedCollapsed(false);
     }
-  }, [feedCollapsed, splitWorkspace, visibleTopic]);
+  }, [feedCollapsed, splitWorkspace, hasDetail]);
+  const lastMouseSideToggleAtRef = useRef(0);
   const toggleFeedCollapse = useCallback(() => {
     if (!canToggleFeed) return;
     triggerPaneAnim("feed");
@@ -3003,16 +3430,41 @@ export const App: React.FC = () => {
         showAuthModal ||
         showQrLoginModal ||
         showLogoutConfirm ||
+        showCloseAllTabsConfirm ||
         showSiteBadgesModal ||
         inspectedUsername ||
         inspectedBadge ||
         guestPrompt ||
-        betaModalInfo
+        betaModalInfo ||
+        community ||
+        feature
     );
+    const hasOpenNativeDialog = () =>
+      typeof document !== "undefined" && Boolean(document.querySelector("dialog[open]"));
+    const hasVisibleAriaModal = () =>
+      typeof document !== "undefined" &&
+      Array.from(document.querySelectorAll<HTMLElement>('[aria-modal="true"]')).some((el) => {
+        if (el.hidden || el.getAttribute("aria-hidden") === "true") return false;
+        let cur: HTMLElement | null = el;
+        while (cur && cur !== document.body) {
+          if (cur.hidden || cur.style.display === "none" || cur.style.visibility === "hidden") {
+            return false;
+          }
+          cur = cur.parentElement;
+        }
+        return true;
+      });
     const onKeyDown = (e: KeyboardEvent) => {
       if (isImeComposingEvent(e)) return;
       const mod = e.metaKey || e.ctrlKey;
-      if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "q" && platform === "linux") {
+      if (
+        e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        matchesShortcutKey(e, "q", "KeyQ") &&
+        platform === "linux"
+      ) {
         e.preventDefault();
         invoke("quit_app").catch(() => {});
         return;
@@ -3024,6 +3476,23 @@ export const App: React.FC = () => {
         }
         return;
       }
+      const blockedByModal = hasBlockingOverlay || hasOpenNativeDialog();
+      const editingText = isEditableNode(e.target) || isEditableNode(document.activeElement);
+      if (
+        viewingChat &&
+        mod &&
+        !e.shiftKey &&
+        !e.altKey &&
+        matchesShortcutCode(e, ["[", "【"], ["BracketLeft"]) &&
+        inMainApp &&
+        !blockedByModal &&
+        !editingText
+      ) {
+        e.preventDefault();
+        setFeedCollapsed(false);
+        setChatChannel(undefined);
+        return;
+      }
       if (
         mod &&
         !e.altKey &&
@@ -3031,22 +3500,33 @@ export const App: React.FC = () => {
         (e.key === "ArrowLeft" || e.key === "ArrowRight") &&
         inMainApp &&
         canToggleReader &&
-        !hasBlockingOverlay &&
-        !isEditableNode(e.target) &&
-        !isEditableNode(document.activeElement)
+        !blockedByModal &&
+        !editingText
       ) {
         e.preventDefault();
         foldSplitDirection(e.key === "ArrowLeft" ? "left" : "right");
         return;
       }
-      if (mod && (e.key === "\\" || e.key === "|") && inMainApp && splitWorkspace) {
+      if (
+        mod &&
+        !e.altKey &&
+        matchesShortcutCode(e, ["\\", "|", "、", "｜"], ["Backslash"]) &&
+        inMainApp &&
+        !blockedByModal &&
+        !editingText &&
+        (e.shiftKey ? canToggleReader : splitWorkspace)
+      ) {
         e.preventDefault();
         if (e.shiftKey) toggleReaderCollapse();
         else toggleFeedCollapse();
       } else if (
         mod &&
-        e.key === "[" &&
+        !e.shiftKey &&
+        !e.altKey &&
+        matchesShortcutCode(e, ["[", "【"], ["BracketLeft"]) &&
         inMainApp &&
+        !blockedByModal &&
+        !editingText &&
         (isWideLayout ? splitWorkspace : narrowShowingReader)
       ) {
         const hasHistory =
@@ -3063,10 +3543,25 @@ export const App: React.FC = () => {
           e.preventDefault();
           setNarrowShowingReader(false);
         }
-      } else if (mod && e.key.toLowerCase() === "k" && inMainApp && (!hasBlockingOverlay || showGlobalSearch)) {
+      } else if (
+        mod &&
+        !e.shiftKey &&
+        !e.altKey &&
+        matchesShortcutKey(e, "k", "KeyK") &&
+        inMainApp &&
+        (!blockedByModal || showGlobalSearch === true)
+      ) {
         e.preventDefault();
         setShowGlobalSearch((v) => !v);
-      } else if (mod && e.key.toLowerCase() === "n" && inMainApp) {
+      } else if (
+        mod &&
+        !e.shiftKey &&
+        !e.altKey &&
+        matchesShortcutKey(e, "n", "KeyN") &&
+        inMainApp &&
+        !blockedByModal &&
+        !editingText
+      ) {
         e.preventDefault();
         if (isAuthorized)
           launchOrAppendComposer({
@@ -3078,9 +3573,22 @@ export const App: React.FC = () => {
             "登录后发布话题",
             "登录 LINUX DO 账号，与佬友分享你的发现与见解", { kind: "new" }
           );
-      } else if (mod && e.key.toLowerCase() === "r" && inMainApp) {
+      } else if (
+        mod &&
+        !e.shiftKey &&
+        !e.altKey &&
+        matchesShortcutKey(e, "r", "KeyR") &&
+        inMainApp &&
+        !blockedByModal
+      ) {
         e.preventDefault();
+        if (viewingChat) {
+          if (!readerCollapsedRef.current) chatRefreshRef.current?.click();
+          if (chatList?.failed && !chatList.paused && !chatList.deferred) chatList.retry();
+          return;
+        }
         if (currentTab === "DISCOVER") setDiscoverManualRefreshNonce(n => n + 1);
+        else if (currentTab === "MESSAGES") setMessagesManualRefreshNonce(n => n + 1);
         else loadFeed();
         if ((readingForum || (!isWideLayout && narrowShowingReader)) && activeSummary) {
           openTopic(activeSummary, { floor: targetFloor, forceRefresh: true });
@@ -3089,12 +3597,14 @@ export const App: React.FC = () => {
         }
       } else if (e.key === "Escape") {
         if (lightboxState) setLightboxState(null);
+        else if (betaModalInfo) setBetaModalInfo(null);
         else if (inspectedBadge) setInspectedBadge(null);
         else if (showSiteBadgesModal) setShowSiteBadgesModal(false);
         else if (inspectedUsername) setInspectedUsername(null);
         else if (showGlobalSearch) setShowGlobalSearch(false);
         else if (guestPrompt) { guestTarget.current = undefined; setGuestPrompt(null); }
         else if (showLogoutConfirm) setShowLogoutConfirm(false);
+        else if (showCloseAllTabsConfirm) setShowCloseAllTabsConfirm(false);
         else if (showQrLoginModal) {
           guestTarget.current = undefined;
           setShowQrLoginModal(false);
@@ -3106,14 +3616,53 @@ export const App: React.FC = () => {
         }
       }
     };
+    const tryHandleMouseSideBack = (target: EventTarget | null): boolean => {
+      if (preferences.mouseSideButtonToggleFeed !== true) return false;
+      if (!inMainApp || !splitWorkspace || !canToggleFeed || update.detailsOpen) return false;
+      if (hasBlockingOverlay || hasOpenNativeDialog() || hasVisibleAriaModal()) return false;
+      if (isEditableNode(target) || isEditableNode(document.activeElement)) return false;
+      const now = Date.now();
+      if (now - lastMouseSideToggleAtRef.current < 120) return true;
+      lastMouseSideToggleAtRef.current = now;
+      toggleFeedCollapse();
+      return true;
+    };
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button !== 3 || preferences.mouseSideButtonToggleFeed !== true) return;
+      if (tryHandleMouseSideBack(e.target)) {
+        e.preventDefault();
+      }
+    };
+    const onAuxClick = (e: MouseEvent) => {
+      if (e.button !== 3 || preferences.mouseSideButtonToggleFeed !== true) return;
+      if (!inMainApp || !splitWorkspace) return;
+      e.preventDefault();
+    };
+    const onNativeMouseSideBack = (e: Event) => {
+      if (tryHandleMouseSideBack(document.activeElement)) {
+        e.preventDefault();
+      }
+    };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("mouseup", onMouseUp);
+    window.addEventListener("auxclick", onAuxClick);
+    window.addEventListener("lindo:mouse-side-back", onNativeMouseSideBack);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("mouseup", onMouseUp);
+      window.removeEventListener("auxclick", onAuxClick);
+      window.removeEventListener("lindo:mouse-side-back", onNativeMouseSideBack);
+    };
   }, [
     inMainApp,
     isWideLayout,
     readingForum,
     splitWorkspace,
+    viewingChat,
+    chatList,
+    canToggleFeed,
     canToggleReader,
+    preferences.mouseSideButtonToggleFeed,
     narrowShowingReader,
     isAuthorized,
     selectedCategoryId,
@@ -3137,6 +3686,7 @@ export const App: React.FC = () => {
     showGlobalSearch,
     guestPrompt,
     showLogoutConfirm,
+    showCloseAllTabsConfirm,
     showQrLoginModal,
     showAuthModal,
     toggleFeedCollapse,
@@ -3144,6 +3694,8 @@ export const App: React.FC = () => {
     foldSplitDirection,
     composerReq,
     betaModalInfo,
+    community,
+    feature,
     platform,
     requestGuestLogin,
   ]);
@@ -3289,16 +3841,36 @@ export const App: React.FC = () => {
     setLoadMoreRetryAt(0);
     const generation = feedGenerationRef.current;
     const nextPage = feedPage + 1;
+    const activeCustomRange = currentSort === "top" ? customTopAppliedRange : null;
     try {
-      const res = await fetchTopicFeed({
-        sort: currentSort,
-        page: nextPage,
-        categoryId: selectedCategoryId,
-        tag: selectedTag,
-        topPeriod,
-        username: currentUser?.username,
-      });
+      const matchedCatSlug =
+        selectedCategoryId != null
+          ? categoriesRef.current.find((c) => c.id === selectedCategoryId)?.slug ?? null
+          : null;
+      const res = activeCustomRange
+        ? await fetchCustomRangeTopTopics({
+            after: activeCustomRange.after,
+            before: activeCustomRange.before,
+            order: activeCustomRange.order,
+            categoryId: selectedCategoryId,
+            categorySlug: matchedCatSlug,
+            tag: selectedTag,
+            page: nextPage + 1,
+          })
+        : await fetchTopicFeed({
+            sort: currentSort,
+            page: nextPage,
+            categoryId: selectedCategoryId,
+            tag: selectedTag,
+            topPeriod,
+            username: currentUser?.username,
+          });
       if (generation !== feedGenerationRef.current) return;
+      const moreMax = computeMaxTopicId(res.topics);
+      if (moreMax > baselineMaxTopicIdRef.current) {
+        baselineMaxTopicIdRef.current = moreMax;
+        setBaselineMaxTopicId(moreMax);
+      }
       setTopics((prev) => {
         const existing = new Set(prev.map((t) => t.id));
         const unique = res.topics.filter((t) => !existing.has(t.id));
@@ -3321,6 +3893,7 @@ export const App: React.FC = () => {
     feedLoading,
     feedPage,
     currentSort,
+    customTopAppliedRange,
     selectedCategoryId,
     selectedTag,
     topPeriod,
@@ -3382,6 +3955,41 @@ export const App: React.FC = () => {
       appearance: isDark ? "light" : "dark",
     });
   }, [preferences, isDark, updatePreferences]);
+
+  const handleUpdateReaderTypography = useCallback(
+    (patch: {
+      readerFontFamily?: ReaderFontFamily;
+      readerFontStep?: number;
+      readerWidthMode?: ReaderWidthMode;
+      readerPaperMode?: ReaderPaperMode;
+    }) => {
+      updatePreferences({
+        ...preferencesRef.current,
+        ...patch,
+      });
+    },
+    [updatePreferences]
+  );
+
+  const handleDeleteStandaloneDraft = useCallback(
+    async (draft: ProfileDraftPreviewItem) => {
+      if (draft.localKey) {
+        await deleteLocalDraftInRust(draft.localKey).catch(() => {});
+      }
+      if (isAuthorized && draft.cloudDraftKey) {
+        await deleteCloudDraft(draft.cloudDraftKey, draft.cloudSequence ?? 0).catch(() => {});
+      }
+      setProfileDeletedDraftNonce((prev) => ({
+        key: draft.canonicalKey,
+        nonce: (prev?.nonce ?? 0) + 1,
+      }));
+      setProfilePreviewDraft((prev) =>
+        prev?.canonicalKey === draft.canonicalKey ? null : prev
+      );
+      await syncFromRustState();
+    },
+    [isAuthorized, syncFromRustState]
+  );
 
   const handleStartInstallUpdate = useCallback(async () => {
     if (!updateInfo || installingUpdate || installingBetaUpdate) return;
@@ -3589,16 +4197,80 @@ export const App: React.FC = () => {
     } else close();
   };
 
-  const renderOpenTopics = (activeId?: number) => preferences.keepOpenTopics && (
-    <OpenTopicBar topics={openTopics} activeId={activeId}
-      blocked={Boolean(community || (isWideLayout && readerCollapsed) || composerReq || showGlobalSearch ||
-        lightboxState || showAuthModal || showQrLoginModal || showLogoutConfirm || showSiteBadgesModal ||
+  const performCloseAllOpenTopics = () => {
+    const closeAllNow = () => {
+      lastOpenTopic.current = null;
+      openFloors.current.clear();
+      tabViews.clear();
+      liveScrollTopByTopicRef.current.clear();
+      setOpenTopics([]);
+      setHomeReaderHistory([]);
+      setMsgReaderHistory([]);
+      homeReaderClosed.current = true;
+      ++topicReqSeqRef.current;
+      setActiveSummary(null);
+      setActiveDetail(null);
+      setReaderLoading(false);
+      setReaderFilterLoading(false);
+      setReaderError(null);
+      verificationBlocked.current.reader = false;
+      ++msgReqSeqRef.current;
+      setMsgSummary(null);
+      setMsgDetail(null);
+      setMsgReaderLoading(false);
+      setMsgFilterLoading(false);
+      setMsgReaderError(null);
+      verificationBlocked.current.message = false;
+      setComposerReq((req) => (req?.topicId ? null : req));
+      setNarrowShowingReader(false);
+      setFeedCollapsed(false);
+      if (splitWorkspace) {
+        if (!readerCollapsedRef.current) triggerPaneAnim("reader");
+        if (currentTab === "MESSAGES") setMsgReaderCollapsed(true);
+        else setHomeReaderCollapsed(true);
+      }
+    };
+    const editor = composerReqRef.current;
+    if (editor?.topicId && composerExitGuardRef.current) {
+      composerExitGuardRef.current(closeAllNow);
+    } else {
+      closeAllNow();
+    }
+  };
+
+  const requestCloseAllOpenTopics = () => {
+    if (openTopics.length === 0) return;
+    const openIds = new Set(openTopics.map((t) => t.id));
+    const hasUnsentDraft = Object.values(drafts).some(
+      (d) => d.topicId != null && openIds.has(d.topicId) && Boolean(d.raw?.trim() || d.title?.trim())
+    );
+    if (hasUnsentDraft) {
+      setShowCloseAllTabsConfirm(true);
+    } else {
+      performCloseAllOpenTopics();
+    }
+  };
+
+  const hasOpenTopicBar = Boolean(preferences.keepOpenTopics && openTopics.length > 0);
+  const renderOpenTopics = (activeId?: number, topEdge = false) => preferences.keepOpenTopics && (
+    <OpenTopicBar topics={openTopics} activeId={activeId} topEdge={topEdge}
+      blocked={Boolean(community || feature || (isWideLayout && readerCollapsed) || composerReq || showGlobalSearch ||
+        lightboxState || showAuthModal || showQrLoginModal || showLogoutConfirm || showCloseAllTabsConfirm || showSiteBadgesModal ||
         inspectedUsername || inspectedBadge || guestPrompt || betaModalInfo || update.detailsOpen)}
       onSelect={(topic) => {
-        if (currentTab === "MESSAGES" && isWideLayout) void openMessageTopic(topic, { resumeTab: true });
-        else void openTopic(topic, { resumeTab: true });
+        if (currentTab === "MESSAGES" && isWideLayout) {
+          setMsgReaderHistory([]);
+          void openMessageTopic(topic, { resumeTab: true });
+        } else {
+          setHomeReaderHistory([]);
+          if (profileWorkbenchActive) {
+            setProfilePreviewDraft(null);
+          }
+          void openTopic(topic, { resumeTab: true, fromTabBar: true });
+        }
       }}
-      onRemove={(id) => closeOpenTopic(id, activeId)} />
+      onRemove={(id) => closeOpenTopic(id, activeId)}
+      onRemoveAll={requestCloseAllOpenTopics} />
   );
   const activeRightSummary = currentTab === "MESSAGES" ? msgSummary : activeSummary;
   const activeRightDetail = currentTab === "MESSAGES" ? msgDetail : activeDetail;
@@ -3612,6 +4284,23 @@ export const App: React.FC = () => {
   const activeRightNonce = currentTab === "MESSAGES" ? msgJumpNonce : targetJumpNonce;
   const activeRightInlineReply = currentTab === "MESSAGES" ? msgTargetInlineReply : targetInlineReply;
   const activeRightOnlyOp = currentTab === "MESSAGES" ? msgOnlyOp : onlyOpFilter;
+
+  const openCommunityWeb = (url: string) => {
+    recordApp(communityOwner, url);
+    openInAppForumPanel(url, isDark, url !== "https://linux.do/apps" && isCompactForumPanelUrl(url) ? { compact: true } : undefined)
+      .catch(() => openUrl(url));
+  };
+  const chatTab = viewingChat ? {
+    list: <ChatPane part="list" />,
+    loading: chatList.loading,
+    failed: chatList.failed,
+    onRefresh: () => {
+      chatList.refresh();
+      chatRefreshRef.current?.click();
+    },
+    onWeb: () => openCommunityWeb(chatChannel ? `https://linux.do/chat/c/-/${chatChannel}` : "https://linux.do/chat"),
+    onLeave: () => setChatOpen(false),
+  } : undefined;
 
   const renderComposerInstance = (): React.ReactNode => {
     if (!composerReq) return null;
@@ -3674,6 +4363,9 @@ export const App: React.FC = () => {
           const act = composerReq.action;
           setComposerReq(null);
           setComposerAppendQuote(null);
+          if (act === "NEW_TOPIC") {
+            setProfilePreviewDraft(null);
+          }
           syncFromRustState();
           if (pendingReview) {
             setPendingReviewNotice({
@@ -3901,6 +4593,7 @@ export const App: React.FC = () => {
 
   return (
     <UiVisualModeProvider value={uiVisualMode}>
+    <WindowsWindowControls enabled={platform === "windows"} />
     <div
       className="flex h-screen w-screen overflow-hidden"
       style={{ backgroundColor: "var(--canvas)", color: "var(--ink-primary)" }}
@@ -3955,6 +4648,10 @@ export const App: React.FC = () => {
             onJumpToLatestMessage={() => setMessageJumpNonce((n) => n + 1)}
             onSelectTab={(tab) => {
               if (tab === currentTab) {
+                if (narrowChat && chatChannel) {
+                  setChatChannel(undefined);
+                  return;
+                }
                 if (!isWideLayout && narrowShowingReader) {
                   setNarrowShowingReader(false);
                   lastHomeTabClickAtRef.current = 0;
@@ -4027,10 +4724,20 @@ export const App: React.FC = () => {
           />
 
           {/* 右侧主内容分栏容器 */}
+          <ChatWorkspace
+            key={communityOwner} username={communityOwner} active={viewingChat}
+            channels={channels} updates={chatUpdates} chatList={chatList}
+            channel={chatChannel} onSelect={channel => { setChatChannel(channel); setChatCollapsed(false); }}
+            refreshRef={chatRefreshRef} narrow={narrowChat} listCollapsed={feedCollapsed} onToggleList={toggleFeedCollapse}
+            obscured={readerCollapsed || Boolean(composerReq || showGlobalSearch || lightboxState || showAuthModal || showQrLoginModal || showLogoutConfirm || showCloseAllTabsConfirm || showSiteBadgesModal || inspectedUsername || inspectedBadge || guestPrompt || betaModalInfo || community || feature) || verifyActive}
+            nudgeNonce={notifRefreshNonce}
+            onWeb={openCommunityWeb} onVerify={handleReactiveVerify}
+            verifyNeeded={cfAttentionNeeded} lastVerifiedAtMs={lastVerifiedAtMs}
+          >
           <div ref={splitContainerRef} className="relative flex flex-1 min-w-0 h-full">
-            {currentTab === "PROFILE" ? (
+            {currentTab === "PROFILE" && !profileWorkbenchActive ? (
               <ProfileSettingsView
-                onDiagnosticChat={channel => setCommunity({page: "chat", channel})}
+                onDiagnosticChat={openChat}
                 isAuthorized={isAuthorized}
                 isDark={isDark}
                 currentUser={currentUser}
@@ -4055,9 +4762,20 @@ export const App: React.FC = () => {
                 onRequestGuestLogin={requestGuestLogin}
                 onOpenInAppUrl={handleOpenInAppUrl}
                 onRequestLogout={() => setShowLogoutConfirm(true)}
-                onOpenTopicById={(tid, title, floor) => {
+                onOpenTopicById={(tid, title, floor, opts) => {
                   setHomeReaderHistory([]);
-                  openTopicById(tid, title, floor, true);
+                  openTopicById(tid, title, floor, true, false, { newTab: opts?.newTab });
+                }}
+                onOpenWorkbench={(section, opts) => {
+                  setProfileWorkbench(section);
+                  if (opts?.activityFilter) {
+                    setProfileWorkbenchActivityFilter(opts.activityFilter);
+                    setProfileWorkbenchActivityNonce((n) => n + 1);
+                  }
+                  setProfilePreviewDraft(null);
+                  setNarrowShowingReader(false);
+                  setFeedCollapsed(false);
+                  setProfileReaderCollapsed(false);
                 }}
                 onStartPm={(recipient) => {
                   if (!isAuthorized) {
@@ -4098,7 +4816,7 @@ export const App: React.FC = () => {
                 lastVerifiedAtMs={lastVerifiedAtMs}
                 onTriggerVerify={handleReactiveVerify}
               />
-            ) : isWideLayout || currentTab === "DISCOVER" ? (
+            ) : isWideLayout || currentTab === "DISCOVER" || viewingChat ? (
               (() => {
                 const railWidthPx = platform === "macos" ? 76 : 72;
                 const workspaceWidthPx = Math.max(320, windowWidth - railWidthPx);
@@ -4107,6 +4825,9 @@ export const App: React.FC = () => {
                 const leftSplitPx = Math.max(320, Math.round(workspaceWidthPx * safeSplitFraction));
                 const rightSplitPx = Math.max(360, workspaceWidthPx - leftSplitPx);
                 const centeredFeedMaxWidthPx = readerCollapsed ? 820 : Math.max(leftSplitPx, 820);
+                const winCenteredTrackNeedsInset = readerCollapsed && workspaceWidthPx < 1100;
+                const rightPaneEffectiveWidthPx = feedCollapsed ? workspaceWidthPx : rightSplitPx;
+                const winReaderNeedsInset = !hasOpenTopicBar && rightPaneEffectiveWidthPx < 1220;
                 const lockLeftInnerWidth = !isDraggingSplit && (feedCollapsed || paneAnimKind === "feed");
                 const lockRightInnerWidth = !isDraggingSplit && (readerCollapsed || paneAnimKind === "reader");
                 return (
@@ -4115,6 +4836,7 @@ export const App: React.FC = () => {
                 <div
                   ref={leftPaneRef}
                   data-pane="left"
+                  inert={viewingChat && feedCollapsed}
                   data-collapsed={feedCollapsed ? "true" : "false"}
                   data-centered={readerCollapsed ? "true" : "false"}
                   className={`lindo-split-pane relative h-full shrink-0 overflow-hidden ${
@@ -4152,10 +4874,12 @@ export const App: React.FC = () => {
                       key={communityOwner}
                       session={discoverSession}
                       readerCollapsed={readerCollapsed}
+                      winCaptionInset={readerCollapsed}
                       onToggleReaderCollapse={canToggleReader ? toggleReaderCollapse : undefined}
                       selectedTopicId={discoverReading ? activeSummary?.id : undefined}
                       categories={categories}
                       isAuthorized={isAuthorized}
+                      keepOpenTopics={Boolean(preferences.keepOpenTopics)}
                       sectionOrder={preferences.discoverSectionOrder}
                       onSelectTopic={handleSelectTopicFromHomeWide}
                       onSelectCategoryInHome={(catId) => {
@@ -4198,7 +4922,7 @@ export const App: React.FC = () => {
                       isAuthorized={isAuthorized}
                       isDark={isDark}
                       currentUser={currentUser}
-                      selectedTopicId={msgSummary?.id ?? null}
+                      selectedTopicId={viewingChat ? null : msgSummary?.id ?? null}
                       unreadCount={unreadCount}
                       chatUnread={chatUnread}
                       pmRefreshNonce={pmRefreshNonce}
@@ -4227,13 +4951,72 @@ export const App: React.FC = () => {
                           MESSAGES_GUEST_LOGIN_PROMPT.subtitle
                         )
                       }
-                      onOpenChat={channel => setCommunity({ page: "chat", channel })}
+                      chat={chatTab}
+                      onOpenChat={openChat}
                       onTriggerVerify={handleReactiveVerify}
                       cfAttentionNeeded={cfAttentionNeeded && !cfAttentionDismissed}
                       lastVerifiedAtMs={lastVerifiedAtMs}
                       readerCollapsed={readerCollapsed}
+                      winCaptionInset={winCenteredTrackNeedsInset}
                       centeredFeedMaxWidthPx={centeredFeedMaxWidthPx}
+                      onToggleReaderCollapse={isWideLayout ? toggleReaderCollapse : undefined}
+                    />
+                  ) : profileWorkbenchActive && profileWorkbench ? (
+                    <ProfileWorkbenchPane
+                      key={`workbench:${currentUser?.username ?? "guest"}`}
+                      section={profileWorkbench}
+                      initialActivityFilter={profileWorkbenchActivityFilter}
+                      activityRequestNonce={profileWorkbenchActivityNonce}
+                      isAuthorized={isAuthorized}
+                      currentUser={currentUser}
+                      readFloors={readFloors}
+                      drafts={drafts}
+                      knownTopics={topics}
+                      selectedTopicId={
+                        profilePreviewDraft ? null : activeSummary?.id ?? null
+                      }
+                      selectedDraftKey={profilePreviewDraft?.canonicalKey ?? null}
+                      keepOpenTopics={Boolean(preferences.keepOpenTopics)}
+                      readerCollapsed={readerCollapsed}
+                      winCaptionInset={winCenteredTrackNeedsInset}
+                      centeredFeedMaxWidthPx={centeredFeedMaxWidthPx}
+                      lastVerifiedAtMs={lastVerifiedAtMs}
+                      onSelectSection={(sec) => {
+                        setProfileWorkbench(sec);
+                      }}
+                      onBackToProfile={() => {
+                        setProfileWorkbench(null);
+                        setProfilePreviewDraft(null);
+                        setNarrowShowingReader(false);
+                        setFeedCollapsed(false);
+                      }}
+                      onOpenTopicById={(tid, title, floor, opts) => {
+                        setHomeReaderHistory([]);
+                        setProfilePreviewDraft(null);
+                        openTopicById(tid, title, floor, false, false, {
+                          newTab: opts?.newTab,
+                          stayInCurrentTab: true,
+                        });
+                      }}
+                      onSelectStandaloneDraft={(draft) => {
+                        setProfilePreviewDraft(draft);
+                        if (draft) {
+                          setProfileReaderCollapsed(false);
+                        }
+                      }}
+                      onResumeComposerDraft={(req) => launchOrAppendComposer(req)}
+                      onOpenMessages={() => {
+                        setNarrowShowingReader(false);
+                        setCurrentTab("MESSAGES");
+                      }}
+                      onRequestGuestLogin={(title, subtitle) => requestGuestLogin(title, subtitle)}
+                      onHistoryCleared={() => setReadFloors({})}
+                      onDraftsChanged={() => {
+                        void syncFromRustState();
+                      }}
+                      onTriggerVerify={handleReactiveVerify}
                       onToggleReaderCollapse={toggleReaderCollapse}
+                      externalDeletedDraftNonce={profileDeletedDraftNonce}
                     />
                   ) : (
                     <HomeFeedPane
@@ -4266,7 +5049,7 @@ export const App: React.FC = () => {
                       defaultSearchExpanded={preferences.defaultSearchExpanded}
                       readFloors={readFloors}
                       onSelectSort={handleSelectSort}
-                      onSelectTopPeriod={setTopPeriod}
+                      onSelectTopPeriod={handleSelectTopPeriod}
                       onSelectCategory={handleSelectHomeCategory}
                       onSelectTag={setSelectedTag}
                       onSelectTopic={handleSelectTopicFromHomeWide}
@@ -4290,8 +5073,16 @@ export const App: React.FC = () => {
                       onOpenAuth={() => requestGuestLogin()}
                       onTriggerVerify={handleReactiveVerify}
                       readerCollapsed={readerCollapsed}
+                      winCaptionInset={winCenteredTrackNeedsInset}
                       centeredFeedMaxWidthPx={centeredFeedMaxWidthPx}
                       onToggleReaderCollapse={toggleReaderCollapse}
+                      keepOpenTopics={Boolean(preferences.keepOpenTopics)}
+                      pendingFeedNewTopicsOnly={preferences.pendingFeedNewTopicsOnly === true}
+                      customTopMode={customTopUiOpen}
+                      customTopAppliedRange={customTopAppliedRange}
+                      onToggleCustomTopMode={handleToggleCustomTopMode}
+                      onApplyCustomTopRange={handleApplyCustomTopRange}
+                      onRequestCustomTopGuestLogin={handleRequestCustomTopGuestLogin}
                     />
                   )}
                   </div>
@@ -4358,10 +5149,11 @@ export const App: React.FC = () => {
                   </div>
                 )}
 
-                {splitWorkspace && (
+                {(splitWorkspace || viewingChat) && (
                 /* 宽屏右栏：上方可滚动阅读器（收起左栏时丝滑居中，收起右栏时锁定宽度滑出零重排） */
                 <div
                   data-pane="right"
+                  inert={viewingChat && readerCollapsed}
                   data-collapsed={readerCollapsed ? "true" : "false"}
                   data-centered={feedCollapsed ? "true" : "false"}
                   className={`lindo-split-pane relative flex flex-1 min-w-0 h-full flex-col overflow-hidden ${
@@ -4389,13 +5181,39 @@ export const App: React.FC = () => {
                           }
                     }
                   >
-                    {renderOpenTopics(activeRightSummary?.id)}
+                    {viewingChat ? (
+                      <ChatPane part="room" />
+                    ) : profileWorkbenchActive && profilePreviewDraft ? (
+                      <ProfileDraftPreviewPane
+                        draft={profilePreviewDraft}
+                        winCaptionInset={winReaderNeedsInset}
+                        onContinueEdit={(req) => launchOrAppendComposer(req)}
+                        onDeleteDraft={handleDeleteStandaloneDraft}
+                      />
+                    ) : (
+                      <>
+                    {renderOpenTopics(activeRightSummary?.id, true)}
                     <TopicReaderPane
+                      winCaptionInset={winReaderNeedsInset}
+                      isWideReader={isWideLayout}
+                      readerFontFamily={preferences.readerFontFamily}
+                      readerFontStep={preferences.readerFontStep}
+                      readerWidthMode={preferences.readerWidthMode}
+                      readerPaperMode={preferences.readerPaperMode}
+                      onUpdateReaderTypography={handleUpdateReaderTypography}
+                      allowFindShortcut={!readerCollapsed && !hasBlockingOverlay && !community && !feature}
                       showExactPostTime={preferences.showExactPostTime === true}
                       expandFloorRepliesByDefault={preferences.expandFloorRepliesByDefault === true}
+                      flatPostStreamLayout={preferences.flatPostStreamLayout === true}
+                      quickSilentBookmark={preferences.quickSilentBookmark === true}
+                      showPostSignatures={preferences.showPostSignatures !== false}
+                      playAnimatedSignatures={
+                        preferences.playAnimatedSignatures !== false &&
+                        preferences.themeStyle !== "lightweight"
+                      }
                       compactAdjacentReplyQuote={preferences.compactAdjacentReplyQuote !== false}
                       onViewportFloor={preferences.keepOpenTopics || positionOwner ? rememberOpenFloor : undefined}
-                      onViewportScroll={preferences.keepOpenTopics ? rememberTabScroll : undefined}
+                      onViewportScroll={rememberTabScroll}
                       resumeScrollTop={viewingMessage ? messageResumeTop : homeResumeTop}
                       pauseLiveUpdates={pauseTimings || Boolean(composerReq || guestPrompt) || showAuthModal || showQrLoginModal || authCompleting || switchingBusy}
                       summary={activeRightSummary}
@@ -4453,7 +5271,9 @@ export const App: React.FC = () => {
                       emptyPlaceholderText={
                         currentTab === "MESSAGES"
                           ? "选择左侧消息开始阅读"
-                          : undefined
+                          : profileWorkbenchActive
+                            ? "选择左侧条目开始阅读"
+                            : undefined
                       }
                       onBack={() => {}}
                       onRefresh={(opts) => {
@@ -4525,6 +5345,8 @@ export const App: React.FC = () => {
                       onDismissCfAttention={() => setCfAttentionDismissed(true)}
                       onFloorSeen={handleFloorSeen}
                     />
+                      </>
+                    )}
                   </div>
                 </div>
                 )}
@@ -4566,10 +5388,62 @@ export const App: React.FC = () => {
                     MESSAGES_GUEST_LOGIN_PROMPT.subtitle
                   )
                 }
-                onOpenChat={channel => setCommunity({ page: "chat", channel })}
+                onOpenChat={openChat}
                 onTriggerVerify={handleReactiveVerify}
                 cfAttentionNeeded={cfAttentionNeeded && !cfAttentionDismissed}
                 lastVerifiedAtMs={lastVerifiedAtMs}
+                winCaptionInset
+              />
+            ) : profileWorkbenchActive && profileWorkbench ? (
+              <ProfileWorkbenchPane
+                key={`workbench-narrow:${currentUser?.username ?? "guest"}`}
+                section={profileWorkbench}
+                initialActivityFilter={profileWorkbenchActivityFilter}
+                activityRequestNonce={profileWorkbenchActivityNonce}
+                isAuthorized={isAuthorized}
+                currentUser={currentUser}
+                readFloors={readFloors}
+                drafts={drafts}
+                knownTopics={topics}
+                selectedTopicId={null}
+                selectedDraftKey={null}
+                keepOpenTopics={Boolean(preferences.keepOpenTopics)}
+                winCaptionInset
+                lastVerifiedAtMs={lastVerifiedAtMs}
+                onSelectSection={(sec) => {
+                  setProfileWorkbench(sec);
+                }}
+                onBackToProfile={() => {
+                  setProfileWorkbench(null);
+                  setProfilePreviewDraft(null);
+                  setNarrowShowingReader(false);
+                }}
+                onOpenTopicById={(tid, title, floor, opts) => {
+                  setHomeReaderHistory([]);
+                  setProfilePreviewDraft(null);
+                  openTopicById(tid, title, floor, false, false, {
+                    newTab: opts?.newTab,
+                    stayInCurrentTab: true,
+                  });
+                }}
+                onSelectStandaloneDraft={(draft) => {
+                  setProfilePreviewDraft(draft);
+                  if (draft) {
+                    setNarrowShowingReader(true);
+                  }
+                }}
+                onResumeComposerDraft={(req) => launchOrAppendComposer(req)}
+                onOpenMessages={() => {
+                  setNarrowShowingReader(false);
+                  setCurrentTab("MESSAGES");
+                }}
+                onRequestGuestLogin={(title, subtitle) => requestGuestLogin(title, subtitle)}
+                onHistoryCleared={() => setReadFloors({})}
+                onDraftsChanged={() => {
+                  void syncFromRustState();
+                }}
+                onTriggerVerify={handleReactiveVerify}
+                externalDeletedDraftNonce={profileDeletedDraftNonce}
               />
             ) : (
               <HomeFeedPane
@@ -4603,7 +5477,7 @@ export const App: React.FC = () => {
                 defaultSearchExpanded={preferences.defaultSearchExpanded}
                 readFloors={readFloors}
                 onSelectSort={handleSelectSort}
-                onSelectTopPeriod={setTopPeriod}
+                onSelectTopPeriod={handleSelectTopPeriod}
                 onSelectCategory={handleSelectHomeCategory}
                 onSelectTag={setSelectedTag}
                 onSelectTopic={handleSelectTopicFromHomeNarrow}
@@ -4620,20 +5494,60 @@ export const App: React.FC = () => {
                 }}
                 onOpenAuth={() => requestGuestLogin()}
                 onTriggerVerify={handleReactiveVerify}
+                keepOpenTopics={Boolean(preferences.keepOpenTopics)}
+                pendingFeedNewTopicsOnly={preferences.pendingFeedNewTopicsOnly === true}
+                customTopMode={customTopUiOpen}
+                customTopAppliedRange={customTopAppliedRange}
+                onToggleCustomTopMode={handleToggleCustomTopMode}
+                onApplyCustomTopRange={handleApplyCustomTopRange}
+                onRequestCustomTopGuestLogin={handleRequestCustomTopGuestLogin}
+                winCaptionInset
               />
             )}
-            {!isWideLayout && narrowShowingReader && activeSummary && (
+            {!isWideLayout && narrowShowingReader && profileWorkbenchActive && profilePreviewDraft ? (
               <div
                 className="absolute inset-0 z-20 flex flex-col min-w-0 h-full"
                 style={{ backgroundColor: "var(--canvas)" }}
               >
-                {renderOpenTopics(activeSummary.id)}
+                <ProfileDraftPreviewPane
+                  draft={profilePreviewDraft}
+                  showBackButton
+                  winCaptionInset
+                  onBack={() => {
+                    setNarrowShowingReader(false);
+                    setProfilePreviewDraft(null);
+                  }}
+                  onContinueEdit={(req) => launchOrAppendComposer(req)}
+                  onDeleteDraft={handleDeleteStandaloneDraft}
+                />
+              </div>
+            ) : !isWideLayout && narrowShowingReader && activeSummary && (
+              <div
+                className="absolute inset-0 z-20 flex flex-col min-w-0 h-full"
+                style={{ backgroundColor: "var(--canvas)" }}
+              >
+                {renderOpenTopics(activeSummary.id, true)}
                 <TopicReaderPane
+                  winCaptionInset={!hasOpenTopicBar}
+                  isWideReader={false}
+                  readerFontFamily={preferences.readerFontFamily}
+                  readerFontStep={preferences.readerFontStep}
+                  readerWidthMode={preferences.readerWidthMode}
+                  readerPaperMode={preferences.readerPaperMode}
+                  onUpdateReaderTypography={handleUpdateReaderTypography}
+                  allowFindShortcut={!hasBlockingOverlay && !community && !feature}
                   showExactPostTime={preferences.showExactPostTime === true}
                   expandFloorRepliesByDefault={preferences.expandFloorRepliesByDefault === true}
+                  flatPostStreamLayout={preferences.flatPostStreamLayout === true}
+                  quickSilentBookmark={preferences.quickSilentBookmark === true}
+                  showPostSignatures={preferences.showPostSignatures !== false}
+                  playAnimatedSignatures={
+                    preferences.playAnimatedSignatures !== false &&
+                    preferences.themeStyle !== "lightweight"
+                  }
                   compactAdjacentReplyQuote={preferences.compactAdjacentReplyQuote !== false}
                   onViewportFloor={preferences.keepOpenTopics || positionOwner ? rememberOpenFloor : undefined}
-                  onViewportScroll={preferences.keepOpenTopics ? rememberTabScroll : undefined}
+                  onViewportScroll={rememberTabScroll}
                   resumeScrollTop={homeResumeTop}
                   pauseLiveUpdates={pauseTimings || Boolean(composerReq || guestPrompt) || showAuthModal || showQrLoginModal || authCompleting || switchingBusy}
                   summary={activeSummary}
@@ -4728,6 +5642,7 @@ export const App: React.FC = () => {
               );
               if (
                 preferences.floatingRefreshButton !== true ||
+                viewingChat ||
                 currentTab === "PROFILE" ||
                 hasFloatingRefreshBlocker
               ) {
@@ -4826,6 +5741,7 @@ export const App: React.FC = () => {
               );
             })()}
           </div>
+          </ChatWorkspace>
         </>
       )}
 
@@ -4887,15 +5803,10 @@ export const App: React.FC = () => {
       {/* 游客受限操作引导弹窗 */}
       {community && !switchingBusy && (
         <CommunityPanel key={communityOwner} route={community} username={communityOwner}
-          channels={channels} updates={chatUpdates} chatList={chatList} onClose={() => setCommunity(null)}
-          onVerify={handleReactiveVerify} verifyNeeded={cfAttentionNeeded} lastVerifiedAtMs={lastVerifiedAtMs}
+          onClose={() => setCommunity(null)}
           onSaved={profile => setCurrentUser(user => user?.username === communityOwner && user
             ? { ...user, displayName: profile.displayName, userTitle: profile.title } : user)}
-          onWeb={url => {
-            recordApp(communityOwner, url);
-            openInAppForumPanel(url, isDark, url !== "https://linux.do/apps" && isCompactForumPanelUrl(url) ? { compact: true } : undefined)
-              .catch(() => openUrl(url));
-          }} />
+          onWeb={openCommunityWeb} />
       )}
       {guestPrompt && (
         <GuestLoginGuideModal
@@ -4969,6 +5880,20 @@ export const App: React.FC = () => {
         />
       )}
 
+      {/* 关闭全部打开帖子确认对话框 */}
+      {showCloseAllTabsConfirm && (
+        <ConfirmDialog
+          title="关闭全部已打开帖子？"
+          detail={`部分已打开帖子存在未提交草稿（关闭标签不会删除草稿箱记录），确认关闭全部 ${openTopics.length} 篇帖子吗？`}
+          confirmLabel="关闭全部"
+          onCancel={() => setShowCloseAllTabsConfirm(false)}
+          onConfirm={() => {
+            setShowCloseAllTabsConfirm(false);
+            performCloseAllOpenTopics();
+          }}
+        />
+      )}
+
       {/* 退出当前账号确认对话框 */}
       {showLogoutConfirm && (
         <ConfirmDialog
@@ -4986,8 +5911,16 @@ export const App: React.FC = () => {
             setFeedCollapsed(false);
             setHomeReaderCollapsed(true);
             setMsgReaderCollapsed(true);
+            setProfileReaderCollapsed(true);
             homeReaderManuallyCollapsedRef.current = false;
             msgReaderManuallyCollapsedRef.current = false;
+            baselineMaxTopicIdRef.current = 0;
+            setBaselineMaxTopicId(0);
+            setCustomTopUiOpen(false);
+            setCustomTopAppliedRange(null);
+            setProfileWorkbench(null);
+            setProfileWorkbenchActivityFilter(undefined);
+            setProfilePreviewDraft(null);
             setPendingFeed(createEmptyPendingFeedSnapshot());
             setIsGuestMode(false);
             setTopics([]);
@@ -5010,10 +5943,12 @@ export const App: React.FC = () => {
           readFloors={readFloors}
           visible={showGlobalSearch}
           categories={categories}
+          keepOpenTopics={Boolean(preferences.keepOpenTopics)}
           lastVerifiedAtMs={lastVerifiedAtMs}
           onTriggerVerify={handleReactiveVerify}
-          onSelectHit={(tid, title, floor) => {
-            openTopicById(tid, title, floor, false);
+          onSelectHit={(tid, title, floor, opts) => {
+            setHomeReaderHistory([]);
+            openTopicById(tid, title, floor, false, false, { newTab: opts?.newTab });
           }}
           onInspectUser={(uname) => setInspectedUsername(uname)}
           onSelectTag={(tg) => {
@@ -5041,7 +5976,11 @@ export const App: React.FC = () => {
             setNarrowShowingReader(false);
             setCurrentTab("MESSAGES");
           }}
-          onOpenTopic={(tid, title, floor) => openTopicById(tid, title, floor, false)}
+          onStartChat={handleStartDirectChat}
+          onOpenTopic={(tid, title, floor) => {
+            setHomeReaderHistory([]);
+            openTopicById(tid, title, floor, false);
+          }}
           onInspectUser={(uname) => setInspectedUsername(uname)}
           onInspectBadge={(b) => setInspectedBadge(b)}
           onOpenSiteBadges={() => setShowSiteBadgesModal(true)}
@@ -5100,8 +6039,14 @@ export const App: React.FC = () => {
         {feature.id === "appearance" && <VisualStyleChoices value={preferences.themeStyle}
           onSelect={themeStyle => updatePreferences({...preferences, themeStyle})} />}
         {feature.id === "diagnostics" && <DiagnosticEntry authorized={isAuthorized} user={currentUser?.username}
-          onChat={channel => { setFeature(undefined); setCommunity({page: "chat", channel}); }}/>}
-        {feature.id === "shortcuts" && <ShortcutGuide platform={platform === "macos"?"macOS":platform === "windows"?"Windows":"Linux"} keepOpenTopics={preferences.keepOpenTopics}/>}
+          onChat={channel => { setFeature(undefined); openChat(channel); }}/>}
+        {feature.id === "shortcuts" && (
+          <ShortcutGuide
+            platform={platform === "macos" ? "macOS" : platform === "windows" ? "Windows" : "Linux"}
+            keepOpenTopics={preferences.keepOpenTopics}
+            mouseSideButtonToggleFeed={preferences.mouseSideButtonToggleFeed === true}
+          />
+        )}
       </FeatureFrame>}
       {betaModalInfo && (
         <DesktopUpdateModal
@@ -5133,11 +6078,12 @@ export const App: React.FC = () => {
             setPendingReviewNotice(null);
             setNarrowShowingReader(false);
             setCurrentTab("PROFILE");
-            setProfileOpenRequest({
-              sheet: "activity",
-              activityFilter: "pending",
-              nonce: Date.now(),
-            });
+            setProfileWorkbench("activity");
+            setProfileWorkbenchActivityFilter("pending");
+            setProfileWorkbenchActivityNonce((n) => n + 1);
+            setProfilePreviewDraft(null);
+            setFeedCollapsed(false);
+            setProfileReaderCollapsed(false);
           }}
         />
       )}
@@ -5292,11 +6238,15 @@ export const App: React.FC = () => {
                 className="mt-1 text-[11.8px] leading-relaxed"
                 style={{ color: "var(--ink-secondary)" }}
               >
-                {challengeLoopHint.env === "tun"
-                  ? "请检查 TUN / 全局代理的分流规则，验证期间尽量保持同一出口。"
-                  : challengeLoopHint.env === "system_proxy"
-                    ? "请检查系统代理的分流规则，验证期间尽量保持同一出口。"
-                    : "若验证后仍反复出现，请导出全部诊断日志以便排查。"}
+                {challengeLoopHint.env === "fake_ip"
+                  ? "检测到路由器/网关透明代理（Fake-IP），请确认 linux.do 与 challenges.cloudflare.com 走同一出口。"
+                  : challengeLoopHint.env === "tun"
+                    ? "请检查 TUN / 全局代理的分流规则，验证期间尽量保持同一出口。"
+                    : challengeLoopHint.env === "system_proxy"
+                      ? "请检查系统代理的分流规则，验证期间尽量保持同一出口。"
+                      : challengeLoopHint.echMode !== "system_default"
+                        ? "当前为直连/ECH 通道（已自动为您切换边缘节点）；若路由器已开启透明代理（Redir-Host），建议在网络设置切换为「跟随系统网络」。若仍反复出现，请导出全部诊断日志以便排查。"
+                        : "若验证后仍反复出现，请导出全部诊断日志以便排查。"}
               </p>
               <div className="mt-2.5 flex flex-wrap items-center gap-2">
                 <button

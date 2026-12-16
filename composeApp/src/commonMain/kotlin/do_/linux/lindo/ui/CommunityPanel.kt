@@ -100,16 +100,21 @@ internal class CommunityPanelState(val owner: String) {
         val age = nowMs - lastSnapshotAtMs
         return if (age in 0 until maxAgeMs) snap else null
     }
-    suspend fun readChannels(userId: Int): DirectChatSnapshot? {
+    suspend fun readChannels(userId: Int, interactive: Boolean = false): DirectChatSnapshot? {
         if (lookingUp) return null
+        if (!interactive && LinuxDoRepository.isDirectChatSnapshotLocallyDeferred()) {
+            return null
+        }
         lookingUp = true
         try {
-            val result = LinuxDoRepository.fetchDirectChatSnapshot(userId, owner)
-            listFailed = result == null
+            val result = LinuxDoRepository.fetchDirectChatSnapshot(userId, owner, interactive = interactive)
             if (result != null) {
+                listFailed = false
                 channels = result.channels
                 lastSnapshot = result
                 lastSnapshotAtMs = System.currentTimeMillis()
+            } else if (interactive || !LinuxDoRepository.isDirectChatSnapshotLocallyDeferred()) {
+                listFailed = true
             }
             return result
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -150,7 +155,42 @@ internal class CommunityPanelState(val owner: String) {
     val hasUnreadDirect: Boolean get() = channels.orEmpty().any { it.direct && remaining(it) > 0 }
     val arrivals = kotlinx.coroutines.flow.MutableSharedFlow<ChatArrival>(extraBufferCapacity = 32)
     var paused by mutableStateOf(false)
+    var busDelivered by mutableStateOf(false)
+    var nudgeCount by mutableIntStateOf(0)
+    private var wakeUnreadPoll: (() -> Unit)? = null
+
+    fun bindWake(fn: (() -> Unit)?) {
+        wakeUnreadPoll = fn
+    }
+
+    fun nudgePoll() {
+        nudgeCount++
+        wakeUnreadPoll?.invoke()
+    }
+
+    fun noteRoomLatest(channelId: Int, message: ChatMessage) {
+        val list = channels ?: return
+        val idx = list.indexOfFirst { it.id == channelId }
+        if (idx < 0) return
+        val cur = list[idx]
+        if ((cur.lastId ?: 0L) >= message.id) return
+        val wasCovered = remaining(cur) <= cur.threadUnread
+        val previewText = (message.text.trim().ifEmpty { message.attachments.firstOrNull()?.name.orEmpty() })
+            .ifEmpty { cur.preview }
+            .take(160)
+            .replace('\n', ' ')
+            .trim()
+        val updated = cur.copy(
+            lastId = message.id,
+            unread = if (wasCovered) cur.threadUnread else cur.unread,
+            preview = previewText,
+            date = message.date.ifBlank { cur.date }
+        )
+        channels = list.toMutableList().also { it[idx] = updated }
+    }
+
     fun receive(id: Int, seq: Long, message: ChatMessage?) {
+        busDelivered = true
         val previous = updates[id]
         if (previous != null && previous >= seq) return
         updates[id] = seq
@@ -162,6 +202,13 @@ internal class CommunityPanelState(val owner: String) {
     fun back() {
         if (writing) return
         if (channel != null) channel = null else page = null
+    }
+
+    fun openDirectChannel(row: ChatChannel) {
+        val existing = channels.orEmpty()
+        channels = listOf(row) + existing.filterNot { it.id == row.id }
+        channel = row.id
+        page = CommunityPage.CHAT
     }
 
     fun open(url: String): Boolean {
