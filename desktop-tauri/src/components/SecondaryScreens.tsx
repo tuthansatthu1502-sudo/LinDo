@@ -118,8 +118,10 @@ import {
   findCategoryMeta,
   generateQrLoginInRust,
   getLocalTopicHistory,
+  getShortCachedUnreadCount,
   handleTitlebarMouseDown,
   importManualCredentialInRust,
+  invalidateNotificationShortCache,
   mapSiteBadgeList,
   markAllNotificationsRead,
   markSingleNotificationRead,
@@ -2297,8 +2299,11 @@ export const MessagesView: React.FC<{
   isDark?: boolean;
   currentUser: UserProfile | null;
   selectedTopicId?: number | null;
+  unreadCount?: number;
   pmRefreshNonce?: number;
   notifRefreshNonce?: number;
+  tabActivateNonce?: number;
+  jumpNonce?: number;
   manualRefreshNonce?: number;
   onRefreshStateChange?: (state: { loading: boolean; failed: boolean }) => void;
   initialComposeRecipient?: string | null;
@@ -2328,8 +2333,11 @@ export const MessagesView: React.FC<{
   isDark = true,
   currentUser,
   selectedTopicId,
+  unreadCount = 0,
   pmRefreshNonce = 0,
   notifRefreshNonce = 0,
+  tabActivateNonce = 0,
+  jumpNonce = 0,
   manualRefreshNonce = 0,
   onRefreshStateChange,
   initialComposeRecipient,
@@ -2521,8 +2529,13 @@ export const MessagesView: React.FC<{
   }, [initialComposeRecipient, onConsumeInitialRecipient]);
 
   const messageListRequest = useRef(0);
+  const hasLoadedNotifsOnceRef = useRef(false);
+  const silentSyncFailedRef = useRef(false);
+  const lastAutoSyncForUnreadRef = useRef<{ unread: number; nonce: number }>({ unread: -1, nonce: -1 });
   const loadNotifications = async (forceRefresh = false, silent = false) => {
     if (!isAuthorized) {
+      hasLoadedNotifsOnceRef.current = false;
+      silentSyncFailedRef.current = false;
       setItems([]);
       setNextNotifsUrl(null);
       setHasMoreNotifs(false);
@@ -2544,6 +2557,8 @@ export const MessagesView: React.FC<{
     try {
       const page = await fetchNotificationsPage(null, forceRefresh);
       if (generation !== messageListRequest.current) return;
+      hasLoadedNotifsOnceRef.current = true;
+      silentSyncFailedRef.current = false;
       if (silent) {
         setItems((prev) => {
           if (prev.length === 0) return page.items;
@@ -2565,7 +2580,9 @@ export const MessagesView: React.FC<{
       }
     } catch (err: any) {
       if (generation !== messageListRequest.current) return;
-      if (!silent) {
+      if (silent) {
+        silentSyncFailedRef.current = true;
+      } else {
         loadErrorWaitingVerifyRef.current = err instanceof SiteError && err.retryReadAfterVerification;
         setLoadErrorChallenge429(err instanceof SiteError && err.isChallenge429);
         setRetryAt(serverRetryDeadline(err));
@@ -2797,6 +2814,14 @@ export const MessagesView: React.FC<{
     else if (subTab === "NOTIFICATIONS") void loadNotifications(true);
   }, [lastVerifiedAtMs, loading, subTab, pmBox]);
 
+  const lastHandledNotifNonceRef = useRef(notifRefreshNonce);
+  const unreadCountLatestRef = useRef(unreadCount);
+  unreadCountLatestRef.current = unreadCount;
+  const visibleUnreadCount = useMemo(
+    () => items.reduce((acc, item) => acc + (item.read ? 0 : 1), 0),
+    [items]
+  );
+
   useEffect(() => {
     if (subTab === "COMPOSE_PM" && isAuthorized) return;
     const resume = pmResume.current;
@@ -2808,18 +2833,61 @@ export const MessagesView: React.FC<{
         return;
       }
       void loadPms(pmBox);
-    } else if (subTab === "NOTIFICATIONS") void loadNotifications(false);
-  }, [isAuthorized, subTab, pmBox, currentUser?.username, pmRefreshNonce]);
-
-  const lastHandledNotifNonceRef = useRef(notifRefreshNonce);
-  useEffect(() => {
-    if (notifRefreshNonce === lastHandledNotifNonceRef.current) return;
-    lastHandledNotifNonceRef.current = notifRefreshNonce;
-    if (isAuthorized && subTab === "NOTIFICATIONS") {
-      void loadNotifications(true, true);
+    } else if (subTab === "NOTIFICATIONS") {
+      const pendingNonce = notifRefreshNonce !== lastHandledNotifNonceRef.current;
+      if (pendingNonce) lastHandledNotifNonceRef.current = notifRefreshNonce;
+      const cachedUnread = getShortCachedUnreadCount();
+      const cacheMissingUnread =
+        unreadCountLatestRef.current > 0 &&
+        (cachedUnread === null || cachedUnread < unreadCountLatestRef.current);
+      const shouldForceFresh = pendingNonce || cacheMissingUnread;
+      if (shouldForceFresh) {
+        lastAutoSyncForUnreadRef.current = {
+          unread: unreadCountLatestRef.current,
+          nonce: notifRefreshNonce,
+        };
+      }
+      void loadNotifications(shouldForceFresh);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAuthorized, subTab, pmBox, currentUser?.username, pmRefreshNonce]);
+
+  useEffect(() => {
+    if (notifRefreshNonce === lastHandledNotifNonceRef.current) return;
+    if (!isAuthorized || subTab !== "NOTIFICATIONS") return;
+    lastHandledNotifNonceRef.current = notifRefreshNonce;
+    lastAutoSyncForUnreadRef.current = { unread: unreadCountLatestRef.current, nonce: notifRefreshNonce };
+    void loadNotifications(true, hasLoadedNotifsOnceRef.current && items.length > 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [notifRefreshNonce, isAuthorized, subTab]);
+
+  // Self-heal when global unread badge exceeds visible unread items (e.g. boot session sync,
+  // same-count 1->1 replacement, or unread arriving while MessagesView stayed mounted).
+  useEffect(() => {
+    if (!isAuthorized || subTab !== "NOTIFICATIONS" || loading || loadError) return;
+    if (!hasLoadedNotifsOnceRef.current) return;
+    if (unreadCount <= visibleUnreadCount) return;
+    const last = lastAutoSyncForUnreadRef.current;
+    if (last.unread === unreadCount && last.nonce === notifRefreshNonce) return;
+    lastAutoSyncForUnreadRef.current = { unread: unreadCount, nonce: notifRefreshNonce };
+    invalidateNotificationShortCache();
+    void loadNotifications(true, items.length > 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAuthorized, subTab, loading, loadError, unreadCount, visibleUnreadCount, notifRefreshNonce]);
+
+  const lastHandledTabActivateRef = useRef(tabActivateNonce);
+  useEffect(() => {
+    if (tabActivateNonce === lastHandledTabActivateRef.current) return;
+    lastHandledTabActivateRef.current = tabActivateNonce;
+    if (!isAuthorized || subTab !== "NOTIFICATIONS" || loading) return;
+    if (unreadCount > visibleUnreadCount || silentSyncFailedRef.current) {
+      lastAutoSyncForUnreadRef.current = { unread: unreadCount, nonce: notifRefreshNonce };
+      silentSyncFailedRef.current = false;
+      invalidateNotificationShortCache();
+      void loadNotifications(true, items.length > 0);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabActivateNonce, isAuthorized, subTab, loading, unreadCount, visibleUnreadCount, notifRefreshNonce]);
 
   const lastHandledManualRefreshRef = useRef(manualRefreshNonce);
   useEffect(() => {
@@ -2843,6 +2911,35 @@ export const MessagesView: React.FC<{
     if (catFilter === "UNREAD") return !n.read;
     return classifyNotificationCategory(n) === catFilter;
   });
+
+  const [scrolled, setScrolled] = useState(false);
+  const unreadIndex = subTab === "PM"
+    ? pmList.findIndex((pm) => pm.unseen || pm.unreadPosts > 0)
+    : filteredItems.findIndex((n) => !n.read);
+  const jumpToLatest = useCallback(() => {
+    const root = msgScrollRef.current;
+    if (!root) return;
+    const unread = root.querySelector<HTMLElement>("[data-msg-latest-unread]");
+    // Only scroll this pane. The adjacent reader and any draft keep their positions.
+    root.scrollTop = unread
+      ? Math.max(0, root.scrollTop + unread.getBoundingClientRect().top - root.getBoundingClientRect().top)
+      : 0;
+  }, []);
+  const lastJump = useRef(jumpNonce);
+  const pendingJump = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const list = [subTab, catFilter, pmBox, currentUser?.username].join("/");
+    if (lastJump.current !== jumpNonce) {
+      lastJump.current = jumpNonce;
+      pendingJump.current = list;
+    }
+    if (pendingJump.current !== list || !isAuthorized || subTab === "COMPOSE_PM" || loadError) {
+      pendingJump.current = null;
+    } else if (!loading) {
+      pendingJump.current = null;
+      jumpToLatest();
+    }
+  }, [jumpNonce, isAuthorized, subTab, catFilter, pmBox, currentUser?.username, loading, loadError, jumpToLatest]);
 
   const msgSelectedInList =
     selectedTopicId !== null &&
@@ -2901,6 +2998,16 @@ export const MessagesView: React.FC<{
           >
             {isAuthorized && subTab === "PM" && pmBox === "archive" ? "已归档" : "消息"}
           </h2>
+          {isAuthorized && subTab !== "COMPOSE_PM" && !loading && !loadError && (scrolled || unreadIndex > 0) && (
+            <button
+              type="button"
+              onClick={jumpToLatest}
+              className="lindo-no-drag lindo-interactive ml-2 mr-auto whitespace-nowrap rounded-lg px-2 py-1 text-[12px]"
+              style={{ color: "var(--ink-secondary)" }}
+            >
+              {unreadIndex >= 0 ? "最新未读" : "回到顶部"}
+            </button>
+          )}
           <div className="lindo-no-drag flex items-center gap-1">
             {!isAuthorized ? (
               <button
@@ -3063,7 +3170,20 @@ export const MessagesView: React.FC<{
               <button
                 key={f.key}
                 type="button"
-                onClick={() => setCatFilter(f.key as any)}
+                onClick={() => {
+                  setCatFilter(f.key as any);
+                  if (
+                    f.key === "UNREAD" &&
+                    isAuthorized &&
+                    !loading &&
+                    (unreadCount > visibleUnreadCount || silentSyncFailedRef.current)
+                  ) {
+                    lastAutoSyncForUnreadRef.current = { unread: unreadCount, nonce: notifRefreshNonce };
+                    silentSyncFailedRef.current = false;
+                    invalidateNotificationShortCache();
+                    void loadNotifications(true, items.length > 0);
+                  }
+                }}
                 className="shrink-0 rounded-full px-3 py-1 text-[12px] font-medium transition-colors cursor-pointer"
                 style={{
                   backgroundColor: selected ? "var(--active-chip-bg)" : "var(--subtle-surface)",
@@ -3149,7 +3269,11 @@ export const MessagesView: React.FC<{
           </button>
         </div>
       ) : (
-        <div ref={msgScrollRef} className="lindo-scroll flex-1 min-h-0">
+        <div
+          ref={msgScrollRef}
+          className="lindo-scroll flex-1 min-h-0"
+          onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 0)}
+        >
           <div className="lindo-feed-centered-track" style={centeredTrackStyle}>
           {subTab === "COMPOSE_PM" ? (
             <div className="space-y-3 p-4">
@@ -3745,7 +3869,7 @@ export const MessagesView: React.FC<{
               </div>
             ) : (
               <div>
-                {pmList.map((pm) => {
+                {pmList.map((pm, index) => {
                 const contact = pm.recipients[0] ?? pm.originalPoster;
                 const selected = selectedTopicId === pm.id;
                 const canArchiveToggle = pmBox === "inbox" || pmBox === "archive";
@@ -3753,6 +3877,7 @@ export const MessagesView: React.FC<{
                   <React.Fragment key={pm.id}>
                     <div
                       data-msg-topic-id={pm.id}
+                      data-msg-latest-unread={index === unreadIndex || undefined}
                       className="group relative flex w-full items-center"
                       style={{
                         backgroundColor: selected ? "var(--subtle-surface)" : "transparent",
@@ -3892,7 +4017,7 @@ export const MessagesView: React.FC<{
             </div>
           ) : (
             <div>
-              {filteredItems.map((n) => {
+              {filteredItems.map((n, index) => {
                 const selected = Boolean(n.topicId && selectedTopicId === n.topicId);
                 const useCommunityMark =
                   Boolean(n.isConsolidatedReplies) ||
@@ -3960,6 +4085,7 @@ export const MessagesView: React.FC<{
                     <button
                       type="button"
                       data-msg-topic-id={n.topicId || undefined}
+                      data-msg-latest-unread={index === unreadIndex || undefined}
                       onClick={() => {
                         if (!n.read) {
                           setItems((prev) =>

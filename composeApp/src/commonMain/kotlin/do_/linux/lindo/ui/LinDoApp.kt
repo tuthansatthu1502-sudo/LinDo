@@ -1286,7 +1286,7 @@ object BackNavigationBridge {
     }
 }
 
-internal const val HOME_TAB_DOUBLE_TAP_WINDOW_MS = 450L
+internal const val MAIN_TAB_DOUBLE_TAP_WINDOW_MS = 450L
 internal const val HOME_TAB_DOUBLE_TAP_COOLDOWN_MS = 500L
 
 /**
@@ -2942,7 +2942,8 @@ internal fun LinDoApp(
         topPeriod: TopPeriodFilter = currentTopPeriod,
         isManualRefresh: Boolean = false,
         excludedTopicId: Int? = null,
-        suppressUpToDateNotice: Boolean = false
+        suppressUpToDateNotice: Boolean = false,
+        automaticRecovery: Boolean = false
     ) {
         loadMoreJob?.cancel()
         loadTopicsJob?.cancel()
@@ -2967,7 +2968,7 @@ internal fun LinDoApp(
             }
             try {
                 if (isManualRefresh || hadPreviousError) {
-                    LinuxDoRepository.prepareForManualRecovery()
+                    LinuxDoRepository.prepareForManualRecovery(explicitRetry = isManualRefresh && !automaticRecovery)
                 }
                 val page = kotlinx.coroutines.withTimeoutOrNull(34_000L) {
                     LinuxDoRepository.fetchTopicsPage(
@@ -3071,7 +3072,7 @@ internal fun LinDoApp(
         }
     }
 
-    fun loadNextPageTopics(forcePrepareRecovery: Boolean = false) {
+    fun loadNextPageTopics(forcePrepareRecovery: Boolean = false, automaticRecovery: Boolean = false) {
         if (searchQuery.isNotBlank()) return
         if (isLoadingTopics || isLoadingMoreTopics || !hasMoreTopics) return
         val retryingAfterError = loadMoreError || forcePrepareRecovery
@@ -3085,7 +3086,7 @@ internal fun LinDoApp(
             loadMoreErrorIsChallenge429 = false
             try {
                 if (retryingAfterError) {
-                    LinuxDoRepository.prepareForManualRecovery()
+                    LinuxDoRepository.prepareForManualRecovery(explicitRetry = !automaticRecovery)
                 }
                 val nextPage = currentPage + 1
                 val page = LinuxDoRepository.fetchTopicsPage(
@@ -3162,7 +3163,8 @@ internal fun LinDoApp(
         bypassComposerGuard: Boolean = false,
         returnSheet: MobileDetailReturnSheet? = null,
         resumeTab: Boolean = false,
-        focusPostFooter: Boolean = false
+        focusPostFooter: Boolean = false,
+        automaticRecovery: Boolean = false
     ) {
         if (topic.id <= 0) return
         if (!isAuthorized && topic.categoryId > 0) {
@@ -3199,6 +3201,7 @@ internal fun LinDoApp(
                     bypassComposerGuard = true,
                     returnSheet = returnSheet,
                     resumeTab = resumeTab,
+                    automaticRecovery = automaticRecovery,
                     focusPostFooter = focusPostFooter
                 )
             }
@@ -3310,7 +3313,7 @@ internal fun LinDoApp(
                     delay(95L)
                 }
                 if (isManualRetry || hadDetailError) {
-                    LinuxDoRepository.prepareForManualRecovery()
+                    LinuxDoRepository.prepareForManualRecovery(explicitRetry = isManualRetry && !automaticRecovery)
                 }
                 val dispatchNowMs = System.currentTimeMillis()
                 val shouldTrackVisit = isAuthorized && (isManualRetry || dispatchNowMs - lastTopicVisitTrackedAtMs >= 1_800L)
@@ -3416,7 +3419,12 @@ internal fun LinDoApp(
         { activeId -> OpenTopicBar(tabs, activeId, select = { openTopic(it, resumeTab = true) }, close = ::closeTopic) }
     }
 
-    fun switchMainTabSafely(targetTab: MainTab) {
+    fun switchMainTabSafely(targetTab: MainTab, fromNavigation: Boolean = true) {
+        if (fromNavigation && messageLists.taps.record(targetTab) && isAuthorized &&
+            currentTab == MainTab.MESSAGES && (isWideLayout || !mobileShowingDetail)
+        ) {
+            messageLists.jumpRequested = true
+        }
         if (currentTab == targetTab) {
             if (!isWideLayout && mobileShowingDetail) {
                 mobileShowingDetail = false
@@ -3429,7 +3437,7 @@ internal fun LinDoApp(
             if (targetTab == MainTab.HOME) {
                 val nowMs = System.currentTimeMillis()
                 val isDoubleTap = lastHomeTabTapAtMs > 0L &&
-                    (nowMs - lastHomeTabTapAtMs) <= HOME_TAB_DOUBLE_TAP_WINDOW_MS &&
+                    (nowMs - lastHomeTabTapAtMs) <= MAIN_TAB_DOUBLE_TAP_WINDOW_MS &&
                     (nowMs - lastHomeDoubleRefreshAtMs) >= HOME_TAB_DOUBLE_TAP_COOLDOWN_MS
                 if (isDoubleTap) {
                     lastHomeTabTapAtMs = 0L
@@ -3579,23 +3587,28 @@ internal fun LinDoApp(
             activeTopicDetail?.posts.isNullOrEmpty() &&
             isSafeCanaryRecoverableError(currentDetailErr)
 
+        val canRetryLoadMore = shouldRetryLoadMore && (isAuthorized || isGuestMode) && !isLoadingTopics && !isLoadingMoreTopics && topics.isNotEmpty()
+        val hadRecoverableForegroundError = hasRecoverableDetailError || hasRecoverableFeedError || canRetryLoadMore
+
         // 错峰恢复：先只恢复用户当前眼睛正在看的 1 个主视图，彻底避免切网瞬间齐射 4~6 个请求触发 Cloudflare 429 限流
         when {
             hasRecoverableDetailError -> {
-                currentSummary?.let { openTopic(it, activeTargetPostNumber, isManualRetry = true) }
+                currentSummary?.let { openTopic(it, activeTargetPostNumber, isManualRetry = true, automaticRecovery = true) }
             }
             hasRecoverableFeedError -> {
                 if (topics.isNotEmpty()) feedError = null
-                loadTopics(currentSort, selectedCategoryId, selectedTag, currentTopPeriod, isManualRefresh = true)
+                loadTopics(currentSort, selectedCategoryId, selectedTag, currentTopPeriod, isManualRefresh = true, automaticRecovery = true)
             }
-            shouldRetryLoadMore && (isAuthorized || isGuestMode) && !isLoadingTopics && !isLoadingMoreTopics && topics.isNotEmpty() -> {
+            canRetryLoadMore -> {
                 loadMoreError = false
                 loadMoreErrorMessage = LinDoCommonCopy.NETWORK_ERROR.text
-                loadNextPageTopics(forcePrepareRecovery = true)
+                loadNextPageTopics(forcePrepareRecovery = true, automaticRecovery = true)
             }
         }
 
-        // 次要后台同步延后 1.8s 错峰执行，且遇限流/验证自动让路
+        // 无前台待恢复错误时不在切网后主动发起后台请求（避免新 IP 下携带旧 cf_clearance 触发 403/429）；
+        // 仅在刚恢复了前台报错后延后 1.8s 温和同步未读通知，且遇限流/验证自动让路。
+        if (!hadRecoverableForegroundError) return@LaunchedEffect
         kotlinx.coroutines.delay(1_800L)
         if (LinuxDoRepository.isRateLimitedNow() ||
             LinuxDoRepository.isChallengeCooldownActive() ||
@@ -3604,7 +3617,7 @@ internal fun LinDoApp(
             return@LaunchedEffect
         }
         if (isAuthorized && feedError == null) {
-            syncUnreadNotificationsNow(background = true, force = true)
+            syncUnreadNotificationsNow(background = true, force = false)
         }
     }
 
@@ -3639,15 +3652,15 @@ internal fun LinDoApp(
             )
             val job = when (target) {
                 RecoverableRead.TOPIC -> {
-                    activeTopicSummary?.let { openTopic(it, activeTargetPostNumber, isManualRetry = true) }
+                    activeTopicSummary?.let { openTopic(it, activeTargetPostNumber, isManualRetry = true, automaticRecovery = true) }
                     detailLoadJob
                 }
                 RecoverableRead.FEED -> {
-                    loadTopics(currentSort, selectedCategoryId, selectedTag, currentTopPeriod, isManualRefresh = true)
+                    loadTopics(currentSort, selectedCategoryId, selectedTag, currentTopPeriod, isManualRefresh = true, automaticRecovery = true)
                     loadTopicsJob
                 }
                 RecoverableRead.NEXT_PAGE -> {
-                    loadNextPageTopics(forcePrepareRecovery = true)
+                    loadNextPageTopics(forcePrepareRecovery = true, automaticRecovery = true)
                     loadMoreJob
                 }
             }
@@ -3670,7 +3683,7 @@ internal fun LinDoApp(
         val reloadFeed = currentTab == MainTab.HOME && (isWideLayout || !mobileShowingDetail) && !isLoadingTopics && feedNeedsReload
         val reloadLoadMore = currentTab == MainTab.HOME && !reloadFeed && (isWideLayout || !mobileShowingDetail) && loadMoreError && !isLoadingMoreTopics && loadMoreNeedsReload
         if (reloadDetail) {
-            openTopic(summary!!, activeTargetPostNumber, isManualRetry = true)
+            openTopic(summary!!, activeTargetPostNumber, isManualRetry = true, automaticRecovery = true)
         }
         if (reloadFeed || reloadLoadMore) {
             if (reloadDetail) {
@@ -3682,9 +3695,9 @@ internal fun LinDoApp(
                 ) return@LaunchedEffect
             }
             if (reloadFeed) {
-                loadTopics(currentSort, selectedCategoryId, selectedTag, currentTopPeriod, isManualRefresh = true)
+                loadTopics(currentSort, selectedCategoryId, selectedTag, currentTopPeriod, isManualRefresh = true, automaticRecovery = true)
             } else if (reloadLoadMore) {
-                loadNextPageTopics(forcePrepareRecovery = true)
+                loadNextPageTopics(forcePrepareRecovery = true, automaticRecovery = true)
             }
         }
     }
@@ -5643,7 +5656,7 @@ internal fun LinDoApp(
                                                                 }
                                                             },
                                                             onOpenNotifications = {
-                                                                switchMainTabSafely(MainTab.MESSAGES)
+                                                                switchMainTabSafely(MainTab.MESSAGES, fromNavigation = false)
                                                             },
                                                             onToggleCompactMode = {
                                                                 updateCompactFeedMode(!isCompactFeed)
@@ -6694,11 +6707,12 @@ internal fun LinDoApp(
                                     PlatformSessionRecovery.verifyPillVisible = false
                                     if (completingVerify) {
                                         lastSiteVerifiedAtMs = System.currentTimeMillis()
-                                        showSiteVerifySheet = false
-                                        if (verifyWaiters.isEmpty()) {
+                                        val hadVerifyWaiters = verifyWaiters.isNotEmpty()
+                                        if (!hadVerifyWaiters) {
                                             do_.linux.lindo.core.network.NetworkPolicyEngine.noteVerifyPassedForLoop()
                                         }
                                         if (PlatformSessionRecovery.checkForumConnection != null) {
+                                            showSiteVerifySheet = false
                                             PlatformSessionRecovery.forumConnection.clearIfNotChecking()
                                             verificationFeedbackNotice = null
                                             checkPassedConnection(explicitRetry = false)
@@ -6707,8 +6721,24 @@ internal fun LinDoApp(
                                             LinuxDoRepository.clearChallengeCooldown()
                                             LinuxDoRepository.clearLocalChallengeRateLimitCooldown()
                                             verificationFeedbackNotice = platformCopy("安全验证已刷新", "Đã làm mới xác minh bảo mật")
+                                            // Complete awaiting verifyInteractiveChallengeSession() waiters BEFORE unmounting
+                                            // the sheet so awaitEmbeddedVerificationModal() receives Passed instead of CancellationException.
                                             finishVerifyWaiters(VerificationDialogResult.Passed)
-                                            siteVerificationRestoreVersion++
+                                            showSiteVerifySheet = false
+                                            if (hadVerifyWaiters) {
+                                                // Wait for verifyInteractiveChallengeSession()'s NonCancellable cookie sync and
+                                                // VerifyCoordinator.finishFlight() before broadcasting restore version to readers.
+                                                scope.launch {
+                                                    kotlinx.coroutines.withTimeoutOrNull(3_000L) {
+                                                        while (do_.linux.lindo.core.network.NetworkPolicyEngine.verifyCoordinator.isActive()) {
+                                                            delay(25L)
+                                                        }
+                                                    }
+                                                    siteVerificationRestoreVersion++
+                                                }
+                                            } else {
+                                                siteVerificationRestoreVersion++
+                                            }
                                         }
                                         return@success
                                     }
@@ -12025,13 +12055,13 @@ internal fun CommunityTopicReaderPane(
                 loadMorePostsError = false
                 val retryIds = if (loadingEarlierPosts) previousPostIds else afterTailPostIds
                 if (retryIds.isNotEmpty() && !isLoadingMorePosts && !isLoadingGapPosts && !changingReaderFilter) {
-                    loadMoreFloorBatch(20, earlier = loadingEarlierPosts, isManualRetry = true)
+                    loadMoreFloorBatch(20, earlier = loadingEarlierPosts, isManualRetry = false)
                 }
             }
             if (floorJumpState.navigationError != null && (activeVerify || isTransientRecoverableLoadError(floorJumpState.navigationError))) {
                 val target = floorJumpState.pendingJumpFloor
                 if (target != null && !floorJumpState.fetchingJumpWindow && !changingReaderFilter) {
-                    jumpToFloor(target, floorJumpState.pendingReturnFloor, floorJumpState.pendingJumpRequiresExact, isManualRetry = true)
+                    jumpToFloor(target, floorJumpState.pendingReturnFloor, floorJumpState.pendingJumpRequiresExact, isManualRetry = false)
                 } else {
                     floorJumpState.navigationError = null
                 }
@@ -17691,12 +17721,20 @@ internal fun CommunityMessagesScreen(
     var lastHandledExternalRefresh by remember { mutableIntStateOf(externalRefreshNonce) }
     var manualRecoveryRequested by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
-    LaunchedEffect(externalRefreshNonce) {
-        if (externalRefreshNonce != lastHandledExternalRefresh) {
+    LaunchedEffect(externalRefreshNonce, isAuthorized, subTab) {
+        if (externalRefreshNonce != lastHandledExternalRefresh && isAuthorized && subTab != MessagesSubTab.CHAT) {
             lastHandledExternalRefresh = externalRefreshNonce
-            if (isAuthorized && subTab != MessagesSubTab.CHAT) {
-                reloadToken++
-            }
+            reloadToken++
+        }
+    }
+    var lastAutoReloadUnread by remember(lists) { mutableIntStateOf(-1) }
+    LaunchedEffect(isAuthorized, subTab, globalUnreadCount) {
+        if (!isAuthorized || subTab != MessagesSubTab.NOTIFICATIONS) return@LaunchedEffect
+        if (globalUnreadCount <= 0 || isLoading || loadError != null || !lists.notifications.loaded) return@LaunchedEffect
+        val visibleUnread = notifications.count { !it.read }
+        if (globalUnreadCount > visibleUnread && lastAutoReloadUnread != globalUnreadCount) {
+            lastAutoReloadUnread = globalUnreadCount
+            reloadToken++
         }
     }
     LaunchedEffect(isLoading, loadError) {
@@ -17713,7 +17751,7 @@ internal fun CommunityMessagesScreen(
         loadMoreNotifJob = scope.launch {
             try {
                 if (retryingAfterError) {
-                    LinuxDoRepository.prepareForManualRecovery()
+                    LinuxDoRepository.prepareForManualRecovery(explicitRetry = isManualRetry)
                 }
                 val nextPage = LinuxDoRepository.fetchUserNotificationsPage(nextPageUrl = cursorUrl)
                 val merged = (notifications + nextPage.items).distinctBy { it.id }
@@ -17740,7 +17778,7 @@ internal fun CommunityMessagesScreen(
         loadMorePmJob = scope.launch {
             try {
                 if (retryingAfterError) {
-                    LinuxDoRepository.prepareForManualRecovery()
+                    LinuxDoRepository.prepareForManualRecovery(explicitRetry = isManualRetry)
                 }
                 val effectiveUsername = username.ifBlank {
                     LinuxDoRepository.fetchCurrentUserProfile()?.username.orEmpty()
@@ -17774,16 +17812,16 @@ internal fun CommunityMessagesScreen(
         loadMoreNotifError = false
         loadMorePmError = false
         if (!isAuthorized) return@LaunchedEffect
-        val activeList = when (subTab) {
-            MessagesSubTab.NOTIFICATIONS -> lists.notifications
-            MessagesSubTab.PRIVATE_MESSAGES -> lists.inbox
+        val canResume = when (subTab) {
+            MessagesSubTab.NOTIFICATIONS -> lists.notifications.canResumeNotifications(globalUnreadCount)
+            MessagesSubTab.PRIVATE_MESSAGES -> lists.inbox.canResumeMessages()
             MessagesSubTab.CHAT -> return@LaunchedEffect
         }
-        if (!manualRecoveryRequested && reloadToken == 0 && activeList.canResumeMessages()) {
+        if (!manualRecoveryRequested && reloadToken == 0 && canResume) {
             loadError = null
             return@LaunchedEffect
         }
-        val shouldPrepareRecovery = manualRecoveryRequested || loadError != null
+        val shouldPrepareRecovery = manualRecoveryRequested
         manualRecoveryRequested = false
         isLoading = true
         loadError = null
@@ -17842,14 +17880,14 @@ internal fun CommunityMessagesScreen(
             }
             if (isAuthorized) {
                 if (!isLoading && loadError != null && (activeVerify || isTransientRecoverableLoadError(loadError))) {
-                    manualRecoveryRequested = true
+                    manualRecoveryRequested = false
                     reloadToken++
                 }
                 if (subTab == MessagesSubTab.NOTIFICATIONS && loadMoreNotifError && !isLoadingMoreNotifications) {
-                    loadMoreNotifications(isManualRetry = true)
+                    loadMoreNotifications(isManualRetry = false)
                 }
                 if (subTab == MessagesSubTab.PRIVATE_MESSAGES && loadMorePmError && !isLoadingMorePm) {
-                    loadMorePrivateMessages(isManualRetry = true)
+                    loadMorePrivateMessages(isManualRetry = false)
                 }
             }
         }
@@ -17867,6 +17905,36 @@ internal fun CommunityMessagesScreen(
             NotificationCategoryFilter.ALL -> notifications
             NotificationCategoryFilter.UNREAD -> notifications.filter { !it.read }
             else -> notifications.filter { DiscourseNotificationKind.fromCode(it.notificationType).category == categoryFilter }
+        }
+    }
+
+    // Only consume an explicit jump once. New rows must never drag a reader out of history.
+    val activeListState = if (subTab == MessagesSubTab.PRIVATE_MESSAGES) pmListState else notifListState
+    val unreadIndex = when (subTab) {
+        MessagesSubTab.NOTIFICATIONS -> remember(filteredNotifications) { filteredNotifications.indexOfFirst { !it.read } }
+        MessagesSubTab.PRIVATE_MESSAGES -> remember(privateMessages) {
+            derivedStateOf {
+                ScreenTrackEngine.localReadVersion
+                LinuxDoRepository.readTopicsVersion
+                privateMessages.indexOfFirst(::isTopicUnreadInFeed)
+            }
+        }.value
+        MessagesSubTab.CHAT -> -1
+    }
+    val errorRow = subTab == MessagesSubTab.NOTIFICATIONS && loadError != null && notifications.isNotEmpty()
+    val jumpIndex = if (unreadIndex < 0) 0 else unreadIndex + if (errorRow) 1 else 0
+    val showMessageJump by remember(activeListState, jumpIndex) {
+        derivedStateOf {
+            activeListState.firstVisibleItemIndex != jumpIndex || activeListState.firstVisibleItemScrollOffset > 0
+        }
+    }
+    DisposableEffect(lists, subTab, categoryFilter) {
+        onDispose { lists.jumpRequested = false }
+    }
+    LaunchedEffect(lists.jumpRequested, isLoading) {
+        if (lists.jumpRequested && !isLoading) {
+            lists.jumpRequested = false
+            if (isAuthorized && subTab != MessagesSubTab.CHAT) activeListState.requestScrollToItem(jumpIndex)
         }
     }
 
@@ -17938,6 +18006,16 @@ internal fun CommunityMessagesScreen(
                         modifier = Modifier.weight(1f)
                     )
 
+                    if (isAuthorized && subTab != MessagesSubTab.CHAT && showMessageJump) {
+                        TextButton(onClick = { lists.jumpRequested = true }) {
+                            Text(
+                                text = if (unreadIndex >= 0) LinDoMessagesCopy.LATEST_UNREAD.text else LinDoMessagesCopy.BACK_TO_TOP.text,
+                                color = palette.inkSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 1
+                            )
+                        }
+                    }
                     when {
                         !isAuthorized -> TextButton(onClick = onRequestLogin) {
                             Text(LinDoCommonCopy.LOGIN.text, color = palette.activeChipText)
@@ -21863,15 +21941,18 @@ internal fun WorkbenchDrawerContent(
                     var linkTitle by remember { mutableStateOf("") }
                     var linkUrl by remember { mutableStateOf("") }
 
+                    var handledLinkSearchRetryNonce by remember { mutableIntStateOf(0) }
                     LaunchedEffect(topicSearchQuery, linkTab, linkSearchRetryNonce) {
                         if (linkTab != WorkbenchLinkTab.QUOTE_POST) return@LaunchedEffect
-                        if (linkSearchRetryNonce > 0) {
+                        val isExplicitRetry = linkSearchRetryNonce != handledLinkSearchRetryNonce
+                        handledLinkSearchRetryNonce = linkSearchRetryNonce
+                        if (isExplicitRetry) {
                             LinuxDoRepository.prepareForManualRecovery()
                         }
                         val q = topicSearchQuery.trim()
                         if (q.isBlank()) {
                             linkSearchError = null
-                            if (defaultLatestPool.isNotEmpty() && linkSearchRetryNonce == 0) {
+                            if (defaultLatestPool.isNotEmpty() && !isExplicitRetry) {
                                 topicCandidates = defaultLatestPool.take(15)
                                 return@LaunchedEffect
                             }
@@ -21904,7 +21985,7 @@ internal fun WorkbenchDrawerContent(
                                 isSearchingTopics = false
                             }
                         } else {
-                            if (linkSearchRetryNonce == 0) {
+                            if (!isExplicitRetry) {
                                 delay(280L)
                             }
                             isSearchingTopics = true
@@ -23246,7 +23327,7 @@ internal fun GlobalSearchModalSheet(
         loadMoreJob = searchScopeCoroutine.launch {
             try {
                 if (retryingAfterError) {
-                    LinuxDoRepository.prepareForManualRecovery()
+                    LinuxDoRepository.prepareForManualRecovery(explicitRetry = false)
                 }
                 val pageResult = LinuxDoRepository.searchCommunityPage(effectiveQ, submittedOrder.wireOrder, page = nextPage)
                 val nextItems = pageResult.items
@@ -23312,7 +23393,7 @@ internal fun GlobalSearchModalSheet(
             manualRecoveryRequested = false
             return@LaunchedEffect
         }
-        val shouldPrepareRecovery = manualRecoveryRequested || loadError != null
+        val shouldPrepareRecovery = manualRecoveryRequested
         manualRecoveryRequested = false
         completedQuery = null
         isSearching = true
@@ -23355,7 +23436,7 @@ internal fun GlobalSearchModalSheet(
             lastHandledSiteVerifyVer = siteVerifyVer
             lastHandledNetRestoreVer = netRestoreVer
             if (appliedQuery.isNotBlank() && !draftChanged && !isSearching && loadError != null && (activeVerify || isTransientRecoverableLoadError(loadError))) {
-                manualRecoveryRequested = true
+                manualRecoveryRequested = false
                 reloadToken++
             } else if (loadMoreError && !isSearching && !isLoadingMore) {
                 loadMoreSearchResults()
@@ -24348,7 +24429,7 @@ private fun UserNotificationsSheet(
         loadMoreJob = scope.launch {
             try {
                 if (retryingAfterError) {
-                    LinuxDoRepository.prepareForManualRecovery()
+                    LinuxDoRepository.prepareForManualRecovery(explicitRetry = false)
                 }
                 val nextPage = LinuxDoRepository.fetchUserNotificationsPage(nextPageUrl = cursorUrl)
                 val merged = (notifications + nextPage.items).distinctBy { it.id }
@@ -24368,11 +24449,12 @@ private fun UserNotificationsSheet(
     }
 
     LaunchedEffect(browse, reloadToken) {
-        if (browse.loaded && reloadToken == 0) return@LaunchedEffect
+        val missingUnread = globalUnreadCount > 0 && notifications.count { !it.read } < globalUnreadCount
+        if (browse.loaded && reloadToken == 0 && !missingUnread) return@LaunchedEffect
         loadMoreJob?.cancel()
         isLoadingMore = false
         loadMoreError = false
-        val shouldPrepareRecovery = manualRecoveryRequested || loadError != null
+        val shouldPrepareRecovery = manualRecoveryRequested
         manualRecoveryRequested = false
         isLoading = true
         loadError = null
@@ -24411,7 +24493,7 @@ private fun UserNotificationsSheet(
                 markAllError = null
             }
             if (!isLoading && loadError != null && (activeVerify || isTransientRecoverableLoadError(loadError))) {
-                manualRecoveryRequested = true
+                manualRecoveryRequested = false
                 reloadToken++
             } else if (loadMoreError && !isLoading && !isLoadingMore) {
                 loadMore()
@@ -24705,7 +24787,7 @@ private fun UserActivitiesSheet(
         loadMoreJob = scope.launch {
             try {
                 if (retryingAfterError) {
-                    LinuxDoRepository.prepareForManualRecovery()
+                    LinuxDoRepository.prepareForManualRecovery(explicitRetry = false)
                 }
                 val nextBatch = LinuxDoRepository.fetchUserActivities(username, filterCode, offset = actOffset)
                 items = items + nextBatch
@@ -24726,7 +24808,7 @@ private fun UserActivitiesSheet(
         loadMoreJob?.cancel()
         isLoadingMore = false
         loadMoreError = false
-        val shouldPrepareRecovery = manualRecoveryRequested || loadError != null
+        val shouldPrepareRecovery = manualRecoveryRequested
         manualRecoveryRequested = false
         isLoading = true
         loadError = null
@@ -24761,7 +24843,7 @@ private fun UserActivitiesSheet(
             lastHandledSiteVerifyVer = siteVerifyVer
             lastHandledNetRestoreVer = netRestoreVer
             if (!isLoading && loadError != null && (activeVerify || isTransientRecoverableLoadError(loadError))) {
-                manualRecoveryRequested = true
+                manualRecoveryRequested = false
                 reloadToken++
             } else if (loadMoreError && !isLoading && !isLoadingMore) {
                 loadMoreActivities()
@@ -24930,7 +25012,7 @@ private fun UserBookmarksSheet(
         loadMoreJob = scope.launch {
             try {
                 if (retryingAfterError) {
-                    LinuxDoRepository.prepareForManualRecovery()
+                    LinuxDoRepository.prepareForManualRecovery(explicitRetry = false)
                 }
                 val nextPage = bookmarkPage + 1
                 val nextBatch = LinuxDoRepository.fetchUserBookmarks(username, page = nextPage)
@@ -24955,7 +25037,7 @@ private fun UserBookmarksSheet(
         isLoadingMore = false
         loadMoreError = false
         deleteError = null
-        val shouldPrepareRecovery = manualRecoveryRequested || loadError != null
+        val shouldPrepareRecovery = manualRecoveryRequested
         manualRecoveryRequested = false
         isLoading = true
         loadError = null
@@ -24987,7 +25069,7 @@ private fun UserBookmarksSheet(
                 deleteError = null
             }
             if (!isLoading && loadError != null && (activeVerify || isTransientRecoverableLoadError(loadError))) {
-                manualRecoveryRequested = true
+                manualRecoveryRequested = false
                 reloadToken++
             } else if (loadMoreError && !isLoading && !isLoadingMore) {
                 loadMoreBookmarks()
@@ -25368,7 +25450,7 @@ internal fun UserPrivateMessagesSheet(
         loadMorePmJob = scope.launch {
             try {
                 if (retryingAfterError) {
-                    LinuxDoRepository.prepareForManualRecovery()
+                    LinuxDoRepository.prepareForManualRecovery(explicitRetry = false)
                 }
                 val effectiveUsername = username.ifBlank {
                     LinuxDoRepository.fetchCurrentUserProfile()?.username.orEmpty()
@@ -25455,7 +25537,7 @@ internal fun UserPrivateMessagesSheet(
                 }
             }
             if (viewMode != PrivateMessagesViewMode.COMPOSER && !isLoading && loadError != null && (activeVerify || isTransientRecoverableLoadError(loadError))) {
-                manualRecoveryRequested = true
+                manualRecoveryRequested = false
                 reloadToken++
             } else if (viewMode != PrivateMessagesViewMode.COMPOSER && loadMorePmError && !isLoading && !isLoadingMorePm) {
                 loadMorePm()
@@ -25847,7 +25929,7 @@ internal fun PublicUserCardSheet(
         scope.launch {
             try {
                 if (retryingAfterError) {
-                    LinuxDoRepository.prepareForManualRecovery()
+                    LinuxDoRepository.prepareForManualRecovery(explicitRetry = false)
                 }
                 when (targetTab) {
                     PublicUserCardTab.TOPICS -> {
@@ -25889,7 +25971,7 @@ internal fun PublicUserCardSheet(
 
     LaunchedEffect(browse, username, reloadToken) {
         if (browse.loaded && reloadToken == 0) return@LaunchedEffect
-        val shouldPrepareRecovery = manualRecoveryRequested || loadError != null
+        val shouldPrepareRecovery = manualRecoveryRequested
         manualRecoveryRequested = false
         isLoading = true
         loadError = null
@@ -25977,7 +26059,7 @@ internal fun PublicUserCardSheet(
             lastHandledSiteVerifyVer = siteVerifyVer
             lastHandledNetRestoreVer = netRestoreVer
             if (!isLoading && loadError != null && (activeVerify || isTransientRecoverableLoadError(loadError))) {
-                manualRecoveryRequested = true
+                manualRecoveryRequested = false
                 reloadToken++
             }
             if (profileBadgeError && profileBadges == null) {
@@ -26888,7 +26970,7 @@ private fun UserReadHistorySheet(
         scope.launch {
             try {
                 if (retryingAfterError) {
-                    LinuxDoRepository.prepareForManualRecovery()
+                    LinuxDoRepository.prepareForManualRecovery(explicitRetry = false)
                 }
                 val nextPage = historyPage + 1
                 val nextBatch = LinuxDoRepository.fetchReadHistoryTopics(page = nextPage)
@@ -26909,7 +26991,7 @@ private fun UserReadHistorySheet(
 
     LaunchedEffect(browse, reloadToken) {
         if (browse.topics.loaded && reloadToken == 0) return@LaunchedEffect
-        val shouldPrepareRecovery = manualRecoveryRequested || loadError != null
+        val shouldPrepareRecovery = manualRecoveryRequested
         manualRecoveryRequested = false
         isLoading = true
         loadError = null
@@ -26938,7 +27020,7 @@ private fun UserReadHistorySheet(
             lastHandledSiteVerifyVer = siteVerifyVer
             lastHandledNetRestoreVer = netRestoreVer
             if (!isLoading && loadError != null && (activeVerify || isTransientRecoverableLoadError(loadError))) {
-                manualRecoveryRequested = true
+                manualRecoveryRequested = false
                 reloadToken++
             } else if (loadMoreError && !isLoading && !isLoadingMore) {
                 loadMoreHistory()
@@ -27657,7 +27739,7 @@ private fun UserFollowNetworkSheet(
         if (browse.feed.loaded && reloadToken == 0) return@LaunchedEffect
         loadMoreFeedJob?.cancel()
         isLoadingMoreFeed = false
-        val shouldPrepareRecovery = manualRecoveryRequested || loadError != null
+        val shouldPrepareRecovery = manualRecoveryRequested
         manualRecoveryRequested = false
         isLoading = true
         loadError = null
@@ -27697,7 +27779,7 @@ private fun UserFollowNetworkSheet(
         loadMoreFeedJob = scope.launch {
             try {
                 if (retryingAfterError) {
-                    LinuxDoRepository.prepareForManualRecovery()
+                    LinuxDoRepository.prepareForManualRecovery(explicitRetry = false)
                 }
                 val more = LinuxDoRepository.fetchUserFollowFeed(username, page = nextPage)
                 if (more.isEmpty()) {
@@ -27733,7 +27815,7 @@ private fun UserFollowNetworkSheet(
                 followActionError = null
             }
             if (!isLoading && loadError != null && (activeVerify || isTransientRecoverableLoadError(loadError))) {
-                manualRecoveryRequested = true
+                manualRecoveryRequested = false
                 reloadToken++
             } else if (activeTab == FollowNetworkTab.FEED && loadMoreFeedError && !isLoading && !isLoadingMoreFeed) {
                 loadMoreFeed()
