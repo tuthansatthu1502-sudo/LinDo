@@ -1,0 +1,24 @@
+name: Publish165
+on:
+  push:
+    branches: [update/lindo-165-vi]
+permissions: {contents: write, actions: read}
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SHA: 195279f956bd37d79af179c838b55c86ca6c759b
+    steps:
+      - run: |
+          gh run download 50004787336 -n LinDo-vi
+          apk=LinDo-1.1.65-build203-arm64-VI.apk
+          mv composeApp-release.apk "$apk"
+          echo "4a9188aaa15e378f6b550b6a0e710c81ec21534222d3acad5cb1bac7bc3ccaa9  $apk" | sha256sum -c -
+          aapt=$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort -V | tail -1)
+          "$aapt" dump badging "$apk" > info
+          grep "versionCode='203' versionName='1.1.65'" info
+          grep "native-code: 'arm64-v8a'" info
+          gh api -X PATCH repos/$GH_REPO/git/refs/heads/android-vi -f sha="$SHA" --jq .object.sha
+          gh release create v1.1.65-vi.1 "$apk" --target "$SHA" --title 'LinDo 1.1.65 (build 203) tiếng Việt' --notes 'Android ARM64. Cập nhật từ v1.1.65. Việt hóa thông báo kết nối, khôi phục đăng nhập và tin nhắn chưa đọc. Cùng khóa ký bản VI trước. 18 kiểm thử đạt. Chưa thử trên điện thoại thật. https://github.com/tuthansatthu1502-sudo/LinDo/actions/runs/50004787336'
