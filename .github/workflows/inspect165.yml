@@ -1,16 +1,39 @@
-name: Inspect165
+name: Port165
 on:
   push:
     branches: [update/lindo-165-vi]
-permissions: {contents: read}
+permissions: {contents: write}
 jobs:
-  inspect:
+  port:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git fetch https://github.com/lucaslus/LinDo.git refs/tags/v1.1.65
           test "$(git rev-parse FETCH_HEAD^{commit})" = 7f279ca55ec3319a4e8869cd266147bdf57c3bf9
-          git -c user.email=ci@example.org -c user.name=CI merge --no-commit FETCH_HEAD || git diff --cc -U1
+          git switch --detach 2196c8281354f6761ef0ec64007856060b751e7c
+          git merge --no-commit -X theirs FETCH_HEAD
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          vi={'返回原页面':'Quay lại trang trước','切换为跟随系统网络并重试':'Chuyển sang mạng hệ thống và thử lại','重新加载':'Tải lại','开启智能推荐并重试':'Bật đề xuất thông minh và thử lại','关闭':'Đóng','切换为跟随系统网络':'Chuyển sang mạng hệ thống','正在加载登录页。也可以返回选择扫码登录。':'Đang tải trang đăng nhập. Bạn cũng có thể quay lại để đăng nhập bằng mã QR.','开启智能推荐':'Bật đề xuất thông minh','重新确认登录':'Xác nhận lại đăng nhập','预览图片':'Xem trước ảnh','个人签名':'Chữ ký cá nhân','有未读聊天':'Có tin nhắn chưa đọc'}
+          for p in Path('composeApp/src').glob('*Main/kotlin/do_/linux/lindo/**/*.kt'):
+              if p.stem not in ['MainActivity','DirectChatUnread','ChatComposerTools','PostSignatureView','LinDoNetworkStack','LinDoMascot','LinDoApp']: continue
+              s=p.read_text()
+              for msg in re.findall(r'"((?:安全验证组件（challenges.cloudflare.com|无法连接到站点。当前未检测到)[^"\n]*)"',s):
+                  vi[msg]=('Không thể kết nối với trang. Không phát hiện VPN/proxy. Hãy bật đề xuất thông minh rồi thử lại.' if msg.startswith('无法') else 'Mất kết nối với challenges.cloudflare.com. '+('Hãy đặt miền này và linux.do qua cùng máy chủ proxy, hoặc tắt VPN rồi bật đề xuất thông minh.' if '代理规则' in msg else 'Hãy bật đề xuất thông minh rồi thử lại.' if '智能' in msg else 'Hãy kiểm tra mạng hoặc nhấn Tải lại.'))
+              for k,v in vi.items():
+                  if 'androidMain' in str(p): s=s.replace('"'+k+'"','"'+v+'"')
+                  else: s=re.sub('(?<!platformCopy\\()"'+re.escape(k)+'"',f'platformCopy("{k}", "{v}")',s)
+              if 'platformCopy(' in s and 'import do_.linux.lindo.core.copy.platformCopy' not in s:
+                  s=s.replace('\n','\nimport do_.linux.lindo.core.copy.platformCopy\n',1)
+              p.write_text(s)
+          PY
+          git diff --stat
+          git add composeApp
+          git commit -m 'Merge LinDo v1.1.65 (build 203) and localize network recovery, unread chat and image previews'
+          git push origin HEAD:refs/heads/stage/lindo-165-vi
