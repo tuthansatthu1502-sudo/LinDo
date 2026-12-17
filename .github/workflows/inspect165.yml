@@ -1,0 +1,16 @@
+name: Inspect165
+on:
+  push:
+    branches: [update/lindo-165-vi]
+permissions: {contents: read}
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          git fetch https://github.com/lucaslus/LinDo.git refs/tags/v1.1.65
+          test "$(git rev-parse FETCH_HEAD^{commit})" = 7f279ca55ec3319a4e8869cd266147bdf57c3bf9
+          git -c user.email=ci@example.org -c user.name=CI merge --no-commit FETCH_HEAD || git diff --cc -U1
