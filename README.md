@@ -12,32 +12,32 @@
 </p>
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="website/public/shots/2026-12-reader/desktop-dark.webp">
-    <source media="(prefers-color-scheme: light)" srcset="website/public/shots/2026-12-reader/desktop-light.webp">
-    <img src="website/public/shots/2026-12-reader/desktop-light.webp" width="31.4%" alt="macOS 窗口并排显示话题列表和 Neo 的置顶帖《请不要把互联网上的戾气带来这里！》">
+    <source media="(prefers-color-scheme: dark)" srcset="website/public/shots/v1.1.62/desktop-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="website/public/shots/v1.1.62/desktop-light.webp">
+    <img src="website/public/shots/v1.1.62/desktop-light.webp" width="31.4%" alt="macOS 窗口并排显示开源推广列表和 LinDo 开源主帖">
   </picture>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="website/public/shots/2026-12-reader/phone-dark.webp">
-    <source media="(prefers-color-scheme: light)" srcset="website/public/shots/2026-12-reader/phone-light.webp">
-    <img src="website/public/shots/2026-12-reader/phone-light.webp" width="9.25%" alt="Android 手机竖屏阅读置顶帖">
+    <source media="(prefers-color-scheme: dark)" srcset="website/public/shots/v1.1.62/phone-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="website/public/shots/v1.1.62/phone-light.webp">
+    <img src="website/public/shots/v1.1.62/phone-light.webp" width="9.59%" alt="Android 手机竖屏阅读 LinDo 开源主帖">
   </picture>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="website/public/shots/2026-12-reader/fold-dark.webp">
-    <source media="(prefers-color-scheme: light)" srcset="website/public/shots/2026-12-reader/fold-light.webp">
-    <img src="website/public/shots/2026-12-reader/fold-light.webp" width="20%" alt="折叠屏展开内屏，左侧是话题列表，右侧是置顶帖正文">
+    <source media="(prefers-color-scheme: dark)" srcset="website/public/shots/v1.1.62/fold-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="website/public/shots/v1.1.62/fold-light.webp">
+    <img src="website/public/shots/v1.1.62/fold-light.webp" width="20%" alt="折叠屏展开内屏，左侧是话题列表，右侧是 LinDo 开源主帖">
   </picture>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="website/public/shots/2026-12-reader/tablet-dark.webp">
-    <source media="(prefers-color-scheme: light)" srcset="website/public/shots/2026-12-reader/tablet-light.webp">
-    <img src="website/public/shots/2026-12-reader/tablet-light.webp" width="33.25%" alt="Android 平板横屏分栏阅读置顶帖">
+    <source media="(prefers-color-scheme: dark)" srcset="website/public/shots/v1.1.62/tablet-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="website/public/shots/v1.1.62/tablet-light.webp">
+    <img src="website/public/shots/v1.1.62/tablet-light.webp" width="33.25%" alt="Android 平板横屏分栏阅读 LinDo 开源主帖">
   </picture>
 </p>
 
-<p align="center"><a href="https://linux.do/t/topic/482293">截图中的话题 · Neo《请不要把互联网上的戾气带来这里！》</a></p>
+<p align="center"><a href="https://linux.do/t/topic/3328943">截图中的话题 · Jedilus 的 LinDo 开源主帖</a></p>
 
 ## 下载安装
 
-[![最新正式版](https://img.shields.io/github/v/release/lucaslus/LinDo?label=最新正式版&color=2ea043)](https://github.com/lucaslus/LinDo/releases/latest)　[官网按系统一键下载](https://lucaslus.github.io/LinDo/#download)　·　[GitHub Releases 最新版](https://github.com/lucaslus/LinDo/releases/latest)　·　[SHA256SUMS.txt](https://github.com/lucaslus/LinDo/releases/latest/download/SHA256SUMS.txt)
+[![最新正式版](https://img.shields.io/github/v/release/lucaslus/LinDo?label=最新正式版&color=2ea043)](https://github.com/lucaslus/LinDo/releases/latest)　[![开源协议](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)　[官网按系统一键下载](https://lucaslus.github.io/LinDo/#download)　·　[GitHub Releases 最新版](https://github.com/lucaslus/LinDo/releases/latest)　·　[SHA256SUMS.txt](https://github.com/lucaslus/LinDo/releases/latest/download/SHA256SUMS.txt)
 
 | 平台 | 支持格式与架构 | 获取方式 |
 | :--- | :--- | :--- |
@@ -45,6 +45,16 @@
 | **Windows** | 安装程序 `-setup.exe` · MSI（x64 / arm64，Win 10/11） | [前往最新 Release 下载](https://github.com/lucaslus/LinDo/releases/latest) |
 | **macOS** | Apple Silicon DMG · Intel DMG（macOS 11+） | [前往最新 Release 下载](https://github.com/lucaslus/LinDo/releases/latest) |
 | **Linux** | AppImage · DEB · RPM（x86_64 / arm64） | [前往最新 Release 下载](https://github.com/lucaslus/LinDo/releases/latest) |
+
+> [!IMPORTANT]
+> **🍎 macOS 首次打开提示「Apple 无法验证“Lindo”是否包含可能危害 Mac 安全的恶意软件」怎么办？**
+>
+> 由于安装包由公开的 GitHub Actions 自动构建且暂未接入 Apple 付费开发者公证，macOS（尤其是 macOS 15 Sequoia 及以上）首次打开浏览器下载的应用时会弹出安全拦截。**请勿点击「移到废纸篓」**，任选以下一种方式即可正常打开（**仅首次安装需要，后续应用内自动更新不会再弹窗**）：
+> 1. **系统设置放行（推荐）**：在弹窗中先点击 **「完成 (Done)」** → 打开 **「系统设置 → 隐私与安全性」** → 滑到底部找到有关 `"Lindo"` 的拦截提示，点击 **「仍要打开」** 即可。
+> 2. **终端一行秒开**：将 `Lindo` 拖入「应用程序（Applications）」文件夹后，打开终端执行：
+>    ```sh
+>    xattr -cr /Applications/Lindo.app
+>    ```
 
 Arch Linux / Omarchy 可用仓库内的 [`PKGBUILD`](packaging/arch/PKGBUILD) 本地构建。[分平台安装说明](https://lucaslus.github.io/LinDo/docs/install/)
 
@@ -54,8 +64,9 @@ Arch Linux / Omarchy 可用仓库内的 [`PKGBUILD`](packaging/arch/PKGBUILD) �
 | --- | --- |
 | 阅读与回复 | 回到帖子可以接着上次的位置读。点引用能跳到原楼层，写回复时可以预览 Markdown。草稿保存在本机，登录后也可同步到论坛。 |
 | 折叠屏与平板 | 折叠屏合上时用单栏，展开后左边选帖、右边阅读。拖动分隔线可以调宽度，也可以切回单栏。 |
+| 聊天与私信 | 在聊天中发送图片和附件，私信可归档或移回收件箱。Android 发送后，最新消息会留在键盘上方。 |
 | 跨设备登录 | 在已登录的设备上生成二维码或口令。手机可以扫码，电脑可以导入二维码截图，两端都能粘贴口令。 |
-| 原生 Android | arm64 安装包约 17 MiB。帖子列表、正文和编辑器使用 Kotlin 与 Compose。零度娘的启动图标可以换表情，图标背景可以跟随系统深浅色。 |
+| 原生 Android | 帖子列表、正文和编辑器使用 Kotlin 与 Compose。零度娘的启动图标可以换表情，图标背景可以跟随系统深浅色。 |
 | Connect | 从「我的」或「发现」直接打开 Connect 官网，查看当前账号的保级进度和社区权益。 |
 
 ## 切网与站点验证
@@ -168,6 +179,6 @@ adb shell am start -n do_.linux.lindo/.MainActivity --ez lindo.brand_preview tru
 
 ## 许可证
 
-LinDo 的项目代码使用 [MIT License](LICENSE)。LINUX DO 的名称、标志和截图中的社区内容，其权利属于各自权利人。
+LinDo 的项目代码使用 [GNU General Public License v3.0 (GPL-3.0)](LICENSE) 开源协议。LINUX DO 的名称、标志和截图中的社区内容，其权利属于各自权利人。
 
 徽章内置矢量由 LINUX DO 提供的 Font Awesome Free SVG 转换而来。图标 © Fonticons, Inc.，采用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 许可。[Font Awesome Free 许可](https://fontawesome.com/license/free)

@@ -98,6 +98,10 @@ export function Downloads({ release }: { release: ReleaseDownloads }) {
     <section id="download" className="home-wrap home-section download-section" aria-labelledby="download-title">
       <div className="section-intro">
         <h2 id="download-title">下载 LinDo</h2>
+        <Link href="/changelog" className="home-text-link">
+          {release.tag && `正式版 ${release.tag.replace(/^v/, "")} · `}更新日志
+          <IconArrowRight size={15} />
+        </Link>
       </div>
 
       <div className="download-grid">
@@ -179,7 +183,7 @@ export function Downloads({ release }: { release: ReleaseDownloads }) {
                 )}
                 {name === "macOS" && (
                   <Link href="/docs/install#macos" className="home-text-link">
-                    首次安装说明
+                    首次打开提示“无法验证”？
                     <IconArrowRight size={14} />
                   </Link>
                 )}
@@ -202,6 +206,12 @@ export function Downloads({ release }: { release: ReleaseDownloads }) {
       </div>
 
       <div className="download-links">
+        {release.assets.checksums && (
+          <a href={release.assets.checksums.url} className="home-text-link">
+            SHA-256 校验清单
+            <IconDownload size={15} />
+          </a>
+        )}
         <Link href="/docs/install" className="home-text-link">
           安装指南
           <IconArrowRight size={15} />

@@ -1287,6 +1287,14 @@ object BackNavigationBridge {
         }
         return onBack?.invoke() ?: false
     }
+
+    internal fun resetForTest() {
+        do_.linux.lindo.core.runUiSafeStateWrite {
+            interceptors.clear()
+        }
+        canGoBack = false
+        onBack = null
+    }
 }
 
 internal const val MAIN_TAB_DOUBLE_TAP_WINDOW_MS = 450L
@@ -2094,6 +2102,7 @@ internal fun LinDoApp(
     imageCacheDir: java.io.File? = null,
     macTitleBarInset: Dp = 0.dp,
     onUnreadStateChanged: (Int, String?) -> Unit = { _, _ -> },
+    onMessageBadgeChanged: (Int, String?) -> Unit = { _, _ -> },
     externalDesktopCommand: DesktopTrayCommand? = null,
     onConsumeDesktopCommand: () -> Unit = {},
     addPlatformImageDecoders: coil3.ComponentRegistry.Builder.() -> Unit = {}
@@ -2911,12 +2920,14 @@ internal fun LinDoApp(
         if (!force && background && now < unreadSyncBackoffUntilMs) return
         if (!force && background && now - lastUnreadSyncedAtMs in 1 until 8_000L) return
         unreadSyncJob?.cancel()
+        val generation = UserApiKeyAuthManager.sessionGeneration
         unreadSyncJob = scope.launch {
+            val prevUnread = liveUnreadNotificationCount
             val refreshed = runCatching {
                 LinuxDoRepository.refreshUnreadNotifications(background = background)
             }.getOrNull()
+            if (!isActive || generation != UserApiKeyAuthManager.sessionGeneration) return@launch
             if (refreshed != null) {
-                val prevUnread = liveUnreadNotificationCount
                 liveUnreadNotificationCount = refreshed
                 fullUserProfile = fullUserProfile?.copy(unreadNotifications = refreshed)
                 lastUnreadSyncedAtMs = System.currentTimeMillis()
@@ -4152,13 +4163,15 @@ internal fun LinDoApp(
     val chatUser = currentUser?.username?.takeIf { isAuthorized }
     val chatUserId = currentUser?.userId?.takeIf { it > 0 }
         ?: fullUserProfile?.takeIf { it.username == chatUser }?.id?.takeIf { it > 0 }
-    val chatUnread by remember(community) { derivedStateOf { community.hasUnreadDirect } }
+    val chatUnreadCount by remember(community) { derivedStateOf { community.directUnreadCount } }
     val chatScope = rememberCoroutineScope()
     DisposableEffect(community) {
         community.readScope = chatScope
         onDispose { community.readScope = null }
     }
-    val chatVisible = homeReady && msgBusForeground && activeWebLoginUrl == null && !showSiteVerifySheet && !authCompleting && !SavedAccounts.busy
+    val canSyncMessages = homeReady && msgBusForeground && activeWebLoginUrl == null &&
+        !showSiteVerifySheet && !authCompleting && !SavedAccounts.busy
+    val chatVisible = canSyncMessages && chatUser != null
     LaunchedEffect(community, chatUserId, chatVisible) {
         community.paused = !chatVisible || chatUserId == null
         if (chatUser != null && chatUserId != null && chatVisible) {
@@ -4167,7 +4180,9 @@ internal fun LinDoApp(
             }
             try {
                 do_.linux.lindo.core.network.directChatUnreadUpdates(
-                    fetch = { community.readChannels(chatUserId, interactive = community.page == CommunityPage.CHAT) },
+                    fetch = { community.cachedFreshSnapshot(8_000L) ?: community.readChannels(chatUserId) },
+                    locallyDeferred = { LinuxDoRepository.isDirectChatSnapshotLocallyDeferred() || community.lookingUp },
+                    initialAgeMs = community.snapshotAgeMs,
                     onMessage = community::receive,
                     initialSnapshot = community.cachedFreshSnapshot(),
                     bindWake = community::bindWake
@@ -4177,7 +4192,10 @@ internal fun LinDoApp(
             }
         }
     }
-    LaunchedEffect(community, community.page, chatUserId, chatVisible) {
+    LaunchedEffect(community, currentTab, community.page, chatUserId, chatVisible) {
+        if (chatVisible && (currentTab == MainTab.MESSAGES || community.page == CommunityPage.CHAT)) {
+            community.refreshStaleChannels()
+        }
         if (chatVisible && chatUserId != null && community.page == CommunityPage.CHAT &&
             (community.channels == null || community.listFailed)
         ) {
@@ -4680,28 +4698,30 @@ internal fun LinDoApp(
 
     val isAppForeground = UserPresenceService.isForegroundState
     var wasAppForegroundForUnread by remember { mutableStateOf(isAppForeground) }
-    LaunchedEffect(isAuthorized, isAppForeground, homeReady) {
-        val resumedFromBackground = isAppForeground && !wasAppForegroundForUnread
-        wasAppForegroundForUnread = isAppForeground
-        if (!isAuthorized || !isAppForeground || !homeReady) return@LaunchedEffect
-        val now = System.currentTimeMillis()
-        if (lastUnreadSyncedAtMs == 0L || (resumedFromBackground && now - lastUnreadSyncedAtMs >= UNREAD_RESUME_SYNC_MIN_AGE_MS)) {
-            if (resumedFromBackground) delay(UNREAD_RESUME_SYNC_DELAY_MS)
-            if (activeWebLoginUrl == null &&
-                !LinuxDoRepository.isChallengeCooldownActive() &&
-                !LinuxDoRepository.isRateLimitedNow()
-            ) {
-                syncUnreadNotificationsNow(background = true)
+    LaunchedEffect(isAuthorized, isAppForeground, canSyncMessages, community) {
+        if (!isAppForeground) wasAppForegroundForUnread = false
+        if (!isAuthorized || !canSyncMessages) return@LaunchedEffect
+        val resumedFromBackground = !wasAppForegroundForUnread
+        wasAppForegroundForUnread = true
+        if (resumedFromBackground) delay(UNREAD_RESUME_SYNC_DELAY_MS)
+        var maxAge = if (resumedFromBackground) UNREAD_RESUME_SYNC_MIN_AGE_MS else UNREAD_FOREGROUND_POLL_INTERVAL_MS
+        while (isActive && UserPresenceService.isForeground) {
+            val now = System.currentTimeMillis()
+            val age = now - lastUnreadSyncedAtMs
+            val remaining = maxOf(maxAge - age, unreadSyncBackoffUntilMs - now)
+            if (remaining > 0 && age >= 0) {
+                delay(remaining.coerceAtMost(UNREAD_BACKOFF_MAX_MS))
+                continue
             }
-        }
-        while (isAuthorized && UserPresenceService.isForeground) {
-            delay(UNREAD_FOREGROUND_POLL_INTERVAL_MS)
-            if (activeWebLoginUrl == null &&
-                !LinuxDoRepository.isChallengeCooldownActive() &&
-                !LinuxDoRepository.isRateLimitedNow()
+            if (unreadSyncJob?.isActive == true || LinuxDoRepository.isChallengeCooldownActive() ||
+                LinuxDoRepository.isDirectChatSnapshotLocallyDeferred()
             ) {
-                syncUnreadNotificationsNow(background = true)
+                delay(5_000L)
+                continue
             }
+            maxAge = UNREAD_FOREGROUND_POLL_INTERVAL_MS
+            syncUnreadNotificationsNow(background = true)
+            delay(8_000L)
         }
     }
 
@@ -5015,6 +5035,11 @@ internal fun LinDoApp(
         liveUnreadNotificationCount.coerceAtLeast(0)
     } else {
         0
+    }
+    // Forum pagination, read-all and persisted notification counts must never include chat.
+    val messageBadgeCount = if (isAuthorized) messageBadgeTotal(effectiveUnreadCount, chatUnreadCount) else 0
+    LaunchedEffect(messageBadgeCount, currentUser?.username, isAuthorized) {
+        onMessageBadgeChanged(messageBadgeCount, currentUser?.username?.takeIf { isAuthorized && it.isNotBlank() })
     }
     LaunchedEffect(effectiveUnreadCount, currentUser?.username, isAuthorized) {
         onUnreadStateChanged(effectiveUnreadCount, currentUser?.username?.takeIf { isAuthorized && it.isNotBlank() })
@@ -5419,7 +5444,7 @@ internal fun LinDoApp(
                         }
                         MainTab.MESSAGES -> key(messageLists) {
                             CommunityMessagesScreen(
-                                chatUnread = chatUnread,
+                                chatUnread = chatUnreadCount > 0,
                                 isAuthorized = isAuthorized,
                                 username = fullUserProfile?.username ?: currentUser?.username.orEmpty(),
                                 globalUnreadCount = effectiveUnreadCount,
@@ -5655,8 +5680,8 @@ internal fun LinDoApp(
                             if (!mobileWideNav) DesktopSideRail(
                                 currentTab = currentTab,
                                 isDarkTheme = isDarkTheme,
-                                chatUnread = chatUnread,
-                                unreadCount = effectiveUnreadCount,
+                                unreadCount = messageBadgeCount,
+                                chatUnread = chatUnreadCount > 0,
                                 hasUpdate = AppUpdateManager.latestInfo?.hasUpdate == true,
                                 compactWidth = isCompactWideRail,
                                 topWindowInset = macTitleBarInset,
@@ -5891,7 +5916,7 @@ internal fun LinDoApp(
                                                             onToggleReaderPaneCollapse = ::toggleReaderPaneCollapse,
                                                             isAuthorized = isAuthorized,
                                                             currentUser = currentUser,
-                                                            unreadNotificationCount = effectiveUnreadCount,
+                                                            unreadNotificationCount = messageBadgeCount,
                                                             onRequestLogin = ::showLoginOptions,
                                                             onSearchChange = { searchQuery = it },
                                                             onOpenGlobalSearch = ::openGlobalSearch,
@@ -6102,8 +6127,8 @@ internal fun LinDoApp(
                             GoogleM3NavigationBar(
                                 currentTab = currentTab,
                                 trailingActionsWidth = readerActionsWidth,
-                                chatUnread = chatUnread,
-                                unreadCount = effectiveUnreadCount,
+                                unreadCount = messageBadgeCount,
+                                chatUnread = chatUnreadCount > 0,
                                 hasUpdate = AppUpdateManager.latestInfo?.hasUpdate == true,
                                 onSelectTab = ::switchMainTabSafely,
                                 onPublishClick = {
@@ -6215,7 +6240,7 @@ internal fun LinDoApp(
                                                 defaultSearchExpanded = defaultSearchExpanded,
                                                 isAuthorized = isAuthorized,
                                                 currentUser = currentUser,
-                                                unreadNotificationCount = effectiveUnreadCount,
+                                                unreadNotificationCount = messageBadgeCount,
                                                 onRequestLogin = ::showLoginOptions,
                                                 onSearchChange = { searchQuery = it },
                                                 onOpenGlobalSearch = ::openGlobalSearch,
@@ -6277,8 +6302,8 @@ internal fun LinDoApp(
 
                                 GoogleM3NavigationBar(
                                     currentTab = currentTab,
-                                    chatUnread = chatUnread,
-                                    unreadCount = effectiveUnreadCount,
+                                    unreadCount = messageBadgeCount,
+                                    chatUnread = chatUnreadCount > 0,
                                     hasUpdate = AppUpdateManager.latestInfo?.hasUpdate == true,
                                     onSelectTab = ::switchMainTabSafely,
                                     onPublishClick = {
@@ -7067,6 +7092,7 @@ internal fun LinDoApp(
                                     }
                                     finishVerifyWaiters(VerificationDialogResult.Passed)
                                     if (completingLogin && UserApiKeyAuthManager.isAuthorized()) {
+                                        LinuxDoRepository.armPostVerifyBackgroundQuietWindow()
                                         windowOtp?.let(LinuxDoRepository::completeQrLogin)
                                         windowOtp = null
                                         if (wasAlreadyAuth || (activeTopicSummary == null && !isGuestMode)) {
@@ -7716,7 +7742,8 @@ internal fun DesktopSideRail(
                                             }
                                         )
                                         .clip(if (palette.isLightweight) RectangleShape else CircleShape)
-                                        .background(palette.brandGold)
+                                        .background(MessageBadgeRed)
+                                        .semantics { if (chatUnread) contentDescription = platformCopy("有未读聊天", "Có tin nhắn chưa đọc") }
                                         .padding(horizontal = if (isSingleDigit) 0.dp else 4.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -7725,14 +7752,11 @@ internal fun DesktopSideRail(
                                         fontSize = 9.sp,
                                         lineHeight = 9.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = palette.onAccent,
+                                        color = Color.White,
                                         maxLines = 1,
                                         softWrap = false
                                     )
                                 }
-                            }
-                            if (tab == MainTab.MESSAGES && chatUnread) {
-                                ChatUnreadDot(Modifier.align(if (unreadCount > 0) Alignment.TopStart else Alignment.TopEnd))
                             }
                             if (tab == MainTab.PROFILE && hasUpdate) {
                                 Box(
@@ -8244,7 +8268,8 @@ internal fun GoogleM3NavigationBar(
                                                 }
                                             )
                                             .clip(CircleShape)
-                                            .background(palette.brandGold)
+                                            .background(MessageBadgeRed)
+                                            .semantics { if (chatUnread) contentDescription = platformCopy("有未读聊天", "Có tin nhắn chưa đọc") }
                                             .padding(horizontal = if (isSingleDigit) 0.dp else 4.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
@@ -8253,14 +8278,11 @@ internal fun GoogleM3NavigationBar(
                                             fontSize = 9.sp,
                                             lineHeight = 9.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = palette.onAccent,
+                                            color = Color.White,
                                             maxLines = 1,
                                             softWrap = false
                                         )
                                     }
-                                }
-                                if (tab == MainTab.MESSAGES && chatUnread) {
-                                    ChatUnreadDot(Modifier.align(if (unreadCount > 0) Alignment.TopStart else Alignment.TopEnd))
                                 }
                                 if (tab == MainTab.PROFILE && hasUpdate) {
                                     Box(
@@ -8291,9 +8313,9 @@ internal fun GoogleM3NavigationBar(
     }
 }
 
-internal const val UNREAD_FOREGROUND_POLL_INTERVAL_MS = 90_000L
-internal const val UNREAD_RESUME_SYNC_MIN_AGE_MS = 90_000L
-internal const val UNREAD_RESUME_SYNC_DELAY_MS = 4_000L
+internal const val UNREAD_FOREGROUND_POLL_INTERVAL_MS = 60_000L
+internal const val UNREAD_RESUME_SYNC_MIN_AGE_MS = 30_000L
+internal const val UNREAD_RESUME_SYNC_DELAY_MS = 2_000L
 internal const val UNREAD_BACKOFF_BASE_MS = 60_000L
 internal const val UNREAD_BACKOFF_MAX_MS = 180_000L
 
@@ -9207,7 +9229,8 @@ internal fun CommunityHomeFeedPane(
 
                 Spacer(modifier = Modifier.width(8.dp))
 
-                if (!useWideFeedSurface) {
+                // Android tablets and foldables keep the bottom dock, which has no pinned list.
+                if (!useWideFeedSurface || isAndroidRuntime) {
                     HomeTopPinnedTopicsButton(onClick = onOpenPinnedTopics)
                     Spacer(modifier = Modifier.width(4.dp))
                 }
@@ -9252,9 +9275,9 @@ internal fun CommunityHomeFeedPane(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
                                     .padding(top = 4.5.dp, end = 4.5.dp)
-                                    .size(6.5.dp)
+                                    .size(8.dp)
                                     .clip(CircleShape)
-                                    .background(palette.tabIndicatorColor)
+                                    .background(MessageBadgeRed)
                             )
                         }
                     }
@@ -10489,6 +10512,10 @@ internal fun CommunityHomeFeedPane(
     }
 }
 
+internal fun messageBadgeTotal(forum: Int, chat: Int): Int =
+    (forum.coerceAtLeast(0).toLong() + chat.coerceAtLeast(0)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+
+internal val MessageBadgeRed = Color(0xFFD92D3F)
 private val ChatUnreadDotSize = 8.dp
 
 @Composable
@@ -15307,6 +15334,12 @@ internal fun CommunityPostFloor(
                         onOpenWebUrl("https://linux.do/challenge#lindo-verify")
                     }
                 }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                myReactionId = prevReaction
+                localReactions = prevReactionsSnapshot
+                floorActionError = err.message ?: LinDoReaderCopy.LIKE_OR_REACTION_FAILED.text
             } finally {
                 isTogglingReaction = false
             }
@@ -15368,6 +15401,10 @@ internal fun CommunityPostFloor(
                         floorKeyboardController?.hide()
                     }
                 }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                floorActionError = err.message ?: LinDoNetworkCopy.BOOST_SEND_FAILED.text
             } finally {
                 isSubmittingBoost = false
             }
@@ -15410,6 +15447,10 @@ internal fun CommunityPostFloor(
                         onOpenWebUrl("https://linux.do/challenge#lindo-verify")
                     }
                 }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                floorActionError = err.message ?: LinDoReaderCopy.BOOST_DELETE_FAILED_SHORT.text
             } finally {
                 isDeletingBoostId = null
             }

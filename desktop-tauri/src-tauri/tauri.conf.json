@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Lindo",
-  "version": "1.1.64",
+  "version": "1.1.65",
   "identifier": "do.linux.lindo",
   "build": {
     "frontendDist": "../dist",
@@ -34,6 +34,7 @@
     "active": true,
     "targets": ["app", "msi", "nsis", "deb", "rpm", "appimage"],
     "category": "SocialNetworking",
+    "license": "GPL-3.0-only",
     "shortDescription": "Linux.do 社区原生桌面客户端",
     "icon": [
       "icons/32x32.png",
@@ -45,7 +46,7 @@
     ],
     "macOS": {
       "minimumSystemVersion": "11.0",
-      "bundleVersion": "1164.0.1",
+      "bundleVersion": "1165.0.1",
       "signingIdentity": "-"
     },
     "windows": {
