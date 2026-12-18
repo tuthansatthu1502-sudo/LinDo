@@ -1,0 +1,28 @@
+name: Port167
+on:
+  push:
+    branches: [update/lindo-167-vi]
+permissions: {contents: write}
+jobs:
+  port:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: |
+          cp .github/scripts/port167.py /tmp/port167.py
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch https://github.com/lucaslus/LinDo.git refs/tags/v1.1.67
+          test "$(git rev-parse FETCH_HEAD^{commit})" = c62c878e8b0da1d8134efbb47fd83cf4d75ed13e
+          UP=$(git rev-parse FETCH_HEAD^{commit})
+          git switch --detach 195279f956bd37d79af179c838b55c86ca6c759b
+          git merge --no-commit --no-ff "$UP" || true
+          git diff --name-only --diff-filter=U > /tmp/unmerged.txt
+          echo '=== UNMERGED ==='; cat /tmp/unmerged.txt
+          python3 /tmp/port167.py /tmp/unmerged.txt | tee /tmp/report.txt
+          git diff --stat | tail -3
+          git add composeApp
+          git commit -m 'Merge LinDo v1.1.67 (build 210) into Android Vietnamese build'
+          git log --oneline -1
+          git push --force origin HEAD:refs/heads/stage/lindo-167-vi
