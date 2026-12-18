@@ -1,0 +1,24 @@
+name: Publish167
+on:
+  push:
+    branches: [update/lindo-167-vi]
+permissions: {contents: write, actions: read}
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SHA: f92f53fbc1ebd07eb887882e4f22e6b784d093b9
+    steps:
+      - run: |
+          gh run download 50293190478 -n LinDo-vi
+          apk=LinDo-1.1.67-build210-arm64-VI.apk
+          mv composeApp-release.apk "$apk"
+          echo "9ae0a16a08d68012bf9d0c8cb975a4f5b1d1bab1d8685e66d66a627b0dee9db0  $apk" | sha256sum -c -
+          aapt=$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort -V | tail -1)
+          "$aapt" dump badging "$apk" > info
+          grep "versionCode='210' versionName='1.1.67'" info
+          grep "native-code: 'arm64-v8a'" info
+          gh api -X PATCH repos/$GH_REPO/git/refs/heads/android-vi -f sha="$SHA" --jq .object.sha
+          gh release create v1.1.67-vi.1 "$apk" --target "$SHA" --title 'LinDo 1.1.67 (build 210) tiếng Việt' --notes 'Android ARM64. Cập nhật từ v1.1.67 (build 210). Việt hóa giao diện mới: trang chủ/khám phá, cài đặt giao diện, tìm kiếm trực tiếp, bài viết của tôi, thanh chân tầng, cài đặt thông báo, thông báo kết nối mạng và cập nhật ứng dụng. Cùng khóa ký bản VI trước. 18 kiểm thử đạt. Chưa thử trên điện thoại thật. https://github.com/tuthansatthu1502-sudo/LinDo/actions/runs/50293190478'
