@@ -1,0 +1,34 @@
+name: Publish167Fix
+on:
+  push:
+    branches: [update/lindo-167-vi]
+permissions: {contents: write, actions: read}
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SHA: b6257435de5bd89236a5610e18818a875a69e44f
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: |
+          set -euo pipefail
+          git fetch https://github.com/lucaslus/LinDo.git refs/tags/v1.1.67
+          test "$(git rev-parse FETCH_HEAD^{commit})" = c62c878e8b0da1d8134efbb47fd83cf4d75ed13e
+          git diff FETCH_HEAD^{commit} "$SHA" -- composeApp/src > lindo-1.1.67-vi-translation.patch
+          wc -l lindo-1.1.67-vi-translation.patch
+          git switch --detach FETCH_HEAD^{commit}
+          git apply --check --reverse --stat lindo-1.1.67-vi-translation.patch >/dev/null 2>&1 || true
+          git apply --check --reverse lindo-1.1.67-vi-translation.patch 2>/dev/null || git apply --check lindo-1.1.67-vi-translation.patch
+          gh run download 50301307946 -n LinDo-vi
+          apk=LinDo-1.1.67-build210-arm64-VI.apk
+          mv composeApp-release.apk "$apk"
+          echo "8e4e46f097a5aa64effe4b559135fff90d39704e4f5eaf9f927f7cf1042078fe  $apk" | sha256sum -c -
+          aapt=$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort -V | tail -1)
+          "$aapt" dump badging "$apk" > info
+          grep "versionCode='210' versionName='1.1.67'" info
+          grep "native-code: 'arm64-v8a'" info
+          gh api -X PATCH repos/$GH_REPO/git/refs/heads/android-vi -f sha="$SHA" --jq .object.sha
+          gh release create v1.1.67-vi.2 "$apk" lindo-1.1.67-vi-translation.patch --target "$SHA" --title 'LinDo 1.1.67 (build 210) tiếng Việt — sửa nút dịch' --notes 'Android ARM64. Sửa lại tính năng nút dịch bị mất khi gộp v1.1.67: nút dịch nổi ở trang đọc và trang chủ, dịch tiêu đề/trích đoạn/tầng đang xem, chọn ngôn ngữ ở tab Cá nhân, nhận diện giới hạn tần suất tiếng Việt. Gồm APK và patch dịch (git diff v1.1.67..b625743, composeApp/src). Cùng khóa ký bản VI trước. 18 kiểm thử đạt. Chưa thử trên điện thoại thật. https://github.com/tuthansatthu1502-sudo/LinDo/actions/runs/50301307946'
