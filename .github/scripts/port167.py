@@ -95,6 +95,11 @@ FILE_WRAP = {
   '提交 Bug 复现步骤或功能提案': 'Gửi các bước tái hiện lỗi hoặc đề xuất tính năng',
   '请求较频繁，请在 ${rateLimitRemainSecs} 秒后重试': 'Yêu cầu quá thường xuyên, vui lòng thử lại sau ${rateLimitRemainSecs} giây',
   '重试 (${rateLimitRemainSecs}s)': 'Thử lại (${rateLimitRemainSecs}s)',
+  '${formatCompactNumber(pinnedReplies)} 回复': '${formatCompactNumber(pinnedReplies)} trả lời',
+  '主贴暂不可编辑': 'Bài chính tạm thời không thể chỉnh sửa',
+  '未能获取主贴内容，请稍后再试': 'Không lấy được nội dung bài chính, vui lòng thử lại sau',
+  '加载主贴失败，请稍后重试': 'Tải bài chính thất bại, vui lòng thử lại sau',
+  '主贴': 'Bài chính',
  },
  U + 'core/network/LinDoNetworkStack.kt': {
   '验证结果连续未生效，可切换为跟随系统网络后重试，或稍后再试。': 'Kết quả xác minh liên tục chưa có hiệu lực, hãy chuyển sang mạng hệ thống rồi thử lại, hoặc thử lại sau.',
@@ -189,7 +194,8 @@ def apply_mapping(s, mapping):
             vi = mapping.get(key)
             if vi is None:
                 return m.group(0)
-            return f'platformCopy("{key}", "{vi}")'
+            vi_src = vi.replace('\\', '\\\\').replace('"', '\\"')
+            return f'platformCopy("{key}", "{vi_src}")'
         out.append(re.sub(r'"((?:[^"\\]|\\.)*)"', repl, line))
     s = ''.join(out)
     s = re.sub('\x00(\\d+)\x00', lambda m: protected[int(m.group(1))], s)
