@@ -16,5 +16,6 @@ jobs:
           test "$(git rev-parse FETCH_HEAD^{commit})" = c62c878e8b0da1d8134efbb47fd83cf4d75ed13e
           git diff FETCH_HEAD^{commit} f92f53fbc1ebd07eb887882e4f22e6b784d093b9 -- composeApp/src > lindo-1.1.67-vi-translation.patch
           wc -l lindo-1.1.67-vi-translation.patch
+          git switch --detach f92f53fbc1ebd07eb887882e4f22e6b784d093b9
           git apply --check --reverse lindo-1.1.67-vi-translation.patch
           gh release upload v1.1.67-vi.1 lindo-1.1.67-vi-translation.patch --clobber
