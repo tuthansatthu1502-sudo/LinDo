@@ -90,7 +90,7 @@ for path in unmerged:
 
 # 3. Scan remaining Chinese literals in upstream-changed composeApp sources
 UPSTREAM_165 = '7f279ca55ec3319a4e8869cd266147bdf57c3bf9'
-UPSTREAM_167 = sh('git', 'rev-parse', 'HEAD^2').strip()
+UPSTREAM_167 = sh('git', 'rev-parse', 'FETCH_HEAD').strip()
 changed = set(sh('git', 'diff', '--name-only', UPSTREAM_165, UPSTREAM_167, '--', 'composeApp/src/commonMain', 'composeApp/src/androidMain').splitlines())
 report = []
 for p in sorted(Path('composeApp/src').rglob('*.kt')):
