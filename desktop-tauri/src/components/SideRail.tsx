@@ -386,32 +386,37 @@ export const SideRail: React.FC<SideRailProps> = ({
               aria-expanded={pinPopoverOpen}
               className="lindo-no-drag lindo-interactive relative mb-1 flex h-9 w-9 items-center justify-center rounded-full cursor-pointer select-none"
               style={{
-                color:
-                  pinPopoverOpen || pinnedTopics.length > 0
-                    ? "var(--brand-gold)"
-                    : "var(--ink-secondary)",
+                color: pinPopoverOpen
+                  ? "color-mix(in srgb, var(--brand-gold) 58%, var(--ink-secondary))"
+                  : pinnedTopics.length > 0
+                    ? "var(--ink-secondary)"
+                    : "var(--ink-tertiary)",
                 backgroundColor: pinPopoverOpen
                   ? lightweight
                     ? "var(--selected-card-bg)"
-                    : "color-mix(in srgb, var(--brand-gold) 13%, transparent)"
+                    : "color-mix(in srgb, var(--brand-gold) 6%, var(--tonal-pill))"
                   : undefined,
                 border: pinPopoverOpen
-                  ? "0.5px solid color-mix(in srgb, var(--brand-gold) 36%, transparent)"
+                  ? "0.5px solid color-mix(in srgb, var(--brand-gold) 16%, var(--hairline))"
                   : undefined,
               }}
             >
-              {pinPopoverOpen || pinnedTopics.length > 0 ? (
-                <LinDoIcons.PinFilled size={17.5} />
+              {pinPopoverOpen ? (
+                <LinDoIcons.PinFilled size={17} />
               ) : (
-                <LinDoIcons.Pin size={17.5} />
+                <LinDoIcons.Pin size={17} />
               )}
               {pinnedTopics.length > 0 && (
                 <span
                   data-testid="siderail-pinned-count"
-                  className="pointer-events-none absolute -top-[1px] -right-[2px] flex h-[15px] min-w-[15px] items-center justify-center rounded-full px-1 text-[9px] font-bold leading-none tabular-nums"
+                  className="pointer-events-none absolute -top-[0.5px] -right-[1.5px] flex h-[13.5px] min-w-[13.5px] items-center justify-center rounded-full px-[3px] text-[8.5px] font-medium leading-none tabular-nums"
                   style={{
-                    backgroundColor: "var(--brand-gold)",
-                    color: isDark ? "#101217" : "#FFFFFF",
+                    backgroundColor:
+                      "color-mix(in srgb, var(--ink-secondary) 15%, var(--card-surface))",
+                    color: pinPopoverOpen
+                      ? "color-mix(in srgb, var(--brand-gold) 62%, var(--ink-primary))"
+                      : "var(--ink-secondary)",
+                    border: "0.5px solid var(--hairline)",
                   }}
                 >
                   {pinnedTopics.length}
@@ -478,7 +483,11 @@ export const SideRail: React.FC<SideRailProps> = ({
                       style={{ borderBottom: "0.5px solid var(--hairline)" }}
                     >
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span style={{ color: "var(--brand-gold)" }}>
+                        <span
+                          style={{
+                            color: "color-mix(in srgb, var(--brand-gold) 62%, var(--ink-secondary))",
+                          }}
+                        >
                           <LinDoIcons.PinFilled size={14.5} />
                         </span>
                         <span
@@ -551,12 +560,24 @@ export const SideRail: React.FC<SideRailProps> = ({
                               item.tags && item.tags.length > 0
                                 ? item.tags
                                 : live?.tags?.slice(0, 5) || [];
-                            const resolvedAuthorUsername =
-                              item.authorUsername || live?.originalPoster?.username || "";
-                            const resolvedAvatarTemplate =
-                              item.authorAvatarTemplate ||
-                              live?.originalPoster?.avatarTemplate ||
-                              "";
+                            const liveHasRealOp = Boolean(
+                              live?.originalPoster?.username &&
+                                live.originalPoster.username !== "linuxdo"
+                            );
+                            const preferLiveOp = !item.opVerified && liveHasRealOp;
+                            const resolvedAuthorUsername = preferLiveOp
+                              ? live!.originalPoster.username
+                              : item.authorUsername ||
+                                (liveHasRealOp ? live!.originalPoster.username : "");
+                            const resolvedAvatarTemplate = preferLiveOp
+                              ? live!.originalPoster.avatarTemplate || ""
+                              : item.authorAvatarTemplate ||
+                                (liveHasRealOp &&
+                                (!item.authorUsername ||
+                                  item.authorUsername.toLowerCase() ===
+                                    live!.originalPoster.username.toLowerCase())
+                                  ? live!.originalPoster.avatarTemplate || ""
+                                  : "");
                             const hasAuthorAvatar = Boolean(
                               resolvedAuthorUsername || resolvedAvatarTemplate
                             );

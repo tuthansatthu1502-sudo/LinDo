@@ -1,5 +1,4 @@
 package do_.linux.lindo.core.network
-
 import do_.linux.lindo.core.copy.platformCopy
 
 import androidx.compose.runtime.getValue
@@ -686,6 +685,29 @@ internal object AndroidVerificationEnginePolicy {
         return raw
     }
 
+    /**
+     * When visible verification targets the generic forum root (`https://linux.do/`) because an API
+     * write, upload, or CSRF fetch received a hard `403/503` Cloudflare challenge (NOT a soft 429 and
+     * NOT a VPN-switched read recheck), loading `https://linux.do/` first with the already-rejected
+     * `cf_clearance` wastes 3–5 seconds rendering the Discourse homepage before deterministically
+     * purging `cf_clearance` and redirecting to `https://linux.do/challenge`.
+     *
+     * Purging the hard-challenged `cf_clearance` upfront and starting directly at `/challenge`
+     * eliminates the double-page flash while keeping specific topic URLs (`/t/123`) and soft-429 /
+     * VPN-change read probes on their non-destructive origin path.
+     */
+    fun shouldStartDirectlyAtChallengeRoute(
+        forumUrl: String,
+        currentClearances: Set<String>,
+        isHardChallenged: (String) -> Boolean,
+        hasUnresolvedWriteChallenge: Boolean,
+        shouldRecheckReadAfterVpnChange: Boolean
+    ): Boolean {
+        if (forumUrl != DEFAULT_FORUM_URL || shouldRecheckReadAfterVpnChange) return false
+        if (currentClearances.isNotEmpty() && currentClearances.all(isHardChallenged)) return true
+        return currentClearances.isEmpty() && hasUnresolvedWriteChallenge
+    }
+
     private val canonicalTopicVerifyPath = Regex("""^/t/topic/(\d+)(?:/.*)?$""", RegexOption.IGNORE_CASE)
 
     /**
@@ -1329,23 +1351,47 @@ internal object AndroidVerificationEnginePolicy {
 
     fun describeCircuitBreakerRecovery(echActive: Boolean, vpnActive: Boolean): String = when {
         echActive ->
-            platformCopy("站点连续拒收验证结果，当前内置直连通道可能与验证节点出口不一致。建议切换为跟随系统网络后重试，或稍后再试。", "Trang liên tục từ chối kết quả xác minh, kênh kết nối trực tiếp tích hợp có thể không cùng lối ra với nút xác minh. Hãy chuyển sang mạng hệ thống rồi thử lại, hoặc thử lại sau.")
+            platformCopy("验证结果连续未生效，可切换为跟随系统网络后重试，或稍后再试。", "Kết quả xác minh liên tục chưa có hiệu lực, hãy chuyển sang mạng hệ thống rồi thử lại, hoặc thử lại sau.")
         vpnActive ->
-            platformCopy("站点连续拒收验证结果。检测到当前开启了 VPN 或代理，请确认代理规则中 linux.do 与 challenges.cloudflare.com 走同一固定节点（避免直连分流或自动负载均衡），调整后点击重新加载。", "Trang liên tục từ chối kết quả xác minh. Phát hiện đang bật VPN hoặc proxy, hãy đảm bảo quy tắc proxy cho linux.do và challenges.cloudflare.com đi cùng một nút cố định (tránh chia luồng kết nối trực tiếp hoặc cân bằng tải tự động), chỉnh xong thì nhấn Tải lại.")
+            platformCopy("验证结果连续未生效，当前网络出口可能不稳定，建议切换网络节点后点击重新加载。", "Kết quả xác minh liên tục chưa có hiệu lực, cổng mạng hiện tại có thể không ổn định, nên đổi nút mạng rồi bấm Tải lại.")
         else ->
-            platformCopy("站点连续拒收验证结果，请切换网络环境后点击重新加载，或稍后再试。", "Trang liên tục từ chối kết quả xác minh, hãy đổi môi trường mạng rồi nhấn Tải lại, hoặc thử lại sau.")
+            platformCopy("验证结果连续未生效，请切换网络环境后点击重新加载，或稍后再试。", "Kết quả xác minh liên tục chưa có hiệu lực, hãy đổi môi trường mạng rồi bấm Tải lại, hoặc thử lại sau.")
     }
 
-    fun isCriticalChallengeWidgetSubresourceFailure(host: String?, description: String? = null): Boolean {
+    fun isCriticalChallengeWidgetSubresourceFailure(
+        host: String?,
+        description: String? = null,
+        path: String? = null,
+        errorCode: Int? = null
+    ): Boolean {
         val cleanHost = host?.trim()?.lowercase()?.trimEnd('.').orEmpty()
         if (cleanHost.isEmpty()) return false
-        if (description?.contains("ERR_ABORTED", ignoreCase = true) == true) return false
-        return cleanHost == "challenges.cloudflare.com" ||
+        val isChallengeWidgetHost = cleanHost == "challenges.cloudflare.com" ||
             cleanHost.endsWith(".challenges.cloudflare.com") ||
             cleanHost == "hcaptcha.com" ||
             cleanHost.endsWith(".hcaptcha.com") ||
             cleanHost == "recaptcha.net" ||
             cleanHost.endsWith(".recaptcha.net")
+        if (!isChallengeWidgetHost) return false
+        val desc = description?.trim().orEmpty()
+        if (desc.contains("ERR_ABORTED", ignoreCase = true) ||
+            desc.contains("ERR_BLOCKED_BY_ORB", ignoreCase = true)
+        ) {
+            return false
+        }
+        val cleanPath = path?.trim()?.lowercase().orEmpty()
+        // Cloudflare Turnstile's internal flow-orchestrator (/fo/) and PAT (/pat/) sub-probes routinely
+        // cancel/supersede in-flight XHRs with Chromium ERROR_UNKNOWN (-1) / net::ERR_FAILED during
+        // normal multi-step challenges while Turnstile continues and succeeds.
+        if (cleanPath.contains("/cdn-cgi/challenge-platform/") &&
+            (cleanPath.contains("/fo/") || cleanPath.contains("/pat/"))
+        ) {
+            return false
+        }
+        if ((errorCode == null || errorCode == -1) && desc.equals("net::ERR_FAILED", ignoreCase = true)) {
+            return false
+        }
+        return true
     }
 
     fun isChallengeFramePageLoopingConsoleMessage(message: String?): Boolean {
@@ -1353,6 +1399,73 @@ internal object AndroidVerificationEnginePolicy {
         if (msg.isEmpty()) return false
         return msg.contains("/cdn-cgi/challenge-platform/", ignoreCase = true) &&
             msg.contains("page-looping", ignoreCase = true)
+    }
+
+    /**
+     * Decides whether an origin response received on Android `apiWebView` warrants a single-flight
+     * passive `/session/current.json` check (`scheduleAuthVerificationIfNeeded(passive = true)`):
+     * - Never triggers when `_t` rotated to a brand-new non-empty token (`postTVal != dispatchedT`);
+     * - Triggers when Discourse sent `Discourse-Logged-Out: true`, INCLUDING when the same response's
+     *   `Set-Cookie: _t=; Max-Age=0` already cleared `_t` (`postTVal == null`);
+     * - Triggers when a non-challenge `2xx` response cleared a previously-dispatched `_t` while
+     *   other origin cookies remain readable (`latestCookiesNonBlank`), without pre-poisoning
+     *   `SessionReseedGuard` so `/session/current.json` still tests `savedT` once before deciding.
+     */
+    fun shouldSchedulePassiveAuthCheckAfterResponse(
+        loggedOutHint: Boolean,
+        isAuthorized: Boolean,
+        dispatchedT: String?,
+        postTVal: String?,
+        statusCode: Int,
+        isChallengeMitigated: Boolean,
+        latestCookiesNonBlank: Boolean
+    ): Boolean {
+        val sentT = dispatchedT?.trim()?.takeIf { it.isNotEmpty() && it != "demo_session_token" } ?: return false
+        if (!isAuthorized) return false
+        val cleanPostT = postTVal?.trim()?.takeIf { it.isNotEmpty() && it != "demo_session_token" }
+        if (cleanPostT != null && cleanPostT != sentT) {
+            return false
+        }
+        if (loggedOutHint) {
+            return true
+        }
+        return cleanPostT == null &&
+            statusCode in 200..299 &&
+            !isChallengeMitigated &&
+            latestCookiesNonBlank
+    }
+
+    private val cookieExpiresFormatters: List<java.time.format.DateTimeFormatter> by lazy {
+        listOf(
+            java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME,
+            java.time.format.DateTimeFormatter.ofPattern("EEE, dd-MMM-yyyy HH:mm:ss zzz", java.util.Locale.US),
+            java.time.format.DateTimeFormatter.ofPattern("EEE, dd MMM yyyy HH:mm:ss zzz", java.util.Locale.US),
+            java.time.format.DateTimeFormatter.ofPattern("EEE, d-MMM-yyyy HH:mm:ss zzz", java.util.Locale.US),
+            java.time.format.DateTimeFormatter.ofPattern("EEE, d MMM yyyy HH:mm:ss zzz", java.util.Locale.US),
+            java.time.format.DateTimeFormatter.ofPattern("EEE, dd-MMM-yy HH:mm:ss zzz", java.util.Locale.US),
+            java.time.format.DateTimeFormatter.ofPattern("EEE, d-MMM-yy HH:mm:ss zzz", java.util.Locale.US)
+        )
+    }
+
+    /**
+     * Converts an HTTP Cookie `Expires` attribute into a secret-free relative TTL tag (e.g. `"5183998s"` or `"expired"`).
+     */
+    fun formatCookieExpiresTtlTag(
+        rawExpires: String?,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): String {
+        val clean = rawExpires?.trim()?.trim('"').orEmpty()
+        if (clean.isEmpty()) return "none"
+        for (fmt in cookieExpiresFormatters) {
+            val epochMs = runCatching {
+                java.time.ZonedDateTime.parse(clean, fmt).toInstant().toEpochMilli()
+            }.getOrNull()
+            if (epochMs != null) {
+                val deltaSec = (epochMs - nowEpochMs) / 1_000L
+                return if (deltaSec <= 0L) "expired" else "${deltaSec}s"
+            }
+        }
+        return "unparsed"
     }
 
     fun canOfferSmartAutoRecovery(
@@ -1370,12 +1483,12 @@ internal object AndroidVerificationEnginePolicy {
         vpnOrProxyActive: Boolean,
         canEnableSmartEch: Boolean
     ): String = when {
-        vpnOrProxyActive ->
-            platformCopy("安全验证组件（challenges.cloudflare.com）连接被中断。请确认代理规则中该域名与 linux.do 走同一节点（勿分流直连），或关闭 VPN 后开启「智能推荐」直连。", "Mất kết nối với challenges.cloudflare.com. Hãy đặt miền này và linux.do qua cùng máy chủ proxy, hoặc tắt VPN rồi bật đề xuất thông minh.")
         canEnableSmartEch ->
-            platformCopy("安全验证组件（challenges.cloudflare.com）连接被中断。当前内置智能直连已关闭，可一键开启「智能推荐」后重试。", "Mất kết nối với challenges.cloudflare.com. Hãy bật đề xuất thông minh rồi thử lại.")
+            platformCopy("验证组件加载受阻，当前内置智能直连已关闭，可开启「智能推荐」后重试。", "Thành phần xác minh bị chặn tải, kết nối trực tiếp thông minh tích hợp đang tắt, hãy bật \"Đề xuất thông minh\" rồi thử lại.")
+        vpnOrProxyActive ->
+            platformCopy("验证组件连接异常，请点击重新加载，或切换网络节点后重试。", "Kết nối thành phần xác minh gặp lỗi, hãy bấm Tải lại hoặc đổi nút mạng rồi thử lại.")
         else ->
-            platformCopy("安全验证组件（challenges.cloudflare.com）连接中断，请检查网络或点击重新加载。", "Mất kết nối với challenges.cloudflare.com. Hãy kiểm tra mạng hoặc nhấn Tải lại.")
+            platformCopy("验证组件连接中断，请检查网络或点击重新加载。", "Kết nối thành phần xác minh bị ngắt, hãy kiểm tra mạng hoặc bấm Tải lại.")
     }
 
     fun describeDirectFailedWithEchDisabled(): String =
@@ -1916,7 +2029,9 @@ object UserApiKeyAuthManager {
         reads: String?,
         drafts: String?,
         lastViewedFloors: String? = null,
-        pinnedTopics: String? = null
+        pinnedTopics: String? = null,
+        notificationReads: String? = null,
+        chatReads: String? = null
     ) {
         sessionGeneration++
         lastAuthenticatedAtEpochMs = 0L
@@ -1941,6 +2056,10 @@ object UserApiKeyAuthManager {
         do_.linux.lindo.core.site.TopicLastViewedFloorStore.onPersist?.invoke(lastViewedFloors.orEmpty())
         do_.linux.lindo.core.site.PinnedTopicsStore.restore(pinnedTopics)
         runCatching { do_.linux.lindo.core.site.PinnedTopicsStore.onPersist?.invoke(pinnedTopics.orEmpty()) }
+        NotificationReadCoordinator.restore(notificationReads)
+        runCatching { NotificationReadCoordinator.onPersist?.invoke(notificationReads.orEmpty()) }
+        ChatReadCoordinator.restore(chatReads)
+        runCatching { ChatReadCoordinator.onPersist?.invoke(chatReads.orEmpty()) }
         do_.linux.lindo.core.compose.LocalComposerDrafts.restore(drafts)
         do_.linux.lindo.core.compose.LocalComposerDrafts.onPersist?.invoke(drafts)
         onPersistSession?.invoke(profile, activeUserApiKey)
@@ -1979,6 +2098,8 @@ object UserApiKeyAuthManager {
         else do_.linux.lindo.core.compose.LocalComposerDrafts.flushPendingPersist()
         do_.linux.lindo.core.site.TopicLastViewedFloorStore.clear(persist = true)
         do_.linux.lindo.core.site.PinnedTopicsStore.clear(persist = true)
+        NotificationReadCoordinator.clear(persist = true)
+        ChatReadCoordinator.clear(persist = true)
         LinuxDoRepository.clearUserSessionCaches()
         LinuxDoRepository.updateCsrfToken(null)
         onPersistPendingKey?.invoke(null, null)
@@ -2551,6 +2672,7 @@ object LinuxDoRepository {
     }
 
     private val pendingNotificationReadDrainActive = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val pendingChatReadDrainActive = java.util.concurrent.atomic.AtomicBoolean(false)
 
     var notificationsStateVersion by mutableIntStateOf(0)
         private set
@@ -2563,12 +2685,18 @@ object LinuxDoRepository {
 
     private fun resolveOverlayedNotifications(
         username: String?,
-        items: List<UserNotificationItem>
+        items: List<UserNotificationItem>,
+        fromAuthoritativeServerPayload: Boolean = true,
+        isAuthoritativePageZero: Boolean = false
     ): List<UserNotificationItem> {
         val cleanOwner = username?.trim()?.takeIf { it.isNotEmpty() && it != "linuxdo_user" }
             ?: UserApiKeyAuthManager.currentUser?.username?.trim()?.takeIf { it.isNotEmpty() && it != "linuxdo_user" }
         NotificationReadCoordinator.ensureOwner(cleanOwner)
-        return NotificationReadCoordinator.overlayNotifications(items) { topicId ->
+        return NotificationReadCoordinator.overlayNotifications(
+            items = items,
+            fromAuthoritativeServerPayload = fromAuthoritativeServerPayload,
+            isAuthoritativePageZero = isAuthoritativePageZero
+        ) { topicId ->
             getServerConfirmedReadFloor(topicId) ?: 0
         }
     }
@@ -2616,14 +2744,13 @@ object LinuxDoRepository {
         val activeOwner = UserApiKeyAuthManager.currentUser?.username?.trim()
             ?.takeIf { it.isNotEmpty() && it != "linuxdo_user" }
         NotificationReadCoordinator.ensureOwner(activeOwner)
-        val addedToLedger = NotificationReadCoordinator.acknowledgeSingleRead(notificationId)
+        val alreadyLocallyRead = NotificationReadCoordinator.isLocallyRead(notificationId)
         var cacheChanged = false
-        var shouldDecrement = addedToLedger
+        var matched = false
+        var transitioned = false
         synchronized(recentNotificationsLock) {
             val matchesOwner = activeOwner == null || recentNotificationsOwner.equals(activeOwner, ignoreCase = true)
             if (matchesOwner && recentNotificationsItems.isNotEmpty()) {
-                var matched = false
-                var transitioned = false
                 recentNotificationsItems = recentNotificationsItems.map { item ->
                     if (item.id == notificationId) {
                         matched = true
@@ -2638,11 +2765,14 @@ object LinuxDoRepository {
                         item
                     }
                 }
-                if (matched) {
-                    shouldDecrement = transitioned
-                }
             }
         }
+        val wasUnreadOnServer = if (matched) transitioned else !alreadyLocallyRead
+        val addedToLedger = NotificationReadCoordinator.acknowledgeSingleRead(
+            id = notificationId,
+            wasUnreadOnServer = wasUnreadOnServer
+        )
+        val shouldDecrement = if (matched) transitioned else addedToLedger
         if (cacheChanged) {
             bumpNotificationsStateVersion()
         }
@@ -2663,7 +2793,12 @@ object LinuxDoRepository {
         val resolvedOwner = username?.trim()?.takeIf { it.isNotEmpty() && it != "linuxdo_user" }
             ?: UserApiKeyAuthManager.currentUser?.username?.trim()?.takeIf { it.isNotEmpty() && it != "linuxdo_user" }
             ?: return items
-        val overlayed = resolveOverlayedNotifications(resolvedOwner, items)
+        val overlayed = resolveOverlayedNotifications(
+            username = resolvedOwner,
+            items = items,
+            fromAuthoritativeServerPayload = true,
+            isAuthoritativePageZero = true
+        )
         val pageProof = AuthCheck(authCheckKey())
         var changed = false
         synchronized(recentNotificationsLock) {
@@ -2695,7 +2830,12 @@ object LinuxDoRepository {
                 emptyList<UserNotificationItem>() to null
             }
         }
-        val overlayed = if (cached.isEmpty()) cached else resolveOverlayedNotifications(clean, cached)
+        val overlayed = if (cached.isEmpty()) cached else resolveOverlayedNotifications(
+            username = clean,
+            items = cached,
+            fromAuthoritativeServerPayload = false,
+            isAuthoritativePageZero = false
+        )
         return NotificationFeedPage(items = overlayed, nextPageUrl = cachedNextUrl)
     }
 
@@ -2876,6 +3016,7 @@ object LinuxDoRepository {
         synchronized(customRangeTopCacheLock) {
             customRangeTopCache.clear()
         }
+        clearReadHistoryPage0Cache()
         topicOpCache.clear()
         postAuthorCache.clear()
         postReactionSnapshots.clear()
@@ -2888,6 +3029,7 @@ object LinuxDoRepository {
             recentNotificationsNextPageUrl = null
         }
         NotificationReadCoordinator.clear()
+        ChatReadCoordinator.clear()
         bumpNotificationsStateVersion()
         updateCsrfToken(null)
         clearReadTopics()
@@ -2929,6 +3071,7 @@ object LinuxDoRepository {
         synchronized(customRangeTopCacheLock) {
             customRangeTopCache.clear()
         }
+        clearReadHistoryPage0Cache()
         topicOpCache.clear()
         postAuthorCache.clear()
         postReactionSnapshots.clear()
@@ -2941,6 +3084,7 @@ object LinuxDoRepository {
             recentNotificationsNextPageUrl = null
         }
         NotificationReadCoordinator.clear()
+        ChatReadCoordinator.clear()
         bumpNotificationsStateVersion()
         synchronized(badgeCacheLock) {
             cachedUserBadgesByUsername = emptyMap()
@@ -3248,7 +3392,7 @@ object LinuxDoRepository {
         defaultSubCategories.filter { it.isVerifiedFromServer }.forEach { put(it.id, it.name to it.colorHex) }
         put(49, "公告" to "F1592A")
         put(123, "悬赏" to "C4B512")
-        put(30, "活动" to "38571A")
+        put(30, platformCopy("活动", "Hoạt động") to "38571A")
         put(124, "模板" to "04A407")
     }
 
@@ -3259,7 +3403,7 @@ object LinuxDoRepository {
         put("网盘资源", "hard-drive")
         put("公告", "bullhorn")
         put("悬赏", "award")
-        put("活动", "users")
+        put(platformCopy("活动", "Hoạt động"), "users")
         put("模板", "clone")
     }
 
@@ -3715,7 +3859,7 @@ object LinuxDoRepository {
         }
         return upperMethod == "GET" && (
             cleanPath in setOf(
-                "latest.json", "new.json", "unread.json", "top.json",
+                "latest.json", "hot.json", "new.json", "unread.json", "top.json", "read.json",
                 "session/current.json", "notifications.json", "chat/api/me/channels"
             ) || (cleanPath.startsWith("t/") && cleanPath.endsWith("/posts.json"))
         )
@@ -4301,6 +4445,8 @@ object LinuxDoRepository {
 
     private val serverWaitDeadline = MutableStateFlow(0L)
     internal val serverRateLimitUntilMs: StateFlow<Long> = serverWaitDeadline
+    private val readHistoryWaitDeadline = MutableStateFlow(0L)
+    internal val readHistoryRateLimitUntilMs: StateFlow<Long> = readHistoryWaitDeadline
     private val rateLimitedUntilMs = java.util.concurrent.atomic.AtomicLong(0L)
     private val rateLimitEpoch = java.util.concurrent.atomic.AtomicLong(0L)
     private val challengeBlockedUntilMs = java.util.concurrent.atomic.AtomicLong(0L)
@@ -4358,15 +4504,24 @@ object LinuxDoRepository {
         backgroundChallengeUntilMs.updateAndGet { maxOf(it, nowMs + coolMs) }
     }
 
+    internal fun isActiveSessionInvalidationProbe(sessionCheck: String?): Boolean =
+        sessionCheck == "auth-denial" || sessionCheck == "confirm" || sessionCheck == "fallback"
+
     // Also checked at the Android bridge after waiting for navigation and WebView permits.
-    internal fun backgroundDispatchPause(method: String, url: String): Pair<Int, String>? {
+    internal fun backgroundDispatchPause(
+        method: String,
+        url: String,
+        sessionCheck: String? = null
+    ): Pair<Int, String>? {
         if (!NetworkRecoveryPolicy.enabled || !url.startsWith("https://linux.do/") ||
             NetworkPolicyEngine.isLogoutExemptFromSessionRecovery(method, url)) return null
         val now = System.currentTimeMillis()
         val reason = when {
             isBackgroundReadWaiting(now) -> "server_wait"
             isBackgroundChallengeCooldownActive(now) -> "challenge"
-            isPostVerifyBackgroundQuietActive(now) && isPassiveBackgroundPollUrl(method, url) -> "post_verify_quiet"
+            isPostVerifyBackgroundQuietActive(now) &&
+                !isActiveSessionInvalidationProbe(sessionCheck) &&
+                isPassiveBackgroundPollUrl(method, url) -> "post_verify_quiet"
             !url.startsWith("https://linux.do/session/") && url.substringBefore('?') != "https://linux.do/" &&
                 (isAuthFailureCooldownActive() || uncertainSession.get()?.active() == true) &&
                 (method !in setOf("GET", "HEAD") || isAuthOnlyReadUrl(url)) -> "session_check"
@@ -4533,6 +4688,22 @@ object LinuxDoRepository {
         if (status == 429) {
             NetworkPolicyEngine.noteChallenge429ForLoop(now, background = true)
         }
+        if (decision.rotateEchStickyIp) {
+            val echSnap = EchRoutingPolicy.snapshot
+            if (NetworkPolicyEngine.challengeLoopDetector.tryAcquireBackgroundStickyRotate(
+                    echActive = echSnap.active,
+                    verifying = NetworkRecoveryPolicy.verifying,
+                    nowMs = now
+                )
+            ) {
+                LinDoDiagnosticLogger.info(
+                    DiagnosticCategory.NETWORK,
+                    "EchGateway",
+                    "Rotating sticky IP (30m penalty) after repeated background challenges (stickyIp=${echSnap.stickyIp.ifBlank { "auto" }}, op=${method.uppercase()} ${LinDoDiagnosticLogger.normalizePathForTelemetry(url)})"
+                )
+                runCatching { EchRoutingPolicy.onRotateStickyIpForChallenge?.invoke() }
+            }
+        }
         if (decision.invalidateClearance && status != 429 && !carriedCf.isNullOrBlank()) {
             CfClearanceAuthority.noteChallenged(carriedCf)
         }
@@ -4623,7 +4794,7 @@ object LinuxDoRepository {
     }
 
     internal fun localRateLimitResponse(): Pair<Int, String> =
-        429 to """{"errors":["Gửi yêu cầu quá nhanh, hãy thử lại sau"],"localCooldown":true}"""
+        429 to """{"errors":["请求较频繁，请稍后再试"],"localCooldown":true}"""
 
     internal data class ForumProbeResult(val status: Int, val challenge: Boolean = false, val deferred: Boolean = false)
 
@@ -4736,6 +4907,7 @@ object LinuxDoRepository {
         rateLimitEpoch.incrementAndGet()
         rateLimitedUntilMs.set(0L)
         serverWaitDeadline.value = 0L
+        readHistoryWaitDeadline.value = 0L
         challenge429Streak.set(0)
         readRateLimitRecovery.reset()
         NetworkPolicyEngine.slidingWindowPacer.reset()
@@ -4802,7 +4974,7 @@ object LinuxDoRepository {
             return@read executeHttpUncoalesced(url, method, formParams, extraHeaders, preserveFailure, clientOverride, explicitAuthExchange, onPreSendFailure, sessionCheck = sessionCheck)
         }
         if (!explicitAuthExchange && extraHeaders["Discourse-Background"] == "true") {
-            backgroundDispatchPause(method, url)?.let { return@read if (preserveFailure) it else null }
+            backgroundDispatchPause(method, url, sessionCheck = sessionCheck)?.let { return@read if (preserveFailure) it else null }
         }
         val key = "${UserApiKeyAuthManager.sessionGeneration}|$method|$url|${extraHeaders.toSortedMap()}|${System.identityHashCode(clientOverride)}"
         val generation = UserApiKeyAuthManager.sessionGeneration
@@ -4857,32 +5029,41 @@ object LinuxDoRepository {
         // cannot borrow the permission. Recheck the server deadline after the pacer as well.
         val classifier = NetworkPolicyEngine.cf429Classifier
         val retryEpoch = currentRateLimitEpoch()
-        val manualKey = if (foregroundRead && NetworkRecoveryPolicy.enabled && !hasActiveServerRateLimitWait() && classifier.hasPendingRead()) {
-            challengeReadKey(UserApiKeyAuthManager.sessionGeneration, method, url).takeIf { classifier.consumeRetry(it) }
+        val targetReadKey = if (foregroundRead && NetworkRecoveryPolicy.enabled) {
+            challengeReadKey(UserApiKeyAuthManager.sessionGeneration, method, url)
+        } else null
+        val manualKey = if (targetReadKey != null && !hasActiveServerRateLimitWait() && classifier.hasPendingRead()) {
+            targetReadKey.takeIf { classifier.consumeRetry(it) }
         } else null
         fun readBlocked(): Boolean {
-            if (!NetworkRecoveryPolicy.enabled || !isRateLimitedNow()) return false
+            if (!NetworkRecoveryPolicy.enabled) return false
             val now = System.currentTimeMillis()
+            val sameOpPaused = targetReadKey != null && classifier.isPausedRead(targetReadKey, now)
+            if (!isRateLimitedNow() && !sameOpPaused) return false
             return manualKey == null || hasActiveServerRateLimitWait(now) ||
                 !classifier.isPausedRead(manualKey, now) || retryEpoch != currentRateLimitEpoch()
         }
         if (!explicitAuthExchange && readBlocked()) {
             if (extraHeaders["Discourse-Background"] != "true") {
                 val now = System.currentTimeMillis()
-                val sameOp = if (foregroundRead && !hasActiveServerRateLimitWait(now)) {
-                    classifier.isPausedRead(challengeReadKey(UserApiKeyAuthManager.sessionGeneration, method, url), now)
-                } else false
+                val sameOp = targetReadKey != null && !hasActiveServerRateLimitWait(now) &&
+                    classifier.isPausedRead(targetReadKey, now)
                 val blockReason = when {
                     hasActiveServerRateLimitWait(now) -> "server_rate_limit"
                     sameOp -> "challenge429_same_op"
                     classifier.isBackingOff(now) -> "challenge429_other_op"
                     else -> "local_rate_limit"
                 }
+                val remainMs = if (sameOp) {
+                    maxOf(getTransientRateLimitRemainingMs(now), classifier.backoffRemainingMs(now))
+                } else {
+                    getTransientRateLimitRemainingMs(now)
+                }
                 logForegroundLocalGuardBlock(
                     method = method,
                     url = url,
                     reason = blockReason,
-                    remainMs = getTransientRateLimitRemainingMs(now),
+                    remainMs = remainMs,
                     sameChallengedOp = sameOp
                 )
             }
@@ -4927,7 +5108,7 @@ object LinuxDoRepository {
             if (explicitAuthExchange || isLogoutExempt || !NetworkRecoveryPolicy.enabled ||
                 !url.startsWith("https://linux.do/")) return null
             if (!isForegroundRequest) {
-                backgroundDispatchPause(method, url)?.let { return it }
+                backgroundDispatchPause(method, url, sessionCheck = sessionCheck)?.let { return it }
             }
             if (!isReadMethod) requireConfirmedWriteSession()
             return null
@@ -5330,7 +5511,18 @@ object LinuxDoRepository {
                     if (!UserApiKeyAuthManager.platformHandlesChallengeAndRateLimit) {
                         if (candidate?.first == 429) {
                             NetworkPolicyEngine.apiTokenBucket.onTrue429()
-                            if (!candidateIsCfChallenge && (!NetworkRecoveryPolicy.enabled || !isRateLimitedNow())) noteRateLimitHit()
+                            if (!candidateIsCfChallenge && !isLocalPausedVerificationResponse(candidate.second)) {
+                                val explicitWaitMs = NetworkPolicyEngine.serverRetryAfterMillis(null, bodyText = candidate.second)
+                                if (explicitWaitMs != null &&
+                                    shouldRecordGlobalServerRateLimit(isReadMethod, !isForegroundRequest, false, candidate.second)
+                                ) {
+                                    recordServerRateLimit(null, candidate.second)
+                                } else if (!NetworkRecoveryPolicy.enabled || !isRateLimitedNow()) {
+                                    noteRateLimitHit()
+                                }
+                            } else if (!candidateIsCfChallenge && (!NetworkRecoveryPolicy.enabled || !isRateLimitedNow())) {
+                                noteRateLimitHit()
+                            }
                         }
                         if (candidateIsCfChallenge && !isLocalPausedVerificationResponse(candidate?.second)) {
                             if (SilentVerifyPolicy.backgroundChallengeArmsGlobalPause(!isForegroundRequest)) {
@@ -5339,17 +5531,27 @@ object LinuxDoRepository {
                                 noteBackgroundChallenge(method, url, candidate.first, lastWebViewDiagSink, mergedHeaders)
                             }
                         }
-                    } else if (candidateIsCfChallenge && !isLocalPausedVerificationResponse(candidate?.second)) {
-                        if (!isForegroundRequest) {
-                            noteBackgroundChallenge(method, url, candidate.first, lastWebViewDiagSink, mergedHeaders)
-                        } else if (candidate.first != 429 &&
-                            NetworkPolicyEngine.verifyCoordinator.lastPassedRound() == verifyRoundAtDispatch
-                        ) {
-                            val currentCf = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value
-                            if (cfAtDispatch != null && (currentCf == null || currentCf == cfAtDispatch)) {
-                                CfClearanceAuthority.noteChallenged(cfAtDispatch)
+                    } else {
+                        if (candidate?.first == 429 && !candidateIsCfChallenge && !isLocalPausedVerificationResponse(candidate.second)) {
+                            val explicitWaitMs = NetworkPolicyEngine.serverRetryAfterMillis(null, bodyText = candidate.second)
+                            if (explicitWaitMs != null &&
+                                shouldRecordGlobalServerRateLimit(isReadMethod, !isForegroundRequest, false, candidate.second)
+                            ) {
+                                recordServerRateLimit(null, candidate.second)
                             }
-                            ScreenTrackEngine.pauseAndDropForSiteVerification()
+                        }
+                        if (candidateIsCfChallenge && !isLocalPausedVerificationResponse(candidate?.second)) {
+                            if (!isForegroundRequest) {
+                                noteBackgroundChallenge(method, url, candidate.first, lastWebViewDiagSink, mergedHeaders)
+                            } else if (candidate.first != 429 &&
+                                NetworkPolicyEngine.verifyCoordinator.lastPassedRound() == verifyRoundAtDispatch
+                            ) {
+                                val currentCf = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value
+                                if (cfAtDispatch != null && (currentCf == null || currentCf == cfAtDispatch)) {
+                                    CfClearanceAuthority.noteChallenged(cfAtDispatch)
+                                }
+                                ScreenTrackEngine.pauseAndDropForSiteVerification()
+                            }
                         }
                     }
                     if (candidate != null && isExpectedResponse(candidate.first, candidate.second)) {
@@ -7698,11 +7900,97 @@ object LinuxDoRepository {
         }
     }
 
+    internal const val READ_HISTORY_PAGE0_CACHE_TTL_MS = 60_000L
+    private val readHistoryCacheLock = Any()
+    private val readHistoryPage0Mutex = Mutex()
+    private data class ReadHistoryPage0Snapshot(
+        val sessionGeneration: Long,
+        val fetchedAtMs: Long,
+        val topics: List<TopicSummary>
+    )
+    private var readHistoryPage0Snapshot: ReadHistoryPage0Snapshot? = null
+
+    internal fun clearReadHistoryPage0Cache() {
+        synchronized(readHistoryCacheLock) {
+            readHistoryPage0Snapshot = null
+        }
+        readHistoryWaitDeadline.value = 0L
+    }
+
+    internal fun getReadHistoryRateLimitRemainingMs(nowMs: Long = System.currentTimeMillis()): Long {
+        val until = maxOf(
+            readHistoryWaitDeadline.value,
+            serverWaitDeadline.value,
+            rateLimitedUntilMs.get()
+        )
+        return (until - nowMs).coerceAtLeast(0L)
+    }
+
     /**
-     * 拉取用户最近已读话题历史 (`/read.json`)
+     * 拉取用户最近已读话题历史 (`/read.json`)：
+     * - 首屏 (`page == 0`) 具备 60s 短时内存缓存与单飞去重 (`readHistoryPage0Mutex`)，避免反复进出历史页重复打 `/read.json`；
+     * - 手动刷新传 `forceRefresh = true` 穿透缓存；
+     * - 遭遇 HTTP 429 时记录退避截止时间，供历史页错误卡片展示倒计时并拦截连点重试。
      */
-    suspend fun fetchReadHistoryTopics(page: Int = 0): List<TopicSummary> = withContext(Dispatchers.IO) {
-        fetchTopics(path = "read.json", page = page)
+    suspend fun fetchReadHistoryTopics(
+        page: Int = 0,
+        forceRefresh: Boolean = false
+    ): List<TopicSummary> = withContext(Dispatchers.IO) {
+        val cleanPage = page.coerceAtLeast(0)
+        val gen = UserApiKeyAuthManager.sessionGeneration
+        if (cleanPage == 0 && !forceRefresh) {
+            val now = System.currentTimeMillis()
+            synchronized(readHistoryCacheLock) {
+                val snap = readHistoryPage0Snapshot
+                if (snap != null && snap.sessionGeneration == gen && now - snap.fetchedAtMs in 0..READ_HISTORY_PAGE0_CACHE_TTL_MS) {
+                    return@withContext snap.topics
+                }
+            }
+        }
+        suspend fun loadRaw(): List<TopicSummary> {
+            return try {
+                val topics = fetchTopics(path = "read.json", page = cleanPage)
+                readHistoryWaitDeadline.value = 0L
+                if (cleanPage == 0) {
+                    val now = System.currentTimeMillis()
+                    synchronized(readHistoryCacheLock) {
+                        if (gen == UserApiKeyAuthManager.sessionGeneration) {
+                            readHistoryPage0Snapshot = ReadHistoryPage0Snapshot(gen, now, topics)
+                        }
+                    }
+                }
+                topics
+            } catch (error: ApiReadException) {
+                if (error.kind == ApiFailureKind.RateLimited && !error.isChallenge429) {
+                    val now = System.currentTimeMillis()
+                    val parsedWait = NetworkPolicyEngine.serverRetryAfterMillis(null, bodyText = error.message, nowMs = now)
+                    val activeWait = maxOf(
+                        (serverWaitDeadline.value - now).coerceAtLeast(0L),
+                        getTransientRateLimitRemainingMs(),
+                        parsedWait ?: 0L,
+                        6_000L
+                    )
+                    readHistoryWaitDeadline.update { maxOf(it, now + activeWait) }
+                }
+                throw error
+            }
+        }
+        if (cleanPage == 0) {
+            readHistoryPage0Mutex.withLock {
+                if (!forceRefresh) {
+                    val now = System.currentTimeMillis()
+                    val cached = synchronized(readHistoryCacheLock) {
+                        readHistoryPage0Snapshot?.takeIf {
+                            it.sessionGeneration == gen && now - it.fetchedAtMs in 0..READ_HISTORY_PAGE0_CACHE_TTL_MS
+                        }?.topics
+                    }
+                    if (cached != null) return@withLock cached
+                }
+                loadRaw()
+            }
+        } else {
+            loadRaw()
+        }
     }
 
     /**
@@ -8144,11 +8432,7 @@ object LinuxDoRepository {
             }
             if (error is ApiMutationException) {
                 val msg = error.message.orEmpty()
-                val notice = if (msg.contains("登录") || msg.contains("đăng nhập", ignoreCase = true)) {
-                    platformCopy("已导出，登录状态异常，请重新登录后再发送", "Đã xuất, phiên đăng nhập bất thường, hãy đăng nhập lại rồi gửi")
-                } else {
-                    platformCopy("已导出，未发送", "Đã xuất, chưa gửi")
-                }
+                val notice = if (msg.contains("登录")) platformCopy("已导出，登录状态异常，请重新登录后再发送", "Đã xuất, phiên đăng nhập bất thường, hãy đăng nhập lại rồi gửi") else platformCopy("已导出，未发送", "Đã xuất, chưa gửi")
                 return DiagnosticSendException(notice, error)
             }
             return DiagnosticSendException(
@@ -8180,7 +8464,7 @@ object LinuxDoRepository {
                 val file = uploadChatFile(owner, id, fileName.removeSuffix(".log") + ".txt", "text/plain", report.encodeToByteArray())
                 ensureSameSender()
                 messageDispatched = true
-                sendChatMessage(owner, id, "Lindo 诊断日志", uploadId = file.id)
+                sendChatMessage(owner, id, platformCopy("Lindo 诊断日志", "Nhật ký chẩn đoán Lindo"), uploadId = file.id)
                 confirmedChannelId = id
                 id
             }
@@ -8270,7 +8554,13 @@ object LinuxDoRepository {
             extraHeaders = extraHeaders, preserveFailure = true) ?: return@withContext null
         if (res.first !in 200..299 || !sameAccount() || UserApiKeyAuthManager.sessionGeneration != generation) return@withContext null
         val data = runCatching { json.parseToJsonElement(res.second) as? JsonObject }.getOrNull() ?: return@withContext null
-        parseDirectChatSnapshot(data, userId)?.also { notePrivateRead(read) }
+        parseDirectChatSnapshot(data, userId)?.also { snap ->
+            notePrivateRead(read)
+            ChatReadCoordinator.reconcileChannelSnapshot(username, snap.channels)
+            if (ChatReadCoordinator.snapshotPendingReads(username).isNotEmpty()) {
+                drainPendingChatReadsAsync(username)
+            }
+        }
     }
 
     suspend fun refreshUnreadNotifications(background: Boolean = true): Int? = withContext(Dispatchers.IO) {
@@ -9243,6 +9533,77 @@ object LinuxDoRepository {
         }
     }
 
+    fun drainPendingChatReadsAsync(owner: String? = UserApiKeyAuthManager.currentUser?.username) {
+        val resolvedOwner = owner?.trim()?.takeIf { it.isNotEmpty() && it != "linuxdo_user" }
+            ?: UserApiKeyAuthManager.currentUser?.username?.trim()?.takeIf { it.isNotEmpty() && it != "linuxdo_user" }
+            ?: return
+        if (!UserApiKeyAuthManager.isAuthorized() ||
+            !UserApiKeyAuthManager.currentUser?.username.equals(resolvedOwner, ignoreCase = true) ||
+            ChatReadCoordinator.snapshotPendingReads(resolvedOwner).isEmpty() ||
+            shouldDeferBackgroundNotificationDrain() ||
+            isBackgroundReadWaiting(System.currentTimeMillis()) ||
+            isBackgroundChallengeCooldownActive() ||
+            hasActiveServerRateLimitWait() ||
+            getTransientRateLimitRemainingMs() > 0
+        ) {
+            return
+        }
+        if (!pendingChatReadDrainActive.compareAndSet(false, true)) {
+            return
+        }
+        val startGen = UserApiKeyAuthManager.sessionGeneration
+        detachedDraftScope.launch(DetachedSessionGenerationContext(startGen)) {
+            try {
+                val pending = ChatReadCoordinator.snapshotPendingReads(resolvedOwner)
+                for ((channelId, messageId) in pending) {
+                    if (!UserApiKeyAuthManager.isAuthorized() ||
+                        UserApiKeyAuthManager.sessionGeneration != startGen ||
+                        !UserApiKeyAuthManager.currentUser?.username.equals(resolvedOwner, ignoreCase = true)
+                    ) {
+                        break
+                    }
+                    if (shouldDeferBackgroundNotificationDrain() ||
+                        isBackgroundReadWaiting(System.currentTimeMillis()) ||
+                        isBackgroundChallengeCooldownActive() ||
+                        hasActiveServerRateLimitWait() ||
+                        getTransientRateLimitRemainingMs() > 0
+                    ) {
+                        break
+                    }
+                    val res = try {
+                        executeHttp(
+                            url = "https://linux.do/chat/api/channels/$channelId/read",
+                            method = "PUT",
+                            formParams = mapOf("message_id" to messageId.toString()),
+                            extraHeaders = mapOf(
+                                "Discourse-Background" to "true",
+                                "Referer" to "https://linux.do/chat/c/-/$channelId"
+                            ),
+                            preserveFailure = true
+                        )
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        break
+                    }
+                    if (UserApiKeyAuthManager.sessionGeneration != startGen) {
+                        break
+                    }
+                    if (checkBooleanMutationResponse(res)) {
+                        ChatReadCoordinator.onServerMarkReadConfirmed(resolvedOwner, channelId, messageId)
+                    } else if (isPermanentPerItemNotificationReadError(res)) {
+                        ChatReadCoordinator.discardPendingChannel(resolvedOwner, channelId)
+                        continue
+                    } else {
+                        break
+                    }
+                }
+            } finally {
+                pendingChatReadDrainActive.set(false)
+            }
+        }
+    }
+
     /**
      * 将单条未读通知标记为已读 (`PUT /notifications/mark-read.json` + `id`)
      */
@@ -9312,10 +9673,10 @@ object LinuxDoRepository {
                 lower.contains("post_boost_limit_reached") ||
                 lower.contains("reached the maximum") ||
                 raw.contains("短评已达上限") ||
-                raw.contains("达到上限") -> true to "该楼层短评已达上限"
+                raw.contains("达到上限") -> true to platformCopy("该楼层短评已达上限", "Tầng này đã đạt giới hạn bình luận ngắn")
             lower.contains("already boosted") ||
                 lower.contains("already_boosted") ||
-                raw.contains("已经发过短评") ||
+                raw.contains(platformCopy("已经发过短评", "Đã gửi bình luận ngắn rồi")) ||
                 raw.contains("已发过短评") -> true to platformCopy("你已发过短评", "Bạn đã gửi bình luận ngắn rồi")
             lower.contains("cannot boost") ||
                 lower.contains("not allowed to boost") ||
@@ -13595,7 +13956,7 @@ object LinuxDoRepository {
             }
             Result.failure(ApiReadException(e.kind, cause = e, customMessage = msg, isChallenge429 = e.isChallenge429))
         } catch (t: Throwable) {
-            Result.failure(IllegalStateException(t.message ?: platformCopy("生成二维码失败，请重试", "Tạo mã QR thất bại, hãy thử lại"), t))
+            Result.failure(IllegalStateException(t.message ?: platformCopy("生成二维码失败，请重试", "Tạo mã QR thất bại, vui lòng thử lại"), t))
         }
     }
 }

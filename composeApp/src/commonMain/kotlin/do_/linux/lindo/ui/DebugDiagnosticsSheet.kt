@@ -1,61 +1,57 @@
 package do_.linux.lindo.ui
-
 import do_.linux.lindo.core.copy.platformCopy
-import do_.linux.lindo.core.links.NativeFeature
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.*
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import do_.linux.lindo.core.copy.DiagnosticFilterTab
 import do_.linux.lindo.core.copy.LinDoMessagesCopy
 import do_.linux.lindo.core.diagnostics.DiagnosticCategory
 import do_.linux.lindo.core.diagnostics.DiagnosticTimeRange
-import do_.linux.lindo.core.diagnostics.DiagnosticLevel
-import do_.linux.lindo.core.diagnostics.DiagnosticLogEntry
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
-import do_.linux.lindo.core.network.CookieSentinel
+import do_.linux.lindo.core.links.NativeFeature
 import do_.linux.lindo.core.network.DiagnosticSendException
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.UserApiKeyAuthManager
-import do_.linux.lindo.ui.components.LinDoIcons
 import do_.linux.lindo.core.site.AuthorFeedbackSpec
+import do_.linux.lindo.ui.components.LinDoIcons
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 @Composable
 internal fun rememberDebugUnlockTapState(
@@ -107,7 +103,7 @@ internal fun ClearCacheOptionsDialog(onDismiss: () -> Unit, onClearCache: suspen
     LinDoConfirmDialog(
         title = platformCopy("清理缓存？", "Xóa bộ nhớ đệm?"),
         confirmLabel = platformCopy("清理", "Xóa"),
-        detail = platformCopy("图片与临时数据将重新加载。\n账号和草稿会保留。", "Hình ảnh và dữ liệu tạm sẽ được tải lại.\\nTài khoản và bản nháp được giữ nguyên."),
+        detail = platformCopy("图片与临时数据将重新加载。\n账号和草稿会保留。", "Hình ảnh và dữ liệu tạm sẽ được tải lại.\\\\nTài khoản và bản nháp được giữ nguyên."),
         busy = busy,
         error = error,
         onDismiss = onDismiss,
@@ -119,7 +115,7 @@ internal fun ClearCacheOptionsDialog(onDismiss: () -> Unit, onClearCache: suspen
                     try {
                         onClearCache()
                         onDismiss()
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
                         error = platformCopy("清理未完成，请重试", "Chưa xóa xong, hãy thử lại")
@@ -132,182 +128,68 @@ internal fun ClearCacheOptionsDialog(onDismiss: () -> Unit, onClearCache: suspen
     )
 }
 
-private data class ParsedDiagnosticSummary(
-    val displayTitle: String,
-    val badgeLabel: String? = null,
-    val latencyLabel: String? = null
-)
-
-private val httpLogRegex = Regex(
-    """^(GET|POST|PUT|DELETE|PATCH|HEAD)\s+https?://linux\.do([^\s]*)\s+->\s+([^\[\(]+?)(?:\s+\[([^\]]+)\])?\s+\((\d+ms),\s*([^)]+)\)$"""
-)
-
-private fun parseCleanDiagnosticSummary(entry: DiagnosticLogEntry): ParsedDiagnosticSummary {
-    val raw = entry.summary.trim()
-    val match = httpLogRegex.matchEntire(raw)
-    if (match != null) {
-        val method = match.groupValues[1]
-        val rawPath = match.groupValues[2].ifBlank { "/" }
-        val cleanPath = if (rawPath.length > 56) {
-            val base = rawPath.substringBefore('?')
-            val query = rawPath.substringAfter('?', "")
-            if (query.isNotEmpty() && base.length < 44) "$base?…" else rawPath.take(54) + "…"
-        } else {
-            rawPath
-        }
-        val rawStatus = match.groupValues[3].trim()
-        val status = when {
-            rawStatus == "IO_ERR(js_timeout)" -> platformCopy("请求超时", "Hết thời gian yêu cầu")
-            rawStatus == "IO_ERR(csrf_timeout)" -> platformCopy("CSRF 获取超时", "Hết thời gian lấy CSRF")
-            rawStatus == "IO_ERR(csrf_net_err)" -> platformCopy("CSRF 网络异常", "Lỗi mạng khi lấy CSRF")
-            rawStatus == "IO_ERR(csrf_failed)" -> platformCopy("CSRF 获取失败", "Lấy CSRF thất bại")
-            rawStatus == "IO_ERR(js_fetch_err)" -> platformCopy("网络请求失败", "Yêu cầu mạng thất bại")
-            rawStatus == "IO_ERR(kotlin_timeout)" -> platformCopy("桥接无响应超时", "Cầu nối không phản hồi")
-            rawStatus == "IO_ERR(rebuild_aborted)" -> platformCopy("WebView 重建中断", "WebView bị gián đoạn khi tạo lại")
-            rawStatus == "IO_ERR(webview_not_ready)" || rawStatus == "IO_ERR(webview_not_ready_pre)" -> platformCopy("WebView 初始化超时", "Hết thời gian khởi tạo WebView")
-            rawStatus == "IO_ERR(webview_null)" || rawStatus == "IO_ERR(webview_null_pre)" -> platformCopy("WebView 未就绪", "WebView chưa sẵn sàng")
-            rawStatus == "IO_ERR(kotlin_cancelled)" -> platformCopy("请求已取消", "Đã hủy yêu cầu")
-            rawStatus == "IO_ERR(app_paused)" -> platformCopy("切后台取消", "Hủy do chuyển nền")
-            rawStatus == "IO_ERR(stale_after_pause)" -> platformCopy("切回前台已清理超时请求", "Đã dọn yêu cầu quá hạn khi trở lại")
-            rawStatus.startsWith("IO_ERR(") -> platformCopy("连接中断 ", "Mất kết nối ") + rawStatus.removePrefix("IO_ERR")
-            else -> rawStatus.replace("IO_ERR", platformCopy("连接中断", "Mất kết nối"))
-        }
-        val flags = match.groupValues[4]
-        val rawMs = match.groupValues[5].removeSuffix("ms").toLongOrNull()
-        val latency = when {
-            rawMs == null -> match.groupValues[5]
-            rawMs >= 1_000L -> String.format(java.util.Locale.US, "%.1fs", rawMs / 1000.0)
-            else -> "${rawMs}ms"
-        }
-        val badge = when {
-            status.contains("429") -> platformCopy("限流", "Giới hạn tần suất")
-            flags.contains("challenge", ignoreCase = true) -> platformCopy("CF 验证", "Xác minh CF")
-            else -> null
-        }
-        return ParsedDiagnosticSummary(
-            displayTitle = "$method $cleanPath  ·  $status",
-            badgeLabel = badge,
-            latencyLabel = latency
-        )
-    }
-    val localized = when (raw) {
-        "User unlocked DebugDiagnosticsSheet via consecutive version taps" -> platformCopy("连续点击版本号进入诊断面板", "Mở bảng chẩn đoán bằng cách nhấn liên tục số phiên bản")
-        "Session authenticated via in-app WebView" -> platformCopy("网页登录会话已确认", "Đã xác nhận phiên đăng nhập web")
-        "Cloudflare verification completed" -> platformCopy("站点安全验证已完成并恢复通行", "Đã hoàn tất xác minh bảo mật trang và khôi phục truy cập")
-        else -> raw
-            .replace("Callback accepted; OTP present=true", platformCopy("系统浏览器一键授权回调成功", "Callback ủy quyền một chạm từ trình duyệt hệ thống thành công"))
-            .replace("Callback accepted; OTP present=false", platformCopy("系统浏览器授权回调已接收", "Đã nhận callback ủy quyền từ trình duyệt hệ thống"))
-            .replace("https://linux.do/", "/")
-    }
-    return ParsedDiagnosticSummary(displayTitle = localized)
-}
-
-private fun formatCompactTimestamp(iso: String): String {
-    // 2026-11-17T02:17:51.208+08:00 -> 11-17 02:17:51
-    val datePart = iso.substringBefore('T')
-    val monthDay = if (datePart.length >= 10) datePart.substring(5, 10) else ""
-    val timePart = iso.substringAfter('T', "")
-        .substringBefore('+')
-        .substringBefore('Z')
-        .substringBefore('.')
-    return if (monthDay.isNotEmpty() && timePart.isNotEmpty()) "$monthDay $timePart" else timePart.ifEmpty { iso }
-}
-
-private fun levelLabelZh(level: DiagnosticLevel): String = when (level) {
-    DiagnosticLevel.INFO -> platformCopy("正常", "Bình thường")
-    DiagnosticLevel.WARN -> platformCopy("警告", "Cảnh báo")
-    DiagnosticLevel.ERROR -> platformCopy("异常", "Lỗi")
-    DiagnosticLevel.FATAL -> platformCopy("崩溃", "Sập")
-}
-
-private data class CollapsedDiagnosticItem(
-    val entry: DiagnosticLogEntry,
-    val repeatCount: Int
-)
-
-private fun collapseConsecutiveDiagnosticEntries(items: List<DiagnosticLogEntry>): List<CollapsedDiagnosticItem> {
-    if (items.isEmpty()) return emptyList()
-    val out = ArrayList<CollapsedDiagnosticItem>(items.size)
-    for (item in items) {
-        val prev = out.lastOrNull()
-        val prevKey = prev?.let { parseCleanDiagnosticSummary(it.entry).displayTitle }
-        val curKey = parseCleanDiagnosticSummary(item).displayTitle
-        if (prev != null &&
-            prev.entry.category == item.category &&
-            prev.entry.level == item.level &&
-            prev.entry.tag == item.tag &&
-            prevKey == curKey
-        ) {
-            out[out.lastIndex] = prev.copy(repeatCount = prev.repeatCount + 1)
-        } else {
-            out.add(CollapsedDiagnosticItem(entry = item, repeatCount = 1))
-        }
-    }
-    return out
-}
-
 @Composable
-private fun ExportRangeSelector(range: DiagnosticTimeRange, onSelect: (DiagnosticTimeRange) -> Unit) {
-    val p = LocalPalette.current
-    var expanded by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(platformCopy("时间范围", "Khoảng thời gian"), Modifier.weight(1f), fontSize = 14.sp, color = p.inkPrimary)
-        Box {
-            Row(
-                Modifier.heightIn(min = 44.dp).clip(LinDoTokens.ShapeXS)
-                    .clickable(role = Role.Button) { expanded = true }
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(range.label, color = p.inkPrimary, fontSize = 14.sp)
-                Icon(LinDoIcons.ChevronDown, null, Modifier.size(15.dp), tint = p.inkSecondary)
-            }
-            DropdownMenu(
-                expanded = expanded, onDismissRequest = { expanded = false },
-                containerColor = p.elevatedCardSurface, shape = LinDoTokens.ShapeS
-            ) {
-                DiagnosticTimeRange.entries.forEach { option ->
-                    DropdownMenuItem(
-                        text = { Text(option.label, color = p.inkPrimary, fontSize = 14.sp) },
-                        trailingIcon = {
-                            if (range == option) Icon(LinDoIcons.Check, null, Modifier.size(16.dp), tint = p.inkPrimary)
-                        },
-                        onClick = { onSelect(option); expanded = false }
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ConfirmLogExport(
-    canSend: Boolean, dismiss: () -> Unit, confirm: (Boolean, DiagnosticTimeRange) -> Unit
+private fun DiagnosticTimeRangeGrid(
+    selected: DiagnosticTimeRange,
+    enabled: Boolean,
+    onSelect: (DiagnosticTimeRange) -> Unit
 ) {
-    val palette = LocalPalette.current
-    var send by remember(canSend) { mutableStateOf(canSend) }
-    var range by remember { mutableStateOf(DiagnosticTimeRange.ALL) }
-    SettingsConfirmation(
-        title = platformCopy("导出日志？", "Xuất nhật ký?"),
-        confirmLabel = if (send && canSend) platformCopy("导出并发送", "Xuất và gửi") else platformCopy("导出", "Xuất"),
-        onDismiss = dismiss,
-        onConfirm = { confirm(send && canSend, range) },
-        confirmModifier = Modifier.testTag("diagnostic_export_confirm")
-    ) {
-        ExportRangeSelector(range) { range = it }
-        if (canSend) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(LinDoTokens.ShapeXS)
-                    .toggleable(send, role = Role.Checkbox) { send = it },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp)
-            ) {
-                Checkbox(send, onCheckedChange = null, colors = CheckboxDefaults.colors(
-                    checkedColor = palette.publishBtnBg, checkmarkColor = palette.publishBtnContent,
-                    uncheckedColor = palette.inkSecondary
-                ))
-                Text(platformCopy("导出并发给 @${AuthorFeedbackSpec.AUTHOR_USERNAME}", "Xuất và gửi cho @${AuthorFeedbackSpec.AUTHOR_USERNAME}"), color = palette.inkPrimary, fontSize = 14.sp)
+    val p = LocalPalette.current
+    val outerShape = if (p.isLightweight) RectangleShape else RoundedCornerShape(10.dp)
+    val chipShape = if (p.isLightweight) RectangleShape else RoundedCornerShape(7.dp)
+
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Text(platformCopy("时间范围", "Khoảng thời gian"), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = p.inkTertiary)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(outerShape)
+                .background(p.subtleSurface)
+                .padding(3.dp)
+                .selectableGroup(),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            DiagnosticTimeRange.entries.chunked(3).forEach { row ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    row.forEach { option ->
+                        val active = option == selected
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 34.dp)
+                                .clip(chipShape)
+                                .background(if (active) p.cardSurface else Color.Transparent)
+                                .then(
+                                    if (active && p.isLightweight) {
+                                        Modifier.border(0.5.dp, p.hairline, chipShape)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .selectable(
+                                    selected = active,
+                                    enabled = enabled,
+                                    role = Role.RadioButton,
+                                    onClick = { onSelect(option) }
+                                )
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = option.label,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (active) p.activeChipText else p.inkSecondary,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -323,6 +205,10 @@ private suspend fun saveDiagnosticFile(fileName: String, report: String): Pair<B
 
 private data class DiagnosticNotice(val message: String, val success: Boolean = false)
 
+/**
+ * 精简版一键诊断日志导出弹窗（对齐 Lindo 统一弹窗设计语言，无需展示逐条原始日志流）：
+ * - 聚焦时间范围筛选、隐私自动脱敏说明、可选发送给作者与轻量清空本地日志。
+ */
 @Composable
 internal fun DebugDiagnosticsSheet(
     onChat: ((Int) -> Unit)? = null,
@@ -330,9 +216,7 @@ internal fun DebugDiagnosticsSheet(
 ) {
     val palette = LocalPalette.current
     val logVer = LinDoDiagnosticLogger.logVersion
-    var selectedTab by remember { mutableStateOf(DiagnosticFilterTab.ALL) }
-    var statusBanner by remember { mutableStateOf<DiagnosticNotice?>(null) }
-    var showClearConfirm by remember { mutableStateOf(false) }
+    val hasEntries = remember(logVer) { LinDoDiagnosticLogger.snapshotEntries(null).isNotEmpty() }
 
     val scope = rememberCoroutineScope()
     var sheetActive by remember { mutableStateOf(true) }
@@ -340,451 +224,237 @@ internal fun DebugDiagnosticsSheet(
     val currentDismiss by rememberUpdatedState(onDismiss)
     val currentChat by rememberUpdatedState(onChat)
 
-    var exportDialog by remember { mutableStateOf(false) }
+    val owner = remember { LinuxDoRepository.diagnosticSender() }
+    val generation = remember { UserApiKeyAuthManager.sessionGeneration }
+    val canSend = owner != null && onChat != null
+
+    var range by remember { mutableStateOf(DiagnosticTimeRange.ALL) }
+    var share by remember(canSend) { mutableStateOf(canSend) }
     var exporting by remember { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
-    val requestDismiss = { if (!sending) onDismiss() }
+    var showClearConfirm by remember { mutableStateOf(false) }
+    var statusBanner by remember { mutableStateOf<DiagnosticNotice?>(null) }
 
-    if (exportDialog) {
-        val owner = remember { LinuxDoRepository.diagnosticSender() }
-        val generation = remember { UserApiKeyAuthManager.sessionGeneration }
-        ConfirmLogExport(owner != null && onChat != null, dismiss = { exportDialog = false }) { share, range ->
-            if (exporting || !exportDialog) return@ConfirmLogExport
-            exportDialog = false
-            exporting = true
-            statusBanner = null
-            scope.launch {
-                var saved = false
-                try {
-                    val report = LinDoDiagnosticLogger.buildExportReport(range)
-                    val name = LinDoDiagnosticLogger.defaultExportFileName()
-                    val result = saveDiagnosticFile(name, report)
-                    if (result == null) {
-                        if (sheetActive) statusBanner = DiagnosticNotice(if (share) platformCopy("导出失败，未发送", "Xuất thất bại, chưa gửi") else platformCopy("导出失败", "Xuất thất bại"))
-                        return@launch
-                    }
-                    saved = result.first
-                    if (!saved || !share || owner == null || currentChat == null) {
-                        if (sheetActive) statusBanner = DiagnosticNotice(result.second, success = saved)
-                        return@launch
-                    }
-                    sending = true
-                    if (sheetActive) statusBanner = DiagnosticNotice(platformCopy("正在发送…", "Đang gửi…"))
-                    val channel = withContext(NonCancellable) {
-                        LinuxDoRepository.sendDiagnosticReport(owner, generation, name, report)
-                    }
-                    if (!sheetActive) return@launch
-                    ensureActive()
-                    if (generation != UserApiKeyAuthManager.sessionGeneration || owner != LinuxDoRepository.diagnosticSender()) {
-                        statusBanner = DiagnosticNotice(platformCopy("已导出并发送，账号已切换", "Đã xuất và gửi, tài khoản đã thay đổi"))
-                        return@launch
-                    }
-                    statusBanner = DiagnosticNotice(platformCopy("已发送", "Đã gửi"), success = true)
-                    currentDismiss()
-                    currentChat?.invoke(channel)
-                } catch (e: DiagnosticSendException) {
-                    if (sheetActive) statusBanner = DiagnosticNotice(e.notice)
-                } catch (cancelled: CancellationException) {
-                    ensureActive()
-                    if (sheetActive) statusBanner = DiagnosticNotice(if (saved) platformCopy("已导出，账号已切换", "Đã xuất, tài khoản đã thay đổi") else platformCopy("操作已取消", "Đã hủy thao tác"))
-                } catch (_: Exception) {
-                    if (sheetActive) statusBanner = DiagnosticNotice(if (saved) platformCopy("已导出，未发送", "Đã xuất, chưa gửi") else platformCopy("导出失败", "Xuất thất bại"))
-                } finally {
-                    sending = false
-                    exporting = false
-                }
-            }
-        }
-    }
+    val requestDismiss = { if (!exporting && !sending) onDismiss() }
 
     LaunchedEffect(statusBanner) {
-        if (statusBanner != null) {
-            delay(2_600L)
+        if (statusBanner != null && !sending) {
+            delay(2_800L)
             statusBanner = null
         }
     }
 
-    val allEntries = remember(logVer) { LinDoDiagnosticLogger.snapshotEntries(null) }
-    val entries = remember(allEntries, selectedTab) {
-        val cat = selectedTab.category
-        if (cat == null) allEntries else allEntries.filter { it.category == cat }
-    }
-    val collapsedEntries = remember(entries) { collapseConsecutiveDiagnosticEntries(entries) }
-    val categoryCounts = remember(allEntries) {
-        allEntries.groupingBy { it.category }.eachCount()
-    }
-    val diskSizeBytes = remember(logVer) { LinDoDiagnosticLogger.persistedFileSizeBytes() }
-
-    val statusSnapshot = remember(logVer) {
-        val cookies = runCatching { CookieSentinel.resolveWinningCookies(targetHost = "linux.do") }.getOrDefault(emptyMap())
-        val hasT = cookies["_t"]?.value?.let { it.isNotBlank() && it != "demo_session_token" } == true
-        val hasCf = cookies["cf_clearance"]?.value?.isNotBlank() == true
-        val isAuth = UserApiKeyAuthManager.isAuthorized()
-        val cfCooldown = LinuxDoRepository.isChallengeCooldownActive()
-        val rateLimited = LinuxDoRepository.isRateLimitedNow()
-        Triple(isAuth && hasT, hasCf, cfCooldown || rateLimited)
-    }
-
-    LinDoFullScreenPage(onBack = requestDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .testTag("debug_diagnostics_sheet")
-                .background(palette.cardSurface)
-        ) {
-            LinDoPageTopBar(title = LinDoMessagesCopy.DIAGNOSTICS_SHEET_TITLE.text, onBack = requestDismiss) {
-                CopyFeatureLink(NativeFeature.DIAGNOSTICS)
-                IconButton(
-                    onClick = {
-                        statusBanner = null
-                        exportDialog = true
-                    },
-                    enabled = !exporting,
-                    modifier = Modifier.size(44.dp).testTag("debug_export_logs_btn")
-                ) {
-                    if (exporting) CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp, color = palette.inkSecondary)
-                    else Icon(LinDoIcons.Download, platformCopy("导出日志", "Xuất nhật ký"), Modifier.size(19.dp), tint = palette.inkPrimary)
-                }
-                if (allEntries.isNotEmpty()) {
-                    IconButton(
-                        onClick = { showClearConfirm = true }, enabled = !exporting,
-                        modifier = Modifier.size(44.dp).testTag("debug_clear_logs_btn")
-                    ) {
-                        Icon(LinDoIcons.Trash, LinDoMessagesCopy.CLEAR_LOGS_ACTION.text,
-                            Modifier.size(18.dp), tint = palette.inkSecondary)
+    fun triggerExport() {
+        if (exporting || sending) return
+        exporting = true
+        statusBanner = null
+        val shouldShare = share && canSend
+        val selectedRange = range
+        scope.launch {
+            var saved = false
+            try {
+                val report = LinDoDiagnosticLogger.buildExportReport(selectedRange)
+                val name = LinDoDiagnosticLogger.defaultExportFileName()
+                val result = saveDiagnosticFile(name, report)
+                if (result == null) {
+                    if (sheetActive) {
+                        statusBanner = DiagnosticNotice(if (shouldShare) platformCopy("导出失败，未发送", "Xuất thất bại, chưa gửi") else platformCopy("导出失败", "Xuất thất bại"))
                     }
+                    return@launch
+                }
+                saved = result.first
+                if (!saved || !shouldShare || owner == null || currentChat == null) {
+                    if (sheetActive) {
+                        statusBanner = DiagnosticNotice(result.second, success = saved)
+                    }
+                    return@launch
+                }
+                sending = true
+                if (sheetActive) statusBanner = DiagnosticNotice(platformCopy("正在发送…", "Đang gửi…"))
+                val channel = withContext(NonCancellable) {
+                    LinuxDoRepository.sendDiagnosticReport(owner, generation, name, report)
+                }
+                if (!sheetActive) return@launch
+                ensureActive()
+                if (generation != UserApiKeyAuthManager.sessionGeneration || owner != LinuxDoRepository.diagnosticSender()) {
+                    statusBanner = DiagnosticNotice(platformCopy("已导出并发送，账号已切换", "Đã xuất và gửi, tài khoản đã thay đổi"))
+                    return@launch
+                }
+                statusBanner = DiagnosticNotice(platformCopy("已发送", "Đã gửi"), success = true)
+                currentDismiss()
+                currentChat?.invoke(channel)
+            } catch (e: DiagnosticSendException) {
+                if (sheetActive) statusBanner = DiagnosticNotice(e.notice)
+            } catch (cancelled: CancellationException) {
+                ensureActive()
+                if (sheetActive) {
+                    statusBanner = DiagnosticNotice(if (saved) platformCopy("已导出，账号已切换", "Đã xuất, tài khoản đã thay đổi") else platformCopy("操作已取消", "Đã hủy thao tác"))
+                }
+            } catch (_: Exception) {
+                if (sheetActive) {
+                    statusBanner = DiagnosticNotice(if (saved) platformCopy("已导出，未发送", "Đã xuất, chưa gửi") else platformCopy("导出失败", "Xuất thất bại"))
+                }
+            } finally {
+                sending = false
+                exporting = false
+            }
+        }
+    }
+
+    SettingsConfirmation(
+        title = LinDoMessagesCopy.DIAGNOSTICS_SHEET_TITLE.text,
+        confirmLabel = if (share && canSend) platformCopy("导出并发送", "Xuất và gửi") else platformCopy("导出", "Xuất"),
+        busy = exporting || sending,
+        showCloseIcon = true,
+        confirmModifier = Modifier.testTag("diagnostic_export_confirm"),
+        onDismiss = requestDismiss,
+        onConfirm = ::triggerExport,
+        titleAction = {
+            CopyFeatureLink(NativeFeature.DIAGNOSTICS)
+            if (hasEntries) {
+                IconButton(
+                    onClick = { showClearConfirm = !showClearConfirm },
+                    enabled = !exporting && !sending,
+                    modifier = Modifier.size(34.dp).testTag("debug_clear_logs_btn")
+                ) {
+                    Icon(
+                        imageVector = LinDoIcons.Trash,
+                        contentDescription = LinDoMessagesCopy.CLEAR_LOGS_ACTION.text,
+                        modifier = Modifier.size(16.dp),
+                        tint = palette.inkSecondary
+                    )
+                }
+            }
+        }
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().testTag("debug_diagnostics_sheet"),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = platformCopy("选择时间范围导出本地运行日志用于排查异常，导出时会自动剔除 Cookie、Token 等隐私信息。", "Chọn khoảng thời gian để xuất nhật ký chạy cục bộ nhằm tìm sự cố; khi xuất sẽ tự loại bỏ Cookie, Token và thông tin riêng tư."),
+                fontSize = 12.8.sp,
+                lineHeight = 18.5.sp,
+                color = palette.inkSecondary
+            )
+
+            AnimatedVisibility(visible = showClearConfirm) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(if (palette.isLightweight) 4.dp else 8.dp))
+                        .background(palette.subtleSurface)
+                        .padding(horizontal = 11.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = platformCopy("清空本地已记录的日志？", "Xóa nhật ký đã ghi cục bộ?"),
+                        fontSize = 12.sp,
+                        color = palette.inkSecondary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = platformCopy("取消", "Hủy bỏ"),
+                        fontSize = 12.sp,
+                        color = palette.inkTertiary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable { showClearConfirm = false }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                    Text(
+                        text = LinDoMessagesCopy.CLEAR_LOGS_ACTION.text,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFEF4444),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable {
+                                showClearConfirm = false
+                                LinDoDiagnosticLogger.clearAllLogs()
+                                statusBanner = DiagnosticNotice(
+                                    LinDoMessagesCopy.CLEARED_ALL_DIAGNOSTIC_LOGS.text,
+                                    success = true
+                                )
+                            }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
                 }
             }
 
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                val (sessionHealthy, hasCfClearance, guardCooling) = statusSnapshot
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(LinDoDiagnosticLogger.APP_VERSION_DISPLAY, fontSize = 12.sp, color = palette.inkSecondary,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    val count = platformCopy("${allEntries.size} 条", "${allEntries.size} mục")
-                    val size = if (diskSizeBytes > 0) String.format(java.util.Locale.US, " · %.1f KB", diskSizeBytes / 1024.0) else ""
-                    Text(count + size, color = palette.inkSecondary, fontSize = 12.sp)
-                }
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    DiagnosticStatus(
-                        dotColor = if (sessionHealthy) Color(0xFF10B981) else palette.inkTertiary,
-                        label = if (sessionHealthy) platformCopy("已登录", "Đã đăng nhập") else platformCopy("访客模式", "Chế độ khách")
-                    )
-                    DiagnosticStatus(
-                        dotColor = when {
-                            guardCooling -> Color(0xFFF59E0B)
-                            hasCfClearance -> Color(0xFF10B981)
-                            else -> palette.inkTertiary
-                        },
-                        label = when {
-                            guardCooling -> platformCopy("保护冷却中", "Đang tạm dừng bảo vệ")
-                            hasCfClearance -> platformCopy("已有 CF 凭证", "Đã có chứng chỉ CF")
-                            else -> platformCopy("通道就绪", "Kênh sẵn sàng")
-                        }
-                    )
-                    val echSnap = do_.linux.lindo.core.network.EchRoutingPolicy.snapshot
-                    if (echSnap.supported) {
-                        DiagnosticStatus(
-                            dotColor = if (echSnap.active) Color(0xFF10B981) else palette.inkTertiary,
-                            label = if (echSnap.active) platformCopy("ECH 已开启", "Đã bật ECH") else platformCopy("ECH 默认", "ECH mặc định")
+            DiagnosticTimeRangeGrid(
+                selected = range,
+                enabled = !exporting && !sending,
+                onSelect = { range = it }
+            )
+
+            if (canSend) {
+                Column {
+                    HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 42.dp)
+                            .toggleable(
+                                value = share,
+                                enabled = !exporting && !sending,
+                                role = Role.Checkbox
+                            ) { share = it }
+                            .padding(top = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        Checkbox(
+                            checked = share,
+                            onCheckedChange = null,
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = palette.publishBtnBg,
+                                checkmarkColor = palette.publishBtnContent,
+                                uncheckedColor = palette.inkTertiary
+                            )
+                        )
+                        Text(
+                            text = platformCopy("同时发送给 @${AuthorFeedbackSpec.AUTHOR_USERNAME}", "Đồng thời gửi cho @${AuthorFeedbackSpec.AUTHOR_USERNAME}"),
+                            color = palette.inkPrimary,
+                            fontSize = 13.5.sp
                         )
                     }
                 }
-
-                AnimatedVisibility(visible = statusBanner != null) {
-                    statusBanner?.let { notice ->
-                        val shape = RoundedCornerShape(if (palette.isLightweight) 4.dp else 8.dp)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .semantics { liveRegion = LiveRegionMode.Polite }
-                                .clip(shape)
-                                .background(palette.subtleSurface)
-                                .border(0.5.dp, palette.hairline, shape)
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                if (notice.success) LinDoIcons.Check else LinDoIcons.InfoCircle,
-                                contentDescription = null,
-                                modifier = Modifier.size(14.dp).testTag(
-                                    if (notice.success) "diagnostic_status_success" else "diagnostic_status_info"
-                                ),
-                                tint = if (notice.success) palette.activeChipText else palette.inkSecondary
-                            )
-                            Text(
-                                text = notice.message,
-                                fontSize = 12.sp,
-                                color = palette.inkPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(18.dp)
-                ) {
-                    DiagnosticFilterTab.entries.forEach { tab ->
-                        val active = selectedTab == tab
-                        val count = tab.category?.let { categoryCounts[it] ?: 0 } ?: allEntries.size
-                        Box(
-                            Modifier.heightIn(min = 40.dp).pointerHoverIcon(PointerIcon.Hand)
-                                .selectable(active, role = Role.Tab) { selectedTab = tab },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(tab.labelCopy.text, fontSize = 14.sp,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (active) palette.inkPrimary else palette.inkSecondary)
-                                if (count > 0) Text(count.toString(), fontSize = 11.sp, color = palette.inkSecondary)
-                            }
-                            if (active) Box(Modifier.align(Alignment.BottomCenter).size(16.dp, 3.dp)
-                                .background(palette.tabIndicatorColor, CircleShape))
-                        }
-                    }
-                }
             }
 
-            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-
-            // 4. 扁平化 0.5dp 内缩分割线列表（彻底告别厚重粗糙的方框堆叠）
-            if (entries.isEmpty()) {
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    LinDoEmptyState(message = LinDoMessagesCopy.NO_MATCHING_DIAGNOSTIC_LOGS.text)
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(vertical = 2.dp)
-                ) {
-                    itemsIndexed(collapsedEntries, key = { _, it -> it.entry.id }) { index, collapsed ->
-                        val entry = collapsed.entry
-                        val repeatCount = collapsed.repeatCount
-                        var expanded by remember(entry.id) { mutableStateOf(entry.category == DiagnosticCategory.CRASH) }
-                        val parsed = remember(entry.id, entry.summary) { parseCleanDiagnosticSummary(entry) }
-                        val compactTime = remember(entry.id, entry.timestampIso) { formatCompactTimestamp(entry.timestampIso) }
-                        val dotColor = when (entry.level) {
-                            DiagnosticLevel.FATAL, DiagnosticLevel.ERROR -> Color(0xFFEF4444)
-                            DiagnosticLevel.WARN -> Color(0xFFF59E0B)
-                            DiagnosticLevel.INFO -> if (entry.category == DiagnosticCategory.AUTH) Color(0xFF10B981) else Color(0xFF3B82F6)
-                        }
-
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .pointerHoverIcon(PointerIcon.Hand)
-                                .clickable { expanded = !expanded }
-                                .padding(horizontal = 16.dp, vertical = 11.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.Top,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .padding(top = 6.dp)
-                                        .size(6.5.dp)
-                                        .clip(CircleShape)
-                                        .background(dotColor)
-                                )
-
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = "${entry.category.labelZh} · ${levelLabelZh(entry.level)}",
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = dotColor
-                                        )
-                                        if (entry.tag.isNotBlank() && entry.tag != "App") {
-                                            Text(
-                                                text = entry.tag,
-                                                fontSize = 11.5.sp,
-                                                color = palette.inkTertiary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        parsed.badgeLabel?.let { badge ->
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(4.dp))
-                                                    .background(dotColor.copy(alpha = 0.12f))
-                                                    .padding(horizontal = 5.dp, vertical = 1.dp)
-                                            ) {
-                                                Text(
-                                                    text = badge,
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = dotColor
-                                                )
-                                            }
-                                        }
-                                        if (repeatCount > 1) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(CircleShape)
-                                                    .background(palette.subtleSurface)
-                                                    .border(0.5.dp, palette.hairline, CircleShape)
-                                                    .padding(horizontal = 5.5.dp, vertical = 0.5.dp)
-                                            ) {
-                                                Text(
-                                                    text = "×$repeatCount",
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = palette.inkSecondary
-                                                )
-                                            }
-                                        }
-                                        Spacer(Modifier.weight(1f))
-                                        parsed.latencyLabel?.let { lat ->
-                                            Text(
-                                                text = lat,
-                                                fontSize = 11.sp,
-                                                color = palette.inkTertiary
-                                            )
-                                        }
-                                        Text(
-                                            text = compactTime,
-                                            fontSize = 11.sp,
-                                            color = palette.inkTertiary
-                                        )
-                                    }
-
-                                    Text(
-                                        text = parsed.displayTitle,
-                                        fontSize = 13.2.sp,
-                                        lineHeight = 19.sp,
-                                        color = palette.inkPrimary,
-                                        maxLines = if (expanded) 6 else 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-
-                                    AnimatedVisibility(visible = expanded) {
-                                        Column(
-                                            modifier = Modifier
-                                                .padding(top = 6.dp)
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(palette.subtleSurface)
-                                                .border(0.5.dp, palette.hairline, RoundedCornerShape(8.dp))
-                                                .padding(10.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Text(
-                                                text = entry.timestampIso,
-                                                fontSize = 10.5.sp,
-                                                fontFamily = FontFamily.Monospace,
-                                                color = palette.inkTertiary
-                                            )
-                                            SelectionContainer {
-                                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                    Text(
-                                                        text = entry.summary,
-                                                        fontSize = 11.5.sp,
-                                                        lineHeight = 16.5.sp,
-                                                        fontFamily = FontFamily.Monospace,
-                                                        color = palette.inkPrimary
-                                                    )
-                                                    if (!entry.detail.isNullOrBlank()) {
-                                                        HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-                                                        Text(
-                                                            text = entry.detail,
-                                                            fontSize = 11.sp,
-                                                            lineHeight = 16.sp,
-                                                            fontFamily = FontFamily.Monospace,
-                                                            color = palette.inkSecondary
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Icon(
-                                    imageVector = if (expanded) LinDoIcons.ChevronUp else LinDoIcons.ChevronDown,
-                                    contentDescription = null,
-                                    modifier = Modifier
-                                        .padding(top = 4.dp)
-                                        .size(14.dp),
-                                    tint = palette.inkTertiary.copy(alpha = 0.7f)
-                                )
-                            }
-                        }
-
-                        if (index < collapsedEntries.lastIndex) {
-                            HorizontalDivider(
-                                thickness = 0.5.dp,
-                                color = palette.hairline,
-                                modifier = Modifier.padding(start = 32.dp, end = 16.dp)
-                            )
-                        }
+            AnimatedVisibility(visible = statusBanner != null) {
+                statusBanner?.let { notice ->
+                    val shape = RoundedCornerShape(if (palette.isLightweight) 4.dp else 8.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { liveRegion = LiveRegionMode.Polite }
+                            .clip(shape)
+                            .background(palette.subtleSurface)
+                            .border(0.5.dp, palette.hairline, shape)
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (notice.success) LinDoIcons.Check else LinDoIcons.InfoCircle,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp).testTag(
+                                if (notice.success) "diagnostic_status_success" else "diagnostic_status_info"
+                            ),
+                            tint = if (notice.success) palette.activeChipText else palette.inkSecondary
+                        )
+                        Text(
+                            text = notice.message,
+                            fontSize = 12.sp,
+                            color = palette.inkPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
         }
-    }
-
-    if (showClearConfirm) {
-        LinDoConfirmDialog(
-            title = platformCopy("清空诊断日志？", "Xóa nhật ký chẩn đoán?"),
-            confirmLabel = LinDoMessagesCopy.CLEAR_LOGS_ACTION.text,
-            detail = platformCopy("本地保存的网络与异常诊断记录将被清空，不影响登录状态与草稿。", "Nhật ký mạng và lỗi trên thiết bị sẽ bị xóa. Phiên đăng nhập và bản nháp vẫn được giữ lại."),
-            destructive = true,
-            onDismiss = { showClearConfirm = false },
-            onConfirm = {
-                showClearConfirm = false
-                LinDoDiagnosticLogger.clearAllLogs()
-                statusBanner = DiagnosticNotice(LinDoMessagesCopy.CLEARED_ALL_DIAGNOSTIC_LOGS.text, success = true)
-            }
-        )
-    }
-}
-
-@Composable
-private fun DiagnosticStatus(
-    dotColor: Color,
-    label: String
-) {
-    val palette = LocalPalette.current
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(5.5.dp)
-                .clip(CircleShape)
-                .background(dotColor)
-        )
-        Text(
-            text = label,
-            fontSize = 11.sp,
-            color = palette.inkSecondary,
-            maxLines = 1
-        )
     }
 }

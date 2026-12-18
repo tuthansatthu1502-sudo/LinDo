@@ -51,6 +51,8 @@ pub struct PinnedTopicRecord {
     pub author_username: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub author_avatar_template: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub op_verified: bool,
     #[serde(default)]
     pub pinned_at: i64,
 }
@@ -117,6 +119,7 @@ pub fn normalize_pinned_topics(raw: Vec<PinnedTopicRecord>) -> Vec<PinnedTopicRe
                 break;
             }
         }
+        let op_verified = item.op_verified && !author_username.is_empty();
         out.push(PinnedTopicRecord {
             topic_id: item.topic_id,
             title,
@@ -127,6 +130,7 @@ pub fn normalize_pinned_topics(raw: Vec<PinnedTopicRecord>) -> Vec<PinnedTopicRe
             tags,
             author_username,
             author_avatar_template,
+            op_verified,
             pinned_at: item.pinned_at.max(0),
         });
         if out.len() >= MAX_PINNED_TOPICS {
@@ -164,6 +168,9 @@ pub struct UserPreferences {
     /// "standard" | "lightweight"
     #[serde(default = "default_theme_style")]
     pub theme_style: String,
+    /// "lindo_default" | "linuxdo_web" | "soft_charcoal"
+    #[serde(default = "default_color_scheme_preset")]
+    pub color_scheme_preset: String,
     #[serde(default = "default_font_scale")]
     pub font_scale: f32,
     #[serde(default = "default_split_fraction")]
@@ -204,6 +211,8 @@ pub struct UserPreferences {
     pub multi_tab_browser_click_mode: bool,
     #[serde(default)]
     pub pending_feed_new_topics_only: bool,
+    #[serde(default)]
+    pub enhance_reading: bool,
     #[serde(default = "default_reader_font_family")]
     pub reader_font_family: String,
     #[serde(default)]
@@ -305,6 +314,9 @@ fn default_reader_width_mode() -> String {
 fn default_reader_paper_mode() -> String {
     "theme".to_string()
 }
+fn default_color_scheme_preset() -> String {
+    "lindo_default".to_string()
+}
 
 impl Default for UserPreferences {
     fn default() -> Self {
@@ -312,6 +324,7 @@ impl Default for UserPreferences {
             appearance: default_appearance(),
             theme_option: default_theme_option(),
             theme_style: default_theme_style(),
+            color_scheme_preset: default_color_scheme_preset(),
             font_scale: default_font_scale(),
             split_fraction: default_split_fraction(),
             compact_feed: true,
@@ -332,6 +345,7 @@ impl Default for UserPreferences {
             mouse_side_button_toggle_feed: false,
             multi_tab_browser_click_mode: false,
             pending_feed_new_topics_only: false,
+            enhance_reading: false,
             reader_font_family: default_reader_font_family(),
             reader_font_step: 0,
             reader_width_mode: default_reader_width_mode(),
@@ -1155,6 +1169,9 @@ mod tests {
     fn floating_refresh_preferences_default_off_and_roundtrip() {
         let legacy_prefs: UserPreferences = serde_json::from_str(r#"{"appearance":"dark"}"#).unwrap();
         assert!(!legacy_prefs.floating_refresh_button);
+        // 旧版状态文件没有 enhanceReading / colorSchemePreset 字段时，必须回退默认。
+        assert!(!legacy_prefs.enhance_reading);
+        assert_eq!(legacy_prefs.color_scheme_preset, "lindo_default");
         assert!(!legacy_prefs.show_exact_post_time);
         assert!(!legacy_prefs.expand_floor_replies_by_default);
         assert!(legacy_prefs.compact_adjacent_reply_quote);
@@ -1168,6 +1185,7 @@ mod tests {
         let path = dir.join("tauri_state.json");
         let mut st = PersistedState::default();
         st.preferences.floating_refresh_button = true;
+        st.preferences.enhance_reading = true;
         st.preferences.show_exact_post_time = true;
         st.preferences.expand_floor_replies_by_default = true;
         st.preferences.compact_adjacent_reply_quote = false;
@@ -1177,12 +1195,14 @@ mod tests {
 
         let raw = fs::read_to_string(&path).unwrap();
         assert!(raw.contains("\"floatingRefreshButton\""));
+        assert!(raw.contains("\"enhanceReading\""));
         assert!(raw.contains("\"expandFloorRepliesByDefault\""));
         assert!(raw.contains("\"compactAdjacentReplyQuote\""));
         assert!(raw.contains("\"floatingRefreshEdge\""));
         assert!(raw.contains("\"floatingRefreshYRatio\""));
         let reloaded: PersistedState = serde_json::from_str(&raw).unwrap();
         assert!(reloaded.preferences.floating_refresh_button);
+        assert!(reloaded.preferences.enhance_reading);
         assert!(raw.contains("\"showExactPostTime\""));
         assert!(reloaded.preferences.show_exact_post_time);
         assert!(reloaded.preferences.expand_floor_replies_by_default);
@@ -1238,6 +1258,7 @@ mod tests {
                 ],
                 author_username: " trader ".to_string(),
                 author_avatar_template: "/user_avatar/linux.do/trader/{size}/1.png".to_string(),
+                op_verified: true,
                 pinned_at: -10,
             },
             sample_pinned(101, "Duplicate 101 must be ignored"),

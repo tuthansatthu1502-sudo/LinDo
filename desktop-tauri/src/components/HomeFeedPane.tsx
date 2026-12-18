@@ -119,7 +119,8 @@ const POPULAR_BROWSE_TAGS: readonly string[] = [
 
 const SORT_TABS: Array<{ key: FeedSort; label: string; title: string; authOnly?: boolean }> = [
   { key: "latest", label: "动态", title: "按最新回复与发布时间排序" },
-  { key: "top", label: "热门", title: "按热度与互动排行" },
+  { key: "hot", label: "热门", title: "当前实时高热度讨论话题" },
+  { key: "top", label: "排行榜", title: "按周期热度与互动排行" },
   { key: "new", label: "新帖", title: "近期新发布且尚未浏览的话题", authOnly: true },
   { key: "unread", label: "未读", title: "已跟踪或关注的话题新回复", authOnly: true },
   { key: "follow", label: "关注", title: "关注佬友的最新动态", authOnly: true },

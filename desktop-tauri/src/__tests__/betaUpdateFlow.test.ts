@@ -164,9 +164,9 @@ describe("Desktop opt-in Beta update flow", () => {
     const dialog = activeContainer.querySelector('[role="dialog"]');
     expect(dialog).not.toBeNull();
     expect(dialog!.textContent).toContain("体验 Beta 测试版");
-    expect(dialog!.textContent).toContain("不稳定、闪退或界面调整");
-    expect(dialog!.textContent).toContain("不会触发全局更新弹窗提醒");
-    expect(dialog!.textContent).toContain("直接覆盖升级回正式版");
+    expect(dialog!.textContent).toContain("抢先体验尚未正式发布的新功能与问题修复");
+    expect(dialog!.textContent).toContain("不会触发全局更新打扰");
+    expect(dialog!.textContent).toContain("平滑覆盖升级");
 
     // Clicking 取消 closes cleanly with zero side effects
     const cancelBtn = findExactButton(dialog as HTMLElement, "取消");

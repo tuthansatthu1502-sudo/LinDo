@@ -1078,7 +1078,7 @@ pub async fn order_candidates_by_verified_tls(
     (ips, verified)
 }
 
-fn is_cloudflare_zone_host(clean_host: &str) -> bool {
+pub(crate) fn is_cloudflare_zone_host(clean_host: &str) -> bool {
     clean_host == "challenges.cloudflare.com"
         || clean_host == "cloudflare.com"
         || clean_host.ends_with(".cloudflare.com")

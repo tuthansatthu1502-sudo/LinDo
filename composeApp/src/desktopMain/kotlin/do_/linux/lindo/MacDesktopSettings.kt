@@ -60,14 +60,14 @@ internal object MacDesktopSettings {
             keepTopics = props.getProperty("ui_keep_open_topics")?.toBooleanStrictOrNull() ?: false,
             order = props.getProperty("ui_nav_order"),
             autoOpenFirstTopic = props.getProperty("ui_auto_open_first_topic")?.toBooleanStrictOrNull() ?: false,
-            rememberReadingFloor = props.getProperty("ui_remember_reading_floor")?.toBooleanStrictOrNull() ?: true,
+            rememberReadingFloor = true,
             discoverSectionOrder = props.getProperty("ui_discover_section_order"),
             hideMascot = props.getProperty("ui_hide_mascot")?.toBooleanStrictOrNull() ?: false,
             floatingRefreshButton = props.getProperty("ui_floating_refresh_button")?.toBooleanStrictOrNull() ?: false,
             floatingRefreshOnRight = props.getProperty("ui_floating_refresh_on_right")?.toBooleanStrictOrNull() ?: true,
             floatingRefreshYRatio = props.getProperty("ui_floating_refresh_y_ratio")?.toFloatOrNull() ?: FLOATING_REFRESH_DEFAULT_Y_RATIO,
             expandFloorRepliesByDefault = props.getProperty("ui_expand_floor_replies_by_default")?.toBooleanStrictOrNull() ?: false,
-            compactAdjacentReplyQuote = props.getProperty("ui_compact_adjacent_reply_quote")?.toBooleanStrictOrNull() ?: true,
+            compactAdjacentReplyQuote = true,
             showExactPostTime = props.getProperty("ui_show_exact_post_time")?.toBooleanStrictOrNull() ?: false,
             flatPostStreamLayout = props.getProperty("ui_flat_post_stream_layout")?.toBooleanStrictOrNull() ?: false,
             quickSilentBookmark = props.getProperty("ui_quick_silent_bookmark")?.toBooleanStrictOrNull() ?: false,
@@ -79,7 +79,8 @@ internal object MacDesktopSettings {
             readerPaperMode = props.getProperty("ui_reader_paper_mode") ?: "theme",
             openExternalLinksInAppTab = props.getProperty("ui_open_external_links_in_app_tab")?.toBooleanStrictOrNull() ?: true,
             lockPhonePortrait = props.getProperty("ui_lock_phone_portrait")?.toBooleanStrictOrNull() ?: false,
-            pendingFeedNewTopicsOnly = props.getProperty("ui_pending_feed_new_topics_only")?.toBooleanStrictOrNull() ?: false
+            pendingFeedNewTopicsOnly = props.getProperty("ui_pending_feed_new_topics_only")?.toBooleanStrictOrNull() ?: false,
+            colorSchemePreset = props.getProperty("ui_color_scheme_preset")
         )
     }
 
@@ -108,5 +109,6 @@ internal object MacDesktopSettings {
         props.setProperty("ui_open_external_links_in_app_tab", custom.openExternalLinksInAppTab.toString())
         props.setProperty("ui_lock_phone_portrait", custom.lockPhonePortrait.toString())
         props.setProperty("ui_pending_feed_new_topics_only", custom.pendingFeedNewTopicsOnly.toString())
+        props.setProperty("ui_color_scheme_preset", custom.colorSchemePreset.key)
     }
 }

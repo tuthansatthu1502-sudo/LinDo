@@ -195,8 +195,8 @@ class BetaUpdateUiRegressionTest {
                 waitForIdle()
 
                 onNodeWithText("体验 Beta 测试版").assertIsDisplayed()
-                onNodeWithText("不会触发全局更新弹窗提醒", substring = true).assertIsDisplayed()
-                onNodeWithText("直接覆盖升级回正式版", substring = true).assertIsDisplayed()
+                onNodeWithText("不会触发全局更新打扰", substring = true).assertIsDisplayed()
+                onNodeWithText("平滑覆盖升级", substring = true).assertIsDisplayed()
                 onNodeWithText("取消").assertIsDisplayed()
                 onNodeWithText("检查 Beta 版本").assertIsDisplayed()
 

@@ -131,12 +131,20 @@ describe("UserProfileModal & SafeForumExcerptHtml bio badge media (#177)", () =>
         })
       );
 
+      // Pre-reserved modal height + geometry-matched skeleton while loading (zero vertical jump on hydration)
+      const dialogCard = el.querySelector<HTMLElement>('[role="dialog"]');
+      expect(dialogCard).not.toBeNull();
+      expect(dialogCard!.className).toContain("h-[min(640px,84vh)]");
+      expect(el.querySelector('[data-testid="public-user-card-skeleton"]')).not.toBeNull();
+
       // Flush async profile fetch + media bridge hydration
       for (let i = 0; i < 6; i++) {
         await act(async () => {
           await new Promise((r) => setTimeout(r, 10));
         });
       }
+      expect(el.querySelector('[data-testid="public-user-card-skeleton"]')).toBeNull();
+      expect(dialogCard!.className).toContain("h-[min(640px,84vh)]");
 
       const bio = el.querySelector<HTMLElement>('[data-testid="user-profile-bio-excerpt"]');
       expect(bio).not.toBeNull();

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Lindo everyday fast verification (~20 s - 2 min depending on scope). Use this for routine edits and `dl` preview builds.
-# The slow full gate (`scripts/pre-release-check.sh`) is only for formal Beta / Release tags.
+# Right before cutting a formal Beta / Release tag (`v*`), run the smart pre-release gate `scripts/pre-release-check.sh` (~60-90 s).
 #
 # Usage:
 #   scripts/fast-verify.sh                                  # Desktop TS + Rust, Android unit tests, bytecode gate

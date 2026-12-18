@@ -95,3 +95,103 @@ fun parseShortPostPermalink(rawUrl: String): Int? {
         ?.toIntOrNull()
         ?.takeIf { it > 0 }
 }
+
+sealed interface PastedLinuxDoLinkTarget {
+    val matchedUrl: String
+
+    data class Topic(
+        val topicId: Int,
+        val postNumber: Int? = null,
+        override val matchedUrl: String
+    ) : PastedLinuxDoLinkTarget
+
+    data class Post(
+        val postId: Int,
+        override val matchedUrl: String
+    ) : PastedLinuxDoLinkTarget
+}
+
+private val pastedLinuxDoTokenRegex = Regex(
+    """(?:^|[^A-Za-z0-9.-])((?:https?://|//)?(?:www\.)?linux\.do/(?:t|p)/[^\s<>"'()\[\]{}，。！？；：、）》】」』”’]+)""",
+    RegexOption.IGNORE_CASE
+)
+private val trailingPastedPunctuationChars = charArrayOf(
+    '.', ',', ';', ':', '!', '?', '\'', '"',
+    '，', '。', '！', '？', '；', '：', '、', '）', '】', '》', '」', '』', '”', '’'
+)
+private val doubleLinuxDoPrefixRegex = Regex("""^https?://linux\.do//linux\.do/""", RegexOption.IGNORE_CASE)
+private val bareTopicPathRegex = Regex("""^/t/(\d+)(?:/(\d+|last))?/?$""", RegexOption.IGNORE_CASE)
+private val slugTopicPathRegex = Regex("""^/t/(?!\d+(?:/|$))[^/]+/(\d+)(?:/(\d+|last))?/?$""", RegexOption.IGNORE_CASE)
+private val postPermalinkPathRegex = Regex("""^/p/(\d+)/?$""", RegexOption.IGNORE_CASE)
+private val postHashFragmentRegex = Regex("""^#post_(\d+)$""", RegexOption.IGNORE_CASE)
+
+/**
+ * Extracts a `linux.do` / `www.linux.do` topic URL (`/t/...`) or short post permalink (`/p/{postId}`)
+ * pasted or typed into a search input — tolerating scheme-less `linux.do/t/...`, `#post_N`, `/last`,
+ * raw or percent-encoded Chinese slugs, and mixed WeChat / Telegram / Feishu / Markdown share copy.
+ */
+fun extractPastedLinuxDoTopicLink(rawInput: String): PastedLinuxDoLinkTarget? {
+    if (!rawInput.contains("linux.do/", ignoreCase = true)) return null
+    for (match in pastedLinuxDoTokenRegex.findAll(rawInput)) {
+        val rawCandidate = match.groupValues.getOrNull(1).orEmpty()
+            .trimEnd(*trailingPastedPunctuationChars)
+            .trim()
+        if (rawCandidate.isEmpty()) continue
+        val normalized = when {
+            rawCandidate.startsWith("//") -> "https:$rawCandidate"
+            doubleLinuxDoPrefixRegex.containsMatchIn(rawCandidate) ->
+                rawCandidate.replaceFirst(doubleLinuxDoPrefixRegex, "https://linux.do/")
+            rawCandidate.startsWith("linux.do/", ignoreCase = true) ||
+                rawCandidate.startsWith("www.linux.do/", ignoreCase = true) -> "https://$rawCandidate"
+            rawCandidate.startsWith("https://", ignoreCase = true) ||
+                rawCandidate.startsWith("http://", ignoreCase = true) -> rawCandidate
+            else -> continue
+        }
+        val schemeSep = normalized.indexOf("://")
+        if (schemeSep <= 0) continue
+        val afterScheme = normalized.substring(schemeSep + 3)
+        val hashIdx = afterScheme.indexOf('#')
+        val beforeHash = if (hashIdx >= 0) afterScheme.substring(0, hashIdx) else afterScheme
+        val fragment = if (hashIdx >= 0) afterScheme.substring(hashIdx) else ""
+        val queryIdx = beforeHash.indexOf('?')
+        val beforeQuery = if (queryIdx >= 0) beforeHash.substring(0, queryIdx) else beforeHash
+        val slashIdx = beforeQuery.indexOf('/')
+        if (slashIdx <= 0) continue
+        val authority = beforeQuery.substring(0, slashIdx).lowercase()
+        val host = authority.substringBefore(':')
+        val port = authority.substringAfter(':', "")
+        if (host != "linux.do" && host != "www.linux.do") continue
+        if (port.isNotEmpty() && port != "443" && port != "80") continue
+
+        val cleanPath = beforeQuery.substring(slashIdx).replace(Regex("/{2,}"), "/")
+        val topicMatch = bareTopicPathRegex.matchEntire(cleanPath)
+            ?: slugTopicPathRegex.matchEntire(cleanPath)
+        if (topicMatch != null) {
+            val topicId = topicMatch.groupValues[1].toIntOrNull()?.takeIf { it > 0 } ?: continue
+            val seg2 = topicMatch.groupValues.getOrNull(2).orEmpty()
+            val pathFloor = when {
+                seg2.equals("last", ignoreCase = true) -> 999_999
+                seg2.isNotEmpty() -> seg2.toIntOrNull()?.takeIf { it > 0 }
+                else -> null
+            }
+            val hashFloor = if (pathFloor == null && fragment.isNotEmpty()) {
+                postHashFragmentRegex.matchEntire(fragment)?.groupValues?.getOrNull(1)
+                    ?.toIntOrNull()?.takeIf { it > 0 }
+            } else null
+            return PastedLinuxDoLinkTarget.Topic(
+                topicId = topicId,
+                postNumber = pathFloor ?: hashFloor,
+                matchedUrl = normalized
+            )
+        }
+        val postMatch = postPermalinkPathRegex.matchEntire(cleanPath)
+        if (postMatch != null) {
+            val postId = postMatch.groupValues[1].toIntOrNull()?.takeIf { it > 0 } ?: continue
+            return PastedLinuxDoLinkTarget.Post(
+                postId = postId,
+                matchedUrl = normalized
+            )
+        }
+    }
+    return null
+}

@@ -1,5 +1,4 @@
 package do_.linux.lindo.ui
-
 import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.core.links.NativeFeature
@@ -34,10 +33,12 @@ internal fun CopyFeatureLink(item: NativeFeature) {
     Box {
         val copied = result == platformCopy("已复制", "Đã sao chép")
         LaunchedEffect(copied) { if (copied) { kotlinx.coroutines.delay(1500); result = "" } }
-        IconButton(onClick = { menu = true; result = "" },
-            modifier = Modifier.semantics { if (copied) stateDescription = platformCopy("已复制", "Đã sao chép") }) {
+        IconButton(
+            onClick = { menu = true; result = "" },
+            modifier = Modifier.size(34.dp).semantics { if (copied) stateDescription = platformCopy("已复制", "Đã sao chép") }
+        ) {
             Icon(if (copied) LinDoIcons.Check else LinDoIcons.Link,
-                platformCopy("分享功能链接 · ", "Chia sẻ liên kết tính năng · ") + item.path, Modifier.size(18.dp),
+                platformCopy("分享功能链接 · ", "Chia sẻ liên kết tính năng · ") + item.path, Modifier.size(16.dp),
                 tint = if (copied) palette.activeChipText else palette.inkSecondary)
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false },
@@ -51,10 +52,10 @@ internal fun CopyFeatureLink(item: NativeFeature) {
                     if (result == platformCopy("已复制", "Đã sao chép")) menu = false
                 }
                 DropdownMenuItem(text = { Text(platformCopy("复制页面链接", "Sao chép liên kết trang"), color = palette.inkPrimary, fontSize = LinDoTokens.Sub) },
-                    leadingIcon = { Icon(LinDoIcons.Link, null, Modifier.size(18.dp), palette.inkSecondary) },
+                    leadingIcon = { Icon(LinDoIcons.Link, null, Modifier.size(17.dp), palette.inkSecondary) },
                     onClick = { copy(item.url) })
                 DropdownMenuItem(text = { Text(platformCopy("复制为 Markdown", "Sao chép dạng Markdown"), color = palette.inkPrimary, fontSize = LinDoTokens.Sub) },
-                    leadingIcon = { Icon(LinDoIcons.Code, null, Modifier.size(18.dp), palette.inkSecondary) },
+                    leadingIcon = { Icon(LinDoIcons.Code, null, Modifier.size(17.dp), palette.inkSecondary) },
                     onClick = { copy(item.markdown()) })
             }
         }
@@ -99,10 +100,12 @@ internal fun FeaturePicker(selected: String, insert: (String) -> Unit) {
 internal fun BetaCheckPrompt(close: () -> Unit, feedback: (String?) -> Unit) {
     val scope = rememberCoroutineScope()
     var checking by remember { mutableStateOf(false) }
-    LinDoConfirmDialog(
+    SettingsConfirmation(
         title = platformCopy("体验 Beta 测试版", "Dùng thử bản Beta"),
-        detail = platformCopy("我的 → Beta 版本 · 当前 ${do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger.APP_VERSION_NAME}\n\nBeta 版本包含尚未正式发布的改进，可能不稳定。仅手动获取，不会触发全局更新弹窗提醒。正式版发布后可直接覆盖升级回正式版。检查后由你选择是否下载。", "Của tôi → Bản Beta · Hiện tại ${do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger.APP_VERSION_NAME}\n\nBản Beta có cải tiến chưa phát hành chính thức, có thể không ổn định. Chỉ tải thủ công, không hiện hộp thoại nhắc cập nhật chung. Khi có bản chính thức có thể cài đè về bản chính thức. Sau khi kiểm tra, bạn tự chọn có tải hay không."),
-        confirmLabel = platformCopy("检查 Beta 版本", "Kiểm tra bản Beta"), busy = checking,
+        subtitle = "v${do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger.APP_VERSION_NAME}",
+        confirmLabel = platformCopy("检查 Beta 版本", "Kiểm tra bản Beta"),
+        busy = checking,
+        showCloseIcon = true,
         titleAction = { CopyFeatureLink(NativeFeature.BETA) },
         onDismiss = close,
         onConfirm = {
@@ -123,7 +126,14 @@ internal fun BetaCheckPrompt(close: () -> Unit, feedback: (String?) -> Unit) {
                 }
             }
         }
-    )
+    ) {
+        Text(
+            text = platformCopy("抢先体验尚未正式发布的新功能与问题修复。测试版仅在此手动检查获取，不会触发全局更新打扰；正式版发布后可随时平滑覆盖升级，不影响本地数据。", "Dùng thử sớm tính năng mới và bản sửa lỗi chưa phát hành chính thức. Bản thử nghiệm chỉ kiểm tra thủ công ở đây, không làm phiền cập nhật toàn cục; khi bản chính thức ra có thể nâng cấp đè mượt mà, không ảnh hưởng dữ liệu."),
+            color = LocalPalette.current.inkSecondary,
+            fontSize = 13.5.sp,
+            lineHeight = 20.sp
+        )
+    }
 }
 
 @Composable
@@ -133,11 +143,12 @@ internal fun FeatureOverlay(
 ) {
     var feedback by remember { mutableStateOf<String?>(null) }
     feedback?.let { text ->
-        SettingsPanel(platformCopy("Beta 版本", "Bản Beta"), onDismiss = { feedback = null }) {
-            Spacer(Modifier.height(12.dp))
+        SettingsPanel(platformCopy("Beta 版本", "Bản Beta"), onDismiss = { feedback = null }, showCloseIcon = true) {
             Text(text, color = LocalPalette.current.inkSecondary, fontSize = LinDoTokens.Sub)
-            Spacer(Modifier.height(18.dp))
-            SettingsAction(platformCopy("知道了", "Đã hiểu"), { feedback = null }, Modifier.fillMaxWidth(), primary = true)
+            Spacer(Modifier.height(16.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                SettingsAction(platformCopy("知道了", "Đã hiểu"), { feedback = null }, primary = true)
+            }
         }
     }
     when (item) {
@@ -145,17 +156,12 @@ internal fun FeatureOverlay(
         NativeFeature.BETA -> BetaCheckPrompt(close) { feedback = it }
         NativeFeature.DIAGNOSTICS -> DebugDiagnosticsSheet(onChat = onDiagnosticChat, onDismiss = close)
         else -> SettingsPanel(
-            title = item.path.substringAfter(" → "), onDismiss = close,
-            titleAction = {
-                CopyFeatureLink(item)
-                IconButton(onClick = close) {
-                    Icon(LinDoIcons.Close, platformCopy("关闭", "Đóng"), Modifier.size(18.dp), LocalPalette.current.inkSecondary)
-                }
-            }
+            title = item.path.substringAfter(" → "),
+            onDismiss = close,
+            showCloseIcon = true,
+            titleAction = { CopyFeatureLink(item) }
         ) {
-            Spacer(Modifier.height(8.dp))
             val palette = LocalPalette.current
-            // In dark mode the default subtle and elevated surfaces have the same colour.
             val controls = if (palette.subtleSurface == palette.elevatedCardSurface) palette.copy(
                 subtleSurface = palette.inkPrimary.copy(alpha = 0.07f).compositeOver(palette.elevatedCardSurface)
             ) else palette
@@ -206,8 +212,12 @@ internal fun GuestWelcomeChoice(browse: () -> Unit) {
 
 @Composable
 internal fun GuestPreferenceRow() {
-    SettingsToggleRow(LinDoIcons.User, platformCopy("下次打开直接看帖", "Lần sau mở thẳng vào bài viết"), GuestStartup.choice == GuestChoice.BROWSE,
-        hint = platformCopy("仅在未登录时生效", "Chỉ áp dụng khi chưa đăng nhập")) {
+    SettingsToggleRow(
+        icon = LinDoIcons.User,
+        title = platformCopy("下次打开直接看帖", "Lần sau mở thẳng vào bài viết"),
+        checked = GuestStartup.choice == GuestChoice.BROWSE,
+        info = platformCopy("未登录时打开应用直接进入首页看帖，跳过欢迎登录引导页。", "Khi chưa đăng nhập, mở ứng dụng vào thẳng trang chủ xem bài, bỏ qua trang chào đăng nhập.")
+    ) {
         GuestStartup.select(if (it) GuestChoice.BROWSE else GuestChoice.WELCOME)
     }
 }

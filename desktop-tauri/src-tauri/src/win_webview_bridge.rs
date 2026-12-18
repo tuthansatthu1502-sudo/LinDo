@@ -4,7 +4,7 @@ use crate::bridge::NO_NAVIGATION_ERROR;
 use crate::platform_bridge::{
     build_win_async_cancel_js, build_win_async_isolated_js, build_win_async_launch_js,
     build_win_async_poll_js, format_windows_memory_diag, next_win_async_poll_delay_ms,
-    WinWebViewProcSample,
+    should_block_hidden_bridge_subresource, WinWebViewProcSample,
 };
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -21,9 +21,14 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PROCESS_KIND, COREWEBVIEW2_PROCESS_KIND_BROWSER, COREWEBVIEW2_PROCESS_KIND_GPU,
     COREWEBVIEW2_PROCESS_KIND_PPAPI_BROKER, COREWEBVIEW2_PROCESS_KIND_PPAPI_PLUGIN,
     COREWEBVIEW2_PROCESS_KIND_RENDERER, COREWEBVIEW2_PROCESS_KIND_SANDBOX_HELPER,
-    COREWEBVIEW2_PROCESS_KIND_UTILITY,
+    COREWEBVIEW2_PROCESS_KIND_UTILITY, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
 };
-use webview2_com::{take_pwstr, GetCookiesCompletedHandler, NavigationStartingEventHandler, NavigationCompletedEventHandler};
+use webview2_com::{
+    take_pwstr, GetCookiesCompletedHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, WebResourceRequestedEventHandler,
+};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2NavigationCompletedEventArgs2, COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED,
 };
@@ -40,6 +45,8 @@ static BRIDGE_ORIGIN_404: AtomicBool = AtomicBool::new(false);
 static BRIDGE_INTERACTIVE: AtomicBool = AtomicBool::new(false);
 static CHALLENGE: crate::platform_bridge::DocumentChallenge = crate::platform_bridge::DocumentChallenge::new();
 static MAIN_MEMORY_LOW: AtomicBool = AtomicBool::new(false);
+static HIDDEN_BOOTSTRAP_ONLY: AtomicBool = AtomicBool::new(false);
+static BRIDGE_PARKED_BLANK: AtomicBool = AtomicBool::new(true);
 static POST_CHALLENGE_NAVS: AtomicU64 = AtomicU64::new(0);
 static EVAL_SEQ: AtomicU64 = AtomicU64::new(1);
 static RELOAD_EPOCH: AtomicU64 = AtomicU64::new(0);
@@ -243,6 +250,8 @@ pub async fn collect_windows_memory_diag(app: &AppHandle) -> Option<String> {
         samples.extend(sample_webview_env_processes(&bridge_wv, "forum").await);
         if bridge_wv.is_visible().unwrap_or(false) {
             "visible"
+        } else if BRIDGE_PARKED_BLANK.load(Ordering::Acquire) {
+            "parked"
         } else {
             "hidden"
         }
@@ -513,6 +522,59 @@ fn observe_main_document(wv: &WebviewWindow, app: &AppHandle) -> Result<(), Stri
             log::warn!("WebView2 main navigation reporting unavailable");
         }
         let _ = core.add_ContentLoading(&content, &mut token);
+
+        // Block Discourse's ~35 MB Ember SPA JS/CSS/WebFont bundles strictly during hidden
+        // `/about` fetch-origin bootstrap so V8 never compiles an 800 MB+ SPA heap in the background.
+        // Interactive `SiteWindow` login/OTP/verification and `/cdn-cgi/*` challenges remain 100% untouched.
+        let env = platform.environment();
+        for pattern in ["https://linux.do/*", "https://*.linux.do/*", "https://*.ldstatic.com/*"] {
+            let filter = HSTRING::from(pattern);
+            for ctx in [
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT,
+            ] {
+                let _ = core.AddWebResourceRequestedFilter(&filter, ctx);
+            }
+        }
+        let resource_handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+            if !HIDDEN_BOOTSTRAP_ONLY.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            let Some(args) = args else { return Ok(()) };
+            let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
+            if args.ResourceContext(&mut ctx).is_err() {
+                return Ok(());
+            }
+            let kind = if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT {
+                "script"
+            } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET {
+                "stylesheet"
+            } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT {
+                "font"
+            } else {
+                return Ok(());
+            };
+            let Ok(req) = args.Request() else { return Ok(()) };
+            let mut uri = PWSTR::null();
+            if req.Uri(&mut uri).is_err() {
+                return Ok(());
+            }
+            let raw_uri = take_pwstr(uri);
+            if should_block_hidden_bridge_subresource(true, kind, &raw_uri) {
+                if let Ok(resp) = env.CreateWebResourceResponse(
+                    None,
+                    204,
+                    &HSTRING::from("No Content"),
+                    &HSTRING::from("Cache-Control: no-store"),
+                ) {
+                    let _ = args.SetResponse(&resp);
+                }
+            }
+            Ok(())
+        }));
+        let mut res_token = 0;
+        let _ = core.add_WebResourceRequested(&resource_handler, &mut res_token);
     }).map_err(|e| e.to_string())
 }
 
@@ -1037,6 +1099,7 @@ pub async fn native_call(
             Ok(json!({}))
         }
         "show" => {
+            HIDDEN_BOOTSTRAP_ONLY.store(false, Ordering::Release);
             let wv = ensure_bridge_window(&app)?;
             set_window_memory_low(&wv, false);
             VERIFY_CANCELLED.store(false, Ordering::SeqCst);
@@ -1068,6 +1131,25 @@ pub async fn native_call(
                 set_window_memory_low(&wv, true);
             }
             Ok(json!({}))
+        }
+        "parkIdle" => {
+            if let Some(wv) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
+                if !wv.is_visible().unwrap_or(false) {
+                    HIDDEN_BOOTSTRAP_ONLY.store(true, Ordering::Release);
+                    BRIDGE_PARKED_BLANK.store(true, Ordering::Release);
+                    BRIDGE_LOADING.store(false, Ordering::Release);
+                    DOCUMENT_PENDING.store(false, Ordering::Release);
+                    MAIN_STATUS.store(0, Ordering::Release);
+                    CHALLENGE.begin_round();
+                    let blank_url: Url = "about:blank"
+                        .parse()
+                        .map_err(|e| format!("Invalid blank URL: {e}"))?;
+                    let _ = wv.navigate(blank_url);
+                    set_window_memory_low(&wv, true);
+                    return Ok(json!({ "parked": true }));
+                }
+            }
+            Ok(json!({ "parked": false }))
         }
         "status" => {
             let cancelled = VERIFY_CANCELLED.load(Ordering::SeqCst);
@@ -1163,6 +1245,13 @@ pub async fn native_call(
             if !valid {
                 return Err("非法跳转域名".to_string());
             }
+            let bg_bootstrap = params
+                .get("backgroundBootstrap")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+                && !wv.is_visible().unwrap_or(false);
+            HIDDEN_BOOTSTRAP_ONLY.store(bg_bootstrap, Ordering::Release);
+            BRIDGE_PARKED_BLANK.store(parsed.as_str() == "about:blank", Ordering::Release);
             wv.navigate(parsed)
                 .map_err(|e| format!("WebView2 导航失败: {e}"))?;
             Ok(json!({}))

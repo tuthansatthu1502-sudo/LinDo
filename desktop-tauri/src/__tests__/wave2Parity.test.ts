@@ -357,6 +357,18 @@ describe("forum writing and reading", () => {
     expect(invokeMock).toHaveBeenCalledWith("site_request", expect.objectContaining({
       url: "https://linux.do/tags/c/develop/4/kotlin/l/top.json?no_definitions=true&period=weekly",
     }));
+
+    invokeMock.mockClear();
+    await fetchTopicFeed({ sort: "hot" });
+    expect(invokeMock).toHaveBeenCalledWith("site_request", expect.objectContaining({
+      url: "https://linux.do/hot.json?no_definitions=true",
+    }));
+
+    invokeMock.mockClear();
+    await fetchTopicFeed({ sort: "hot", categoryId: 4, tag: "kotlin", page: 1 });
+    expect(invokeMock).toHaveBeenCalledWith("site_request", expect.objectContaining({
+      url: "https://linux.do/tags/c/develop/4/kotlin/l/hot.json?no_definitions=true&page=1",
+    }));
   });
 
   it("uses the follow cursor after filtering and lists each topic once", async () => {

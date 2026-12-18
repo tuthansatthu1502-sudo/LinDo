@@ -45,7 +45,8 @@ it.each([
     expect(keys("全站搜索")).toEqual([mod, "K"]);
     expect(keys("插入链接")).toEqual([mod, "K"]);
     expect(keys("关闭当前标签")).toEqual([mod, "W"]);
-    expect(guide.textContent).toContain("保留多个打开的帖子");
+    expect(guide.textContent).toContain("多标签页阅读");
+    expect(guide.textContent).toContain("我的 → 导航与交互");
     expect(keys("展开或收起阅读栏")).toEqual([mod, "Shift", "\\"]);
     expect(keys("为选中文字添加链接")).toEqual([mod, "V"]);
     expect(keys("发送短评")).toEqual(["Enter"]);
@@ -53,7 +54,7 @@ it.each([
     expect(keys("发送消息")).toEqual(["Enter"]);
     expect(keys("换行")).toEqual(["Shift", "Enter"]);
     expect(guide.textContent?.includes("退出 Lindo")).toBe(platform === "linux");
-    act(() => button("佬友定制").click());
+    act(() => toggle.click());
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(onUpdatePreferences).not.toHaveBeenCalled();
   } finally {

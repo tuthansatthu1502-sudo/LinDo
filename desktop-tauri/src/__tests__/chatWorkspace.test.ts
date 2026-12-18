@@ -106,7 +106,10 @@ it("never replays a challenged receipt on focus, re-render or switching back", a
     Object.defineProperty(document.querySelector(".chat-log")!, "clientHeight", { value: 120 });
     await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
     expect(view.requests).toEqual(["GET-7-0","PUT-7-0","GET-8-0","GET-7-0"]);
-    expect(document.querySelectorAll(".chat-room b")).toHaveLength(2);
+    // Room 7 was visibly read (badge cleared locally & queued for post-verify sync) without replaying PUT-7-0; room 8 remains unread
+    expect(document.querySelector(".chat-room:nth-of-type(1) b")).toBeNull();
+    expect(document.querySelector(".chat-room:nth-of-type(2) b")).toBeTruthy();
+    expect(document.querySelectorAll(".chat-room b")).toHaveLength(1);
   } finally { focus.mockRestore(); vi.useRealTimers(); await view.stop(); }
 });
 
@@ -855,6 +858,162 @@ it("auto-fetches new messages when channel lastId advances at bottom, and shows 
     await act(async () => { document.querySelector<HTMLButtonElement>(".chat-jump")!.click(); });
     expect(Array.from(document.querySelectorAll(".chat-log article")).map(a => a.getAttribute("data-message"))).toEqual(["10", "11", "12", "13"]);
   } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("recovers from transient 429 rate-limit cooldown on markChatRead and clears stuck unread badge even when memberRead >= latest or syncLatestSilently advances version", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  mockWindows("main");
+
+  let putAttempts = 0;
+  let serverIds = [70];
+  mockIPC((cmd, args: any) => {
+    if (cmd !== "site_request") return {};
+    if (args.method === "GET") return result(...serverIds);
+    if (args.method === "PUT") {
+      putAttempts += 1;
+      if (putAttempts === 1) {
+        // Non-challenge Discourse/local 429 rate-limit (matches real user log 06:40:23Z)
+        return {
+          status: 429,
+          isChallenge: false,
+          rateLimitedMs: 1200,
+          diag: { localCooldown: true, isChallenge429: false },
+          body: JSON.stringify({ error_type: "rate_limit", extras: { wait_seconds: 1 } }),
+        };
+      }
+      return { status: 200, body: '{"success":"OK"}' };
+    }
+    return {};
+  });
+
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  const render = (lastId: number | undefined, memberRead: number | undefined, updates?: Record<number, number>) =>
+    act(async () =>
+      root.render(
+        createElement(TestChatWorkspace, {
+          initial: 7,
+          username: "reader",
+          // Simulate stuck unread=1 even when memberRead === 70 and lastId is omitted (deleted tail message / tracking drift)
+          channels: [{ id: 7, title: "443729425", direct: true, unread: 1, lastId, memberRead }],
+          updates,
+          onWeb: vi.fn(),
+        })
+      )
+    );
+
+  try {
+    await render(undefined, 70);
+    const log = document.querySelector<HTMLDivElement>(".chat-log")!;
+    Object.defineProperties(log, { clientHeight: { value: 120 }, scrollHeight: { value: 120 } });
+    // Before markChatRead finishes, unread badge "1" is visible and manual "标为已读" is NOT disabled despite memberRead===70
+    expect(document.querySelectorAll(".chat-room b")).toHaveLength(1);
+    expect(document.querySelector<HTMLButtonElement>('[aria-label="标为已读"]')!.disabled).toBe(false);
+
+    // 1st auto-read fires at 450ms -> hits transient 429 (non-challenge) -> must NOT poison `attempted`
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(putAttempts).toBe(1);
+    expect(document.querySelectorAll(".chat-room b")).toHaveLength(1);
+
+    // After Retry-After (1200ms + 300ms) flushes state + 450ms debounce, auto-read calmly retries and clears the stuck "1" badge!
+    await act(async () => { await vi.advanceTimersByTimeAsync(1600); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(putAttempts).toBe(2);
+    expect(document.querySelectorAll(".chat-room b")).toHaveLength(0);
+
+    // Now simulate a new message id=71 arriving where both `lastId` AND `updates[7]` advance via silent sync:
+    // `seen` must advance with `syncLatestSilently` so `incoming` does not block auto-read!
+    serverIds = [70, 71];
+    await render(71, 70, { 7: 55 });
+    Object.defineProperties(document.querySelector<HTMLDivElement>(".chat-log")!, {
+      clientHeight: { value: 120 },
+      scrollHeight: { value: 120 },
+    });
+    expect(document.querySelector(".chat-jump")).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+    expect(putAttempts).toBe(3);
+    expect(document.querySelectorAll(".chat-room b")).toHaveLength(0);
+  } finally {
+    focus.mockRestore();
+    vi.useRealTimers();
+    await act(async () => root.unmount());
+  }
+});
+
+it("clears visible unread badge immediately when markChatRead hits Cloudflare 403 challenge and flushes after verification", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  mockWindows("main");
+
+  let challenged = true;
+  const putMessages: string[] = [];
+  mockIPC((cmd, args: any) => {
+    if (cmd !== "site_request") return {};
+    if (args.method === "GET") return result(88);
+    if (args.method === "PUT") {
+      if (challenged) {
+        return {
+          status: 403,
+          isChallenge: true,
+          body: "<html>Just a moment...</html>",
+        };
+      }
+      putMessages.push(String(args.form?.message_id ?? ""));
+      return { status: 200, body: '{"success":"OK"}' };
+    }
+    return {};
+  });
+
+  const { useChatReads } = await import("../lib/chatUnread");
+  let capturedReceipts: ReturnType<typeof useChatReads> | null = null;
+  function Harness() {
+    const receipts = useChatReads("challenged-reader");
+    capturedReceipts = receipts;
+    return createElement(TestChatWorkspace, {
+      initial: 9,
+      username: "challenged-reader",
+      channels: [{ id: 9, title: "hallay", direct: true, unread: 1, lastId: 88, memberRead: 87 }],
+      chatList: {
+        ready: true,
+        failed: false,
+        paused: false,
+        deferred: false,
+        receipts,
+        retry: () => {},
+        listen: () => () => {},
+      },
+      onWeb: vi.fn(),
+    });
+  }
+
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  try {
+    await act(async () => root.render(createElement(Harness)));
+    const log = document.querySelector<HTMLDivElement>(".chat-log")!;
+    Object.defineProperties(log, { clientHeight: { value: 120 }, scrollHeight: { value: 120 } });
+    expect(document.querySelectorAll(".chat-room b")).toHaveLength(1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    // Even though PUT /chat/api/channels/9/read hit 403 challenge, the visible red "1" badge clears immediately and queues msg 88!
+    expect(document.querySelectorAll(".chat-room b")).toHaveLength(0);
+    expect(capturedReceipts!.queued.get(9)).toBe(88);
+
+    // Once verification passes, draining queued reads flushes 88 to server
+    challenged = false;
+    const { markChatRead } = await import("../lib/api");
+    await act(async () => {
+      await markChatRead(9, capturedReceipts!.queued.get(9)!);
+      capturedReceipts!.confirm(9, 88);
+    });
+    expect(putMessages).toEqual(["88"]);
+    expect(capturedReceipts!.queued.has(9)).toBe(false);
+  } finally {
+    focus.mockRestore();
+    vi.useRealTimers();
     await act(async () => root.unmount());
   }
 });

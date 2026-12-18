@@ -27,39 +27,54 @@ internal fun LazyListState.isAtStart() = firstVisibleItemIndex == 0 && firstVisi
 
 // Only the current session owns these lists. Keep rows, continuation and position together:
 // measuring a saved position against an empty list or just the first page loses the anchor.
-internal open class MobileList {
+internal open class MobileList(private val clock: TimeSource = TimeSource.Monotonic) {
     val list = LazyListState()
     private var loadedAt: TimeMark? = null
     var loaded: Boolean
         get() = loadedAt != null
-        set(value) { loadedAt = if (value) TimeSource.Monotonic.markNow() else null }
+        set(value) { loadedAt = if (value) clock.markNow() else null }
 
-    // Top-level message tabs can outlive the reader. Refresh stale results on re-entry
-    // at the top, but never replace a deeper page with just the first page.
-    fun canResumeMessages(): Boolean {
+    fun isFresh(maxAgeMs: Long = UNREAD_RESUME_SYNC_MIN_AGE_MS): Boolean {
         val age = loadedAt?.elapsedNow() ?: return false
-        return !list.isAtStart() || age.inWholeMilliseconds < UNREAD_RESUME_SYNC_MIN_AGE_MS
+        return age.inWholeMilliseconds < maxAgeMs
+    }
+
+    // Detail-back and in-page sub-tab switches always retain loaded pages and scroll anchor.
+    // Cross-tab re-entries only retain a scrolled list during a quick (<30s) peek; once stale,
+    // re-entering Messages refreshes page 0 and resets to the top.
+    fun canResumeMessages(crossTabStale: Boolean = false): Boolean {
+        if (!loaded) return false
+        return !crossTabStale
     }
 }
 
 internal class MobilePage<T>(
     initial: List<T> = emptyList(),
     page: Int = 0,
-    hasMore: Boolean = true
-) : MobileList() {
+    hasMore: Boolean = true,
+    clock: TimeSource = TimeSource.Monotonic
+) : MobileList(clock) {
     val items = mutableStateOf(initial)
     val page = mutableIntStateOf(page)
     val hasMore = mutableStateOf(hasMore)
 }
 
-internal class NotificationList(initial: LinuxDoRepository.NotificationFeedPage) : MobileList() {
+internal class NotificationList(
+    initial: LinuxDoRepository.NotificationFeedPage,
+    clock: TimeSource = TimeSource.Monotonic
+) : MobileList(clock) {
     val items = mutableStateOf(initial.items)
     val next = mutableStateOf(initial.nextPageUrl)
     val more = mutableStateOf(initial.hasMore)
     val tab = mutableStateOf(NotificationSheetFilterTab.ALL)
 
-    fun canResumeNotifications(globalUnreadCount: Int): Boolean {
-        if (!canResumeMessages()) return false
+    fun canResumeNotifications(
+        globalUnreadCount: Int,
+        fromCrossTab: Boolean = false,
+        crossTabStale: Boolean = false
+    ): Boolean {
+        if (!canResumeMessages(crossTabStale)) return false
+        if (!fromCrossTab && !list.isAtStart()) return true
         if (globalUnreadCount <= 0) return true
         return items.value.count { !it.read } >= globalUnreadCount
     }
@@ -79,13 +94,39 @@ internal class MessageTabTaps(private val clock: TimeSource = TimeSource.Monoton
     }
 }
 
-internal class MessageLists(owner: String?) {
-    val taps = MessageTabTaps()
-    var jumpRequested by mutableStateOf(false)
-    val notifications = NotificationList(LinuxDoRepository.getCachedRecentNotificationsPage(owner))
-    val inbox = MobilePage<TopicSummary>()
+internal class MessageLists(
+    owner: String?,
+    private val clock: TimeSource = TimeSource.Monotonic
+) {
+    val taps = MessageTabTaps(clock)
+    var reselectNonce by mutableIntStateOf(0)
+    val notifications = NotificationList(LinuxDoRepository.getCachedRecentNotificationsPage(owner), clock)
+    val inbox = MobilePage<TopicSummary>(clock = clock)
     val filters = ScrollState(0)
     var filter = NotificationCategoryFilter.ALL
+
+    private var leftNotificationsAt: TimeMark? = null
+    private var leftInboxAt: TimeMark? = null
+
+    fun markLeftMessagesTab() {
+        val now = clock.markNow()
+        leftNotificationsAt = now
+        leftInboxAt = now
+    }
+
+    fun consumeCrossTabEntry(
+        isPrivateMessages: Boolean,
+        maxAwayMs: Long = UNREAD_RESUME_SYNC_MIN_AGE_MS
+    ): Pair<Boolean, Boolean> {
+        val mark = if (isPrivateMessages) {
+            leftInboxAt.also { leftInboxAt = null }
+        } else {
+            leftNotificationsAt.also { leftNotificationsAt = null }
+        } ?: return false to false
+        val stale = mark.elapsedNow().inWholeMilliseconds >= maxAwayMs ||
+            !(if (isPrivateMessages) inbox.isFresh(maxAwayMs) else notifications.isFresh(maxAwayMs))
+        return true to stale
+    }
 }
 
 internal class DiscoverList {

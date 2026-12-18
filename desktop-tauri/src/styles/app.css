@@ -32,6 +32,7 @@
   --selected-card-bg: #1c212e;
   --selected-card-border: rgba(252, 211, 77, 0.22);
   --subtle-surface: #1b202b;
+  --code-bg: #1b202b;
   --nav-bar-surface: #0c0e13;
   --tonal-pill: #212735;
   --on-tonal-pill: #dadbdf;
@@ -1417,7 +1418,7 @@ html.lindo-reduce-motion .lindo-cooked img.lindo-img-loaded {
   text-autospace: no-autospace;
   padding: 0.14em 0.4em;
   border-radius: 5px;
-  background: var(--subtle-surface);
+  background: var(--code-bg, var(--subtle-surface));
   border: 0.5px solid var(--hairline);
 }
 
@@ -1426,7 +1427,7 @@ html.lindo-reduce-motion .lindo-cooked img.lindo-img-loaded {
   margin: 0.8em 0;
   padding: 0.9em 1.05em;
   border-radius: 10px;
-  background: var(--subtle-surface);
+  background: var(--code-bg, var(--subtle-surface));
   border: 0.5px solid var(--hairline);
   letter-spacing: 0;
   text-autospace: no-autospace;
@@ -2366,6 +2367,101 @@ html.lindo-theme-lightweight .lindo-floor-flash {
   animation-duration: 0.75s;
 }
 
+/* ==================== 增强阅读弹窗 ==================== */
+/* 弹窗根节点：焦点由组件自行管理，不显示默认描边 */
+.lindo-enhanced-modal {
+  outline: none;
+}
+
+/* 内容滚动区：阻止滚动穿透，并稳定预留滚动条宽度避免布局抖动 */
+.lindo-enhanced-scroll {
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+/* 跳转楼层后的短暂高亮动画 */
+.lindo-enhanced-flash {
+  animation: lindo-floor-flash 1.6s ease-out;
+  border-radius: 10px;
+}
+
+/* 根评论之间的分隔线，最后一条不显示 */
+.lindo-enhanced-comments > .lindo-enhanced-post {
+  border-bottom: 1px solid var(--hairline-soft);
+}
+
+.lindo-enhanced-comments > .lindo-enhanced-post:last-child {
+  border-bottom: none;
+}
+
+/* 嵌套回复层级线；深层回复使用更紧凑的缩进 */
+.lindo-enhanced-children {
+  margin-left: 16px;
+  padding-left: 10px;
+  border-left: 1px solid color-mix(in srgb, var(--brand-gold) 30%, var(--hairline));
+}
+
+.lindo-enhanced-children-deep {
+  margin-left: 8px;
+  padding-left: 8px;
+}
+
+/* 正文图片可点击放大，视频限制最大高度 */
+.lindo-enhanced-cooked img:not(.emoji):not(.avatar):not(.site-icon) {
+  cursor: zoom-in;
+}
+
+.lindo-enhanced-cooked video {
+  max-height: min(68vh, 560px);
+}
+
+/* Boost 短评内的富文本段落连排显示 */
+.lindo-enhanced-boost-html p {
+  margin: 0;
+  display: inline;
+}
+
+.lindo-enhanced-boost-html p + p {
+  margin-left: 3px;
+}
+
+.lindo-enhanced-boost-html img.emoji {
+  width: 14px;
+  height: 14px;
+  vertical-align: -2px;
+}
+
+/* 投票标题/选项富文本与图片尺寸约束 */
+.lindo-enhanced-poll-html p {
+  margin: 0;
+}
+
+.lindo-enhanced-poll-html img:not(.emoji) {
+  max-height: 180px;
+  border-radius: 6px;
+}
+
+.lindo-enhanced-poll-html img.emoji {
+  width: 16px;
+  height: 16px;
+  vertical-align: -3px;
+}
+
+/* 减少动态效果模式下缩短高亮动画 */
+html.lindo-reduce-motion .lindo-enhanced-flash {
+  animation-duration: 0.7s;
+}
+
+/* 窄屏下弹窗几乎铺满视口，避免左右留白过多 */
+@media (max-width: 640px) {
+  .lindo-enhanced-modal {
+    width: calc(100vw - 12px);
+    height: calc(100vh - 12px);
+    max-height: none;
+    border-radius: 14px;
+  }
+}
+
 .lindo-accepted-floor {
   position: relative;
 }
@@ -2771,21 +2867,29 @@ html.lindo-theme-lightweight .lindo-floating-refresh-btn[data-dragging="true"] {
 dialog.lindo-settings-confirm {
   position: fixed;
   margin: auto;
-  width: min(372px, calc(100vw - 36px));
+  width: min(384px, calc(100vw - 32px));
   max-height: 86vh;
   overflow-y: auto;
   padding: 0;
   border: 0.5px solid var(--hairline);
-  border-radius: 16px;
+  border-radius: 14px;
   color: var(--ink-primary);
   background: var(--card-surface);
-  box-shadow: 0 20px 56px rgb(0 0 0 / 32%);
+  box-shadow: 0 18px 48px rgb(0 0 0 / 34%);
   outline: none;
 }
-.lindo-settings-confirm-body { padding: 20px; }
+.lindo-settings-confirm-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 46px;
+  padding: 0 16px;
+  border-bottom: 0.5px solid var(--hairline);
+}
+.lindo-settings-confirm-body { padding: 14px 16px 16px; }
 dialog.lindo-settings-confirm::backdrop {
-  background: rgb(0 0 0 / 50%);
-  backdrop-filter: blur(2px);
+  background: rgb(0 0 0 / 54%);
 }
 .lindo-settings-check {
   display: flex;
@@ -2793,24 +2897,22 @@ dialog.lindo-settings-confirm::backdrop {
   gap: 9px;
   font-size: 13px;
   color: var(--ink-primary);
-  min-height: 38px;
-  margin-top: 8px;
-  padding: 6px 11px;
-  border-radius: 10px;
-  background: var(--subtle-surface);
-  border: 0.5px solid var(--hairline);
+  min-height: 36px;
+  margin-top: 10px;
+  padding: 8px 0 2px;
+  border-top: 0.5px solid var(--hairline-soft);
   cursor: pointer;
 }
 .lindo-settings-check input {
   appearance: none;
   display: grid;
   place-items: center;
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   flex-shrink: 0;
-  border: 1.5px solid var(--ink-tertiary);
-  border-radius: 5px;
-  background: var(--card-surface);
+  border: 1.25px solid var(--ink-tertiary);
+  border-radius: 4px;
+  background: transparent;
   cursor: inherit;
   transition: background-color 120ms, border-color 120ms;
 }
@@ -2820,16 +2922,17 @@ dialog.lindo-settings-confirm::backdrop {
 }
 .lindo-settings-check input:checked::after {
   content: "";
-  width: 5px;
-  height: 9px;
-  margin-top: -2px;
+  width: 4.5px;
+  height: 8px;
+  margin-top: -1.5px;
   border: solid var(--publish-btn-fg);
-  border-width: 0 2px 2px 0;
+  border-width: 0 1.8px 1.8px 0;
   transform: rotate(45deg);
 }
 .lindo-settings-actions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
   gap: 8px;
   margin-top: 16px;
 }
@@ -2838,17 +2941,22 @@ dialog.lindo-settings-confirm::backdrop {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 36px;
-  padding: 6px 12px;
-  font-size: 13px;
-  line-height: 1.35;
+  min-height: 33px;
+  padding: 5px 14px;
+  font-size: 12.8px;
+  line-height: 1.3;
   font-weight: 500;
   border: 0.5px solid var(--hairline);
-  border-radius: 10px;
-  color: var(--ink-primary);
+  border-radius: 8px;
+  color: var(--ink-secondary);
   background: var(--subtle-surface);
   cursor: pointer;
-  transition: filter 120ms, opacity 120ms, background-color 120ms;
+  white-space: nowrap;
+  transition: filter 120ms, opacity 120ms, background-color 120ms, color 120ms;
+}
+.lindo-settings-button:enabled:hover {
+  color: var(--ink-primary);
+  filter: brightness(0.97);
 }
 .lindo-settings-button.is-primary {
   border-color: transparent;
@@ -2856,61 +2964,68 @@ dialog.lindo-settings-confirm::backdrop {
   background: var(--publish-btn-bg);
   font-weight: 600;
 }
+.lindo-settings-button.is-primary:enabled:hover {
+  color: var(--publish-btn-fg);
+  filter: brightness(0.95);
+}
 .lindo-settings-button.is-danger {
   border-color: transparent;
   color: white;
   background: #dc2626;
   font-weight: 600;
 }
-.lindo-settings-button:enabled:hover { filter: brightness(0.95); }
-.lindo-settings-button:enabled:active { opacity: 0.82; }
-.lindo-settings-button:disabled { opacity: 0.6; cursor: progress; }
+.lindo-settings-button.is-danger:enabled:hover {
+  color: white;
+  filter: brightness(0.95);
+}
+.lindo-settings-button:enabled:active { opacity: 0.84; }
+.lindo-settings-button:disabled { opacity: 0.55; cursor: progress; }
 .lindo-settings-button:focus-visible,
 .lindo-settings-check input:focus-visible,
 .lindo-diagnostic-range-chip:focus-visible {
   outline: 1.5px solid var(--accent);
   outline-offset: 2px;
 }
-.lindo-diagnostic-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.lindo-diagnostic-actions .lindo-settings-button {
-  min-height: 30px;
-  padding: 4px 10px;
-  font-size: 12.5px;
-  gap: 5px;
-  border-radius: 8px;
-}
+.lindo-diagnostic-actions { display: flex; align-items: center; gap: 4px; }
 .lindo-diagnostic-range {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-block: 4px 4px;
+  gap: 7px;
+  margin-block: 2px 4px;
 }
 .lindo-diagnostic-range-label {
   font-size: 12px;
   font-weight: 500;
-  color: var(--ink-secondary);
+  color: var(--ink-tertiary);
 }
 .lindo-diagnostic-range-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
+  gap: 5px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--subtle-surface);
 }
 .lindo-diagnostic-range-chip {
-  height: 32px;
+  height: 30px;
   padding: 0 8px;
-  border-radius: 9px;
-  font-size: 12.5px;
+  border-radius: 7px;
+  font-size: 12.2px;
   font-weight: 500;
   color: var(--ink-secondary);
-  background: var(--subtle-surface);
-  border: 0.5px solid var(--hairline);
+  background: transparent;
+  border: none;
   cursor: pointer;
-  transition: background-color 120ms, color 120ms, border-color 120ms;
+  transition: background-color 120ms, color 120ms;
+}
+.lindo-diagnostic-range-chip:hover:not(:disabled):not(.is-active) {
+  color: var(--ink-primary);
+  background: var(--hover-overlay);
 }
 .lindo-diagnostic-range-chip.is-active {
-  background: var(--active-chip-bg);
+  background: var(--card-surface);
   color: var(--active-chip-text);
-  border-color: transparent;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 16%);
   font-weight: 600;
 }
 .lindo-diagnostic-range-chip:disabled {
@@ -2961,9 +3076,9 @@ button.lindo-feature-row, button.lindo-feature-icon {
   align-items: center;
   justify-content: center;
   color: var(--ink-secondary);
-  border-radius: 10px;
-  width: 34px;
-  height: 34px;
+  border-radius: 8px;
+  width: 30px;
+  height: 30px;
   flex-shrink: 0;
   cursor: pointer;
 }
@@ -3094,4 +3209,33 @@ html.lindo-scrolling .lindo-post-signature *,
 [data-immersive-reader="true"] .lindo-immersive-soft-meta {
   opacity: 0.68;
 }
+
+/* ==================== Messages Center Chat Unread Count Pill ==================== */
+.lindo-chat-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 5px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4.5px;
+  border-radius: 999px;
+  background-color: #d92d3f;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  vertical-align: middle;
+}
+
+.lindo-chat-tab-badge::after {
+  content: attr(data-count);
+}
+
+.lindo-theme-lightweight .lindo-chat-tab-badge {
+  border-radius: 3px;
+  background-color: #e05a56;
+}
+
 

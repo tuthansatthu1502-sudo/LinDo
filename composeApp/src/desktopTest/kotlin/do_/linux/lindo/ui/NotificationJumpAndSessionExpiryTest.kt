@@ -71,7 +71,7 @@ class NotificationJumpAndSessionExpiryTest {
                 )
                 UserApiKeyAuthManager.webViewHttpExecutor = { url, _, _, _ ->
                     when (URI(url).path) {
-                        "/chat/api/me/channels" -> 200 to """{"direct_message_channels":[{"id":7}],"tracking":{"channel_tracking":{"7":{"unread_count":1}}}}"""
+                        "/chat/api/me/channels" -> 200 to """{"direct_message_channels":[{"id":7}],"tracking":{"channel_tracking":{"7":{"unread_count":3}}}}"""
                         "/notifications.json" -> 200 to """{"notifications":[]}"""
                         "/session/current.json" -> 200 to """{"current_user":{"id":88,"username":"jedilus","unread_notifications":0}}"""
                         else -> handleHttp(url)
@@ -84,6 +84,13 @@ class NotificationJumpAndSessionExpiryTest {
                 edt { onNodeWithText("消息").performClick() }
                 waitUntil(timeoutMillis = 10_000L) {
                     edt { onAllNodesWithContentDescription("有未读聊天", useUnmergedTree = true).fetchSemanticsNodes().size == 2 }
+                }
+                edt {
+                    onNode(
+                        hasContentDescription("有未读聊天") and
+                            SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription, "3 条未读"),
+                        useUnmergedTree = true
+                    ).assertIsDisplayed()
                 }
                 captureVerificationScreenshot("phone-messages-chat-unread")
             }
@@ -338,7 +345,9 @@ class NotificationJumpAndSessionExpiryTest {
             waitUntil(timeoutMillis = 5_000L) {
                 edt { onAllNodesWithTag("op_quick_edit_topic_button").fetchSemanticsNodes().isNotEmpty() }
             }
-            edt { onNodeWithTag("op_quick_edit_topic_button").performClick() }
+            edt {
+                onNodeWithTag("op_quick_edit_topic_button").assertTextEquals("主贴").performClick()
+            }
             waitUntil(timeoutMillis = 5_000L) {
                 edt { onAllNodesWithText("主贴原始 Markdown", substring = true).fetchSemanticsNodes().isNotEmpty() }
             }

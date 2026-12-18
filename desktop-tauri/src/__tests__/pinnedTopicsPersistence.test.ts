@@ -358,4 +358,106 @@ describe("Desktop built-in Pinned Topics persistence, SideRail popover, and App 
     expect(afterUnpin!.args.topics.map((t: any) => t.topicId)).toEqual([3328943]);
     expect(ipcCalls.filter((c) => c.cmd === "site_request").length).toBe(siteReqCountBefore);
   });
+
+  it("self-heals legacy unverified pinned topics corrupted by mid-thread commenter avatars back to details.created_by OP and never picks mid-thread posts[0]", async () => {
+    stubObservers();
+    const savedPayloads: PinnedTopicRecord[][] = [];
+    const requestedHeaders: Array<{ url: string; headers?: Record<string, string> }> = [];
+    mockWindows("main");
+    mockIPC(
+      (command, args: any) => {
+        if (command === "bootstrap_state") {
+          return {
+            platform: "macos",
+            isAuthorized: true,
+            state: {
+              currentUser: { username: "lucas", userId: 1 },
+              preferences: DEFAULT_PREFS,
+              pinnedTopics: [
+                {
+                  topicId: 990011,
+                  title: "【开源推广 Lindo】Linux do 安卓端！PC 端！",
+                  categoryName: "资源荟萃",
+                  tags: ["开源推广", "LINUX-DO"],
+                  // Previously corrupted by a mid-thread reply commenter:
+                  authorUsername: "doraemon_replier",
+                  authorAvatarTemplate: "/user_avatar/linux.do/doraemon_replier/{size}/99.png",
+                  pinnedAt: 3000,
+                },
+              ],
+            },
+          };
+        }
+        if (command === "save_pinned_topics") {
+          savedPayloads.push(args?.topics ?? []);
+          return args?.topics ?? [];
+        }
+        if (command === "site_request") {
+          const url = String(args?.url || "");
+          requestedHeaders.push({ url, headers: args?.headers });
+          if (url.includes("/t/990011.json")) {
+            return {
+              status: 200,
+              body: JSON.stringify({
+                id: 990011,
+                title: "【开源推广 Lindo】Linux do 安卓端！PC 端！",
+                category_id: 14,
+                tags: ["开源推广", "LINUX-DO"],
+                details: {
+                  created_by: {
+                    id: 1,
+                    username: "jedilus",
+                    name: "Lucas",
+                    avatar_template: "/user_avatar/linux.do/jedilus/{size}/777.png",
+                  },
+                },
+                // Even if post_stream only had mid-thread posts (no #1), created_by OP must win!
+                post_stream: {
+                  stream: [50480],
+                  posts: [
+                    {
+                      id: 50480,
+                      post_number: 480,
+                      username: "doraemon_replier",
+                      avatar_template: "/user_avatar/linux.do/doraemon_replier/{size}/99.png",
+                      cooked: "<p>前排支持</p>",
+                    },
+                  ],
+                },
+              }),
+            };
+          }
+          return { status: 200, body: JSON.stringify({ topic_list: { topics: [] } }) };
+        }
+        return {};
+      },
+      { shouldMockEvents: true }
+    );
+
+    activeContainer = document.createElement("div");
+    document.body.appendChild(activeContainer);
+    activeRoot = createRoot(activeContainer);
+
+    await act(async () => {
+      activeRoot!.render(React.createElement(App));
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const healReq = requestedHeaders.find((r) => r.url.includes("/t/990011.json"));
+    expect(healReq).toBeDefined();
+    expect(healReq!.headers?.["Discourse-Background"]).toBe("true");
+    expect(healReq!.url).not.toContain("track_visit=true");
+
+    expect(savedPayloads.length).toBeGreaterThan(0);
+    const latestSaved = savedPayloads.at(-1)!;
+    expect(latestSaved[0]).toMatchObject({
+      topicId: 990011,
+      authorUsername: "jedilus",
+      authorAvatarTemplate: "/user_avatar/linux.do/jedilus/{size}/777.png",
+      opVerified: true,
+    });
+  });
 });

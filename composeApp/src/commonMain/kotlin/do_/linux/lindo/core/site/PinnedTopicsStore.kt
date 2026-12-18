@@ -18,7 +18,8 @@ data class PinnedTopicEntry(
     val categoryRestricted: Boolean = false,
     val tags: List<String> = emptyList(),
     val authorUsername: String = "",
-    val authorAvatarTemplate: String = ""
+    val authorAvatarTemplate: String = "",
+    val opVerified: Boolean = false
 )
 
 /**
@@ -100,6 +101,8 @@ object PinnedTopicsStore {
             val cleanTitle = sanitizeField(item.title, MAX_TITLE_LENGTH)
                 .ifBlank { platformCopy("话题 #${item.topicId}", "Chủ đề #${item.topicId}") }
             val cleanCat = sanitizeField(item.categoryName, MAX_CATEGORY_LENGTH)
+            val cleanAuthor = sanitizeField(item.authorUsername, MAX_USERNAME_LENGTH)
+            val cleanAvatar = sanitizeField(item.authorAvatarTemplate, MAX_AVATAR_TEMPLATE_LENGTH)
             result.add(
                 PinnedTopicEntry(
                     topicId = item.topicId,
@@ -109,8 +112,9 @@ object PinnedTopicsStore {
                     categoryColorHex = sanitizeField(item.categoryColorHex, MAX_COLOR_HEX_LENGTH),
                     categoryRestricted = item.categoryRestricted,
                     tags = sanitizeTags(item.tags),
-                    authorUsername = sanitizeField(item.authorUsername, MAX_USERNAME_LENGTH),
-                    authorAvatarTemplate = sanitizeField(item.authorAvatarTemplate, MAX_AVATAR_TEMPLATE_LENGTH)
+                    authorUsername = cleanAuthor,
+                    authorAvatarTemplate = cleanAvatar,
+                    opVerified = item.opVerified && cleanAuthor.isNotEmpty()
                 )
             )
             if (result.size >= MAX_ITEMS) break
@@ -152,7 +156,8 @@ object PinnedTopicsStore {
         categoryRestricted: Boolean = false,
         tags: List<String> = emptyList(),
         authorUsername: String = "",
-        authorAvatarTemplate: String = ""
+        authorAvatarTemplate: String = "",
+        opVerified: Boolean = false
     ): Boolean {
         if (topicId <= 0) return false
         val (nowPinned, encoded) = synchronized(lock) {
@@ -162,6 +167,8 @@ object PinnedTopicsStore {
                 entries = updated
                 false to encodeList(updated)
             } else {
+                val cleanAuthor = sanitizeField(authorUsername, MAX_USERNAME_LENGTH)
+                val cleanAvatar = sanitizeField(authorAvatarTemplate, MAX_AVATAR_TEMPLATE_LENGTH)
                 val entry = PinnedTopicEntry(
                     topicId = topicId,
                     title = sanitizeField(title, MAX_TITLE_LENGTH).ifBlank { platformCopy("话题 #$topicId", "Chủ đề #$topicId") },
@@ -170,8 +177,9 @@ object PinnedTopicsStore {
                     categoryColorHex = sanitizeField(categoryColorHex, MAX_COLOR_HEX_LENGTH),
                     categoryRestricted = categoryRestricted,
                     tags = sanitizeTags(tags),
-                    authorUsername = sanitizeField(authorUsername, MAX_USERNAME_LENGTH),
-                    authorAvatarTemplate = sanitizeField(authorAvatarTemplate, MAX_AVATAR_TEMPLATE_LENGTH)
+                    authorUsername = cleanAuthor,
+                    authorAvatarTemplate = cleanAvatar,
+                    opVerified = opVerified && cleanAuthor.isNotEmpty()
                 )
                 val updated = normalizeList(listOf(entry) + current)
                 entries = updated
@@ -194,7 +202,8 @@ object PinnedTopicsStore {
         categoryRestricted: Boolean = false,
         tags: List<String> = emptyList(),
         authorUsername: String = "",
-        authorAvatarTemplate: String = ""
+        authorAvatarTemplate: String = "",
+        opVerified: Boolean = false
     ): Boolean {
         if (topicId <= 0) return false
         val encoded = synchronized(lock) {
@@ -207,10 +216,20 @@ object PinnedTopicsStore {
             val resolvedColor = sanitizeField(categoryColorHex, MAX_COLOR_HEX_LENGTH)
                 .ifBlank { existing?.categoryColorHex.orEmpty() }
             val resolvedTags = sanitizeTags(tags).ifEmpty { existing?.tags.orEmpty() }
-            val resolvedAuthor = sanitizeField(authorUsername, MAX_USERNAME_LENGTH)
-                .ifBlank { existing?.authorUsername.orEmpty() }
-            val resolvedAvatar = sanitizeField(authorAvatarTemplate, MAX_AVATAR_TEMPLATE_LENGTH)
-                .ifBlank { existing?.authorAvatarTemplate.orEmpty() }
+            val cleanAuthor = sanitizeField(authorUsername, MAX_USERNAME_LENGTH)
+            val cleanAvatar = sanitizeField(authorAvatarTemplate, MAX_AVATAR_TEMPLATE_LENGTH)
+            val authorChanged = cleanAuthor.isNotEmpty() &&
+                !existing?.authorUsername.isNullOrEmpty() &&
+                !cleanAuthor.equals(existing?.authorUsername, ignoreCase = true)
+            val resolvedAuthor = cleanAuthor.ifBlank { existing?.authorUsername.orEmpty() }
+            val resolvedAvatar = cleanAvatar.ifBlank {
+                if (authorChanged) "" else existing?.authorAvatarTemplate.orEmpty()
+            }
+            val resolvedOpVerified = if (authorChanged) {
+                opVerified && resolvedAuthor.isNotEmpty()
+            } else {
+                (opVerified || (existing?.opVerified == true)) && resolvedAuthor.isNotEmpty()
+            }
             val entry = PinnedTopicEntry(
                 topicId = topicId,
                 title = resolvedTitle,
@@ -220,7 +239,8 @@ object PinnedTopicsStore {
                 categoryRestricted = categoryRestricted || (existing?.categoryRestricted == true),
                 tags = resolvedTags,
                 authorUsername = resolvedAuthor,
-                authorAvatarTemplate = resolvedAvatar
+                authorAvatarTemplate = resolvedAvatar,
+                opVerified = resolvedOpVerified
             )
             val updated = normalizeList(listOf(entry) + entries.filterNot { it.topicId == topicId })
             entries = updated
@@ -241,7 +261,8 @@ object PinnedTopicsStore {
         categoryRestricted: Boolean = false,
         tags: List<String> = emptyList(),
         authorUsername: String = "",
-        authorAvatarTemplate: String = ""
+        authorAvatarTemplate: String = "",
+        opVerified: Boolean = false
     ): Boolean {
         if (topicId <= 0) return false
         val cleanTitle = sanitizeField(title, MAX_TITLE_LENGTH)
@@ -251,21 +272,35 @@ object PinnedTopicsStore {
         val cleanAuthor = sanitizeField(authorUsername, MAX_USERNAME_LENGTH)
         val cleanAvatar = sanitizeField(authorAvatarTemplate, MAX_AVATAR_TEMPLATE_LENGTH)
         if (cleanTitle.isEmpty() && cleanCategory.isEmpty() && cleanColor.isEmpty() &&
-            !categoryRestricted && cleanTags.isEmpty() && cleanAuthor.isEmpty() && cleanAvatar.isEmpty()
+            !categoryRestricted && cleanTags.isEmpty() && cleanAuthor.isEmpty() &&
+            cleanAvatar.isEmpty() && !opVerified
         ) return false
         val encoded = synchronized(lock) {
             val current = entries
             val index = current.indexOfFirst { it.topicId == topicId }
             if (index < 0) return false
             val existing = current[index]
+            val authorChanged = cleanAuthor.isNotEmpty() &&
+                existing.authorUsername.isNotEmpty() &&
+                !cleanAuthor.equals(existing.authorUsername, ignoreCase = true)
+            val resolvedAuthor = cleanAuthor.ifBlank { existing.authorUsername }
+            val resolvedAvatar = cleanAvatar.ifBlank {
+                if (authorChanged) "" else existing.authorAvatarTemplate
+            }
+            val resolvedOpVerified = if (authorChanged) {
+                opVerified && resolvedAuthor.isNotEmpty()
+            } else {
+                (existing.opVerified || opVerified) && resolvedAuthor.isNotEmpty()
+            }
             val nextEntry = existing.copy(
                 title = cleanTitle.ifBlank { existing.title },
                 categoryName = cleanCategory.ifBlank { existing.categoryName },
                 categoryColorHex = cleanColor.ifBlank { existing.categoryColorHex },
                 categoryRestricted = categoryRestricted || existing.categoryRestricted,
                 tags = cleanTags.ifEmpty { existing.tags },
-                authorUsername = cleanAuthor.ifBlank { existing.authorUsername },
-                authorAvatarTemplate = cleanAvatar.ifBlank { existing.authorAvatarTemplate }
+                authorUsername = resolvedAuthor,
+                authorAvatarTemplate = resolvedAvatar,
+                opVerified = resolvedOpVerified
             )
             if (nextEntry == existing) return false
             val mutable = current.toMutableList()

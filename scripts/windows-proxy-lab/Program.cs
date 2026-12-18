@@ -21,7 +21,13 @@ static class Lab {
         int exit = 1;
         using var window = new Form();
         window.Shown += async (_, _) => {
-            try { exit = await Run(window, int.Parse(args[0]), args[1]); }
+            try {
+                if (args.Length >= 1 && args[0] == "memory-budget") {
+                    exit = await RunMemoryBudget(window);
+                } else {
+                    exit = await Run(window, int.Parse(args[0]), args[1]);
+                }
+            }
             catch (Exception ex) { Console.Error.WriteLine(ex); }
             finally { window.Close(); }
         };
@@ -163,6 +169,8 @@ static class Lab {
                 return;
             }
             var status = "200 OK";
+            var body = "ok";
+            var contentType = "text/html";
             if (line?.StartsWith("GET /login ") == true) {
                 status += "\r\nSet-Cookie: lab_session=present; Secure; HttpOnly; Path=/";
             } else if (line?.StartsWith("GET /limited ") == true) {
@@ -170,8 +178,88 @@ static class Lab {
                 status = "429 Too Many Requests\r\nRetry-After: 1";
             } else if (line?.StartsWith("GET /session ") == true && !signedIn) {
                 status = "401 Unauthorized";
+            } else if (line?.StartsWith("GET /assets/spa-bundle.js ") == true) {
+                contentType = "application/javascript";
+                body = "window.__heavySpa = new Array(250000).fill('discourse_ember_bundle_payload');";
+            } else if (line?.StartsWith("GET /topic/") == true) {
+                body = "<!doctype html><html><head><meta name=\"csrf-token\" content=\"tok\"><script src=\"/assets/spa-bundle.js\"></script></head><body><div id=\"data-preloaded\" data-preloaded=\"{}\">topic</div></body></html>";
             }
-            await tls.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok"));
+            var bodyBytes = Encoding.ASCII.GetBytes(body);
+            await tls.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\nContent-Type: {contentType}\r\nConnection: close\r\nContent-Length: {bodyBytes.Length}\r\n\r\n"));
+            await tls.WriteAsync(bodyBytes);
         } catch (Exception e) { Console.WriteLine($"origin: {e.GetType().Name} {e.GetBaseException().Message}"); }
+    }
+
+    static double MeasureEnvPrivateMb(CoreWebView2Environment env) {
+        long sum = 0;
+        var seen = new HashSet<uint>();
+        foreach (var info in env.GetProcessInfos()) {
+            if (info.ProcessId <= 0 || !seen.Add((uint)info.ProcessId)) continue;
+            try {
+                using var proc = Process.GetProcessById(info.ProcessId);
+                sum += proc.PrivateMemorySize64;
+            } catch { }
+        }
+        return sum / (1024.0 * 1024.0);
+    }
+
+    // T5-A (LD-098) Windows WebView2 memory budget & idle-eviction cookie survival lab:
+    // 1. Cold lazy guest idle (`main` WebView2 only, `forum` uncreated): total WebView2 private <= 450 MB.
+    // 2. Hidden `forum` bridge with static `/assets/*` blocked + 10 topic loads + idle eviction to `about:blank`
+    //    + `MemoryUsageTargetLevel.Low`: total WebView2 private <= 550 MB AND `lab_session` cookie stays HTTP 200.
+    static async Task<int> RunMemoryBudget(Form window) {
+        using var rsa = RSA.Create(2048);
+        pin = Convert.ToBase64String(SHA256.HashData(rsa.ExportSubjectPublicKeyInfo()));
+        var req = new CertificateRequest("CN=forum.test", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var san = new SubjectAlternativeNameBuilder();
+        san.AddDnsName("forum.test");
+        req.CertificateExtensions.Add(san.Build());
+        using var ephemeral = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow.AddDays(1));
+        using var cert = new X509Certificate2(ephemeral.Export(X509ContentType.Pfx));
+        using var origin = new TcpListener(IPAddress.Loopback, 0);
+        origin.Start();
+        int port = ((IPEndPoint)origin.LocalEndpoint).Port;
+        _ = Serve(origin, cert, false);
+
+        using var mainView = new WebView2 { Dock = DockStyle.Fill };
+        window.Controls.Add(mainView);
+        var mainEnv = await CoreWebView2Environment.CreateAsync(null, Path.Combine(root, "mem-main"));
+        await mainView.EnsureCoreWebView2Async(mainEnv);
+        mainView.CoreWebView2.NavigateToString("<!doctype html><html><body><h1>Lindo Welcome</h1></body></html>");
+        await Task.Delay(600);
+        var coldGuestMb = MeasureEnvPrivateMb(mainEnv);
+        Console.WriteLine($"T5A coldGuestMainMb={coldGuestMb:F1}");
+        Require(coldGuestMb <= 450.0);
+
+        using var bridgeHost = new Form { ShowInTaskbar = false, Opacity = 0, Width = 480, Height = 380 };
+        using var bridgeView = new WebView2 { Dock = DockStyle.Fill };
+        bridgeHost.Controls.Add(bridgeView);
+        bridgeHost.Show();
+        bridgeHost.Hide();
+        var bridgeOpts = new CoreWebView2EnvironmentOptions {
+            AdditionalBrowserArguments = $"--host-resolver-rules=\"MAP forum.test 127.0.0.1:{port}\" --ignore-certificate-errors-spki-list={pin} --disable-background-networking --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
+        };
+        var bridgeEnv = await CoreWebView2Environment.CreateAsync(null, Path.Combine(root, "mem-forum"), bridgeOpts);
+        await bridgeView.EnsureCoreWebView2Async(bridgeEnv);
+        bridgeView.CoreWebView2.AddWebResourceRequestedFilter("https://forum.test/*", CoreWebView2WebResourceContext.Script);
+        bridgeView.CoreWebView2.WebResourceRequested += (_, e) => {
+            if (e.Request.Uri.Contains("/assets/")) {
+                e.Response = bridgeEnv.CreateWebResourceResponse(Stream.Null, 204, "No Content", "Cache-Control: no-store");
+            }
+        };
+
+        Require(await Load(bridgeView, "mem-login", "login") == 200);
+        for (int i = 1; i <= 10; i++) {
+            Require(await Load(bridgeView, $"mem-topic-{i}", $"topic/{i}") == 200);
+        }
+        var activeTotalMb = MeasureEnvPrivateMb(mainEnv) + MeasureEnvPrivateMb(bridgeEnv);
+        bridgeView.CoreWebView2.Navigate("about:blank");
+        bridgeView.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
+        await Task.Delay(1200);
+        var evictedTotalMb = MeasureEnvPrivateMb(mainEnv) + MeasureEnvPrivateMb(bridgeEnv);
+        Console.WriteLine($"T5A activeTotalMb={activeTotalMb:F1} evictedTotalMb={evictedTotalMb:F1}");
+        Require(evictedTotalMb <= 550.0);
+        Require(await Load(bridgeView, "mem-wake-session", "session") == 200);
+        return 0;
     }
 }

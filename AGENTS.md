@@ -7,7 +7,12 @@ These rules are loaded automatically in every new chat, subagent and `/swarm` wo
 | Tier | When | Command | Time |
 | --- | --- | --- | --- |
 | **Fast** | every routine edit and every `dl` preview build | `scripts/fast-verify.sh …` | ~20 s – 2 min |
-| **Full** | only right before cutting a formal Beta / Release tag (`v*`) | `scripts/pre-release-check.sh` | many minutes |
+| **Pre-release** | right before cutting a formal Beta / Release tag (`v*`) | `scripts/pre-release-check.sh` | ~60 – 90 s |
+
+Pre-release gate design (`scripts/pre-release-check.sh`):
+
+- **Compile & bytecode first + fail-fast:** runs 7-manifest + `Cargo.lock` version check → `tsc --noEmit` → Kotlin Release/Test compile + `verify_android_bytecode.py --skip-dex` → JS WebView probe tests first (~20–30 s) and aborts immediately on the first failing gate.
+- **Diff-scoped & deduplicated:** ignores pure version-bump lines when detecting changed stacks (skipping `vite build + vitest` or `cargo test` when untouched since the previous `v*` tag), runs core smoke + changed/affected test suites by default, and **never** re-runs `commonTest` inside `:composeApp:desktopTest`. GitHub Actions `.github/workflows/release.yml` enforces the full 4-OS parallel regression matrix before `publish-release` (pass `--full` only when you explicitly need an exhaustive local run).
 
 Fast tier cheat sheet (pick the narrowest scope that covers your change):
 
@@ -18,17 +23,17 @@ Fast tier cheat sheet (pick the narrowest scope that covers your change):
 - Everything at once (default, no flags): Desktop TS → Desktop Rust → `testDebugUnitTest` → bytecode gate (~2 min when the Android unit tests really execute; ~30 s when Gradle restores them from cache).
 - Gradle caching is on: each `[junit]` line states whether the tests were `executed` or restored `FROM-CACHE`/`UP-TO-DATE`; pass `--fresh` to force a real run when you need to prove it.
 
-**Forbidden during routine iteration** (only if the user explicitly asks): running the unfiltered 90-suite `:composeApp:desktopTest`, cold-booting an Android emulator, or running `pre-release-check.sh`. The static gate `scripts/verify_android_bytecode.py` already catches the D8/ART `VerifyError` class of bugs without a device.
+**Forbidden during routine iteration** (only if the user explicitly asks): running the unfiltered `:composeApp:desktopTest` or `scripts/pre-release-check.sh --full`, or cold-booting an Android emulator. The static gate `scripts/verify_android_bytecode.py` already catches the D8/ART `VerifyError` class of bugs without a device.
 
 Always report exact fresh counts (JUnit XML / vitest / cargo) from the commands you actually ran; never quote old numbers.
 
 ## 2. Toolchain and concurrency
 
-- **NEVER run two `./gradlew` commands at the same time** — not in parallel tool calls and not across sibling agents. `fast-verify.sh` serialises itself with a lock; raw Gradle calls do not.
+- **NEVER run two `./gradlew` commands at the same time** — not in parallel tool calls and not across sibling agents. `fast-verify.sh` and `pre-release-check.sh` serialise themselves with a shared lock; raw Gradle calls do not.
 - macOS paths (the scripts auto-discover these, set them yourself for raw commands):
   - `JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"`
   - Node: latest `~/.nvm/versions/node/*/bin`; Rust: `~/.cargo/bin`.
-- Version manifests move in lockstep and are checked by `pre-release-check.sh`: `desktop-tauri/package.json`, `desktop-tauri/src-tauri/tauri.conf.json`, `desktop-tauri/src-tauri/Cargo.toml`, `DESKTOP_APP_VERSION` in `desktop-tauri/src/lib/diagnostics.ts` (keep that exact literal line), `composeApp/build.gradle.kts` (`versionName` / `versionCode`) and `DEFAULT_APP_VERSION_NAME` / `DEFAULT_APP_BUILD` in `LinDoDiagnosticLogger.kt`.
+- Version manifests move in lockstep and are checked by `pre-release-check.sh`: `desktop-tauri/package.json`, `desktop-tauri/src-tauri/tauri.conf.json`, `desktop-tauri/src-tauri/Cargo.toml` (plus `Cargo.lock`), `DESKTOP_APP_VERSION` in `desktop-tauri/src/lib/diagnostics.ts` (keep that exact literal line), `composeApp/build.gradle.kts` (`versionName` / `versionCode`) and `DEFAULT_APP_VERSION_NAME` / `DEFAULT_APP_BUILD` in `LinDoDiagnosticLogger.kt`.
 - **Preview builds must not touch those manifests.** Override at build time instead:
   - Android: `./gradlew :composeApp:assembleRelease -PlindoAppIdSuffix=.preview -PlindoAppLabel="Lindo 内测" -PlindoVersionCode=<N> -PlindoVersionName=<x.y.z-preview.YYYYMMDD.HHMM>`
   - macOS: `tauri build --target <aarch64|x86_64>-apple-darwin --bundles app --config '{"version":"<x.y.z>","build":{"beforeBuildCommand":"npm run build"},"bundle":{"macOS":{"bundleVersion":"<digits.YYYYMMDD.HHMM>"}}}' -- --locked`, then ad-hoc `codesign --force --deep --sign -` and package with `scripts/build_macos_dmg.py`.

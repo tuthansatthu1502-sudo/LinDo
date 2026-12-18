@@ -2,7 +2,7 @@ export type MainTab = "HOME" | "DISCOVER" | "MESSAGES" | "PROFILE";
 
 export type DiscoverSectionId = "hot-topics" | "categories" | "tags" | "ecosystem";
 
-export type FeedSort = "latest" | "top" | "new" | "unread" | "follow";
+export type FeedSort = "latest" | "hot" | "top" | "new" | "unread" | "follow";
 export type TopPeriod = "daily" | "weekly" | "monthly" | "quarterly" | "yearly" | "all";
 export type CustomTopOrder = "likes" | "views" | "posts";
 
@@ -16,7 +16,7 @@ export type ReaderFontFamily = "sans" | "serif" | "mono";
 export type ReaderWidthMode = "narrow" | "standard" | "wide" | "full";
 export type ReaderPaperMode = "theme" | "light" | "sepia" | "dark";
 
-export type ProfileWorkbenchSection = "bookmarks" | "history" | "drafts" | "activity";
+export type ProfileWorkbenchSection = "topics" | "bookmarks" | "history" | "drafts" | "activity";
 
 export interface UserProfile {
   userId: number;
@@ -41,6 +41,7 @@ export type EchRoutingModePref =
   | "system_default";
 
 export type ThemeStylePref = "standard" | "lightweight";
+export type ColorSchemePreset = "lindo_default" | "linuxdo_web" | "soft_charcoal";
 
 export type FloatingRefreshEdge = "left" | "right";
 
@@ -48,6 +49,7 @@ export interface UserPreferences {
   appearance: "system" | "light" | "dark";
   themeOption: string;
   themeStyle?: ThemeStylePref;
+  colorSchemePreset?: ColorSchemePreset;
   fontScale: number;
   splitFraction: number;
   compactFeed: boolean;
@@ -68,6 +70,7 @@ export interface UserPreferences {
   mouseSideButtonToggleFeed?: boolean;
   multiTabBrowserClickMode?: boolean;
   pendingFeedNewTopicsOnly?: boolean;
+  enhanceReading?: boolean;
   readerFontFamily?: ReaderFontFamily;
   readerFontStep?: number;
   readerWidthMode?: ReaderWidthMode;
@@ -121,6 +124,7 @@ export interface PinnedTopicRecord {
   tags?: string[];
   authorUsername?: string;
   authorAvatarTemplate?: string;
+  opVerified?: boolean;
   pinnedAt: number;
 }
 
@@ -366,6 +370,10 @@ export interface PostPollModel {
   title?: string;
   isPublic?: boolean;
   myVotes?: string[];
+  /** 投票截止时间（ISO 字符串）。 */
+  close?: string;
+  /** 服务端下发的当前用户投票权限；false 时禁止投票。 */
+  canVote?: boolean;
 }
 
 export interface PostRevisionDetail {

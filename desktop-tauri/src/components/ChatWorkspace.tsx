@@ -22,6 +22,7 @@ export type ChatListState = {
   listen: (id: number, handler: (row: Message, seq: number, previous?: number) => void) => () => void;
   fallbackPollingNeeded?: () => boolean;
   noteRoomLatest?: (channelId: number, last: Message) => void;
+  drainPendingReads?: () => Promise<void>;
 };
 type Props = {
   username: string;
@@ -234,6 +235,7 @@ function History({ navigation, refreshRef, busy, nudgeNonce = 0, id, username, f
   useEffect(() => {
     if (!lastVerifiedAtMs || lastVerifiedAtMs === lastHandledVerifyAt.current) return;
     lastHandledVerifyAt.current = lastVerifiedAtMs;
+    receipts.attempted.delete(id);
     if (verifyRequired) {
       setVerifyRequired(false);
       if (rows) {
@@ -245,7 +247,7 @@ function History({ navigation, refreshRef, busy, nudgeNonce = 0, id, username, f
     } else if (!rows && failed === "initial") {
       void perform("initial");
     }
-  }, [lastVerifiedAtMs, verifyRequired, rows, failed]);
+  }, [lastVerifiedAtMs, verifyRequired, rows, failed, receipts.attempted, id]);
   const list = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const anchor = useRef<number | undefined>(undefined);
@@ -262,6 +264,8 @@ function History({ navigation, refreshRef, busy, nudgeNonce = 0, id, username, f
     idlePolls: 0,
   });
   const cursor = useRef(seen);
+  const versionRef = useRef(version);
+  versionRef.current = version;
   const listen = chatList?.listen;
   const ready = !!rows;
   const paused = !!chatList?.paused;
@@ -272,6 +276,18 @@ function History({ navigation, refreshRef, busy, nudgeNonce = 0, id, username, f
   const incoming = Boolean(rows && (seen !== version || unseenRemoteId > latest || (scrolled && roomLastId > latest)));
   const [focused, setFocused] = useState(!document.hidden);
   const [marking, setMarking] = useState(false);
+  const [readRetryNonce, setReadRetryNonce] = useState(0);
+  const readRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const readBackoffUntilRef = useRef(0);
+  const readTransientFailuresRef = useRef<{ target: number; count: number }>({ target: 0, count: 0 });
+  useEffect(() => {
+    return () => {
+      if (readRetryTimerRef.current) {
+        clearTimeout(readRetryTimerRef.current);
+        readRetryTimerRef.current = null;
+      }
+    };
+  }, []);
   const [highlight, setHighlight] = useState<number>();
   useEffect(() => {
     if (!highlight) return;
@@ -290,31 +306,69 @@ function History({ navigation, refreshRef, busy, nudgeNonce = 0, id, username, f
       window.removeEventListener("blur", blur);
     };
   }, []);
-  const { attempted, pending, confirm } = receipts;
-  const eligible = room && remainingUnread(room, receipt) > (room.threadUnread || 0) && (room.lastId || 0) <= latest;
+  const { attempted, pending, confirm, queueChallenged, queued } = receipts;
+  const hasMainUnread = Boolean(room && remainingUnread(room, receipt) > (room.threadUnread || 0));
+  const eligible = Boolean(room && hasMainUnread && (room.lastId || 0) <= latest);
+  const needsReadReceipt = latest > 0 && (read < latest || eligible || queued.has(id));
+  const exhaustedTransientRead =
+    readTransientFailuresRef.current.target === latest && readTransientFailuresRef.current.count >= 3;
   useEffect(() => {
-    if (!focused || paused || obscured || panel || uploading || task || marking || failed || chatList?.failed || incoming || scrolled ||
-        !eligible || read >= latest || (attempted.get(id) || 0) >= latest || pending.has(id)) return;
+    if (!focused || paused || obscured || panel || uploading || task || marking || failed || incoming || scrolled ||
+        !eligible || !needsReadReceipt || exhaustedTransientRead || Date.now() < readBackoffUntilRef.current ||
+        (attempted.get(id) || 0) >= latest || pending.has(id)) return;
     const timer = setTimeout(async () => {
       const el = list.current;
       if (document.hidden || !document.hasFocus() || !el?.clientHeight ||
-          el.scrollHeight - el.scrollTop - el.clientHeight > 2 || lock.current || pending.has(id)) return;
+          el.scrollHeight - el.scrollTop - el.clientHeight > 24 || lock.current || pending.has(id)) return;
+      const prevAttempted = attempted.get(id);
       attempted.set(id, latest);
       pending.add(id);
       setMarking(true);
       try {
         await markChatRead(id, latest);
-        confirm(id, latest, room);
-      } catch {
-        // Keep the unread count and manual action. No automatic retry or verification.
+        readBackoffUntilRef.current = 0;
+        readTransientFailuresRef.current = { target: latest, count: 0 };
+        confirm(id, Math.max(latest, room?.lastId ?? 0), room);
+      } catch (err) {
+        const isChallenged =
+          err instanceof SiteError &&
+          (err.isVerification || err.isChallenge429 || err.wasChallengedResponse);
+        if (isChallenged) {
+          // Clear the visible unread badge immediately once the user has read the bottom message,
+          // and queue the read receipt so post-verify recovery flushes it automatically.
+          queueChallenged(id, Math.max(latest, room?.lastId ?? 0), latest, room);
+        } else {
+          // Local 429 quiet-window deferral or transient non-challenge failure must NOT permanently
+          // poison `attempted` across future room opens; back off calmly up to 3 times per room view.
+          if (prevAttempted != null) attempted.set(id, prevAttempted);
+          else attempted.delete(id);
+          const prevFail = readTransientFailuresRef.current;
+          const nextCount = prevFail.target === latest ? prevFail.count + 1 : 1;
+          readTransientFailuresRef.current = { target: latest, count: nextCount };
+          if (nextCount < 3 && mounted.current) {
+            const waitMs =
+              err instanceof SiteError && err.isLocalCooldown
+                ? Math.min(Math.max((err.localCooldownMs || 1_500) + 300, 800), 22_000)
+                : err instanceof SiteError && err.retryAfterMs > 0
+                  ? Math.min(Math.max(err.retryAfterMs + 300, 1_500), 60_000)
+                  : Math.min(30_000, 2_500 * 2 ** (nextCount - 1));
+            readBackoffUntilRef.current = Date.now() + waitMs;
+            if (readRetryTimerRef.current) clearTimeout(readRetryTimerRef.current);
+            readRetryTimerRef.current = setTimeout(() => {
+              readRetryTimerRef.current = null;
+              readBackoffUntilRef.current = 0;
+              if (mounted.current) setReadRetryNonce((n) => n + 1);
+            }, waitMs);
+          }
+        }
       } finally {
         pending.delete(id);
         if (mounted.current) setMarking(false);
       }
     }, 450);
     return () => clearTimeout(timer);
-  }, [focused, paused, obscured, panel, uploading, task, failed, marking, chatList?.failed, incoming, scrolled, eligible,
-    read, latest, id, room, attempted, pending, confirm]);
+  }, [focused, paused, obscured, panel, uploading, task, failed, marking, incoming, scrolled, eligible,
+    needsReadReceipt, exhaustedTransientRead, latest, id, room, attempted, pending, confirm, readRetryNonce]);
   useEffect(() => {
     if (!ready || paused) return;
     return listen?.(id, (message, seq, previous) => {
@@ -353,6 +407,7 @@ function History({ navigation, refreshRef, busy, nudgeNonce = 0, id, username, f
     }
     if (Date.now() < liveSession.current.retryAt) return;
     const genBefore = mutationGen.current;
+    const versionBefore = versionRef.current;
     bgSyncInFlight.current = true;
     try {
       const page = await fetchChatHistory(username, id, undefined, { background: true });
@@ -376,10 +431,18 @@ function History({ navigation, refreshRef, busy, nudgeNonce = 0, id, username, f
           rowsRef.current = next;
           setRows(next);
           setUnseenRemoteId(0);
+          cursor.current = versionBefore;
+          setSeen(versionBefore);
         } else {
           setUnseenRemoteId(prev => Math.max(prev, pageLatest));
         }
       } else {
+        const el = list.current;
+        const nearBottom = !el || el.scrollHeight - el.clientHeight - el.scrollTop <= 45;
+        if (nearBottom && cursor.current !== versionBefore && versionRef.current === versionBefore) {
+          cursor.current = versionBefore;
+          setSeen(versionBefore);
+        }
         liveSession.current.idlePolls = Math.min(4, liveSession.current.idlePolls + 1);
       }
     } catch (error) {
@@ -470,7 +533,7 @@ function History({ navigation, refreshRef, busy, nudgeNonce = 0, id, username, f
   };
   const scroll = () => {
     const el = list.current;
-    setScrolled(!!el && el.scrollHeight - el.clientHeight - el.scrollTop > 2);
+    setScrolled(!!el && el.scrollHeight - el.clientHeight - el.scrollTop > 24);
   };
   useLayoutEffect(() => {
     if (!rows) return;
@@ -503,10 +566,11 @@ function History({ navigation, refreshRef, busy, nudgeNonce = 0, id, username, f
     try {
       if (action === "read") {
         const last = rows?.at(-1)?.id;
-        if (!last || read >= last || pending.has(id)) return;
+        if (!last || (!hasMainUnread && read >= last && !queued.has(id)) || pending.has(id)) return;
         await markChatRead(id, last);
         if (!mounted.current) return;
-        confirm(id, last, room);
+        readTransientFailuresRef.current = { target: last, count: 0 };
+        confirm(id, Math.max(last, room?.lastId ?? 0), room);
         notify("已标记为已读");
       } else if (action === "send") {
         const text = draft.trim();
@@ -518,6 +582,7 @@ function History({ navigation, refreshRef, busy, nudgeNonce = 0, id, username, f
         if (!mounted.current) return;
         const localEcho: Message = { id: messageId, author: username, date: new Date().toISOString(), text, quote: reply, attachments: file ? [file] : [] };
         chatList?.noteRoomLatest?.(id, localEcho);
+        confirm(id, Math.max(messageId, room?.lastId ?? 0), room);
         liveSession.current.idlePolls = 0;
         liveSession.current.activeUntil = Date.now() + 90_000;
         setRows(old => {
@@ -667,8 +732,12 @@ function History({ navigation, refreshRef, busy, nudgeNonce = 0, id, username, f
       <Mark title={room?.peer || room?.title || String(id)} avatar={room?.avatar} channel={room?.direct === false}/>
       <h3>{room?.title || "会话 " + id}</h3>
       {room && <small>{!room.direct ? "频道" : room.peer && room.peer !== room.title ? "@" + room.peer : "私聊"}</small>}
-      <button ref={refreshRef} className="icon chat-refresh" aria-label="刷新聊天" title="刷新聊天" disabled={!!task} onClick={() => perform("latest")}><I.Refresh size={17}/></button>
-      <button className="icon" aria-label="标为已读" title="标为已读" disabled={busy || !!task || paused || marking || latest <= read}
+      <button ref={refreshRef} className="icon chat-refresh" aria-label="刷新聊天" title="刷新聊天" disabled={!!task} onClick={() => {
+        readBackoffUntilRef.current = 0;
+        readTransientFailuresRef.current = { target: 0, count: 0 };
+        void perform("latest");
+      }}><I.Refresh size={17}/></button>
+      <button className="icon" aria-label="标为已读" title="标为已读" disabled={busy || !!task || paused || marking || !needsReadReceipt}
         onClick={() => perform("read")}><I.Check size={17}/></button>
     </header>
     {(task === "latest" || task === "read") && <div role="status" className="chat-updating">{task === "read" ? "正在标记已读…" : "正在更新…"}</div>}

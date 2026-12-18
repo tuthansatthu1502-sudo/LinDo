@@ -138,7 +138,7 @@ class VerificationModalLoginLayoutTest {
                 }
                 waitForIdle()
                 edt {
-                    onNodeWithText("challenges.cloudflare.com", substring = true).assertIsDisplayed()
+                    onNodeWithText("验证组件连接异常", substring = true).assertIsDisplayed()
                     onNodeWithText("重新加载").performClick()
                 }
                 waitForIdle()

@@ -771,4 +771,76 @@ class ChatDeliveryUiTest {
                 fixture.reset()
             }
         }
+
+    @Test
+    fun transientRateLimitOnMarkChatReadRetriesCalmlyAndClearsDirectUnreadBadge() =
+        runDesktopComposeUiTest(width = 390, height = 728) {
+            val fixture = Issue9SafetyTest()
+            val auth = UserApiKeyAuthManager
+            val state = CommunityPanelState("alice")
+            var putAttempts = 0
+            fixture.setup()
+            try {
+                auth.restorePersistedSession(AuthenticatedUserProfile(1, "alice", "Alice"), null, "_t=fixture")
+                state.channels = listOf(
+                    ChatChannel(
+                        id = 7,
+                        title = "443729425",
+                        direct = true,
+                        unread = 1,
+                        preview = "好嘞",
+                        lastId = 1L,
+                        memberRead = 0L,
+                        peer = "u443"
+                    )
+                )
+                assertEquals(1, state.directUnreadCount)
+
+                auth.webViewHttpExecutor = { _, method, _, _ ->
+                    if (method == "GET") {
+                        200 to """{"messages":[$first]}"""
+                    } else if (method == "PUT") {
+                        putAttempts++
+                        if (putAttempts == 1) {
+                            503 to """{"errors":["temporarily unavailable"]}"""
+                        } else {
+                            200 to """{"success":"OK"}"""
+                        }
+                    } else {
+                        200 to "{}"
+                    }
+                }
+                state.open("https://linux.do/chat/c/-/7")
+                val palette = buildLinDoPalette(true, visualStyle = LinDoVisualStyle.STANDARD)
+                setContent {
+                    CompositionLocalProvider(
+                        LocalPalette provides palette,
+                        LocalLinDoAnimations provides false,
+                        LocalInspectionMode provides true,
+                        LocalAsyncImagePreviewHandler provides fixturePortraits
+                    ) {
+                        MaterialTheme(colorScheme = buildMaterialSchemeFromPalette(palette)) {
+                            CommunityPanel(state) {}
+                        }
+                    }
+                }
+
+                waitUntil(timeoutMillis = 6_000) {
+                    onAllNodesWithText("起始消息", substring = true).fetchSemanticsNodes().isNotEmpty()
+                }
+                waitForIdle()
+                for (step in 0 until 30) {
+                    if (putAttempts >= 2 && state.directUnreadCount == 0) break
+                    mainClock.advanceTimeBy(200)
+                    waitForIdle()
+                }
+                waitUntil(timeoutMillis = 3_000) {
+                    putAttempts >= 2 && state.directUnreadCount == 0
+                }
+                assertEquals(2, putAttempts)
+                assertEquals(0, state.directUnreadCount)
+            } finally {
+                fixture.reset()
+            }
+        }
 }

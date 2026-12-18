@@ -148,7 +148,7 @@ class FloatingRefreshButtonUiTest {
 
     @Test
     fun customizationSettingTogglesFloatingRefreshButtonPreference() =
-        runDesktopComposeUiTest(width = 480, height = 800) {
+        runDesktopComposeUiTest(width = 480, height = 1200) {
             CommunityCustomization.restore(showMotto = false, keepTopics = false, order = null)
             assertFalse(CommunityCustomization.preferences.floatingRefreshButton)
 
@@ -159,7 +159,6 @@ class FloatingRefreshButtonUiTest {
                 }
             }
 
-            onNodeWithText("佬友定制").performClick()
             waitForIdle()
             onNodeWithText("悬浮刷新按钮").assertIsDisplayed()
             onNodeWithText("悬浮刷新按钮").performClick()

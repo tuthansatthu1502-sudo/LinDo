@@ -315,8 +315,12 @@ class V1165FeaturesUiRegressionTest {
             }
             waitForIdle()
 
-            // 1. Wide-screen (>= 820.dp) mini timeline pill renders alongside floor scrubber
-            onNodeWithTag("reader_mini_timeline").assertExists()
+            // 1. Wide-screen (>= 820.dp) unifies on the 3-segment floor capsule instead of legacy mini timeline pill
+            onNodeWithTag("reader_mini_timeline").assertDoesNotExist()
+            onNodeWithTag("reader_floor_capsule").assertExists()
+            onNodeWithTag("reader_quick_back_to_top_btn").assertExists()
+            onNodeWithTag("reader_floor_counter_center").assertExists()
+            onNodeWithTag("reader_quick_jump_to_bottom_btn").assertExists()
 
             // 2. Child replies on #2 are NOT auto-expanded in linear mode, but collapsed toggle exists
             onAllNodesWithTag("post_child_replies_list_2").assertCountEquals(0)

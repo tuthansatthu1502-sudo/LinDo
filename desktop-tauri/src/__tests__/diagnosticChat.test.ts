@@ -52,7 +52,7 @@ it("preselects sharing, honours opt-out and hides sharing for guests and placeho
   const body = document.querySelector<HTMLElement>(".lindo-settings-confirm-body")!;
   expect(body).toBeTruthy();
   await act(async () => body.click());
-  expect(document.querySelector('dialog[aria-label="导出日志？"]')).toBeTruthy();
+  expect(document.querySelector('dialog[aria-label="导出诊断日志"]')).toBeTruthy();
   await click("取消");
   expect(invoke).not.toHaveBeenCalled();
   await click("导出日志");
@@ -72,7 +72,7 @@ it("preselects sharing, honours opt-out and hides sharing for guests and placeho
 it.each(["alice", "Jedilus"])("shares the redacted file only after confirmation from %s and opens the verified chat", async (user) => {
   render(user);
   await click("导出日志");
-  expect(document.body.textContent).toContain("导出并发给 @jedilus");
+  expect(document.body.textContent).toContain("同时发送给 @jedilus");
   expect(checkbox()?.checked).toBe(true);
   await click("导出并发送");
   const report = args("export_diagnostic_log")[0].content;

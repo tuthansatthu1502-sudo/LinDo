@@ -1,5 +1,4 @@
 package do_.linux.lindo.ui
-
 import do_.linux.lindo.core.copy.platformCopy
 
 import androidx.compose.animation.AnimatedVisibility
@@ -614,7 +613,6 @@ internal fun VerificationRecoveryFooter(
     val canSwitchSystem = echDirectActive && vpnActive && onSwitchToSystemNetwork != null
     val hintText = when {
         canSwitchSystem -> platformCopy("加载较慢？可切换系统网络或重试", "Tải chậm? Có thể chuyển sang mạng hệ thống hoặc thử lại")
-        vpnActive -> platformCopy("验证无响应？请确认 linux.do 与 challenges.cloudflare.com 走同一节点", "Xác minh không phản hồi? Hãy đảm bảo linux.do và challenges.cloudflare.com đi cùng một nút")
         else -> platformCopy("加载较慢？可重试验证", "Tải chậm? Thử xác minh lại")
     }
     Column(modifier = modifier.fillMaxWidth()) {

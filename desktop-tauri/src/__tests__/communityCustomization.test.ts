@@ -53,10 +53,12 @@ it("applies customization immediately, drops background tabs on disable, and rel
   }, { shouldMockEvents: true });
   const el = document.body.appendChild(document.createElement("div"));
   let root = createRoot(el);
-  const button = (label: string) => Array.from(el.querySelectorAll("button")).find(b => b.textContent === label)!;
+  const button = (label: string) =>
+    el.querySelector<HTMLButtonElement>(`button[role="switch"][aria-label="${label}"]`) ??
+    Array.from(el.querySelectorAll("button")).find(b => b.textContent === label)!;
   const click = async (target: HTMLElement) => { expect(target).toBeTruthy(); await act(async () => target.click()); };
   const read = async (id: number) => click(el.querySelector<HTMLElement>(`[data-topic-id="${id}"]`)!);
-  const settings = async () => { await click(button("我的")); await click(button("佬友定制")); };
+  const settings = async () => { await click(button("我的")); };
   const bar = () => el.querySelector('nav[aria-label="打开的帖子"]');
   try {
     await act(async () => root.render(React.createElement(App)));
@@ -65,15 +67,22 @@ it("applies customization immediately, drops background tabs on disable, and rel
     expect(bar()).toBeNull();
     await settings();
     const settingsText = el.textContent ?? "";
-    expect(settingsText.indexOf("定制")).toBeGreaterThan(-1);
-    expect(settingsText.indexOf("定制")).toBeLessThan(settingsText.indexOf("佬友定制"));
-    expect(settingsText.indexOf("佬友定制")).toBeLessThan(settingsText.indexOf("通用"));
-    expect(button("显示首页标语").getAttribute("aria-checked")).toBe("false");
-    expect(button("保留多个打开的帖子").getAttribute("aria-checked")).toBe("false");
-    await click(button("显示首页标语"));
-    await click(button("保留多个打开的帖子"));
+    expect(settingsText.indexOf("外观与动效")).toBeGreaterThan(-1);
+    expect(settingsText.indexOf("外观与动效")).toBeLessThan(settingsText.indexOf("阅读与排版"));
+    expect(settingsText.indexOf("阅读与排版")).toBeLessThan(settingsText.indexOf("导航与交互"));
+    expect(settingsText.indexOf("导航与交互")).toBeLessThan(settingsText.indexOf("网络与系统"));
+    // Clicking info icon expands explanation without toggling switch
+    const mottoInfoBtn = Array.from(el.querySelectorAll<HTMLButtonElement>("button[data-setting-info-btn]"))
+      .find(b => b.getAttribute("aria-label")?.includes("首页顶部标语"))!;
+    expect(mottoInfoBtn).toBeTruthy();
+    await click(mottoInfoBtn);
+    expect(el.querySelector("[data-setting-info-panel]")?.textContent).toContain("真诚 · 友善 · 团结 · 专业");
+    expect(button("首页顶部标语").getAttribute("aria-checked")).toBe("false");
+    expect(button("多标签页阅读").getAttribute("aria-checked")).toBe("false");
+    await click(button("首页顶部标语"));
+    await click(button("多标签页阅读"));
     expect(el.querySelector("[data-nav-item]")).toBeNull();
-    const editOrder = el.querySelector<HTMLButtonElement>('button[aria-label="导航顺序"]')!;
+    const editOrder = el.querySelector<HTMLButtonElement>('button[aria-label="主导航栏排序"]')!;
     expect(editOrder.getAttribute("aria-expanded")).toBe("false");
     expect(editOrder.textContent).toContain("首页 · 发现 · 发布");
     await click(editOrder);
@@ -116,12 +125,12 @@ it("applies customization immediately, drops background tabs on disable, and rel
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 200)); });
     expect(topicReads).toBe(beforeSwitch);
     await settings();
-    await click(button("保留多个打开的帖子"));
+    await click(button("多标签页阅读"));
     await click(button("首页"));
     expect(bar()).toBeNull();
     expect(el.querySelector('[data-selected="true"]')?.getAttribute("data-topic-id")).toBe("711");
     await settings();
-    await click(button("保留多个打开的帖子"));
+    await click(button("多标签页阅读"));
     await click(button("首页"));
     expect(bar()?.textContent).toBe("话题甲");
     const closeTopic = (name: string) => click(bar()!.querySelector<HTMLButtonElement>(`[aria-label="关闭帖子：${name}"]`)!);
@@ -223,7 +232,9 @@ it("respects the saved first-topic preference and keeps an explicitly closed rea
   const el = document.body.appendChild(document.createElement("div"));
   let root = createRoot(el);
   const select = (selector: string) => el.querySelector<HTMLButtonElement>(selector);
-  const button = (label: string) => Array.from(el.querySelectorAll("button")).find(b => b.textContent === label);
+  const button = (label: string) =>
+    el.querySelector<HTMLButtonElement>(`button[role="switch"][aria-label="${label}"]`) ??
+    Array.from(el.querySelectorAll("button")).find(b => b.textContent === label);
   const click = async (target: HTMLElement | null | undefined) => {
     expect(target).toBeTruthy();
     await act(async () => target!.click());
@@ -234,8 +245,7 @@ it("respects the saved first-topic preference and keeps an explicitly closed rea
   const close = () => click(select('[aria-label="关闭当前帖子"]'));
   const toggle = async () => {
     await click(button("我的"));
-    await click(button("佬友定制"));
-    await click(button("自动打开首页第一帖"));
+    await click(button("启动后自动打开首帖"));
     await click(button("首页"));
   };
   try {
@@ -350,10 +360,14 @@ it("reorders Discover sections live from 佬友定制, persists via save_prefere
     await click(button("发现"));
     expect(discoverOrderInDom()).toEqual(["hot-topics", "categories", "tags", "ecosystem"]);
 
-    // 2. Open 我的 -> 佬友定制 -> 发现页板块顺序
+    // 2. Open 我的 -> 发现页板块排序 (also verify 我的帖子 workbench -> SideRail 我的 returns to root)
     await click(button("我的"));
-    await click(button("佬友定制"));
-    const orderToggle = el.querySelector<HTMLButtonElement>('button[aria-label="发现页板块顺序"]')!;
+    expect(el.querySelector('[data-testid="profile-workbench-pane"]')).toBeNull();
+    await click(button("我的帖子"));
+    expect(el.querySelector('[data-testid="profile-workbench-pane"]')).toBeTruthy();
+    await click(Array.from(el.querySelectorAll<HTMLButtonElement>("aside button")).find(b => b.textContent === "我的")!);
+    expect(el.querySelector('[data-testid="profile-workbench-pane"]')).toBeNull();
+    const orderToggle = el.querySelector<HTMLButtonElement>('button[aria-label="发现页板块排序"]')!;
     expect(orderToggle).toBeTruthy();
     expect(orderToggle.getAttribute("aria-expanded")).toBe("false");
     expect(orderToggle.textContent).toContain("热门话题 · 社区版块 · 热门标签 · 官方生态");
@@ -400,8 +414,7 @@ it("reorders Discover sections live from 佬友定制, persists via save_prefere
 
     // 7. Reset back to default order via 恢复默认顺序
     await click(button("我的"));
-    await click(button("佬友定制"));
-    await click(el.querySelector<HTMLButtonElement>('button[aria-label="发现页板块顺序"]')!);
+    await click(el.querySelector<HTMLButtonElement>('button[aria-label="发现页板块排序"]')!);
     await click(button("恢复默认顺序"));
     expect(saved?.discoverSectionOrder).toEqual(["hot-topics", "categories", "tags", "ecosystem"]);
     await click(button("发现"));

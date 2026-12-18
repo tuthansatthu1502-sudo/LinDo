@@ -257,6 +257,7 @@ object EchGatewayManager {
             NativeEchBridge.loaded && NativeEchBridge.nativeVerifyLeafDer(der, host)
         }
         EchRoutingPolicy.clearNetworkMemory = ::clearNetworkMemory
+        EchRoutingPolicy.onRotateStickyIpForChallenge = ::rotateStickyIpForChallengeAsync
         EchRoutingPolicy.onSelectMode = { nextMode ->
             onModeSelected(nextMode)
         }

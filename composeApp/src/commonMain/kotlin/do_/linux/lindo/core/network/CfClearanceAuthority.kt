@@ -59,6 +59,13 @@ object CfClearanceAuthority {
     }
 
     @Synchronized
+    fun isHardChallenged(value: String?): Boolean {
+        val clean = value?.trim().orEmpty()
+        if (clean.isEmpty()) return false
+        return clean in hardChallengedValues
+    }
+
+    @Synchronized
     fun hasHealthyIncumbent(): Boolean {
         val inc = incumbent?.trim().orEmpty()
         return inc.isNotEmpty() && inc !in challengedValues

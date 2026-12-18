@@ -118,6 +118,7 @@ internal class CommunityPanelState(val owner: String) {
             val result = LinuxDoRepository.fetchDirectChatSnapshot(userId, owner, interactive = interactive)
             if (result != null) {
                 listFailed = false
+                syncFromCoordinatorIfBound()
                 channels = result.channels
                 lastSnapshot = result
                 lastSnapshotAtMs = System.currentTimeMillis()
@@ -142,15 +143,67 @@ internal class CommunityPanelState(val owner: String) {
     val updates = mutableStateMapOf<Int, Long>()
     val replies = mutableStateMapOf<Int, ChatQuote>()
     val readThrough = mutableStateMapOf<Int, Long>()
+    val serverConfirmedThrough = mutableStateMapOf<Int, Long>()
     private val confirmedRows = mutableStateMapOf<Int, ChatChannel>()
+    private val serverConfirmedRows = mutableStateMapOf<Int, ChatChannel>()
     val pendingReads = mutableStateMapOf<Int, Long>()
     val attempted = mutableMapOf<Int, Long>()
     var readScope: kotlinx.coroutines.CoroutineScope? = null
+    private var coordinatorBound = false
+
+    fun bindPersistentCoordinator() {
+        coordinatorBound = true
+        syncFromCoordinatorIfBound()
+    }
+
+    fun syncFromCoordinatorIfBound() {
+        if (!coordinatorBound || owner.isBlank()) return
+        for ((chId, localMsgId) in ChatReadCoordinator.snapshotLocalReadThrough(owner)) {
+            if (localMsgId > (readThrough[chId] ?: 0L)) {
+                readThrough[chId] = localMsgId
+            }
+        }
+        for ((chId, confirmedMsgId) in ChatReadCoordinator.snapshotServerConfirmedThrough(owner)) {
+            if (confirmedMsgId > (serverConfirmedThrough[chId] ?: 0L)) {
+                serverConfirmedThrough[chId] = confirmedMsgId
+            }
+            if (confirmedMsgId > (readThrough[chId] ?: 0L)) {
+                readThrough[chId] = confirmedMsgId
+            }
+        }
+    }
+
+    fun acknowledgeVisibleRead(row: ChatChannel?, id: Int, through: Long) {
+        if (through > (readThrough[id] ?: 0L)) {
+            readThrough[id] = through
+        }
+        if (row != null) confirmedRows[id] = row
+        if (coordinatorBound && owner.isNotBlank() && through > 0L) {
+            ChatReadCoordinator.acknowledgeLocalRead(owner, id, through)
+        }
+    }
 
     fun confirmRead(row: ChatChannel?, id: Int, through: Long) {
-        if ((readThrough[id] ?: 0) > through) return
-        readThrough[id] = through
-        if (row != null) confirmedRows[id] = row
+        if (through > (readThrough[id] ?: 0L)) {
+            readThrough[id] = through
+        }
+        if (through > (serverConfirmedThrough[id] ?: 0L)) {
+            serverConfirmedThrough[id] = through
+        }
+        if (row != null) {
+            confirmedRows[id] = row
+            serverConfirmedRows[id] = row
+        }
+        if (coordinatorBound && owner.isNotBlank() && through > 0L) {
+            ChatReadCoordinator.onServerMarkReadConfirmed(owner, id, through)
+        }
+    }
+
+    fun needsServerReadReceipt(row: ChatChannel): Boolean {
+        if (row.muted || row.unread <= row.threadUnread) return false
+        val through = maxOf(serverConfirmedThrough[row.id] ?: 0L, row.memberRead ?: 0L)
+        val covered = row.lastId?.let { it <= through } ?: (serverConfirmedRows[row.id] == row)
+        return !covered
     }
 
     fun remaining(row: ChatChannel): Int {

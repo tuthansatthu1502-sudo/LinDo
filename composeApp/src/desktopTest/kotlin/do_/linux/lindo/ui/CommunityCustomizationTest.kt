@@ -27,7 +27,7 @@ class CommunityCustomizationTest {
     }
 
     @Test fun mobileSettingsImmediatelyUpdateNavigationAndPersistOnDrop() =
-        runDesktopComposeUiTest(width = 390, height = 900) {
+        runDesktopComposeUiTest(width = 390, height = 1400) {
             val original = CommunityCustomization.preferences
             val previousPersist = CommunityCustomization.onPersist
             val writes = mutableListOf<CustomizationPreferences>()
@@ -42,19 +42,23 @@ class CommunityCustomizationTest {
                         GoogleM3NavigationBar(MainTab.HOME, onSelectTab = {}, onPublishClick = { published = true })
                     }
                 }
-                edt { onNodeWithText("佬友定制").performClick() }
                 waitForIdle()
+                // Clicking ⓘ info icon expands humanized explanation without flipping switch
+                edt { onNodeWithContentDescription("查看「首页顶部标语」说明").performClick() }
+                waitForIdle()
+                onNodeWithText("真诚 · 友善 · 团结 · 专业", substring = true).assertExists()
+                assertFalse(CommunityCustomization.preferences.showHomeMotto)
                 edt {
-                    onNodeWithText("自动打开首页第一帖").assertIsOff().performClick()
-                    onNodeWithText("显示首页标语").assertIsOff().performClick()
-                    onNodeWithText("保留多个打开的帖子").assertDoesNotExist()
+                    onNodeWithText("启动后自动打开首帖").assertIsOff().performClick()
+                    onNodeWithText("首页顶部标语").assertIsOff().performClick()
+                    onNodeWithText("多标签页阅读").assertDoesNotExist()
                 }
                 waitForIdle()
                 assertTrue(CommunityCustomization.preferences.showHomeMotto)
                 assertTrue(CommunityCustomization.preferences.autoOpenFirstTopic)
                 assertFalse(CommunityCustomization.preferences.keepOpenTopics)
                 onAllNodesWithContentDescription("拖动排序：发布", useUnmergedTree = true).assertCountEquals(0)
-                edt { onNodeWithText("导航顺序").performClick() }
+                edt { onNodeWithText("主导航栏排序").performClick() }
                 waitForIdle()
                 val handle = onNodeWithContentDescription("拖动排序：发布", useUnmergedTree = true)
                 val neighbour = onNodeWithContentDescription("拖动排序：发现", useUnmergedTree = true)
@@ -74,7 +78,7 @@ class CommunityCustomizationTest {
                 val expected = listOf(NavigationItem.HOME, NavigationItem.PUBLISH, NavigationItem.DISCOVER,
                     NavigationItem.MESSAGES, NavigationItem.PROFILE)
                 assertEquals(expected, writes.last().navOrder)
-                edt { onNodeWithText("导航顺序").performClick() }
+                edt { onNodeWithText("主导航栏排序").performClick() }
                 onNodeWithText(expected.joinToString(" · ") { it.label }).assertExists()
                 val dock = hasAnyAncestor(hasTestTag("main_navigation_bar"))
                 edt {
@@ -309,7 +313,6 @@ class CommunityCustomizationTest {
                     }
                 }
 
-                edt { onNodeWithText("佬友定制").performClick() }
                 waitForIdle()
                 onNodeWithTag("customization_discover_order_toggle").assertExists()
                 onNodeWithText("热门话题 · 社区版块 · 热门标签 · 官方生态").assertExists()
@@ -356,8 +359,6 @@ class CommunityCustomizationTest {
 
                 // Reset via 「恢复默认」 restores 热门话题 first
                 edt { showDiscover = false }
-                waitForIdle()
-                edt { onNodeWithText("佬友定制").performClick() }
                 waitForIdle()
                 edt { onNodeWithTag("customization_discover_order_toggle").performClick() }
                 waitForIdle()

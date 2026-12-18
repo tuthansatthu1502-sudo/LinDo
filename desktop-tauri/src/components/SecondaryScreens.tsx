@@ -1,6 +1,6 @@
 import { pastedFeature, type GuestTarget } from "../lib/guestAndLinks";
 import { LINDO_AUTHOR_USERNAME, saveBinaryFileInRust } from "../lib/api";
-import { DiagnosticExportButton, FeatureFrame, GuestWelcome, GuestPreference, CopyFeature, FeaturePicker } from "./FeatureControls";
+import { DiagnosticExportModal, FeatureFrame, GuestWelcome, GuestPreference, CopyFeature, FeaturePicker } from "./FeatureControls";
 import { BrandMarkIcon, MascotIllustration } from "./MascotIllustration";
 import { normalizeThemeStyle, resolveUiVisualMode, useUiVisualMode } from "../lib/uiVisualMode";
 import { isBackgroundMotionAllowed, subscribeBackgroundMotion } from "../lib/scrollActivity";
@@ -28,11 +28,13 @@ import {
 } from "./LinDoIcons";
 import {
   classifyExternalUrl,
+  extractPastedLinuxDoTopicLink,
   parseInternalForumLink,
   prepareCookedHtml,
   sanitizeForumExcerpt,
   rememberTrustedExternalHost,
   type ExternalUrlAssessment,
+  type PastedLinuxDoLinkTarget,
 } from "../lib/cooked";
 import { renderDiscourseMarkdownPreview } from "../lib/markdownPreview";
 import {
@@ -97,6 +99,7 @@ import {
   fetchCloudDrafts,
   fetchNotificationsPage,
   fetchPendingPosts,
+  fetchPostLocationById,
   fetchPrivateMessages,
   type PrivateMailbox,
   type PrivateMessageSummary,
@@ -172,10 +175,12 @@ import {
 import {
   badgeTierMeta,
   BRAND_THEMES,
+  COLOR_SCHEME_PRESETS,
   formatCompactCount,
   formatRelativeTime,
   isHolographicTitle,
   isSquareAvatar,
+  normalizeColorSchemePreset,
   parseLetterAvatarMeta,
   resolveAvatarGlowClass,
   resolveAvatarUrl,
@@ -2351,6 +2356,7 @@ export const MessagesView: React.FC<{
   onInspectBadge?: (badge: GrantedBadge) => void;
   onOpenAuth: () => void;
   chatUnread?: boolean;
+  chatUnreadCount?: number;
   onOpenChat: (id?: number) => void;
   chat?: { list: React.ReactNode; loading?: boolean; failed?: boolean; onRefresh?: () => void; onWeb: () => void; onLeave: () => void };
   onTriggerVerify?: () => void;
@@ -2382,6 +2388,7 @@ export const MessagesView: React.FC<{
   onInspectBadge,
   onOpenAuth,
   chatUnread,
+  chatUnreadCount = 0,
   onOpenChat,
   chat,
   onTriggerVerify,
@@ -3204,10 +3211,23 @@ export const MessagesView: React.FC<{
                     fontWeight: active ? 600 : 400,
                   }}
                 >
-                  <span className="lindo-tab-label" data-label={t.label}>
-                    <span>{t.label}</span>
+                  <span className="inline-flex items-center">
+                    <span className="lindo-tab-label" data-label={t.label}>
+                      <span>{t.label}</span>
+                    </span>
+                    {t.key === "CHAT" && (chatUnreadCount > 0 || chatUnread) && (
+                      <span
+                        role="img"
+                        aria-label="有未读聊天"
+                        data-count={
+                          chatUnreadCount > 99
+                            ? "99+"
+                            : String(chatUnreadCount > 0 ? chatUnreadCount : 1)
+                        }
+                        className="lindo-chat-tab-badge"
+                      />
+                    )}
                   </span>
-                  {t.key === "CHAT" && chatUnread && <span role="img" aria-label="有未读聊天" className="absolute -right-2.5 top-0 h-2 w-2 rounded-full bg-red-500" />}
                   {active && (
                     <span
                       className="absolute inset-x-0.5 bottom-0 h-[2.5px] rounded-full"
@@ -4934,6 +4954,7 @@ export const ProfileSettingsView: React.FC<{
     nonce: number;
   } | null;
   onConsumeOpenSheetRequest?: () => void;
+  resetNonce?: number;
   cfAttentionNeeded?: boolean;
   verifyActive?: boolean;
   connectionRecovering?: boolean;
@@ -4980,12 +5001,14 @@ export const ProfileSettingsView: React.FC<{
   onMovePinnedTopic,
   openSheetRequest,
   onConsumeOpenSheetRequest,
+  resetNonce = 0,
   lastVerifiedAtMs = null,
   onTriggerVerify,
 }) => {
   const platformName = desktopPlatformName();
+  const profileScrollRef = useRef<HTMLDivElement | null>(null);
   const [expandedRow, setExpandedRow] = useState<
-    "appearance" | "themeStyle" | "theme" | "density" | "font" | "custom" | "shortcuts" | null
+    "appearance" | "themeStyle" | "colorScheme" | "theme" | "density" | "font" | "shortcuts" | null
   >(null);
   const [subSheet, setSubSheet] = useState<
     | "bookmarks"
@@ -4994,11 +5017,22 @@ export const ProfileSettingsView: React.FC<{
     | "activity"
     | "follows"
     | "badges"
-    | "diagnostics"
     | "about"
     | null
   >(null);
+  const [showDiagnosticsExport, setShowDiagnosticsExport] = useState(false);
   const [showAuthorFeedback, setShowAuthorFeedback] = useState(false);
+
+  const prevResetNonceRef = useRef(resetNonce);
+  useEffect(() => {
+    if (resetNonce === prevResetNonceRef.current) return;
+    prevResetNonceRef.current = resetNonce;
+    setSubSheet(null);
+    setShowDiagnosticsExport(false);
+    setShowAuthorFeedback(false);
+    setShowBetaConfirm(false);
+    profileScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+  }, [resetNonce]);
 
   useEffect(() => {
     if (!showAuthorFeedback) return;
@@ -5013,77 +5047,6 @@ export const ProfileSettingsView: React.FC<{
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [showAuthorFeedback]);
   const [showBetaConfirm, setShowBetaConfirm] = useState(false);
-  const [diagFilter, setDiagFilter] = useState<DiagCategory | "ALL">("ALL");
-  const diagQueryInput = useImeSearchInput("");
-  const deferredDiagQuery = useDeferredValue(diagQueryInput.committedValue);
-  const [diagSnapshot, setDiagSnapshot] = useState<DiagRuntimeSnapshot | null>(null);
-  const [diagTick, setDiagTick] = useState(0);
-  const [expandedDiagId, setExpandedDiagId] = useState<number | null>(null);
-
-  useEffect(() => {
-    if (subSheet !== "diagnostics") return;
-    let alive = true;
-    let throttleTimer: ReturnType<typeof setTimeout> | null = null;
-    const refreshSnap = () => {
-      fetchDiagRuntimeSnapshot().then((s) => {
-        if (alive) setDiagSnapshot(s);
-      });
-    };
-    refreshSnap();
-    const unsub = subscribeDiagEntries(() => {
-      if (throttleTimer !== null) return;
-      throttleTimer = setTimeout(() => {
-        throttleTimer = null;
-        if (!alive) return;
-        setDiagTick((n) => n + 1);
-        refreshSnap();
-      }, 180);
-    });
-    return () => {
-      alive = false;
-      if (throttleTimer !== null) clearTimeout(throttleTimer);
-      unsub();
-    };
-  }, [subSheet]);
-
-  const allDiagEntries = useMemo(
-    () => (subSheet === "diagnostics" ? getDiagEntries("ALL") : []),
-    [subSheet, diagTick]
-  );
-  const diagEntries = useMemo(() => {
-    if (subSheet !== "diagnostics") return [];
-    const list = getDiagEntries(diagFilter);
-    const q = deferredDiagQuery.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter(
-      (e) =>
-        e.summary.toLowerCase().includes(q) ||
-        (e.path && e.path.toLowerCase().includes(q)) ||
-        (e.note && e.note.toLowerCase().includes(q)) ||
-        (e.detail && e.detail.toLowerCase().includes(q)) ||
-        e.tag.toLowerCase().includes(q) ||
-        (typeof e.status === "number" && String(e.status).includes(q))
-    );
-  }, [subSheet, diagFilter, deferredDiagQuery, diagTick]);
-  const foldedDiagEntries = useMemo(() => {
-    const out: Array<{ entry: (typeof diagEntries)[number]; repeatCount: number }> = [];
-    for (const item of diagEntries) {
-      const prev = out[out.length - 1];
-      if (
-        prev &&
-        prev.entry.category === item.category &&
-        prev.entry.level === item.level &&
-        prev.entry.summary === item.summary &&
-        (prev.entry.detail || "") === (item.detail || "")
-      ) {
-        prev.repeatCount += 1;
-      } else {
-        out.push({ entry: item, repeatCount: 1 });
-      }
-    }
-    return out;
-  }, [diagEntries]);
-  const [showClearLogs, setShowClearLogs] = useState(false);
   const [showClearCacheConfirm, setShowClearCacheConfirm] = useState(false);
   const [cacheClearedNotice, setCacheClearedNotice] = useState<string | null>(null);
   const [showArchiveConfirm, setShowArchiveConfirm] = useState(false);
@@ -5196,7 +5159,7 @@ export const ProfileSettingsView: React.FC<{
       setSubLoading(false);
       return;
     }
-    if (subSheet === "diagnostics" || subSheet === "about") {
+    if (subSheet === "about") {
       setSubLoading(false);
       return;
     }
@@ -5362,7 +5325,7 @@ export const ProfileSettingsView: React.FC<{
   useEffect(() => {
     if (!lastVerifiedAtMs || lastVerifiedAtMs === lastHandledVerifyAtRef.current) return;
     lastHandledVerifyAtRef.current = lastVerifiedAtMs;
-    if (!subSheet || subSheet === "diagnostics" || subSheet === "about") return;
+    if (!subSheet || subSheet === "about") return;
     const shouldRecover =
       (subSheet === "bookmarks" && Boolean(bookmarksError)) ||
       (subSheet === "history" && Boolean(historyError)) ||
@@ -5489,7 +5452,7 @@ export const ProfileSettingsView: React.FC<{
         </button>
       </header>
 
-      <div data-profile-scroll="1" className="lindo-scroll flex-1 min-h-0">
+      <div ref={profileScrollRef} data-profile-scroll="1" className="lindo-scroll flex-1 min-h-0">
         <div data-profile-container="1" className="mx-auto w-full max-w-3xl pb-16">
           {/* 1. 个人信息 + 4 项线性图标快捷栏 */}
           <div className="@container lindo-hairline-b px-5 py-4">
@@ -5595,34 +5558,41 @@ export const ProfileSettingsView: React.FC<{
                 )}
               </div>
 
-              {/* 顶部 4 项线性图标快捷栏：收藏 | 历史 | 草稿 | 活动 */}
-              <div role="group" aria-label="快捷入口" className="grid grid-cols-4 rounded-xl bg-[var(--subtle-surface)] p-1">
+              {/* 顶部 5 项线性图标快捷栏：我的帖子 | 收藏 | 历史 | 草稿 | 活动 */}
+              <div role="group" aria-label="快捷入口" className="grid grid-cols-5 rounded-xl bg-[var(--subtle-surface)] p-1">
                 {[
+                  {
+                    key: "topics",
+                    label: "我的帖子",
+                    icon: <LinDoIcons.BookOpen size={19} />,
+                    guestTitle: "登录后查看我的帖子",
+                    guestSub: "登录 LINUX DO 账号后可随时查看你发布过的所有话题",
+                  },
                   {
                     key: "bookmarks",
                     label: "收藏",
-                    icon: <LinDoIcons.Bookmark size={21} />,
+                    icon: <LinDoIcons.Bookmark size={19} />,
                     guestTitle: "登录后使用我的收藏",
                     guestSub: "随时收藏干货好帖，跨端同步书签记录",
                   },
                   {
                     key: "history",
                     label: "历史",
-                    icon: <LinDoIcons.HistoryClock size={21} />,
+                    icon: <LinDoIcons.HistoryClock size={19} />,
                     guestTitle: "",
                     guestSub: "",
                   },
                   {
                     key: "drafts",
                     label: "草稿",
-                    icon: <LinDoIcons.FileText size={21} />,
+                    icon: <LinDoIcons.FileText size={19} />,
                     guestTitle: "",
                     guestSub: "",
                   },
                   {
                     key: "activity",
                     label: "活动",
-                    icon: <LinDoIcons.Calendar size={21} />,
+                    icon: <LinDoIcons.Calendar size={19} />,
                     guestTitle: "登录后查看个人动态",
                     guestSub: "登录 LINUX DO 账号后可查看发帖、回复与点赞记录",
                   },
@@ -5631,18 +5601,21 @@ export const ProfileSettingsView: React.FC<{
                     key={item.key}
                     type="button"
                     onClick={() => {
-                      if ((item.key === "bookmarks" || item.key === "activity") && !isAuthorized) {
+                      if ((item.key === "topics" || item.key === "bookmarks" || item.key === "activity") && !isAuthorized) {
                         onRequestGuestLogin(item.guestTitle, item.guestSub);
                       } else if (onOpenWorkbench) {
                         onOpenWorkbench(item.key as ProfileWorkbenchSection);
+                      } else if (item.key === "topics") {
+                        setActivityFilter("4");
+                        setSubSheet("activity");
                       } else {
                         setSubSheet(item.key as any);
                       }
                     }}
-                    className="lindo-interactive flex min-h-11 flex-wrap items-center justify-center gap-x-1.5 rounded-lg px-1 @xl:px-2.5"
+                    className="lindo-interactive flex min-h-11 flex-wrap items-center justify-center gap-x-1.5 rounded-lg px-1 @xl:px-2.5 cursor-pointer"
                   >
                     <span style={{ color: "var(--ink-primary)" }}>{item.icon}</span>
-                    <span className="whitespace-nowrap text-[13px] font-medium" style={{ color: "var(--ink-secondary)" }}>
+                    <span className="whitespace-nowrap text-[12.8px] font-medium" style={{ color: "var(--ink-secondary)" }}>
                       {item.label}
                     </span>
                   </button>
@@ -5715,9 +5688,9 @@ export const ProfileSettingsView: React.FC<{
             />
           </div>
 
-          {/* 3. 外观（1:1 对齐安卓端 ExpandableSetting + SettingsChoices + SettingsThemeChoices） */}
+          {/* 3. 外观与动效 */}
           <div className="lindo-hairline-b">
-            <GroupHeader title="外观" />
+            <GroupHeader title="外观与动效" />
             <ExpandableSetting
               icon={<LinDoIcons.Sun size={19} />}
               title="外观"
@@ -5768,11 +5741,75 @@ export const ProfileSettingsView: React.FC<{
                   onSelect={themeStyle => onUpdatePreferences({ ...preferences, themeStyle })} />
                 <p className="text-[11.5px] leading-relaxed" style={{ color: "var(--ink-tertiary)" }}>
                   {normalizeThemeStyle(preferences.themeStyle) === "lightweight"
-                    ? "保留主题色，关闭装饰动效并隐藏零度娘"
-                    : "标准主题（默认）：保留完整毛玻璃质感、品牌主题色与社区视觉特效"}
+                    ? "保留主题色，自动关闭装饰动效并隐藏看板娘形象"
+                    : "标准主题（默认）：保留毛玻璃层次、品牌主题色与社区视觉细节"}
                 </p>
               </div>
             </ExpandableSetting>
+
+            {(() => {
+              const currentPresetKey = normalizeColorSchemePreset(preferences.colorSchemePreset);
+              const currentPresetSpec =
+                COLOR_SCHEME_PRESETS.find((item) => item.key === currentPresetKey) ??
+                COLOR_SCHEME_PRESETS[0];
+              return (
+                <ExpandableSetting
+                  icon={<LinDoIcons.Sliders size={19} />}
+                  title="配色预设"
+                  value={currentPresetSpec.label}
+                  valueVisual={
+                    <span className="inline-flex items-center -space-x-1">
+                      <span
+                        className="h-[14px] w-[14px] rounded-full"
+                        style={{
+                          backgroundColor: currentPresetSpec.lightCanvas,
+                          border: "0.5px solid var(--hairline)",
+                        }}
+                      />
+                      <span
+                        className="h-[14px] w-[14px] rounded-full"
+                        style={{
+                          backgroundColor: currentPresetSpec.darkCanvas,
+                          border: "0.5px solid var(--hairline)",
+                        }}
+                      />
+                    </span>
+                  }
+                  expanded={expandedRow === "colorScheme"}
+                  onToggle={() =>
+                    setExpandedRow(expandedRow === "colorScheme" ? null : "colorScheme")
+                  }
+                >
+                  <div className="space-y-2">
+                    <SettingsSegmentedChoices
+                      options={COLOR_SCHEME_PRESETS.map((preset) => ({
+                        key: preset.key,
+                        label: preset.label,
+                        visual: (
+                          <span
+                            className="inline-block h-3 w-3 rounded-full shrink-0"
+                            style={{
+                              backgroundColor: isDark ? preset.darkCanvas : preset.lightCanvas,
+                              border: "0.5px solid var(--hairline)",
+                            }}
+                          />
+                        ),
+                      }))}
+                      selected={currentPresetKey}
+                      onSelect={(colorSchemePreset) =>
+                        onUpdatePreferences({ ...preferences, colorSchemePreset })
+                      }
+                    />
+                    <p
+                      className="text-[11.5px] leading-relaxed"
+                      style={{ color: "var(--ink-tertiary)" }}
+                    >
+                      {currentPresetSpec.description}
+                    </p>
+                  </div>
+                </ExpandableSetting>
+              );
+            })()}
 
             <ExpandableSetting
               icon={<LinDoIcons.Palette size={19} />}
@@ -5787,7 +5824,6 @@ export const ProfileSettingsView: React.FC<{
                   }}
                 />
               }
-              hideDivider
               expanded={expandedRow === "theme"}
               onToggle={() => setExpandedRow(expandedRow === "theme" ? null : "theme")}
             >
@@ -5800,11 +5836,51 @@ export const ProfileSettingsView: React.FC<{
                 />
               </div>
             </ExpandableSetting>
+
+            {(() => {
+              const isLite = normalizeThemeStyle(preferences.themeStyle) === "lightweight";
+              const visualMode = resolveUiVisualMode(
+                preferences.themeStyle,
+                preferences.hideMascot,
+                preferences.enableAnimations
+              );
+              return (
+                <>
+                  <ToggleSettingRow
+                    icon={<LinDoIcons.Sparkles size={19} />}
+                    title="界面过渡与头像动效"
+                    statusNote={isLite ? "轻量主题下已关闭" : undefined}
+                    info="开启分栏展开、主题切换等平滑过渡动画，并在鼠标悬停头像时预览动态头像与等级光环（最多播放 5 秒后自动静止）。"
+                    checked={isLite ? false : preferences.enableAnimations}
+                    disabled={isLite}
+                    onChange={(v) => onUpdatePreferences({ ...preferences, enableAnimations: v })}
+                  />
+                  <ToggleSettingRow
+                    icon={<LinDoIcons.User size={19} />}
+                    title="隐藏看板娘形象"
+                    statusNote={visualMode.lightweight ? "轻量主题已自动联动" : undefined}
+                    info="隐藏侧边栏首页图标、空白页与状态提示中的零度娘插画，让界面保持简洁克制，适合办公等低调场景。"
+                    checked={visualMode.hideMascot}
+                    disabled={visualMode.lightweight}
+                    onChange={(hideMascot) => onUpdatePreferences({ ...preferences, hideMascot })}
+                  />
+                </>
+              );
+            })()}
+
+            <ToggleSettingRow
+              icon={<LinDoIcons.Quote size={19} />}
+              title="首页顶部标语"
+              info="在首页话题列表顶部展示社区格言「真诚 · 友善 · 团结 · 专业」。"
+              checked={preferences.showHomeMotto === true}
+              onChange={(showHomeMotto) => onUpdatePreferences({ ...preferences, showHomeMotto })}
+              hideDivider
+            />
           </div>
 
-          {/* 4. 阅读（1:1 对齐安卓端 SettingsChoices + SettingsFontSlider 无边框步进滑杆与实时预览） */}
+          {/* 4. 阅读与排版 */}
           <div className="lindo-hairline-b">
-            <GroupHeader title="阅读" />
+            <GroupHeader title="阅读与排版" />
             <ExpandableSetting
               icon={
                 preferences.compactFeed ? (
@@ -5872,192 +5948,179 @@ export const ProfileSettingsView: React.FC<{
                 }
               />
             </ExpandableSetting>
+
+            <ToggleSettingRow
+              icon={<LinDoIcons.LayoutCompact size={19} />}
+              title="按楼层顺序平铺阅读"
+              info="严格按 #1 到末楼的发帖先后顺序线性排布，不再将子回复折叠在父楼下方；需要查看被回复的原楼时，点按引用条即可原地展开。"
+              checked={preferences.flatPostStreamLayout === true}
+              onChange={(flatPostStreamLayout) =>
+                onUpdatePreferences({ ...preferences, flatPostStreamLayout })
+              }
+            />
+            {preferences.flatPostStreamLayout !== true && (
+              <ToggleSettingRow
+                icon={<LinDoIcons.MessageCircle size={19} />}
+                title="默认展开楼中楼回复"
+                info="打开帖子时自动展开每层楼下方的关联回复串，无需逐层手动点击展开。"
+                checked={preferences.expandFloorRepliesByDefault === true}
+                onChange={(expandFloorRepliesByDefault) =>
+                  onUpdatePreferences({ ...preferences, expandFloorRepliesByDefault })
+                }
+              />
+            )}
             <ToggleSettingRow
               icon={<LinDoIcons.Calendar size={19} />}
-              title="显示完整回复时间"
-              hint="按本地时间显示，精确到分钟"
+              title="显示具体发帖时间"
+              info="将「3 小时前」这类相对时间改为本地具体日期与分钟（如 12-17 03:20），方便对照精确时间线。"
               checked={preferences.showExactPostTime === true}
-              onChange={showExactPostTime => onUpdatePreferences({ ...preferences, showExactPostTime })}
+              onChange={(showExactPostTime) => onUpdatePreferences({ ...preferences, showExactPostTime })}
+            />
+            <ToggleSettingRow
+              icon={<LinDoIcons.Edit size={19} />}
+              title="显示楼层个人签名"
+              info="展示作者在帖子与回复正文底部设置的个性化签名档与图片小尾巴。"
+              checked={preferences.showPostSignatures !== false}
+              onChange={(showPostSignatures) =>
+                onUpdatePreferences({ ...preferences, showPostSignatures })
+              }
+            />
+            {preferences.showPostSignatures !== false && (() => {
+              const visualMode = resolveUiVisualMode(
+                preferences.themeStyle,
+                preferences.hideMascot,
+                preferences.enableAnimations
+              );
+              const forceStaticSig = visualMode.lightweight;
+              return (
+                <ToggleSettingRow
+                  icon={<LinDoIcons.Sparkles size={19} />}
+                  title="自动播放动态签名"
+                  statusNote={forceStaticSig ? "轻量主题下静态显示" : undefined}
+                  info="停留在当前屏幕阅读时按需播放签名区的动图；快速滚动或切出屏幕时自动暂停以减少资源占用。"
+                  checked={preferences.playAnimatedSignatures !== false && !forceStaticSig}
+                  disabled={forceStaticSig}
+                  onChange={(playAnimatedSignatures) =>
+                    onUpdatePreferences({ ...preferences, playAnimatedSignatures })
+                  }
+                />
+              );
+            })()}
+            <ToggleSettingRow
+              icon={<LinDoIcons.Bell size={19} />}
+              title="仅提醒新发布的话题"
+              info="首页「动态」流顶部的新帖提示条只统计刚发布的新话题，忽略老帖子因为新增回复而被顶起的变动。"
+              checked={preferences.pendingFeedNewTopicsOnly === true}
+              onChange={(pendingFeedNewTopicsOnly) =>
+                onUpdatePreferences({ ...preferences, pendingFeedNewTopicsOnly })
+              }
+            />
+            <ToggleSettingRow
+              icon={<LinDoIcons.BookOpen size={19} />}
+              title="增强阅读"
+              info="开启后在列表页点击话题将以居中大弹窗速览整帖，支持树形楼中楼、按需补载中间楼层、点赞回复与阅读进度同步。"
+              checked={preferences.enhanceReading === true}
+              onChange={(enhanceReading) =>
+                onUpdatePreferences({ ...preferences, enhanceReading })
+              }
               hideDivider
             />
           </div>
 
-          {/* 5. 定制 */}
+          {/* 5. 导航与交互 */}
           <div className="lindo-hairline-b">
-            <GroupHeader title="定制" />
-            <ExpandableSetting icon={<LinDoIcons.Wrench size={19} />} title="佬友定制" value="" fullWidth hideDivider
-              expanded={expandedRow === "custom"} onToggle={() => setExpandedRow(expandedRow === "custom" ? null : "custom")}>
-              <div className="lindo-custom-settings" role="group" aria-label="佬友定制选项">
-                <ToggleSettingRow title="显示首页标语"
-                  checked={preferences.showHomeMotto === true}
-                  onChange={(showHomeMotto) => onUpdatePreferences({ ...preferences, showHomeMotto })} />
-                <ToggleSettingRow title="自动打开首页第一帖"
-                  checked={preferences.autoOpenFirstTopic === true}
-                  onChange={(autoOpenFirstTopic) => onUpdatePreferences({ ...preferences, autoOpenFirstTopic })} />
-                <ToggleSettingRow title="记住上次查看楼层"
-                  checked={preferences.rememberReadingFloor !== false}
-                  onChange={(rememberReadingFloor) => onUpdatePreferences({ ...preferences, rememberReadingFloor })} />
-                <ToggleSettingRow title="保留多个打开的帖子"
-                  checked={Boolean(preferences.keepOpenTopics)}
-                  onChange={(keepOpenTopics) => onUpdatePreferences({ ...preferences, keepOpenTopics })} />
-                <ToggleSettingRow
-                  title="左键覆盖当前标签（中键 / ⌘+点击新开）"
-                  hint={
-                    preferences.keepOpenTopics
-                      ? "左键在当前标签切换话题，中键或 ⌘/Ctrl+点击新开标签"
-                      : "需先开启「保留多个打开的帖子」"
-                  }
-                  checked={Boolean(preferences.keepOpenTopics && preferences.multiTabBrowserClickMode)}
-                  disabled={!preferences.keepOpenTopics}
-                  onChange={(multiTabBrowserClickMode) =>
-                    onUpdatePreferences({ ...preferences, multiTabBrowserClickMode })
-                  }
-                />
-                <ToggleSettingRow
-                  title="仅提示新建主题"
-                  hint="首页「动态」流顶部更新提示条仅统计新发布话题，忽略旧帖新回复"
-                  checked={preferences.pendingFeedNewTopicsOnly === true}
-                  onChange={(pendingFeedNewTopicsOnly) =>
-                    onUpdatePreferences({ ...preferences, pendingFeedNewTopicsOnly })
-                  }
-                />
-                <ToggleSettingRow
-                  title="原站顺序（平铺阅读）"
-                  hint="按 #1 → #N 线性展示，支持按需原地展开上下文回复"
-                  checked={preferences.flatPostStreamLayout === true}
-                  onChange={(flatPostStreamLayout) =>
-                    onUpdatePreferences({ ...preferences, flatPostStreamLayout })
-                  }
-                />
-                <ToggleSettingRow
-                  title="默认展开楼层关联回复"
-                  hint={preferences.flatPostStreamLayout === true ? "平铺阅读模式下已隐藏楼层嵌套回复" : undefined}
-                  checked={preferences.expandFloorRepliesByDefault === true && preferences.flatPostStreamLayout !== true}
-                  disabled={preferences.flatPostStreamLayout === true}
-                  onChange={(expandFloorRepliesByDefault) =>
-                    onUpdatePreferences({ ...preferences, expandFloorRepliesByDefault })
-                  }
-                />
-                <ToggleSettingRow
-                  title="精简紧邻上一楼引用"
-                  checked={preferences.compactAdjacentReplyQuote !== false}
-                  onChange={(compactAdjacentReplyQuote) =>
-                    onUpdatePreferences({ ...preferences, compactAdjacentReplyQuote })
-                  }
-                />
-                <ToggleSettingRow
-                  title="单击静默收藏"
-                  hint="开启后点击收藏直接添加书签；关闭时点击直出备注与提醒编辑"
-                  checked={preferences.quickSilentBookmark === true}
-                  onChange={(quickSilentBookmark) =>
-                    onUpdatePreferences({ ...preferences, quickSilentBookmark })
-                  }
-                />
-                <ToggleSettingRow
-                  title="显示帖子与回复个人签名"
-                  hint="展示楼层底部的小尾巴签名"
-                  checked={preferences.showPostSignatures !== false}
-                  onChange={(showPostSignatures) =>
-                    onUpdatePreferences({ ...preferences, showPostSignatures })
-                  }
-                />
-                {preferences.showPostSignatures !== false && (() => {
-                  const visualMode = resolveUiVisualMode(
-                    preferences.themeStyle,
-                    preferences.hideMascot,
-                    preferences.enableAnimations
-                  );
-                  const forceStaticSig = visualMode.lightweight;
-                  return (
-                    <ToggleSettingRow
-                      title="播放动态签名"
-                      hint={forceStaticSig ? "轻量主题已自动静态展示" : "视口内按需 GPU 加速播放（离屏与滚动自动暂停）"}
-                      checked={preferences.playAnimatedSignatures !== false && !forceStaticSig}
-                      disabled={forceStaticSig}
-                      onChange={(playAnimatedSignatures) =>
-                        onUpdatePreferences({ ...preferences, playAnimatedSignatures })
-                      }
-                    />
-                  );
-                })()}
-                <ToggleSettingRow
-                  title="鼠标返回侧键收起/展开左侧列表"
-                  hint="在宽屏双栏阅读时按鼠标侧键切换左侧列表折叠"
-                  checked={preferences.mouseSideButtonToggleFeed === true}
-                  onChange={(mouseSideButtonToggleFeed) =>
-                    onUpdatePreferences({ ...preferences, mouseSideButtonToggleFeed })
-                  }
-                />
-                <ToggleSettingRow
-                  title="悬浮刷新按钮"
-                  checked={preferences.floatingRefreshButton === true}
-                  onChange={(floatingRefreshButton) =>
-                    onUpdatePreferences({ ...preferences, floatingRefreshButton })
-                  }
-                />
-                <ToggleSettingRow
-                  title="隐藏左侧导航栏按钮"
-                  hint="开启后在界面显示左侧导航栏收起/展开按钮"
-                  checked={preferences.showSidebarToggleButton === true}
-                  onChange={(showSidebarToggleButton) =>
-                    onUpdatePreferences({ ...preferences, showSidebarToggleButton })
-                  }
-                />
-                <ToggleSettingRow
-                  title="隐藏顶部导航栏按钮"
-                  hint="开启后可隐藏首页顶部栏并将右侧按钮移至排序栏"
-                  checked={preferences.showTopHeaderToggleButton === true}
-                  onChange={(showTopHeaderToggleButton) =>
-                    onUpdatePreferences({ ...preferences, showTopHeaderToggleButton })
-                  }
-                />
-                {(() => {
-                  const visualMode = resolveUiVisualMode(
-                    preferences.themeStyle,
-                    preferences.hideMascot,
-                    preferences.enableAnimations
-                  );
-                  return (
-                    <ToggleSettingRow
-                      title="隐藏零度娘元素"
-                      hint={visualMode.lightweight ? "轻量主题已自动联动" : undefined}
-                      checked={visualMode.hideMascot}
-                      disabled={visualMode.lightweight}
-                      onChange={(hideMascot) => onUpdatePreferences({ ...preferences, hideMascot })}
-                    />
-                  );
-                })()}
-                <NavigationOrderSettings saved={preferences.navOrder}
-                  onChange={(navOrder) => onUpdatePreferences({ ...preferences, navOrder })} />
-                <DiscoverSectionOrderSettings saved={preferences.discoverSectionOrder}
-                  onChange={(discoverSectionOrder) =>
-                    onUpdatePreferences({ ...preferences, discoverSectionOrder })
-                  } />
-              </div>
-            </ExpandableSetting>
+            <GroupHeader title="导航与交互" />
+            <ToggleSettingRow
+              icon={<LinDoIcons.Layers size={19} />}
+              title="多标签页阅读"
+              info="在右侧阅读区顶部保留已打开的话题标签栏，方便在多篇帖子之间来回对照阅读。"
+              checked={Boolean(preferences.keepOpenTopics)}
+              onChange={(keepOpenTopics) => onUpdatePreferences({ ...preferences, keepOpenTopics })}
+            />
+            {preferences.keepOpenTopics && (
+              <ToggleSettingRow
+                icon={<LinDoIcons.ExternalLink size={19} />}
+                title="左键在当前标签切换"
+                info="点击左侧列表时直接在当前激活标签切换帖子；想在后台新开标签页时，使用鼠标中键或按住 ⌘/Ctrl 点击即可。"
+                checked={Boolean(preferences.multiTabBrowserClickMode)}
+                onChange={(multiTabBrowserClickMode) =>
+                  onUpdatePreferences({ ...preferences, multiTabBrowserClickMode })
+                }
+              />
+            )}
+            <ToggleSettingRow
+              icon={<LinDoIcons.BookOpen size={19} />}
+              title="启动后自动打开首帖"
+              info="在双栏宽屏模式下进入首页时，自动在右侧阅读区加载列表第一篇话题，免去空白等待。"
+              checked={preferences.autoOpenFirstTopic === true}
+              onChange={(autoOpenFirstTopic) => onUpdatePreferences({ ...preferences, autoOpenFirstTopic })}
+            />
+            <ToggleSettingRow
+              icon={<LinDoIcons.Bookmark size={19} />}
+              title="一键快速收藏"
+              info="点击收藏图标时立即加入书签，不再每次弹出备注与提醒设置窗；收藏后仍可在「我的 → 收藏」中补充备注。"
+              checked={preferences.quickSilentBookmark === true}
+              onChange={(quickSilentBookmark) =>
+                onUpdatePreferences({ ...preferences, quickSilentBookmark })
+              }
+            />
+            <ToggleSettingRow
+              icon={<LinDoIcons.Refresh size={19} />}
+              title="悬浮刷新按钮"
+              info="在界面边缘提供一个可自由上下拖动吸附的快捷刷新圆钮，长帖阅读或单手操作时刷新更顺手。"
+              checked={preferences.floatingRefreshButton === true}
+              onChange={(floatingRefreshButton) =>
+                onUpdatePreferences({ ...preferences, floatingRefreshButton })
+              }
+            />
+            <ToggleSettingRow
+              icon={<LinDoIcons.ArrowLeft size={19} />}
+              title="鼠标侧键收起列表栏"
+              info="双栏阅读时按一下鼠标侧边的返回键，即可快速收起或展开左侧话题列表，留出更宽的阅读视野。"
+              checked={preferences.mouseSideButtonToggleFeed === true}
+              onChange={(mouseSideButtonToggleFeed) =>
+                onUpdatePreferences({ ...preferences, mouseSideButtonToggleFeed })
+              }
+            />
+            <ToggleSettingRow
+              icon={<PanelRightToggleIcon size={19} />}
+              title="显示侧边栏收起按钮"
+              info="在窗口左上角显示收起/展开最左侧主导航栏的按钮，适合小窗口或专注阅读时腾出横向空间。"
+              checked={preferences.showSidebarToggleButton === true}
+              onChange={(showSidebarToggleButton) =>
+                onUpdatePreferences({ ...preferences, showSidebarToggleButton })
+              }
+            />
+            <ToggleSettingRow
+              icon={<LinDoIcons.Sliders size={19} />}
+              title="显示首页顶栏收起按钮"
+              info="在首页右上角提供收起品牌顶栏的按钮，把操作收纳进排序栏，给话题列表留出更多纵向空间。"
+              checked={preferences.showTopHeaderToggleButton === true}
+              onChange={(showTopHeaderToggleButton) =>
+                onUpdatePreferences({ ...preferences, showTopHeaderToggleButton })
+              }
+            />
+            <NavigationOrderSettings
+              saved={preferences.navOrder}
+              onChange={(navOrder) => onUpdatePreferences({ ...preferences, navOrder })}
+            />
+            <DiscoverSectionOrderSettings
+              saved={preferences.discoverSectionOrder}
+              hideDivider
+              onChange={(discoverSectionOrder) =>
+                onUpdatePreferences({ ...preferences, discoverSectionOrder })
+              }
+            />
           </div>
 
-          {/* 6. 通用 */}
+          {/* 6. 网络与系统 */}
           <div className="lindo-hairline-b">
-            <GroupHeader title="通用" />
+            <GroupHeader title="网络与系统" />
             {!isAuthorized && <GuestPreference/>}
             <NetworkRoutingSetting
               mode={preferences.echRoutingMode}
               onSelect={(echRoutingMode) => onUpdatePreferences({ ...preferences, echRoutingMode })}
             />
-            {(() => {
-              const isLite = normalizeThemeStyle(preferences.themeStyle) === "lightweight";
-              return (
-                <ToggleSettingRow
-                  icon={<LinDoIcons.Sparkles size={19} />}
-                  title="界面与头像动效"
-                  hint={isLite ? "轻量主题已自动关闭" : "分栏与主题切换动画，悬停头像预览动图和光晕（最多 5 秒）"}
-                  checked={isLite ? false : preferences.enableAnimations}
-                  disabled={isLite}
-                  onChange={(v) => onUpdatePreferences({ ...preferences, enableAnimations: v })}
-                />
-              );
-            })()}
             <SettingRow
               icon={<LinDoIcons.Trash size={19} />}
               title="清理本地缓存"
@@ -6142,8 +6205,8 @@ export const ProfileSettingsView: React.FC<{
             />
             <SettingRow
               icon={<LinDoIcons.FileText size={19} />}
-              title="诊断日志与导出"
-              onClick={() => setSubSheet("diagnostics")}
+              title="导出诊断日志"
+              onClick={() => setShowDiagnosticsExport(true)}
             />
             <SettingRow
               icon={
@@ -6222,20 +6285,22 @@ export const ProfileSettingsView: React.FC<{
         />
       )}
 
-      {/* 清理缓存确认框 */}
-      {showClearLogs && (
-        <ConfirmDialog
-          title="清空诊断日志？"
-          detail="清空本地记录，不影响登录状态和草稿。"
-          confirmLabel="清空"
-          destructive
-          onCancel={() => setShowClearLogs(false)}
-          onConfirm={() => {
-            setShowClearLogs(false);
-            clearDiagEntries();
-            setExpandedDiagId(null);
-            setToast("已清空本地日志");
-          }}
+      {/* 精简版一键诊断日志导出弹窗（无逐条日志预览列表） */}
+      {showDiagnosticsExport && (
+        <DiagnosticExportModal
+          authorized={isAuthorized}
+          user={currentUser?.username}
+          version={updateInfo?.currentVersion}
+          notify={setToast}
+          onChat={
+            onDiagnosticChat
+              ? (id) => {
+                  setShowDiagnosticsExport(false);
+                  onDiagnosticChat(id);
+                }
+              : undefined
+          }
+          onClose={() => setShowDiagnosticsExport(false)}
         />
       )}
 
@@ -6312,19 +6377,17 @@ export const ProfileSettingsView: React.FC<{
         />
       )}
 
-      {/* 快捷子抽屉：收藏 / 历史 / 草稿 / 活动 / 关注与粉丝 / 徽章 / 诊断 / 关于 */}
+      {/* 快捷子抽屉：收藏 / 历史 / 草稿 / 活动 / 关注与粉丝 / 徽章 / 关于 */}
       {subSheet && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/62 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/56 p-4"
           onClick={() => setSubSheet(null)}
         >
           <div
-            className={`flex flex-col rounded-2xl shadow-2xl overflow-hidden ${
+            className={`flex flex-col rounded-[14px] shadow-2xl overflow-hidden ${
               subSheet === "about"
-                ? "w-[420px]"
-                : subSheet === "diagnostics"
-                  ? "h-[min(660px,84vh)] w-[680px] max-w-full"
-                  : "h-[min(640px,82vh)] w-[640px] max-w-full"
+                ? "w-[396px] max-w-full"
+                : "h-[min(640px,82vh)] w-[640px] max-w-full"
             }`}
             style={{
               backgroundColor: "var(--card-surface)",
@@ -6332,76 +6395,42 @@ export const ProfileSettingsView: React.FC<{
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div
-              className={`flex shrink-0 items-center justify-between px-5 ${
-                subSheet === "diagnostics"
-                  ? "lindo-hairline-b flex-wrap gap-2 py-2.5"
-                  : "h-[52px]"
-              }`}
-            >
-              <div className="flex items-baseline gap-2.5">
-                <span className="text-[15px] font-semibold" style={{ color: "var(--ink-primary)" }}>
-                  {subSheet === "bookmarks"
-                      ? "我的书签与收藏"
-                      : subSheet === "history"
-                        ? "阅读历史"
-                        : subSheet === "drafts"
-                          ? "草稿箱（云端 + 本地）"
-                          : subSheet === "activity"
-                            ? "我的社区活动"
-                            : subSheet === "follows"
-                              ? "关注与粉丝"
-                              : subSheet === "badges"
-                                ? "社区徽章墙"
-                                : subSheet === "diagnostics"
-                                  ? "运行日志"
-                                  : "关于 Lindo"}
-                </span>
-                {subSheet === "diagnostics" && (
-                  <span
-                    className="text-[12px] tabular-nums"
-                    style={{ color: "var(--ink-tertiary)" }}
-                  >
-                    v{updateInfo?.currentVersion || DESKTOP_APP_VERSION} · {allDiagEntries.length} 条
-                  </span>
-                )}
-              </div>
+            <div className="lindo-hairline-b flex h-[46px] shrink-0 items-center justify-between px-4">
+              <span className="text-[14.5px] font-semibold" style={{ color: "var(--ink-primary)" }}>
+                {subSheet === "bookmarks"
+                  ? "我的书签与收藏"
+                  : subSheet === "history"
+                    ? "阅读历史"
+                    : subSheet === "drafts"
+                      ? "草稿箱（云端 + 本地）"
+                      : subSheet === "activity"
+                        ? "我的社区活动"
+                        : subSheet === "follows"
+                          ? "关注与粉丝"
+                          : subSheet === "badges"
+                            ? "社区徽章墙"
+                            : "关于 Lindo"}
+              </span>
 
-              <div className={subSheet === "diagnostics" ? "lindo-diagnostic-actions" : "flex items-center gap-0.5"}>
-                {subSheet === "diagnostics" && (
-                  <>
-                    <CopyFeature id="diagnostics"/>
-                    <DiagnosticExportButton key={isAuthorized ? currentUser?.username : ""}
-                      user={currentUser?.username} authorized={isAuthorized} label="导出" notify={setToast}
-                      version={updateInfo?.currentVersion} onChat={onDiagnosticChat && (id => {
-                        setSubSheet(null);
-                        onDiagnosticChat(id);
-                      })}
-                      className="lindo-settings-button"/>
-                    {allDiagEntries.length > 0 && (
-                      <button
-                        type="button" aria-label="清空诊断日志" title="清空诊断日志"
-                        onClick={() => setShowClearLogs(true)}
-                        className="lindo-interactive grid size-9 place-items-center rounded-lg text-[var(--ink-secondary)]"
-                      >
-                        <LinDoIcons.Trash size={16}/>
-                      </button>
-                    )}
-                  </>
-                )}
+              <div className="flex items-center gap-1">
                 {subSheet === "drafts" && (localDraftList.length > 0 || cloudDrafts.length > 0) && (
                   <button
                     type="button"
+                    aria-label="清空全部草稿"
+                    title="清空全部草稿"
                     onClick={() => setShowClearAllDraftsConfirm(true)}
-                    className="lindo-interactive rounded-lg px-2.5 py-1 text-[12px]"
+                    className="lindo-interactive lindo-feature-icon"
                     style={{ color: "#EF4444" }}
                   >
-                    清空全部草稿
+                    <LinDoIcons.Trash size={15.5} />
+                    <span className="sr-only">清空全部草稿</span>
                   </button>
                 )}
                 {subSheet === "history" && localHistory.length > 0 && (
                   <button
                     type="button"
+                    aria-label="清空本地阅读记录"
+                    title="清空本地阅读记录"
                     onClick={async () => {
                       clearLocalTopicHistory();
                       setLocalHistory([]);
@@ -6409,17 +6438,18 @@ export const ProfileSettingsView: React.FC<{
                       onHistoryCleared();
                       setToast("已清空本地阅读记录");
                     }}
-                    className="lindo-interactive rounded-lg px-2.5 py-1 text-[12px]"
-                    style={{ color: "var(--ink-secondary)" }}
+                    className="lindo-interactive lindo-feature-icon"
                   >
-                    清空本地记录
+                    <LinDoIcons.Trash size={15.5} />
+                    <span className="sr-only">清空本地记录</span>
                   </button>
                 )}
                 <button
                   type="button"
+                  title="关闭"
                   aria-label="关闭"
                   onClick={() => setSubSheet(null)}
-                  className="lindo-interactive rounded-full p-1"
+                  className="lindo-interactive lindo-feature-icon"
                 >
                   <LinDoIcons.Close size={16} />
                 </button>
@@ -6610,13 +6640,7 @@ export const ProfileSettingsView: React.FC<{
               </div>
             )}
 
-            <div
-              className={
-                subSheet === "diagnostics"
-                  ? "flex-1 min-h-0 overflow-hidden"
-                  : "lindo-scroll flex-1 divide-y"
-              }
-            >
+            <div className="lindo-scroll flex-1 divide-y">
               {subLoading ? (
                 subSheet === "badges" ? (
                   <div className="grid grid-cols-2 gap-2.5 p-4 border-b-0">
@@ -8186,430 +8210,34 @@ export const ProfileSettingsView: React.FC<{
                     </>
                   );
                 })()
-              ) : subSheet === "diagnostics" ? (
-                (() => {
-                  const warnOrErrCount = allDiagEntries.filter(
-                    (e) => e.level === "ERROR" || e.level === "WARN" || e.category === "ERROR"
-                  ).length;
-                  const countFor = (k: DiagCategory | "ALL") => {
-                    if (k === "ALL") return allDiagEntries.length;
-                    if (k === "ERROR") return warnOrErrCount;
-                    return allDiagEntries.filter((e) => e.category === k).length;
-                  };
-                  const formatDuration = (ms?: number | null): string | null => {
-                    if (typeof ms !== "number" || Number.isNaN(ms)) return null;
-                    return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
-                  };
-                  const parseEntryVisual = (entry: (typeof allDiagEntries)[number]) => {
-                    if (entry.method && entry.path) {
-                      const rawPath = entry.path;
-                      const base = rawPath.split("?")[0] || "/";
-                      const query = rawPath.includes("?") ? rawPath.slice(base.length + 1) : "";
-                      const cleanPath =
-                        !query || query === "no_definitions=true"
-                          ? base
-                          : rawPath.length > 62
-                            ? `${base}?…`
-                            : rawPath;
-                      return {
-                        isHttp: true,
-                        method: entry.method,
-                        cleanPath,
-                        title: cleanPath,
-                        statusCode: typeof entry.status === "number" ? entry.status : null,
-                        latency: formatDuration(entry.durationMs),
-                        subNote: entry.note || null,
-                      };
-                    }
-                    const httpMatch = entry.summary
-                      .trim()
-                      .match(
-                        /^(GET|POST|PUT|DELETE|PATCH|HEAD)\s+https?:\/\/linux\.do([^\s]*)\s+->\s+HTTP\s+(\d+)(?:\s*\(([^)]*)\))?$/i
-                      );
-                    if (httpMatch) {
-                      const method = httpMatch[1].toUpperCase();
-                      const fullPath = httpMatch[2] || "/";
-                      const base = fullPath.split("?")[0] || "/";
-                      const query = fullPath.includes("?") ? fullPath.slice(base.length + 1) : "";
-                      const cleanPath =
-                        query === "no_definitions=true" || !query
-                          ? base
-                          : fullPath.length > 62
-                            ? `${base}?…`
-                            : fullPath;
-                      const statusCode = Number.parseInt(httpMatch[3], 10);
-                      const paren = (httpMatch[4] || "").trim();
-                      const msMatch = paren.match(/(\d+)ms$/i);
-                      const latency = formatDuration(msMatch ? Number.parseInt(msMatch[1], 10) : null);
-                      const notePart = paren.replace(/,?\s*\d+ms$/i, "").trim();
-                      return {
-                        isHttp: true,
-                        method,
-                        cleanPath,
-                        title: cleanPath,
-                        statusCode: Number.isNaN(statusCode) ? null : statusCode,
-                        latency,
-                        subNote: notePart || null,
-                      };
-                    }
-                    const ipcErrMatch = entry.summary
-                      .trim()
-                      .match(
-                        /^(GET|POST|PUT|DELETE|PATCH|HEAD)\s+https?:\/\/linux\.do([^\s]*)\s+调用异常\s*\((\d+)ms\)$/i
-                      );
-                    if (ipcErrMatch) {
-                      return {
-                        isHttp: true,
-                        method: ipcErrMatch[1].toUpperCase(),
-                        cleanPath: ipcErrMatch[2] || "/",
-                        title: ipcErrMatch[2] || "/",
-                        statusCode: null as number | null,
-                        latency: formatDuration(Number.parseInt(ipcErrMatch[3], 10)),
-                        subNote: entry.note || entry.detail?.split("\n")[0] || "网络调用异常",
-                      };
-                    }
-                    return {
-                      isHttp: false,
-                      method: null as string | null,
-                      cleanPath: null as string | null,
-                      title: entry.summary.replace(/^https?:\/\/linux\.do/i, ""),
-                      statusCode: null as number | null,
-                      latency: formatDuration(entry.durationMs),
-                      subNote: entry.note || null,
-                    };
-                  };
-
-                  const cooldownSecs = diagSnapshot?.rateLimitRemainMs
-                    ? Math.ceil(diagSnapshot.rateLimitRemainMs / 1000)
-                    : 0;
-
-                  return (
-                    <div className="flex h-full flex-col">
-                      {/* 1. 极简下划线标签栏 + 右侧无框快速检索（去胶囊堆砌，对齐 Lindo 冷静排版） */}
-                      <div className="lindo-hairline-b flex h-[38px] shrink-0 items-center justify-between gap-3 px-5">
-                        <div className="no-scrollbar flex h-full items-center gap-4 overflow-x-auto">
-                          {(
-                            [
-                              ["ALL", "全部"],
-                              ["NETWORK", "网络"],
-                              ["AUTH", "验证"],
-                              ["ERROR", "告警"],
-                              ["SYSTEM", "系统"],
-                            ] as const
-                          ).map(([k, label]) => {
-                            const active = diagFilter === k;
-                            const cnt = countFor(k);
-                            return (
-                              <button
-                                key={k}
-                                type="button"
-                                onClick={() => setDiagFilter(k)}
-                                className="relative flex h-full shrink-0 select-none items-center gap-1 text-[12.5px] transition-colors cursor-pointer"
-                                style={{
-                                  color: active ? "var(--ink-primary)" : "var(--ink-tertiary)",
-                                  fontWeight: active ? 600 : 400,
-                                }}
-                              >
-                                <span className="lindo-tab-label" data-label={label}>
-                                  <span>{label}</span>
-                                </span>
-                                {cnt > 0 && (
-                                  <span className="text-[11px] tabular-nums opacity-65">{cnt}</span>
-                                )}
-                                {active && (
-                                  <span
-                                    className="absolute right-0 bottom-0 left-0 h-[1.5px] rounded-full"
-                                    style={{ backgroundColor: "var(--ink-primary)" }}
-                                  />
-                                )}
-                              </button>
-                            );
-                          })}
-                        </div>
-
-                        <div className="flex w-[164px] shrink-0 items-center gap-1.5">
-                          <LinDoIcons.Search
-                            size={12.5}
-                            className="shrink-0 opacity-55"
-                            style={{ color: "var(--ink-tertiary)" }}
-                          />
-                          <input
-                            type="text"
-                            {...diagQueryInput.inputProps}
-                            placeholder="筛选路径或状态…"
-                            className="w-full min-w-0 bg-transparent text-[12px] outline-none placeholder:opacity-55"
-                            style={{ color: "var(--ink-primary)" }}
-                          />
-                          {diagQueryInput.inputValue && (
-                            <button
-                              type="button"
-                              onClick={() => diagQueryInput.setDirect("")}
-                              className="shrink-0 opacity-60 hover:opacity-100 cursor-pointer"
-                              style={{ color: "var(--ink-tertiary)" }}
-                            >
-                              <LinDoIcons.Close size={11} />
-                            </button>
-                          )}
-                        </div>
+              ) : (
+                <div className="px-5 py-5">
+                  <div className="flex items-center gap-3.5">
+                    <BrandMarkIcon sizePx={46} alt="Lindo" />
+                    <div>
+                      <div className="text-[16px] font-semibold" style={{ color: "var(--ink-primary)" }}>
+                        Lindo Desktop
                       </div>
-
-                      {/* 2. 极简排版日志流：零多余色块胶囊，点击任意行展开完整工程现场 */}
-                      <div className="lindo-scroll flex-1 min-h-0">
-                        {foldedDiagEntries.length === 0 ? (
-                          <div
-                            className="flex h-full flex-col items-center justify-center py-20 text-[12.5px]"
-                            style={{ color: "var(--ink-tertiary)" }}
-                          >
-                            <span>{diagQueryInput.inputValue ? "没有匹配的日志记录" : "暂无运行日志"}</span>
-                          </div>
-                        ) : (
-                          <div>
-                            {foldedDiagEntries.map(({ entry, repeatCount }, idx) => {
-                              const isExpanded = expandedDiagId === entry.id;
-                              const parsed = parseEntryVisual(entry);
-                              const dotColor =
-                                entry.level === "ERROR"
-                                  ? "var(--error-fg)"
-                                  : entry.level === "WARN"
-                                    ? "#E5940A"
-                                    : "color-mix(in srgb, var(--ink-tertiary) 45%, transparent)";
-                              const statusColor =
-                                parsed.statusCode !== null
-                                  ? parsed.statusCode >= 500
-                                    ? "var(--error-fg)"
-                                    : parsed.statusCode >= 400
-                                      ? "#E5940A"
-                                      : "var(--ink-tertiary)"
-                                  : "var(--ink-tertiary)";
-
-                              let shortTime = entry.timestampIso;
-                              let fullTime = entry.timestampIso;
-                              try {
-                                const d = new Date(entry.timestampIso);
-                                if (!Number.isNaN(d.getTime())) {
-                                  const pad = (n: number) => String(n).padStart(2, "0");
-                                  shortTime = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(
-                                    d.getSeconds()
-                                  )}`;
-                                  fullTime = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(
-                                    d.getDate()
-                                  )} ${shortTime}`;
-                                }
-                              } catch {}
-
-                              return (
-                                <React.Fragment key={entry.id}>
-                                  <div
-                                    onClick={() =>
-                                      setExpandedDiagId((prev) =>
-                                        prev === entry.id ? null : entry.id
-                                      )
-                                    }
-                                    className="lindo-interactive px-5 py-2.5 transition-colors cursor-pointer"
-                                  >
-                                    <div className="flex items-start gap-2.5">
-                                      <span
-                                        className="mt-[7px] h-[5px] w-[5px] shrink-0 rounded-full"
-                                        style={{ backgroundColor: dotColor }}
-                                      />
-
-                                      <div className="min-w-0 flex-1">
-                                        <div className="flex items-baseline justify-between gap-3">
-                                          <div className="flex min-w-0 items-baseline gap-2">
-                                            {parsed.isHttp && parsed.method ? (
-                                              <>
-                                                <span
-                                                  className="w-[34px] shrink-0 text-[11px] font-semibold"
-                                                  style={{
-                                                    fontFamily: "var(--font-mono)",
-                                                    color: "var(--ink-tertiary)",
-                                                  }}
-                                                >
-                                                  {parsed.method}
-                                                </span>
-                                                <span
-                                                  className="truncate text-[12.5px] leading-[1.45]"
-                                                  style={{
-                                                    fontFamily: "var(--font-mono)",
-                                                    color: "var(--ink-primary)",
-                                                  }}
-                                                >
-                                                  {parsed.cleanPath}
-                                                </span>
-                                              </>
-                                            ) : (
-                                              <span
-                                                className="truncate text-[13px] leading-[1.45]"
-                                                style={{ color: "var(--ink-primary)" }}
-                                              >
-                                                {parsed.title}
-                                              </span>
-                                            )}
-                                            {repeatCount > 1 && (
-                                              <span
-                                                className="shrink-0 text-[11px] tabular-nums"
-                                                style={{ color: "var(--ink-tertiary)" }}
-                                              >
-                                                ×{repeatCount}
-                                              </span>
-                                            )}
-                                          </div>
-
-                                          <div
-                                            className="flex shrink-0 items-baseline gap-2.5 text-[11.5px] tabular-nums"
-                                            style={{
-                                              fontFamily: "var(--font-mono)",
-                                              color: "var(--ink-tertiary)",
-                                            }}
-                                          >
-                                            {parsed.statusCode !== null && (
-                                              <span
-                                                className="font-medium"
-                                                style={{ color: statusColor }}
-                                              >
-                                                {parsed.statusCode}
-                                              </span>
-                                            )}
-                                            {parsed.latency && <span>{parsed.latency}</span>}
-                                            <span title={fullTime}>{shortTime}</span>
-                                          </div>
-                                        </div>
-
-                                        {parsed.subNote && (
-                                          <div
-                                            className="mt-0.5 truncate text-[11.5px] leading-[1.4]"
-                                            style={{
-                                              color: "var(--ink-tertiary)",
-                                              paddingLeft: parsed.isHttp && parsed.method ? "42px" : 0,
-                                            }}
-                                          >
-                                            {parsed.subNote}
-                                          </div>
-                                        )}
-
-                                        {isExpanded && (
-                                          <div
-                                            onClick={(e) => e.stopPropagation()}
-                                            className="mt-2 rounded-lg px-3 py-2.5"
-                                            style={{
-                                              backgroundColor: "var(--subtle-surface)",
-                                            }}
-                                          >
-                                            <div className="flex items-center justify-between gap-2 pb-1.5">
-                                              <span
-                                                className="text-[11px] tabular-nums"
-                                                style={{
-                                                  fontFamily: "var(--font-mono)",
-                                                  color: "var(--ink-tertiary)",
-                                                }}
-                                              >
-                                                {fullTime} · {entry.level} · {entry.category}/{entry.tag}
-                                              </span>
-                                            </div>
-                                            <div
-                                              className="lindo-selectable text-[11.5px] leading-[1.55] break-all"
-                                              style={{
-                                                fontFamily: "var(--font-mono)",
-                                                color: "var(--ink-primary)",
-                                              }}
-                                            >
-                                              {entry.summary}
-                                            </div>
-                                            {entry.detail && (
-                                              <pre
-                                                className="lindo-selectable mt-1.5 border-t pt-1.5 text-[11px] leading-[1.6] whitespace-pre-wrap break-all"
-                                                style={{
-                                                  fontFamily: "var(--font-mono)",
-                                                  borderColor: "var(--hairline-soft)",
-                                                  color: "var(--ink-secondary)",
-                                                }}
-                                              >
-                                                {entry.detail}
-                                              </pre>
-                                            )}
-                                          </div>
-                                        )}
-                                      </div>
-                                    </div>
-                                  </div>
-                                  {idx < foldedDiagEntries.length - 1 && (
-                                    <div
-                                      className="mx-5 h-[0.5px]"
-                                      style={{ backgroundColor: "var(--hairline-soft)" }}
-                                    />
-                                  )}
-                                </React.Fragment>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* 3. 克制底栏：实时运行态摘要 + 脱敏说明（纯文本，零胶囊） */}
-                      <div
-                        className="lindo-hairline-t flex h-[30px] shrink-0 items-center justify-between gap-3 px-5 text-[11px] tabular-nums"
-                        style={{ color: "var(--ink-tertiary)" }}
-                      >
-                        <span className="truncate">
-                          {isAuthorized && currentUser?.username
-                            ? `@${currentUser.username}`
-                            : isAuthorized
-                              ? "已登录"
-                              : "访客模式"}
-                          {diagSnapshot && (
-                            <>
-                              {" · "}
-                              {diagSnapshot.hasCookieT ? "_t" : "无_t"}
-                              {" / "}
-                              {diagSnapshot.hasCfClearance ? "cf" : "无cf"}
-                              {diagSnapshot.mediaCacheEntries > 0
-                                ? ` · 缓存 ${diagSnapshot.mediaCacheEntries}`
-                                : ""}
-                            </>
-                          )}
-                          {cooldownSecs > 0 && (
-                            <span style={{ color: "#E5940A" }}> · 冷却 {cooldownSecs}s</span>
-                          )}
-                        </span>
+                      <div className="mt-0.5 text-[12.2px] tabular-nums" style={{ color: "var(--ink-tertiary)" }}>
+                        v{updateInfo?.currentVersion || DESKTOP_APP_VERSION} · LINUX DO 原生客户端
                       </div>
                     </div>
-                  );
-                })()
-              ) : (
-                <div className="space-y-3 p-6 text-center">
-                  <BrandMarkIcon sizePx={56} alt="Lindo" className="mx-auto" />
-                  <div className="text-[17px] font-bold" style={{ color: "var(--ink-primary)" }}>
-                    Lindo Desktop v{updateInfo?.currentVersion || DESKTOP_APP_VERSION}
                   </div>
-                  <p className="text-[12.5px]" style={{ color: "var(--ink-secondary)" }}>
-                    LINUX DO 第三方原生桌面客户端 · 真诚 · 友善 · 团结 · 专业
+                  <p className="mt-3.5 text-[12.8px] leading-relaxed" style={{ color: "var(--ink-secondary)" }}>
+                    真诚 · 友善 · 团结 · 专业。遇到问题或有改进建议，欢迎在站内联系 @{LINDO_AUTHOR_USERNAME} 或前往 GitHub 交流。
                   </p>
-                  <p
-                    className="mx-auto max-w-[360px] text-[12px] leading-relaxed"
-                    style={{ color: "var(--ink-tertiary)" }}
-                  >
-                    问题与建议反馈：请站内搜索 @{LINDO_AUTHOR_USERNAME} 进行私信，或在 GitHub 提交 Issue
-                  </p>
-                  <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                  <div className="mt-4 flex items-center justify-end gap-2 pt-3" style={{ borderTop: "0.5px solid var(--hairline-soft)" }}>
                     <button
                       type="button"
                       onClick={() => openUrl("https://github.com/lucaslus/LinDo")}
-                      className="lindo-interactive rounded-full px-4 py-1.5 text-[12.5px]"
-                      style={{
-                        border: "0.5px solid var(--hairline)",
-                        color: "var(--ink-primary)",
-                      }}
+                      className="lindo-settings-button"
                     >
                       项目主页
                     </button>
                     <button
                       type="button"
                       onClick={() => openUrl("https://github.com/lucaslus/LinDo/issues")}
-                      className="lindo-interactive rounded-full px-4 py-1.5 text-[12.5px]"
-                      style={{
-                        border: "0.5px solid var(--hairline)",
-                        color: "var(--ink-primary)",
-                      }}
+                      className="lindo-settings-button"
                     >
                       GitHub Issues
                     </button>
@@ -8623,73 +8251,68 @@ export const ProfileSettingsView: React.FC<{
 
       {showAuthorFeedback && (
         <div
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/62 p-4"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/56 p-4"
           onClick={() => setShowAuthorFeedback(false)}
         >
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="lindo-feedback-dialog-title"
-            className="w-full max-w-[420px] rounded-2xl p-5 shadow-2xl"
+            className="w-full max-w-[396px] overflow-hidden rounded-[14px] shadow-2xl"
             style={{
               backgroundColor: "var(--card-surface)",
               border: "0.5px solid var(--hairline)",
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div
-              id="lindo-feedback-dialog-title"
-              className="text-[16px] font-bold"
-              style={{ color: "var(--ink-primary)" }}
-            >
-              问题与建议反馈
+            <div className="lindo-hairline-b flex h-[46px] items-center justify-between px-4">
+              <span
+                id="lindo-feedback-dialog-title"
+                className="text-[14.5px] font-semibold"
+                style={{ color: "var(--ink-primary)" }}
+              >
+                问题与建议反馈
+              </span>
+              <button
+                type="button"
+                title="关闭"
+                aria-label="关闭"
+                onClick={() => setShowAuthorFeedback(false)}
+                className="lindo-interactive lindo-feature-icon"
+              >
+                <LinDoIcons.Close size={16} />
+                <span className="sr-only">关闭</span>
+              </button>
             </div>
-            <p
-              className="mt-1.5 text-[12.8px] leading-relaxed"
-              style={{ color: "var(--ink-secondary)" }}
-            >
-              欢迎通过以下方式查看更新日志、反馈问题或交流建议：
-            </p>
 
-            <div className="mt-4 space-y-2">
+            <div className="divide-y divide-[var(--hairline)]">
               <button
                 type="button"
                 onClick={() => {
                   setShowAuthorFeedback(false);
                   onOpenTopicById(3328943, "Lindo 社区主贴与更新日志");
                 }}
-                className="lindo-interactive flex w-full items-center gap-3 rounded-xl px-3.5 py-3 text-left"
-                style={{
-                  backgroundColor: "var(--subtle-surface)",
-                  border: "0.5px solid var(--hairline)",
-                }}
+                className="lindo-interactive flex w-full items-center gap-3.5 px-4 py-3.5 text-left cursor-pointer"
               >
-                <span
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"
-                  style={{
-                    backgroundColor: "var(--card-surface)",
-                    border: "0.5px solid var(--hairline)",
-                    color: "var(--brand-gold)",
-                  }}
-                >
-                  <LinDoIcons.BookOpen size={17} />
+                <span className="inline-flex shrink-0" style={{ color: "var(--ink-secondary)" }}>
+                  <LinDoIcons.BookOpen size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
                   <span
-                    className="block text-[13.8px] font-semibold leading-snug"
+                    className="block text-[13.8px] font-medium leading-snug"
                     style={{ color: "var(--ink-primary)" }}
                   >
                     社区主贴与更新日志
                   </span>
                   <span
                     className="mt-0.5 block text-[12px] leading-snug"
-                    style={{ color: "var(--ink-secondary)" }}
+                    style={{ color: "var(--ink-tertiary)" }}
                   >
-                    应用内直接打开 Lindo 官方主贴，查看下载说明与留言反馈
+                    应用内打开官方主贴，查看版本更新与留言交流
                   </span>
                 </span>
                 <LinDoIcons.ChevronRight
-                  size={15}
+                  size={14}
                   className="shrink-0"
                   style={{ color: "var(--ink-tertiary)" }}
                 />
@@ -8705,38 +8328,27 @@ export const ProfileSettingsView: React.FC<{
                     onInspectUser(LINDO_AUTHOR_USERNAME);
                   }
                 }}
-                className="lindo-interactive flex w-full items-center gap-3 rounded-xl px-3.5 py-3 text-left"
-                style={{
-                  backgroundColor: "var(--subtle-surface)",
-                  border: "0.5px solid var(--hairline)",
-                }}
+                className="lindo-interactive flex w-full items-center gap-3.5 px-4 py-3.5 text-left cursor-pointer"
               >
-                <span
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"
-                  style={{
-                    backgroundColor: "var(--card-surface)",
-                    border: "0.5px solid var(--hairline)",
-                    color: "var(--brand-gold)",
-                  }}
-                >
-                  <LinDoIcons.MessageCircle size={17} />
+                <span className="inline-flex shrink-0" style={{ color: "var(--ink-secondary)" }}>
+                  <LinDoIcons.MessageCircle size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
                   <span
-                    className="block text-[13.8px] font-semibold leading-snug"
+                    className="block text-[13.8px] font-medium leading-snug"
                     style={{ color: "var(--ink-primary)" }}
                   >
                     私信作者 @{LINDO_AUTHOR_USERNAME}
                   </span>
                   <span
                     className="mt-0.5 block text-[12px] leading-snug"
-                    style={{ color: "var(--ink-secondary)" }}
+                    style={{ color: "var(--ink-tertiary)" }}
                   >
-                    站内原生私信直接沟通问题与建议
+                    通过站内私信直接沟通问题与建议
                   </span>
                 </span>
                 <LinDoIcons.ChevronRight
-                  size={15}
+                  size={14}
                   className="shrink-0"
                   style={{ color: "var(--ink-tertiary)" }}
                 />
@@ -8748,52 +8360,30 @@ export const ProfileSettingsView: React.FC<{
                   setShowAuthorFeedback(false);
                   openUrl("https://github.com/lucaslus/LinDo/issues");
                 }}
-                className="lindo-interactive flex w-full items-center gap-3 rounded-xl px-3.5 py-3 text-left"
-                style={{
-                  backgroundColor: "var(--subtle-surface)",
-                  border: "0.5px solid var(--hairline)",
-                }}
+                className="lindo-interactive flex w-full items-center gap-3.5 px-4 py-3.5 text-left cursor-pointer"
               >
-                <span
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"
-                  style={{
-                    backgroundColor: "var(--card-surface)",
-                    border: "0.5px solid var(--hairline)",
-                    color: "var(--brand-gold)",
-                  }}
-                >
-                  <LinDoIcons.ExternalLink size={17} />
+                <span className="inline-flex shrink-0" style={{ color: "var(--ink-secondary)" }}>
+                  <LinDoIcons.ExternalLink size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
                   <span
-                    className="block text-[13.8px] font-semibold leading-snug"
+                    className="block text-[13.8px] font-medium leading-snug"
                     style={{ color: "var(--ink-primary)" }}
                   >
                     前往 GitHub Issues
                   </span>
                   <span
                     className="mt-0.5 block text-[12px] leading-snug"
-                    style={{ color: "var(--ink-secondary)" }}
+                    style={{ color: "var(--ink-tertiary)" }}
                   >
-                    提交 Bug 复现步骤或功能建议
+                    提交 Bug 复现步骤或功能提案
                   </span>
                 </span>
                 <LinDoIcons.ChevronRight
-                  size={15}
+                  size={14}
                   className="shrink-0"
                   style={{ color: "var(--ink-tertiary)" }}
                 />
-              </button>
-            </div>
-
-            <div className="mt-4 flex items-center justify-end">
-              <button
-                type="button"
-                onClick={() => setShowAuthorFeedback(false)}
-                className="lindo-interactive rounded-xl px-4 py-1.5 text-[13px] font-medium"
-                style={{ color: "var(--ink-secondary)" }}
-              >
-                关闭
               </button>
             </div>
           </div>
@@ -9379,56 +8969,116 @@ const SettingRow: React.FC<{
 const ToggleSettingRow: React.FC<{
   icon?: React.ReactNode;
   title: string;
+  info?: string;
+  statusNote?: string;
   hint?: string;
   checked: boolean;
   disabled?: boolean;
   hideDivider?: boolean;
   onChange: (next: boolean) => void;
-}> = ({ icon, title, hint, checked, disabled = false, hideDivider, onChange }) => (
-  <div>
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-disabled={disabled || undefined}
-      disabled={disabled}
-      onClick={() => {
-        if (!disabled) onChange(!checked);
-      }}
-      className={`${icon ? "lindo-interactive flex h-[46px] w-full items-center justify-between px-5 text-left" : "lindo-custom-row"} ${disabled ? "opacity-75 cursor-default" : ""}`}
-    >
-      <span
-        className="flex min-w-0 items-center gap-3.5 text-[14.5px]"
-        style={{ color: "var(--ink-primary)" }}
-      >
-        {icon && <span className="inline-flex shrink-0" style={{ color: "var(--ink-secondary)" }}>{icon}</span>}
-        <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-          <span>{title}</span>
-          {hint && (
-            <span className="text-[11.5px] font-normal" style={{ color: "var(--ink-tertiary)" }}>
-              {hint}
-            </span>
-          )}
-        </span>
-      </span>
-      <span
-        className="inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors"
-        style={{
-          backgroundColor: checked ? "var(--brand-gold)" : "var(--tonal-pill)",
+}> = ({ icon, title, info, statusNote, hint, checked, disabled = false, hideDivider, onChange }) => {
+  const [infoOpen, setInfoOpen] = useState(false);
+  const explanation = info || hint;
+  const indentDivider = Boolean(icon);
+
+  return (
+    <div>
+      <div
+        onClick={() => {
+          if (!disabled) onChange(!checked);
         }}
+        className={`lindo-interactive flex min-h-[48px] w-full items-center justify-between px-5 ${
+          disabled ? "opacity-75 cursor-default" : "cursor-pointer"
+        }`}
       >
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 pr-3">
+          <button
+            type="button"
+            role="switch"
+            aria-label={title}
+            aria-checked={checked}
+            aria-disabled={disabled || undefined}
+            disabled={disabled}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!disabled) onChange(!checked);
+            }}
+            className={`flex min-w-0 items-center gap-3.5 py-2.5 text-left text-[14.5px] ${
+              disabled ? "cursor-default" : "cursor-pointer"
+            }`}
+            style={{ color: "var(--ink-primary)" }}
+          >
+            {icon && (
+              <span className="inline-flex shrink-0" style={{ color: "var(--ink-secondary)" }}>
+                {icon}
+              </span>
+            )}
+            <span className="truncate">{title}</span>
+            {statusNote && (
+              <span className="shrink-0 text-[11.5px] font-normal" style={{ color: "var(--ink-tertiary)" }}>
+                {statusNote}
+              </span>
+            )}
+          </button>
+
+          {explanation && (
+            <button
+              type="button"
+              data-setting-info-btn=""
+              aria-label={`查看「${title}」说明`}
+              aria-expanded={infoOpen}
+              title="查看说明"
+              onClick={(e) => {
+                e.stopPropagation();
+                setInfoOpen((v) => !v);
+              }}
+              className="lindo-interactive inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full cursor-pointer"
+              style={{
+                color: infoOpen ? "var(--active-chip-text)" : "var(--ink-tertiary)",
+                backgroundColor: infoOpen ? "var(--active-chip-bg)" : "transparent",
+              }}
+            >
+              <LinDoIcons.InfoCircle size={13.5} />
+            </button>
+          )}
+        </div>
+
         <span
-          className="h-5 w-5 rounded-full transition-transform"
+          aria-hidden="true"
+          className="inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors"
           style={{
-            backgroundColor: checked ? "var(--publish-btn-fg)" : "#FFFFFF",
-            transform: checked ? "translateX(20px)" : "translateX(0)",
+            backgroundColor: checked ? "var(--brand-gold)" : "var(--tonal-pill)",
           }}
+        >
+          <span
+            className="h-5 w-5 rounded-full transition-transform"
+            style={{
+              backgroundColor: checked ? "var(--publish-btn-fg)" : "#FFFFFF",
+              transform: checked ? "translateX(20px)" : "translateX(0)",
+            }}
+          />
+        </span>
+      </div>
+
+      {explanation && infoOpen && (
+        <div
+          data-setting-info-panel=""
+          className={`${indentDivider ? "pl-[52px]" : "pl-5"} pr-5 pb-3 -mt-0.5 text-[12px] leading-[1.58]`}
+          style={{ color: "var(--ink-secondary)" }}
+        >
+          {explanation}
+        </div>
+      )}
+
+      {!hideDivider && (
+        <div
+          className={indentDivider ? "ml-[52px] mr-5 h-[0.5px]" : "mx-5 h-[0.5px]"}
+          style={{ backgroundColor: "var(--hairline)" }}
         />
-      </span>
-    </button>
-    {!hideDivider && <div className={icon ? "ml-[52px] mr-5 h-[0.5px]" : "h-[0.5px]"} style={{ backgroundColor: "var(--hairline)" }} />}
-  </div>
-);
+      )}
+    </div>
+  );
+};
 
 /* ==================== 4. 账号管理 / 切换账号 / 添加账号 ==================== */
 export const AuthModal: React.FC<{
@@ -9505,8 +9155,10 @@ export const AuthModal: React.FC<{
     }
   };
 
+  // data-lindo-* 标记供增强阅读弹窗判断上层浮层优先级，避免 Esc 越级关闭增强阅读弹窗。
   return (
     <div
+      data-lindo-auth-modal="true"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/62"
       onClick={onClose}
     >
@@ -10034,8 +9686,10 @@ export const QrLoginModal: React.FC<{
     }
   };
 
+  // 标记二维码登录浮层，供增强阅读弹窗在按 Esc 时优先让本浮层关闭。
   return (
     <div
+      data-lindo-qr-modal="true"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/62"
       onClick={onClose}
     >
@@ -10498,7 +10152,9 @@ export const GuestLoginGuideModal: React.FC<{
   onOpenSavedAccounts,
   onDismiss,
 }) => (
+  // 标记游客登录引导浮层，供增强阅读弹窗判断 Esc 关闭优先级。
   <div
+    data-lindo-guest-login="true"
     className="fixed inset-0 z-50 flex items-center justify-center bg-black/62 p-4"
     onClick={onDismiss}
   >
@@ -10722,9 +10378,43 @@ export const GlobalSearchModal: React.FC<{
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState<SubLoadErrorState | null>(null);
   const [error, setError] = useState<SubLoadErrorState | null>(null);
+  const [resolvingDirectLink, setResolvingDirectLink] = useState(false);
   const searchSeqRef = useRef(0);
   const lastImmediateNonceRef = useRef(0);
   const lastHandledVerifyAtRef = useRef<number | null>(lastVerifiedAtMs ?? null);
+  const recognizedLink = useMemo(() => extractPastedLinuxDoTopicLink(query), [query]);
+
+  function openRecognizedLink(
+    target: PastedLinuxDoLinkTarget,
+    opts?: { newTab?: boolean }
+  ) {
+    if (target.kind === "topic") {
+      onSelectHit(target.topicId, `话题 #${target.topicId}`, target.postNumber, opts);
+      onClose();
+      return;
+    }
+    if (resolvingDirectLink) return;
+    setResolvingDirectLink(true);
+    setError(null);
+    void fetchPostLocationById(target.postId)
+      .then((loc) => {
+        if (loc && loc.topicId > 0) {
+          onSelectHit(loc.topicId, `话题 #${loc.topicId}`, loc.postNumber, opts);
+          onClose();
+        } else {
+          setError({
+            message: `未能解析楼层短链 #${target.postId}，请检查链接是否有效`,
+            needsVerify: false,
+          });
+        }
+      })
+      .catch((err) => {
+        setError(classifyVerifyRecoveryError(err, `解析楼层短链 #${target.postId} 失败，请稍后重试`));
+      })
+      .finally(() => {
+        setResolvingDirectLink(false);
+      });
+  }
 
   function updateRecent(next: string[]) {
     if (recent === next) return;
@@ -10733,7 +10423,9 @@ export const GlobalSearchModal: React.FC<{
   }
 
   function recordTerm(raw: string) {
-    if (isValidSearchQuery(raw)) updateRecent(withRecentSearch(recent, raw));
+    if (isValidSearchQuery(raw) && !extractPastedLinuxDoTopicLink(raw)) {
+      updateRecent(withRecentSearch(recent, raw));
+    }
   }
 
   function canSubmitForScope(
@@ -10741,6 +10433,9 @@ export const GlobalSearchModal: React.FC<{
     scope: "all" | "users",
     filters: CommunitySearchFilters
   ): boolean {
+    if (extractPastedLinuxDoTopicLink(raw)) {
+      return true;
+    }
     if (scope === "users") {
       return raw.trim().replace(/^[@＠]/, "").trim().length >= 1;
     }
@@ -10763,10 +10458,17 @@ export const GlobalSearchModal: React.FC<{
       skipRecord?: boolean;
     }
   ) {
+    if (queryInput.isComposing) return;
+    const directLink = extractPastedLinuxDoTopicLink(raw);
+    if (directLink) {
+      setAuthorSuggestOpen(false);
+      openRecognizedLink(directLink);
+      return;
+    }
     const nextScope = overrides?.scope ?? searchScope;
     const nextOrder = overrides?.order ?? order;
     const nextFilters = overrides?.filters ?? activeFilters;
-    if (!canSubmitForScope(raw, nextScope, nextFilters) || queryInput.isComposing) return;
+    if (!canSubmitForScope(raw, nextScope, nextFilters)) return;
     const cleanQuery = raw.trim();
     const next = {
       scope: nextScope,
@@ -11066,7 +10768,7 @@ export const GlobalSearchModal: React.FC<{
             placeholder={
               searchScope === "users"
                 ? "输入用户名或昵称查找佬友..."
-                : "搜索话题、#标签 或 @用户..."
+                : "搜索话题、#标签、@用户 或粘贴帖子链接..."
             }
             className="flex-1 bg-transparent text-[14.5px] outline-none"
             style={{ color: "var(--ink-primary)" }}
@@ -11075,7 +10777,7 @@ export const GlobalSearchModal: React.FC<{
             <button
               type="button"
               aria-label="清空搜索词"
-              onClick={() => { setSubmitted(null); queryInput.setDirect(""); inputRef.current?.focus(); }}
+              onClick={() => { setSubmitted(null); setError(null); queryInput.setDirect(""); inputRef.current?.focus(); }}
               className="lindo-interactive rounded-full p-1"
             >
               <LinDoIcons.Close size={13.5} style={{ color: "var(--ink-tertiary)" }} />
@@ -11083,12 +10785,12 @@ export const GlobalSearchModal: React.FC<{
           )}
           <button
             type="button"
-            disabled={queryInput.isComposing || !canSubmitForScope(query, searchScope, activeFilters)}
+            disabled={queryInput.isComposing || resolvingDirectLink || !canSubmitForScope(query, searchScope, activeFilters)}
             onClick={() => submitTerm(query)}
             className="lindo-interactive rounded-lg px-2 py-1 text-sm font-semibold disabled:opacity-40"
             style={{ color: "var(--active-chip-text)" }}
           >
-            搜索
+            {recognizedLink ? (resolvingDirectLink ? "解析中" : "直达") : "搜索"}
           </button>
           <button
             type="button"
@@ -11390,6 +11092,80 @@ export const GlobalSearchModal: React.FC<{
         )}
 
         <div className="lindo-scroll flex-1 divide-y">
+          {recognizedLink && (
+            <div className="px-4 py-3">
+              <button
+                type="button"
+                data-testid="search-direct-topic-link"
+                disabled={resolvingDirectLink}
+                onMouseDown={(e) => {
+                  if (e.button === 1 && keepOpenTopics) e.preventDefault();
+                }}
+                onAuxClick={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    openRecognizedLink(recognizedLink, { newTab: true });
+                  }
+                }}
+                onClick={(e) => {
+                  openRecognizedLink(
+                    recognizedLink,
+                    e.metaKey || e.ctrlKey ? { newTab: true } : undefined
+                  );
+                }}
+                className="lindo-interactive flex w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left disabled:opacity-60"
+                style={{
+                  backgroundColor: "var(--subtle-surface)",
+                  border: "0.5px solid var(--hairline)",
+                }}
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                  <div
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
+                    style={{
+                      backgroundColor: "var(--active-chip-bg)",
+                      color: "var(--active-chip-text)",
+                    }}
+                  >
+                    <LinDoIcons.Link size={15} />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div
+                      className="truncate text-[13.5px] font-semibold"
+                      style={{ color: "var(--ink-primary)" }}
+                    >
+                      {recognizedLink.kind === "topic"
+                        ? `直达帖子 #${recognizedLink.topicId}${
+                            recognizedLink.postNumber === 999_999
+                              ? " · 末楼"
+                              : recognizedLink.postNumber && recognizedLink.postNumber > 1
+                                ? ` · 第 ${recognizedLink.postNumber} 楼`
+                                : ""
+                          }`
+                        : `直达楼层短链 #${recognizedLink.postId}`}
+                    </div>
+                    <div
+                      className="truncate text-[11.5px]"
+                      style={{ color: "var(--ink-tertiary)" }}
+                    >
+                      {recognizedLink.matchedUrl}
+                    </div>
+                  </div>
+                </div>
+                <span
+                  className="inline-flex w-max shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 text-[11.5px] font-medium"
+                  style={{
+                    backgroundColor: "var(--card-surface)",
+                    border: "0.5px solid var(--hairline)",
+                    color: "var(--active-chip-text)",
+                  }}
+                >
+                  <span>{resolvingDirectLink ? "解析中…" : "回车直达"}</span>
+                  <LinDoIcons.ChevronRight size={11.5} />
+                </span>
+              </button>
+            </div>
+          )}
           {!query.trim() && recent.length > 0 && (
             <section aria-label="搜索记录" className="space-y-2 px-6 pt-4 pb-3">
               <div className="flex items-center justify-between text-[12px]" style={{ color: "var(--ink-secondary)" }}>
@@ -11408,7 +11184,7 @@ export const GlobalSearchModal: React.FC<{
               </div>
             </section>
           )}
-          {draftChanged ? (
+          {draftChanged && !recognizedLink ? (
             <p className="p-6 text-center text-[12.5px]" style={{ color: "var(--ink-secondary)" }}>点击搜索或按回车查看结果</p>
           ) : searching ? (
             <div>
@@ -11464,7 +11240,7 @@ export const GlobalSearchModal: React.FC<{
               </div>
             </div>
           ) : hits.length === 0 && userHits.length === 0 && tagHits.length === 0 ? (
-            !submitted ? (
+            recognizedLink && !submitted ? null : !submitted ? (
               searchScope === "users" ? (
                 <div className="p-8 text-center text-[12.5px]" style={{ color: "var(--ink-tertiary)" }}>
                   输入用户名或昵称后按回车，快速查看佬友主页或 TA 发布的帖子
@@ -12204,81 +11980,45 @@ export const PublicUserCardModal: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastVerifiedAtMs, followError, loadError, profile, activeTab, badgesError, loadMoreError, activeHasMore]);
 
+  // 标记公开用户名片浮层，供增强阅读弹窗判断 Esc 关闭优先级。
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/62 p-4"
+      data-lindo-public-user-card="true"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/56 p-4"
       onClick={onClose}
     >
       <div
-        className="flex max-h-[84vh] w-[540px] max-w-full flex-col overflow-hidden rounded-2xl shadow-2xl"
+        role="dialog"
+        aria-modal="true"
+        aria-label="个人主页"
+        data-testid="public-user-card-modal"
+        className="flex h-[min(640px,84vh)] w-[540px] max-w-full flex-col overflow-hidden rounded-[14px] shadow-2xl"
         style={{
           backgroundColor: "var(--card-surface)",
           border: "0.5px solid var(--hairline)",
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* 顶栏：标题 + 关注 / 发私信 + 关闭 */}
-        <div className="lindo-hairline-b flex h-[48px] shrink-0 items-center justify-between gap-2 px-4">
-          <span className="truncate text-[15px] font-semibold" style={{ color: "var(--ink-primary)" }}>
-            用户主页
-          </span>
-          <div className="flex items-center gap-1.5">
-            {!isSelf && (profile?.canFollow !== false) && (
-              <button
-                type="button"
-                disabled={togglingFollow}
-                onClick={() => void handleFollowClick()}
-                className="rounded-full px-3 py-1 text-[12px] font-semibold cursor-pointer disabled:opacity-55"
-                style={{
-                  backgroundColor: following ? "var(--subtle-surface)" : "var(--publish-btn-bg)",
-                  border: "0.5px solid var(--hairline)",
-                  color: following ? "var(--ink-secondary)" : "var(--publish-btn-fg)",
-                }}
-              >
-                {following ? "已关注" : "+ 关注"}
-              </button>
-            )}
-            {!isSelf && (
-              <button
-                type="button"
-                onClick={handlePmClick}
-                className="lindo-interactive inline-flex items-center gap-1 rounded-full px-3 py-1 text-[12px] font-medium"
-                style={{
-                  backgroundColor: "var(--subtle-surface)",
-                  border: "0.5px solid var(--hairline)",
-                  color: "var(--ink-primary)",
-                }}
-              >
-                <LinDoIcons.Mail size={13.5} />
-                <span>发私信</span>
-              </button>
-            )}
-            {!isSelf && onStartChat && profile?.canChatUser !== false && (
-              <button
-                type="button"
-                disabled={startingChat}
-                onClick={() => void handleChatClick()}
-                className="lindo-interactive inline-flex items-center gap-1 rounded-full px-3 py-1 text-[12px] font-medium disabled:opacity-55"
-                style={{
-                  backgroundColor: "var(--subtle-surface)",
-                  border: "0.5px solid var(--hairline)",
-                  color: "var(--ink-primary)",
-                }}
-              >
-                <LinDoIcons.MessageCircle size={13.5} />
-                <span>{startingChat ? "打开中..." : "发起聊天"}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="关闭用户主页"
-              className="lindo-interactive flex h-7 w-7 items-center justify-center rounded-full"
-              style={{ color: "var(--ink-secondary)" }}
-            >
-              <LinDoIcons.Close size={15.5} />
-            </button>
+        {/* 极简统一顶栏：仅保留标题与右上角统一关闭图标按钮，绝不在标题栏堆砌业务胶囊 */}
+        <div className="lindo-hairline-b flex h-[46px] shrink-0 items-center justify-between gap-2 px-4">
+          <div className="flex min-w-0 items-baseline gap-2">
+            <span className="truncate text-[14.5px] font-semibold" style={{ color: "var(--ink-primary)" }}>
+              个人主页
+            </span>
+            <span className="truncate text-[12px]" style={{ color: "var(--ink-tertiary)" }}>
+              @{profile?.username || username}
+            </span>
           </div>
+          <button
+            type="button"
+            onClick={onClose}
+            title="关闭"
+            aria-label="关闭用户主页"
+            className="lindo-interactive flex h-7.5 w-7.5 shrink-0 items-center justify-center rounded-lg cursor-pointer"
+            style={{ color: "var(--ink-secondary)" }}
+          >
+            <LinDoIcons.Close size={16} />
+          </button>
         </div>
 
         {(followError || blockedLinkNotice) && (
@@ -12288,7 +12028,7 @@ export const PublicUserCardModal: React.FC<{
             style={{
               backgroundColor: "rgba(239, 68, 68, 0.10)",
               color: "#EF4444",
-              borderBottom: "0.5px solid rgba(239, 68, 68, 0.25)",
+              borderBottom: "0.5px solid rgba(239, 68, 68, 0.22)",
             }}
           >
             <span>{followError?.message || blockedLinkNotice}</span>
@@ -12296,7 +12036,7 @@ export const PublicUserCardModal: React.FC<{
               <button
                 type="button"
                 onClick={onTriggerVerify}
-                className="shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold cursor-pointer"
+                className="shrink-0 rounded-md px-2.5 py-0.5 text-[11px] font-semibold cursor-pointer"
                 style={{
                   backgroundColor: "var(--publish-btn-bg)",
                   color: "var(--publish-btn-fg)",
@@ -12309,30 +12049,68 @@ export const PublicUserCardModal: React.FC<{
         )}
 
         {loading && !profile ? (
-          <div className="space-y-4 p-5">
-            <div className="flex items-center gap-3.5">
-              <div className="lindo-shimmer h-[58px] w-[58px] shrink-0 rounded-full" />
-              <div className="flex-1 space-y-2">
-                <div className="lindo-shimmer h-5 w-36 rounded" />
-                <div className="lindo-shimmer h-3.5 w-48 rounded" />
+          <div data-testid="public-user-card-skeleton" className="flex flex-1 min-h-0 flex-col overflow-hidden">
+            {/* 1:1 几何对齐骨架头部：加载完成原地替换，弹窗高度 0 跳变 */}
+            <div className="shrink-0 px-5 pt-4 pb-3.5">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex min-w-0 flex-1 items-center gap-3.5">
+                  <div className="lindo-shimmer h-[54px] w-[54px] shrink-0 rounded-full" />
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <div className="lindo-shimmer h-[19px] w-32 rounded-md" />
+                    <div className="flex items-center gap-2">
+                      <span className="text-[12px]" style={{ color: "var(--ink-tertiary)" }}>
+                        @{username}
+                      </span>
+                      <div className="lindo-shimmer h-3.5 w-20 rounded" />
+                    </div>
+                  </div>
+                </div>
+                {!isSelf && (
+                  <div className="flex shrink-0 items-center gap-1.5 pt-0.5">
+                    <div className="lindo-shimmer h-[30px] w-[62px] rounded-lg" />
+                    <div className="lindo-shimmer h-[30px] w-[30px] rounded-lg" />
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-3.5 space-y-2">
+                <div className="lindo-shimmer h-3.5 w-11/12 rounded" />
+                <div className="lindo-shimmer h-3 w-3/5 rounded" />
+              </div>
+
+              <div className="mt-3.5 flex items-center gap-6 pt-1">
+                <div className="lindo-shimmer h-4 w-16 rounded" />
+                <div className="lindo-shimmer h-4 w-20 rounded" />
+                <div className="lindo-shimmer h-4 w-20 rounded" />
               </div>
             </div>
-            <div className="space-y-2">
-              <div className="lindo-shimmer h-3.5 w-full rounded" />
-              <div className="lindo-shimmer h-3.5 w-4/5 rounded" />
+
+            <div
+              aria-hidden="true"
+              className="lindo-hairline-b lindo-hairline-t flex shrink-0 items-center gap-5 px-5 py-2.5 text-[13px]"
+              style={{ color: "var(--ink-tertiary)" }}
+            >
+              <span className="font-semibold" style={{ color: "var(--ink-secondary)" }}>全部动态</span>
+              <span>主题</span>
+              <span>回复</span>
+              <span>徽章</span>
             </div>
-            <div className="grid grid-cols-3 gap-3 pt-1">
-              <div className="lindo-shimmer h-12 rounded-xl" />
-              <div className="lindo-shimmer h-12 rounded-xl" />
-              <div className="lindo-shimmer h-12 rounded-xl" />
-            </div>
-            <div className="space-y-2.5 pt-2">
-              <div className="lindo-shimmer h-14 w-full rounded-xl" />
-              <div className="lindo-shimmer h-14 w-full rounded-xl" />
+
+            <div className="flex-1 divide-y divide-[var(--hairline)] overflow-hidden">
+              {Array.from({ length: 4 }).map((_, idx) => (
+                <div key={idx} className="space-y-2 px-5 py-3.5">
+                  <div className="flex items-center justify-between">
+                    <div className="lindo-shimmer h-3 w-28 rounded" />
+                    <div className="lindo-shimmer h-3 w-10 rounded" />
+                  </div>
+                  <div className="lindo-shimmer h-4 w-4/5 rounded" />
+                  <div className="lindo-shimmer h-3.5 w-3/5 rounded" />
+                </div>
+              ))}
             </div>
           </div>
         ) : loadError && !profile ? (
-          <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
+          <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
             <MascotIllustration pose="retry" sizePx={48} className="mb-3" />
             <p className="text-[13px]" style={{ color: "var(--ink-secondary)" }}>
               {loadError.message}
@@ -12342,7 +12120,7 @@ export const PublicUserCardModal: React.FC<{
                 <button
                   type="button"
                   onClick={onTriggerVerify}
-                  className="rounded-full px-5 py-1.5 text-[12.5px] font-semibold cursor-pointer"
+                  className="h-8 rounded-lg px-4 text-[12.5px] font-semibold cursor-pointer"
                   style={{
                     backgroundColor: "var(--publish-btn-bg)",
                     color: "var(--publish-btn-fg)",
@@ -12354,7 +12132,7 @@ export const PublicUserCardModal: React.FC<{
               <button
                 type="button"
                 onClick={() => setReloadToken((n) => n + 1)}
-                className="rounded-full px-5 py-1.5 text-[12.5px] font-semibold cursor-pointer"
+                className="h-8 rounded-lg px-4 text-[12.5px] font-semibold cursor-pointer"
                 style={
                   resolveVerifyRecoveryLabel(loadError) && onTriggerVerify
                     ? {
@@ -12374,82 +12152,139 @@ export const PublicUserCardModal: React.FC<{
           </div>
         ) : profile ? (
           <div className="lindo-scroll flex-1 min-h-0">
-            {/* 1. 身份头部 */}
-            <div className="px-5 pt-4 pb-3">
-              <div className="flex items-start gap-3.5">
-                <AvatarWithFlair
-                  username={profile.username}
-                  avatarTemplate={profile.avatarTemplate}
-                  animatedAvatar={profile.animatedAvatar}
-                  primaryGroupName={profile.primaryGroupName}
-                  flair={profile.flair}
-                  sizePx={58}
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span
-                      className="truncate text-[18px] font-bold leading-tight"
-                      style={{ color: "var(--ink-primary)" }}
-                    >
-                      {profile.displayName}
-                    </span>
-                    {(profile.moderator || profile.admin) && (
+            {/* 1. 扁平化 Lindo 风格身份区（零框套框，操作按钮自然归位到身份右侧） */}
+            <div className="px-5 pt-4 pb-3.5">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex min-w-0 flex-1 items-start gap-3.5">
+                  <AvatarWithFlair
+                    username={profile.username}
+                    avatarTemplate={profile.avatarTemplate}
+                    animatedAvatar={profile.animatedAvatar}
+                    primaryGroupName={profile.primaryGroupName}
+                    flair={profile.flair}
+                    sizePx={54}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span
-                        title={profile.admin ? "社区管理员" : "社区版主"}
-                        aria-label={profile.admin ? "管理员" : "版主"}
-                        className="inline-flex shrink-0 items-center"
-                        style={{ color: "var(--brand-gold)" }}
+                        className="truncate text-[17.5px] font-bold leading-snug"
+                        style={{ color: "var(--ink-primary)" }}
                       >
-                        <LinDoIcons.ShieldCheck size={14.5} />
+                        {profile.displayName}
                       </span>
-                    )}
-                    <span className="text-[12.5px]" style={{ color: "var(--ink-secondary)" }}>
-                      @{profile.username} · {trustLevelLabel(profile.trustLevel)}
-                    </span>
-                  </div>
+                      {(profile.moderator || profile.admin) && (
+                        <span
+                          title={profile.admin ? "社区管理员" : "社区版主"}
+                          aria-label={profile.admin ? "管理员" : "版主"}
+                          className="inline-flex shrink-0 items-center"
+                          style={{ color: "var(--brand-gold)" }}
+                        >
+                          <LinDoIcons.ShieldCheck size={14} />
+                        </span>
+                      )}
+                      {profile.title && (
+                        <span
+                          className={
+                            isHolographicTitle(profile.title)
+                              ? "lindo-title-holo inline-block text-[11.5px]"
+                              : "inline-block rounded-md px-1.5 py-0.5 text-[11px] font-medium"
+                          }
+                          style={
+                            isHolographicTitle(profile.title)
+                              ? undefined
+                              : {
+                                  backgroundColor: "var(--active-chip-bg)",
+                                  color: "var(--active-chip-text)",
+                                }
+                          }
+                        >
+                          {profile.title}
+                        </span>
+                      )}
+                    </div>
 
-                  {profile.title && (
-                    <div className="mt-1">
-                      <span
-                        className={
-                          isHolographicTitle(profile.title)
-                            ? "lindo-title-holo inline-block text-[12px]"
-                            : "inline-block rounded-full px-2 py-0.5 text-[11px] font-medium"
-                        }
+                    <div
+                      className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.2px]"
+                      style={{ color: "var(--ink-secondary)" }}
+                    >
+                      <span>@{profile.username} · {trustLevelLabel(profile.trustLevel)}</span>
+                      {profile.status && (profile.status.emoji || profile.status.description) && (
+                        <span
+                          className="inline-flex max-w-full items-center gap-1 text-[12px]"
+                          style={{ color: "var(--ink-tertiary)" }}
+                        >
+                          <span>·</span>
+                          {profile.status.emoji && (
+                            <span className="inline-flex shrink-0 items-center">
+                              <StatusEmojiIcon emoji={profile.status.emoji} size={13} />
+                            </span>
+                          )}
+                          {profile.status.description && (
+                            <span className="truncate">{profile.status.description}</span>
+                          )}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 右侧操作组：主操作按钮 + 统一纯图标次操作按钮 */}
+                {!isSelf && (
+                  <div className="flex shrink-0 items-center gap-1.5 pt-0.5">
+                    {profile.canFollow !== false && (
+                      <button
+                        type="button"
+                        disabled={togglingFollow}
+                        onClick={() => void handleFollowClick()}
+                        className="inline-flex h-[30px] items-center justify-center rounded-lg px-3 text-[12px] font-semibold cursor-pointer disabled:opacity-55"
                         style={
-                          isHolographicTitle(profile.title)
-                            ? undefined
+                          following
+                            ? {
+                                backgroundColor: "var(--subtle-surface)",
+                                color: "var(--ink-secondary)",
+                              }
                             : {
-                                backgroundColor: "var(--tonal-pill)",
-                                color: "var(--brand-gold)",
+                                backgroundColor: "var(--publish-btn-bg)",
+                                color: "var(--publish-btn-fg)",
                               }
                         }
                       >
-                        {profile.title}
-                      </span>
-                    </div>
-                  )}
-
-                  {profile.status && (profile.status.emoji || profile.status.description) && (
-                    <div
-                      className="mt-1.5 inline-flex max-w-full items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.8px]"
+                        {following ? "已关注" : "+ 关注"}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handlePmClick}
+                      title="发私信"
+                      aria-label="发私信"
+                      className="lindo-interactive inline-flex h-[30px] w-[30px] items-center justify-center rounded-lg cursor-pointer"
                       style={{
                         backgroundColor: "var(--subtle-surface)",
-                        border: "0.5px solid var(--hairline)",
-                        color: "var(--ink-secondary)",
+                        color: "var(--ink-primary)",
                       }}
                     >
-                      {profile.status.emoji && (
-                        <span className="inline-flex shrink-0 items-center">
-                          <StatusEmojiIcon emoji={profile.status.emoji} size={13.5} />
-                        </span>
-                      )}
-                      {profile.status.description && (
-                        <span className="truncate">{profile.status.description}</span>
-                      )}
-                    </div>
-                  )}
-                </div>
+                      <LinDoIcons.Mail size={14.5} />
+                      <span className="sr-only">发私信</span>
+                    </button>
+                    {onStartChat && profile.canChatUser !== false && (
+                      <button
+                        type="button"
+                        disabled={startingChat}
+                        onClick={() => void handleChatClick()}
+                        title={startingChat ? "正在打开聊天…" : "发起聊天"}
+                        aria-label="发起聊天"
+                        className="lindo-interactive inline-flex h-[30px] w-[30px] items-center justify-center rounded-lg cursor-pointer disabled:opacity-55"
+                        style={{
+                          backgroundColor: "var(--subtle-surface)",
+                          color: "var(--ink-primary)",
+                        }}
+                      >
+                        <LinDoIcons.MessageCircle size={14.5} />
+                        <span className="sr-only">{startingChat ? "打开中..." : "发起聊天"}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* 2. 个人简介（安全拦截 <a> 点击） */}
@@ -12466,7 +12301,7 @@ export const PublicUserCardModal: React.FC<{
                 />
               )}
 
-              {/* 3. 六项元数据条：加入于 / 最近活跃 / 主用户组 / 所在地 / 个人网站（可点击）/ 已解答数 */}
+              {/* 3. 扁平化内联元数据行 */}
               {(profile.createdAtText ||
                 profile.lastSeenText ||
                 profile.primaryGroupName ||
@@ -12474,7 +12309,7 @@ export const PublicUserCardModal: React.FC<{
                 profile.websiteName ||
                 profile.solvedCount > 0) && (
                 <div
-                  className="mt-3 flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-[11.8px]"
+                  className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.8px]"
                   style={{ color: "var(--ink-tertiary)" }}
                 >
                   {profile.createdAtText && <span>加入于 {profile.createdAtText}</span>}
@@ -12487,7 +12322,7 @@ export const PublicUserCardModal: React.FC<{
                     <button
                       type="button"
                       onClick={() => handleSmartUrlClick(profile.websiteUrl || profile.websiteName)}
-                      className="inline-flex max-w-[220px] items-center gap-1 truncate hover:underline cursor-pointer"
+                      className="inline-flex max-w-[210px] items-center gap-1 truncate hover:underline cursor-pointer"
                       style={{ color: "var(--active-chip-text)" }}
                     >
                       <LinDoIcons.Globe size={11.5} />
@@ -12495,68 +12330,74 @@ export const PublicUserCardModal: React.FC<{
                     </button>
                   )}
                   {profile.solvedCount > 0 && (
-                    <span className="font-semibold" style={{ color: "var(--brand-gold)" }}>
+                    <span className="font-medium" style={{ color: "var(--brand-gold)" }}>
                       已解答 {formatCompactCount(profile.solvedCount)}
                     </span>
                   )}
                 </div>
               )}
 
-              {/* 4. 精选可点击徽章条 */}
+              {/* 4. 轻量无边框徽章横条 */}
               {profile.badges.length > 0 && (
-                <div className="no-scrollbar mt-3 flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                <div className="no-scrollbar mt-2.5 flex items-center gap-1.5 overflow-x-auto">
                   {profile.badges.slice(0, 8).map((cb) => (
                     <button
                       key={cb.id}
                       type="button"
                       onClick={() => onInspectBadge?.(cb)}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium cursor-pointer transition-opacity hover:opacity-85"
+                      className="lindo-interactive inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium cursor-pointer"
                       style={{
                         backgroundColor: "var(--subtle-surface)",
-                        border: "0.5px solid var(--hairline)",
-                        color: "var(--ink-primary)",
+                        color: "var(--ink-secondary)",
                       }}
                     >
-                      <OfficialBadgeIcon badge={cb} size={13} />
+                      <OfficialBadgeIcon badge={cb} size={12.5} />
                       <span>{cb.name}</span>
                     </button>
                   ))}
                 </div>
               )}
 
-              {/* 5. 社区数据统计（顶部 3 项 + 展开 5 项，对齐安卓端 3+5 指标） */}
-              <div
-                className="mt-3.5 rounded-xl px-3.5 py-2.5"
-                style={{
-                  backgroundColor: "var(--subtle-surface)",
-                  border: "0.5px solid var(--hairline)",
-                }}
-              >
-                <div className="grid grid-cols-3 gap-2">
-                  {[
-                    { value: formatCompactCount(profile.likesReceived), label: "获赞" },
-                    { value: String(profile.daysVisited), label: "访问天数" },
-                    { value: formatProfileReadTime(profile.timeReadSeconds), label: "阅读时长" },
-                  ].map((m) => (
-                    <div key={m.label}>
-                      <div
-                        className="text-[15px] font-semibold tabular-nums"
-                        style={{ color: "var(--ink-primary)" }}
-                      >
-                        {m.value}
+              {/* 5. 扁平化内联数据指标条（彻底去掉粗糙的灰色嵌套大黑框） */}
+              <div className="mt-3 pt-2.5" style={{ borderTop: "0.5px solid var(--hairline-soft)" }}>
+                <div className="flex flex-wrap items-center justify-between gap-y-2">
+                  <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1">
+                    {[
+                      { value: formatCompactCount(profile.likesReceived), label: "获赞" },
+                      { value: String(profile.daysVisited), label: "访问天数" },
+                      { value: formatProfileReadTime(profile.timeReadSeconds), label: "阅读时长" },
+                    ].map((m) => (
+                      <div key={m.label} className="inline-flex items-baseline gap-1.5">
+                        <span
+                          className="text-[14px] font-semibold tabular-nums"
+                          style={{ color: "var(--ink-primary)" }}
+                        >
+                          {m.value}
+                        </span>
+                        <span className="text-[11.5px]" style={{ color: "var(--ink-tertiary)" }}>
+                          {m.label}
+                        </span>
                       </div>
-                      <div className="text-[11px]" style={{ color: "var(--ink-tertiary)" }}>
-                        {m.label}
-                      </div>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowMoreStats((v) => !v)}
+                    className="lindo-interactive inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11.5px] font-medium cursor-pointer"
+                    style={{ color: "var(--ink-tertiary)" }}
+                  >
+                    <span>{showMoreStats ? "收起社区数据" : "社区数据"}</span>
+                    {showMoreStats ? (
+                      <LinDoIcons.ChevronUp size={12.5} />
+                    ) : (
+                      <LinDoIcons.ChevronDown size={12.5} />
+                    )}
+                  </button>
                 </div>
 
                 {showMoreStats && (
-                  <div
-                    className="mt-2.5 grid grid-cols-3 gap-x-2 gap-y-2.5 pt-2.5"
-                    style={{ borderTop: "0.5px solid var(--hairline)" }}
-                  >
+                  <div className="mt-2 flex flex-wrap items-baseline gap-x-5 gap-y-1.5">
                     {[
                       { value: formatCompactCount(profile.topicsEntered), label: "浏览话题" },
                       { value: formatCompactCount(profile.postsReadCount), label: "阅读帖子" },
@@ -12564,34 +12405,20 @@ export const PublicUserCardModal: React.FC<{
                       { value: formatCompactCount(profile.topicCount), label: "发表主题" },
                       { value: formatCompactCount(profile.postCount), label: "发表回复" },
                     ].map((m) => (
-                      <div key={m.label}>
-                        <div
-                          className="text-[14px] font-semibold tabular-nums"
+                      <div key={m.label} className="inline-flex items-baseline gap-1.5">
+                        <span
+                          className="text-[13px] font-semibold tabular-nums"
                           style={{ color: "var(--ink-primary)" }}
                         >
                           {m.value}
-                        </div>
-                        <div className="text-[11px]" style={{ color: "var(--ink-tertiary)" }}>
+                        </span>
+                        <span className="text-[11.5px]" style={{ color: "var(--ink-tertiary)" }}>
                           {m.label}
-                        </div>
+                        </span>
                       </div>
                     ))}
                   </div>
                 )}
-
-                <button
-                  type="button"
-                  onClick={() => setShowMoreStats((v) => !v)}
-                  className="mt-2 inline-flex items-center gap-1 text-[11.5px] font-medium cursor-pointer"
-                  style={{ color: "var(--ink-secondary)" }}
-                >
-                  <span>{showMoreStats ? "收起社区数据" : "社区数据"}</span>
-                  {showMoreStats ? (
-                    <LinDoIcons.ChevronUp size={13} />
-                  ) : (
-                    <LinDoIcons.ChevronDown size={13} />
-                  )}
-                </button>
               </div>
             </div>
 
@@ -13070,8 +12897,10 @@ export const ImageLightboxModal: React.FC<{
     }
   };
 
+  // 标记图片灯箱浮层，供增强阅读弹窗判断 Esc 关闭优先级。
   return (
     <div
+      data-lindo-lightbox="true"
       className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/88 p-6 select-none"
       onClick={onClose}
       onWheel={(e) => {
@@ -13369,75 +13198,60 @@ export const BetaUpdateConfirmModal: React.FC<{
   onConfirm: () => void;
 }> = ({ onCancel, onConfirm }) => (
   <div
-    className="fixed inset-0 z-[1200] flex items-center justify-center bg-black/58 p-4"
+    className="fixed inset-0 z-[1200] flex items-center justify-center bg-black/56 p-4"
     onClick={onCancel}
   >
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="beta-update-confirm-title"
-      className="w-[384px] max-w-full rounded-2xl p-5 shadow-2xl"
+      className="w-[384px] max-w-full overflow-hidden rounded-[14px] shadow-2xl"
       style={{
         backgroundColor: "var(--card-surface)",
         border: "0.5px solid var(--hairline)",
       }}
       onClick={(e) => e.stopPropagation()}
     >
-      <div className="flex items-center gap-2">
-        <span
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
-          style={{
-            backgroundColor: "var(--active-chip-bg)",
-            color: "var(--brand-gold)",
-          }}
-        >
-          <LinDoIcons.Rocket size={15} />
-        </span>
-        <div
-          id="beta-update-confirm-title"
-          className="text-[16px] font-semibold leading-snug"
-          style={{ color: "var(--ink-primary)" }}
-        >
-          体验 Beta 测试版
-          <div className="mt-0.5 text-xs font-normal text-[var(--ink-secondary)]">我的 → Beta 版本 · 当前 {getEffectiveDesktopAppVersion()}</div>
+      <div className="lindo-hairline-b flex h-[46px] items-center justify-between gap-2 px-4">
+        <div className="flex min-w-0 items-baseline gap-2">
+          <span
+            id="beta-update-confirm-title"
+            className="truncate text-[14.5px] font-semibold"
+            style={{ color: "var(--ink-primary)" }}
+          >
+            体验 Beta 测试版
+          </span>
+          <span className="shrink-0 text-[12px] tabular-nums" style={{ color: "var(--ink-tertiary)" }}>
+            v{getEffectiveDesktopAppVersion()}
+          </span>
         </div>
-        <CopyFeature id="beta"/>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <CopyFeature id="beta" />
+          <button
+            type="button"
+            title="关闭"
+            aria-label="关闭"
+            onClick={onCancel}
+            className="lindo-interactive lindo-feature-icon"
+          >
+            <LinDoIcons.Close size={16} />
+          </button>
+        </div>
       </div>
 
-      <ul
-        className="mt-3.5 space-y-2 text-[13px] leading-[1.58]"
-        style={{ color: "var(--ink-secondary)" }}
-      >
-        <li className="flex items-start gap-2">
-          <span
-            className="mt-[8px] h-1 w-1 shrink-0 rounded-full"
-            style={{ backgroundColor: "var(--brand-gold)" }}
-          />
-          <span>
-            Beta 版本包含尚未正式发布的新功能与问题修复，可能存在不稳定、闪退或界面调整等情况，建议按需体验。
-          </span>
-        </li>
-        <li className="flex items-start gap-2">
-          <span
-            className="mt-[8px] h-1 w-1 shrink-0 rounded-full"
-            style={{ backgroundColor: "var(--ink-tertiary)" }}
-          />
-          <span>Beta 版本仅支持在此手动获取，不会触发全局更新弹窗提醒。</span>
-        </li>
-        <li className="flex items-start gap-2">
-          <span
-            className="mt-[8px] h-1 w-1 shrink-0 rounded-full"
-            style={{ backgroundColor: "var(--ink-tertiary)" }}
-          />
-          <span>
-            正式版发布后，应用仍会照常推送正式版更新提示，并可直接覆盖升级回正式版，不影响现有数据。
-          </span>
-        </li>
-      </ul>
+      <div className="px-4 py-3.5">
+        <p className="text-[13px] leading-[1.62]" style={{ color: "var(--ink-secondary)" }}>
+          抢先体验尚未正式发布的新功能与问题修复。测试版仅在此手动检查获取，不会触发全局更新打扰；正式版发布后可随时平滑覆盖升级，不影响现有账号与本地数据。
+        </p>
 
-      <div className="lindo-settings-actions">
-        <button type="button" onClick={onCancel} className="lindo-settings-button">取消</button>
-        <button type="button" onClick={onConfirm} className="lindo-settings-button is-primary">检查 Beta 版本</button>
+        <div className="lindo-settings-actions">
+          <button type="button" onClick={onCancel} className="lindo-settings-button">
+            取消
+          </button>
+          <button type="button" onClick={onConfirm} className="lindo-settings-button is-primary">
+            检查 Beta 版本
+          </button>
+        </div>
       </div>
     </div>
   </div>
@@ -13454,164 +13268,181 @@ export const DesktopUpdateModal: React.FC<{
 }> = ({ info, isBeta = false, installing, progress, error, onStartInstall, onClose }) => {
   const cleanNotes = useMemo(() => sanitizeDesktopUpdateNotes(info.notes || []), [info.notes]);
   const pct = Math.max(2, Math.min(100, progress?.percent ?? 2));
+  const fallbackReleaseUrl =
+    info.dmgUrl || info.zipUrl || "https://github.com/lucaslus/LinDo/releases";
 
   return (
     <div
-      className="fixed inset-0 z-[1200] flex items-center justify-center bg-black/58 p-4"
+      className="fixed inset-0 z-[1200] flex items-center justify-center bg-black/56 p-4"
       onClick={() => {
         if (!installing) onClose();
       }}
     >
       <div
-        role="dialog" aria-modal="true" aria-labelledby="desktop-update-title"
-        className="w-[360px] max-w-full rounded-2xl p-5 shadow-2xl"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="desktop-update-title"
+        className="w-[384px] max-w-full overflow-hidden rounded-[14px] shadow-2xl"
         style={{
           backgroundColor: "var(--card-surface)",
           border: "0.5px solid var(--hairline)",
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div id="desktop-update-title" className="flex items-center gap-2 text-[16px] font-semibold leading-snug" style={{ color: "var(--ink-primary)" }}>
-          <span>{isBeta ? `Beta 测试版 v${info.latestVersion}` : `发现新版本 v${info.latestVersion}`}</span>
-          {isBeta && (
-            <span
-              className="rounded px-1.5 py-0.5 text-[10.5px] font-semibold leading-none"
-              style={{
-                backgroundColor: "var(--active-chip-bg)",
-                color: "var(--brand-gold)",
-              }}
-            >
-              BETA
+        <div className="lindo-hairline-b flex h-[46px] items-center justify-between gap-2 px-4">
+          <div
+            id="desktop-update-title"
+            className="flex min-w-0 items-center gap-2 text-[14.5px] font-semibold"
+            style={{ color: "var(--ink-primary)" }}
+          >
+            <span className="truncate">
+              {isBeta ? `Beta 测试版 v${info.latestVersion}` : `发现新版本 v${info.latestVersion}`}
             </span>
-          )}
-        </div>
-        <div className="mt-1 text-[12.5px]" style={{ color: "var(--ink-tertiary)" }}>
-          当前 v{info.currentVersion}
+            {isBeta && (
+              <span
+                className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+                style={{
+                  backgroundColor: "var(--active-chip-bg)",
+                  color: "var(--active-chip-text)",
+                }}
+              >
+                BETA
+              </span>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              title="在浏览器查看发布页"
+              aria-label="在浏览器查看发布页"
+              onClick={() => openUrl(fallbackReleaseUrl)}
+              className="lindo-interactive lindo-feature-icon"
+            >
+              <LinDoIcons.ExternalLink size={15} />
+            </button>
+            <button
+              type="button"
+              title="关闭"
+              aria-label="关闭"
+              disabled={installing}
+              onClick={onClose}
+              className="lindo-interactive lindo-feature-icon disabled:opacity-35 disabled:cursor-default"
+            >
+              <LinDoIcons.Close size={16} />
+            </button>
+          </div>
         </div>
 
-        {cleanNotes.length > 0 && (
-          <>
-            <div className="my-3.5 h-[0.5px] w-full" style={{ backgroundColor: "var(--hairline)" }} />
+        <div className="px-4 py-3.5">
+          <div className="text-[12px] tabular-nums" style={{ color: "var(--ink-tertiary)" }}>
+            当前版本 v{info.currentVersion}
+          </div>
+
+          {cleanNotes.length > 0 && (
             <div
-              className="lindo-scroll max-h-[164px] space-y-1.5 text-[13px] leading-[19px]"
-              style={{ color: "var(--ink-secondary)" }}
+              className="lindo-scroll mt-2.5 max-h-[168px] space-y-1.5 pt-2.5 text-[13px] leading-[1.58]"
+              style={{
+                borderTop: "0.5px solid var(--hairline-soft)",
+                color: "var(--ink-secondary)",
+              }}
             >
               {cleanNotes.map((line, idx) => (
                 <div key={idx} className="flex items-start gap-2">
                   <span
-                    className="mt-[7px] h-1 w-1 shrink-0 rounded-full"
+                    className="mt-[8px] h-1 w-1 shrink-0 rounded-full"
                     style={{ backgroundColor: "var(--ink-tertiary)" }}
                   />
                   <span>{line}</span>
                 </div>
               ))}
             </div>
-          </>
-        )}
+          )}
 
-        {installing && (
-          <div className="mt-4 space-y-1.5">
-            <div className="flex items-center justify-between text-[12px]">
-              <span className="truncate" style={{ color: "var(--ink-secondary)" }}>
-                {pct >= 96
-                  ? "正在校验与安装..."
-                  : isBeta
-                    ? "正在下载 Beta 测试版..."
-                    : "正在下载更新..."}
-              </span>
-              <span className="ml-2 shrink-0 tabular-nums font-medium" style={{ color: "var(--ink-primary)" }}>
-                {pct}%
-              </span>
-            </div>
-            <div
-              className="h-1 w-full overflow-hidden rounded-full"
-              style={{ backgroundColor: "var(--subtle-surface)" }}
-            >
+          {installing && (
+            <div className="mt-3.5 space-y-1.5">
+              <div className="flex items-center justify-between text-[12px]">
+                <span className="truncate" style={{ color: "var(--ink-secondary)" }}>
+                  {pct >= 96
+                    ? "正在校验与安装…"
+                    : isBeta
+                      ? "正在下载 Beta 测试版…"
+                      : "正在下载更新…"}
+                </span>
+                <span
+                  className="ml-2 shrink-0 font-medium tabular-nums"
+                  style={{ color: "var(--ink-primary)" }}
+                >
+                  {pct}%
+                </span>
+              </div>
               <div
-                className="h-full rounded-full transition-[width] duration-150 ease-out"
-                style={{
-                  width: `${pct}%`,
-                  backgroundColor: "var(--brand-gold)",
-                }}
-              />
-            </div>
-          </div>
-        )}
-
-        {error && (
-          <div
-            className="mt-3.5 rounded-lg px-3 py-2.5 text-[12px] leading-relaxed"
-            style={{
-              backgroundColor: "var(--error-bg)",
-              color: "var(--error-fg)",
-            }}
-          >
-            <div>{error}</div>
-            <div className="mt-1.5 flex flex-wrap items-center gap-3">
-              <button
-                type="button"
-                onClick={() =>
-                  openUrl(
-                    info.dmgUrl ||
-                      info.zipUrl ||
-                      "https://github.com/lucaslus/LinDo/releases"
-                  )
-                }
-                className="text-[12px] font-medium hover:underline cursor-pointer"
-                style={{ color: "var(--brand-gold)" }}
+                className="h-[3px] w-full overflow-hidden rounded-full"
+                style={{ backgroundColor: "var(--subtle-surface)" }}
               >
-                使用浏览器下载安装包
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const fallbackUrl =
-                    info.dmgUrl ||
-                    info.zipUrl ||
-                    "https://github.com/lucaslus/LinDo/releases";
-                  void navigator.clipboard?.writeText(fallbackUrl).catch(() => {});
-                }}
-                className="text-[12px] font-medium hover:underline cursor-pointer"
-                style={{ color: "var(--ink-secondary)" }}
-              >
-                复制下载链接
-              </button>
+                <div
+                  className="h-full rounded-full transition-[width] duration-150 ease-out"
+                  style={{
+                    width: `${pct}%`,
+                    backgroundColor: "var(--brand-gold)",
+                  }}
+                />
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        <div className="mt-4.5 pt-0.5">
-          {installing ? (
+          {error && (
             <div
-              className="flex h-9 w-full items-center justify-center rounded-lg text-[13px] font-medium whitespace-nowrap"
+              className="mt-3 rounded-lg px-3 py-2 text-[12px] leading-relaxed"
               style={{
-                backgroundColor: "var(--subtle-surface)",
-                color: "var(--ink-tertiary)",
+                backgroundColor: "var(--error-bg)",
+                color: "var(--error-fg)",
               }}
             >
-              正在更新...
+              <div>{error}</div>
+              <div className="mt-1.5 flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => openUrl(fallbackReleaseUrl)}
+                  className="text-[12px] font-medium hover:underline cursor-pointer"
+                  style={{ color: "var(--brand-gold)" }}
+                >
+                  使用浏览器下载安装包
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(fallbackReleaseUrl).catch(() => {});
+                  }}
+                  className="text-[12px] font-medium hover:underline cursor-pointer"
+                  style={{ color: "var(--ink-secondary)" }}
+                >
+                  复制下载链接
+                </button>
+              </div>
             </div>
-          ) : (
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={onClose}
-                className="lindo-interactive flex h-9 items-center justify-center rounded-lg text-[13px] font-medium whitespace-nowrap cursor-pointer"
+          )}
+
+          {installing ? (
+            <div className="mt-4 flex justify-end">
+              <span
+                className="inline-flex h-[33px] items-center rounded-lg px-3.5 text-[12.5px] font-medium"
                 style={{
                   backgroundColor: "var(--subtle-surface)",
-                  color: "var(--ink-secondary)",
+                  color: "var(--ink-tertiary)",
                 }}
               >
+                正在更新…
+              </span>
+            </div>
+          ) : (
+            <div className="lindo-settings-actions">
+              <button type="button" onClick={onClose} className="lindo-settings-button">
                 稍后
               </button>
               <button
                 type="button"
                 onClick={onStartInstall}
-                className="flex h-9 items-center justify-center rounded-lg text-[13px] font-semibold whitespace-nowrap cursor-pointer"
-                style={{
-                  backgroundColor: "var(--publish-btn-bg)",
-                  color: "var(--publish-btn-fg)",
-                }}
+                className="lindo-settings-button is-primary"
               >
                 {isBeta ? "下载 Beta" : "下载更新"}
               </button>

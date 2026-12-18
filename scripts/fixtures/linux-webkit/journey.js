@@ -175,8 +175,7 @@
 
   async function checkCustomization() {
     button("我的", document.querySelector("aside")).click();
-    (await until("custom settings", () => button("佬友定制"))).click();
-    const edit = await until("navigation order", () => document.querySelector('button[aria-label="导航顺序"]'));
+    const edit = await until("navigation order", () => document.querySelector('button[aria-label="主导航栏排序"]'));
     check(edit.textContent.includes("首页 · 发现 · 发布"), "missing navigation preview");
     edit.click();
     const publish = await until("publish sort row", () => document.querySelector('[data-nav-item="PUBLISH"] button'));

@@ -676,7 +676,8 @@ class AndroidNetworkRecoveryTest {
         val echCopy = AndroidVerificationEnginePolicy.describeCircuitBreakerRecovery(echActive = true, vpnActive = false)
         assertTrue("跟随系统网络" in echCopy)
         val vpnCopy = AndroidVerificationEnginePolicy.describeCircuitBreakerRecovery(echActive = false, vpnActive = true)
-        assertTrue("challenges.cloudflare.com" in vpnCopy)
+        assertTrue("重新加载" in vpnCopy)
+        assertFalse("同节点" in vpnCopy)
         val plainCopy = AndroidVerificationEnginePolicy.describeCircuitBreakerRecovery(echActive = false, vpnActive = false)
         assertTrue("重新加载" in plainCopy)
 

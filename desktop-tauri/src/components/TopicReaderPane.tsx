@@ -88,7 +88,6 @@ import {
   PmParticipantsBar,
   PostRevisionsModal,
   ReactionUsersModal,
-  ReaderFloorScrubberRail,
   type TopicHeadingItem,
   TopicTocPopover,
 } from "./ReaderEnhancements";
@@ -140,6 +139,7 @@ interface TopicReaderPaneProps {
   resumeScrollTop?: number;
   onViewportFloor?: (topicId: number, floor: number, regular: boolean) => void;
   pauseLiveUpdates?: boolean;
+  pauseReaderTracking?: boolean;
   summary: TopicSummary | null;
   detail: TopicDetailModel | null;
   isLoading: boolean;
@@ -998,6 +998,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   onViewportScroll,
   resumeScrollTop,
   pauseLiveUpdates = false,
+  pauseReaderTracking = false,
   summary,
   detail,
   isLoading,
@@ -1829,7 +1830,14 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   const viewportFloorCallback = useRef(onViewportFloor);
   viewportFloorCallback.current = onViewportFloor;
   const floorBadgeTextRef = useRef<HTMLSpanElement | null>(null);
-  const floorScrubberThumbRef = useRef<HTMLDivElement | null>(null);
+  const [floorScrubPreview, setFloorScrubPreview] = useState<number | null>(null);
+  const floorScrubDragRef = useRef<{
+    active: boolean;
+    moved: boolean;
+    startY: number;
+    startFloor: number;
+    preview: number | null;
+  }>({ active: false, moved: false, startY: 0, startFloor: 1, preview: null });
   const selectionQuoteRef = useRef(selectionQuote);
   selectionQuoteRef.current = selectionQuote;
   const detailRef = useRef(detail);
@@ -2697,14 +2705,10 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   // Keep imperative 144Hz floor badge text strictly synchronized with topic switches, jumps & refreshes
   useLayoutEffect(() => {
     const cur = Math.min(Math.max(1, visibleFloorRef.current || currentVisibleFloor || 1), lastFloor);
-    if (floorBadgeTextRef.current) {
+    if (floorBadgeTextRef.current && floorScrubPreview === null) {
       floorBadgeTextRef.current.textContent = `${cur} / ${lastFloor} 楼`;
     }
-    if (floorScrubberThumbRef.current) {
-      const ratio = lastFloor > 1 ? (cur - 1) / (lastFloor - 1) : 0;
-      floorScrubberThumbRef.current.style.top = `${Math.min(100, Math.max(0, ratio * 100))}%`;
-    }
-  }, [currentVisibleFloor, lastFloor, detail?.id, summary?.id]);
+  }, [currentVisibleFloor, lastFloor, detail?.id, summary?.id, floorScrubPreview]);
 
   // Keep scroll-effect callback props in refs so unrelated parent re-renders (`setReadFloors`, etc.)
   // NEVER tear down and re-run `querySelectorAll("[data-floor]")` + forced layout measurements.
@@ -2822,12 +2826,8 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       }
       if (bestFloor !== visibleFloorRef.current) {
         visibleFloorRef.current = bestFloor;
-        if (floorBadgeTextRef.current) {
+        if (floorBadgeTextRef.current && !floorScrubDragRef.current.moved) {
           floorBadgeTextRef.current.textContent = `${bestFloor} / ${lastFloor} 楼`;
-        }
-        if (floorScrubberThumbRef.current) {
-          const ratio = lastFloor > 1 ? (bestFloor - 1) / (lastFloor - 1) : 0;
-          floorScrubberThumbRef.current.style.top = `${Math.min(100, Math.max(0, ratio * 100))}%`;
         }
       }
 
@@ -2944,7 +2944,8 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   // Real 1s dwell-time ScreenTrack lifecycle (`P1-2`): pauses timer when hidden, pauses dwell on idle (>3m), flushes on leave/hide
   useEffect(() => {
     const topicId = detail?.id;
-    if (!isAuthorized || !topicId) return;
+    // 增强阅读弹窗展示时首页阅读器处于被遮挡状态，不再启动或保持阅读计时。
+    if (!isAuthorized || !topicId || pauseReaderTracking) return;
     const initialFloor = targetFloor && targetFloor > 0 ? targetFloor : detail?.posts[0]?.postNumber ?? 1;
     desktopScreenTrack.onTopicEntered(
       topicId,
@@ -2996,7 +2997,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       void desktopScreenTrack.onTopicExited(topicId);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [detail?.id, isAuthorized]);
+  }, [detail?.id, isAuthorized, pauseReaderTracking]);
 
   // Passive, zero-interference text selection quote (`引用并回复`): never runs while pointer is dragging!
   useEffect(() => {
@@ -3676,7 +3677,11 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   const handleQuickJumpToTop = () => {
     setReturnFloor(null);
     if (detail?.posts.some((p) => p.postNumber === 1) && scrollContainerRef.current) {
-      scrollContainerRef.current.scrollTo({ top: 0, behavior: "smooth" });
+      if (typeof scrollContainerRef.current.scrollTo === "function") {
+        scrollContainerRef.current.scrollTo({ top: 0, behavior: "smooth" });
+      } else {
+        scrollContainerRef.current.scrollTop = 0;
+      }
     } else {
       void jumpToFloor(1, undefined, true);
     }
@@ -7125,25 +7130,6 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           return typeof document !== "undefined" ? createPortal(pill, document.body) : pill;
         })()}
 
-      <ReaderFloorScrubberRail
-        lastFloor={lastFloor}
-        thumbRef={floorScrubberThumbRef}
-        onSelectFloor={(target, mode) => selectFloor(target, mode)}
-        persistentTimeline={
-          flatPostStreamLayout && effectiveWideReader && !immersiveMode
-            ? {
-                currentFloor: currentVisibleFloor,
-                createdAt:
-                  detail?.topicMap?.createdAt || opFloorPost?.createdAt || summary.createdAt,
-                lastPostedAt:
-                  detail?.topicMap?.lastPostedAt ||
-                  detail?.posts[detail.posts.length - 1]?.createdAt ||
-                  summary.lastPostedAt,
-              }
-            : null
-        }
-      />
-
       <div className="pointer-events-none absolute inset-x-4 bottom-3 z-20 mx-auto flex max-w-[900px] items-center justify-end gap-2">
         {liveNotice && !pauseLiveUpdates && (
           <button type="button" className="lindo-reader-glass pointer-events-auto gap-1 px-3 text-[12px] font-medium whitespace-nowrap w-max"
@@ -7178,46 +7164,212 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
             onClick={() => void handleQuickEditMainPost()}
             title="编辑主贴"
             aria-label="编辑主贴"
-            className="lindo-reader-glass gap-1 px-3 text-[12px] font-medium disabled:opacity-60"
+            className="lindo-reader-glass gap-1 px-3 text-[12px] font-medium whitespace-nowrap w-max disabled:opacity-60"
           >
             <LinDoIcons.Edit size={13.5} />
-            <span>{loadingOpEdit ? "加载主贴…" : "编辑主贴"}</span>
+            <span>{loadingOpEdit ? "加载…" : "主贴"}</span>
           </button>
         )}
-        <button
-          type="button"
-          onClick={() => {
-            const cur = visibleFloorRef.current;
-            setCurrentVisibleFloor(cur);
-            setFloorInputVal(String(cur));
-            setFloorNavOpen((v) => !v);
-          }}
-          ref={floorNavButtonRef}
+        {/* 一体化三段式楼层导航胶囊（对齐移动端 TopicFloorCounterButton：[ ⤒ 回顶 | 当前 / 总楼 | ⤓ 回底 ]） */}
+        <div
           data-floor-navigation=""
-          title="楼层导航"
-          aria-expanded={floorNavOpen}
-          className="lindo-reader-glass gap-1 px-3 text-[12px] font-medium tabular-nums"
+          data-testid="reader-floor-capsule"
+          className="lindo-reader-glass overflow-hidden p-0 text-[12px] font-medium tabular-nums whitespace-nowrap w-max select-none"
+          style={
+            floorScrubPreview !== null
+              ? { borderColor: "color-mix(in srgb, var(--brand-gold) 72%, transparent)" }
+              : undefined
+          }
         >
-          <span className="sr-only">楼层导航，</span>
-          <span ref={floorBadgeTextRef} />
-          <LinDoIcons.ChevronUp size={12} className={floorNavOpen ? "rotate-180" : undefined} />
-        </button>
+          {lastFloor > 1 && floorScrubPreview === null && (
+            <>
+              <button
+                type="button"
+                data-testid="reader-quick-back-to-top-btn"
+                title="回到首楼顶部 (#1)"
+                aria-label="回到首楼顶部"
+                disabled={currentVisibleFloor <= 1 && !headlineAboveToolbar}
+                onClick={() => {
+                  setFloorNavOpen(false);
+                  handleQuickJumpToTop();
+                }}
+                className="lindo-interactive inline-flex h-full w-[34px] items-center justify-center cursor-pointer disabled:opacity-35 disabled:cursor-default"
+              >
+                <svg
+                  width={14.5}
+                  height={14.5}
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M5.5 4.75H18.5" />
+                  <path d="M12 8.75V19.5" />
+                  <path d="M7.5 13.25L12 8.75L16.5 13.25" />
+                </svg>
+              </button>
+              <span
+                aria-hidden="true"
+                className="h-[15px] w-[0.5px] shrink-0"
+                style={{ backgroundColor: "var(--hairline)" }}
+              />
+            </>
+          )}
+
+          <button
+            type="button"
+            ref={floorNavButtonRef}
+            data-testid="reader-floor-counter-center"
+            data-floor-navigation=""
+            title="楼层导航"
+            aria-label="楼层导航"
+            aria-expanded={floorNavOpen}
+            onPointerDown={(e) => {
+              if (e.button !== 0 || lastFloor <= 1) return;
+              const startFloor = Math.min(Math.max(1, visibleFloorRef.current || 1), lastFloor);
+              floorScrubDragRef.current = {
+                active: true,
+                moved: false,
+                startY: e.clientY,
+                startFloor,
+                preview: null,
+              };
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {
+                // ignore synthetic events
+              }
+            }}
+            onPointerMove={(e) => {
+              const st = floorScrubDragRef.current;
+              if (!st.active || lastFloor <= 1) return;
+              const dy = e.clientY - st.startY;
+              if (!st.moved && Math.abs(dy) < 6) return;
+              st.moved = true;
+              const span = Math.max(1, lastFloor - 1);
+              const delta = Math.round((dy / 200) * span);
+              const nextFloor = Math.min(lastFloor, Math.max(1, st.startFloor + delta));
+              st.preview = nextFloor;
+              setFloorScrubPreview(nextFloor);
+            }}
+            onPointerUp={(e) => {
+              const st = floorScrubDragRef.current;
+              if (!st.active) return;
+              const moved = st.moved;
+              const target = st.preview;
+              floorScrubDragRef.current = { active: false, moved: false, startY: 0, startFloor: 1, preview: null };
+              try {
+                if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                  e.currentTarget.releasePointerCapture(e.pointerId);
+                }
+              } catch {
+                // ignore
+              }
+              if (moved && target !== null) {
+                setFloorScrubPreview(null);
+                const mode = target <= 1 ? "exact" : target >= lastFloor ? "last" : "nearest";
+                selectFloor(target, mode);
+              }
+            }}
+            onPointerCancel={() => {
+              floorScrubDragRef.current = { active: false, moved: false, startY: 0, startFloor: 1, preview: null };
+              setFloorScrubPreview(null);
+            }}
+            onClick={() => {
+              if (floorScrubDragRef.current.moved) return;
+              const cur = visibleFloorRef.current;
+              setCurrentVisibleFloor(cur);
+              setFloorInputVal(String(cur));
+              setFloorNavOpen((v) => !v);
+            }}
+            className={`lindo-interactive inline-flex h-full items-center gap-1 cursor-pointer ${
+              floorScrubPreview !== null
+                ? "px-3.5"
+                : lastFloor > 1
+                  ? "px-2.5"
+                  : "px-3"
+            }`}
+            style={floorScrubPreview !== null ? { color: "var(--brand-gold)" } : undefined}
+          >
+            <span className="sr-only">楼层导航，</span>
+            {floorScrubPreview !== null ? (
+              <span>跳至 #{floorScrubPreview} / {lastFloor} 楼</span>
+            ) : (
+              <span
+                ref={(el) => {
+                  floorBadgeTextRef.current = el;
+                  if (el) {
+                    const cur = Math.min(
+                      Math.max(1, visibleFloorRef.current || currentVisibleFloor || 1),
+                      lastFloor
+                    );
+                    el.textContent = `${cur} / ${lastFloor} 楼`;
+                  }
+                }}
+              />
+            )}
+            {lastFloor <= 1 && floorScrubPreview === null && (
+              <LinDoIcons.ChevronUp size={12} className={floorNavOpen ? "rotate-180" : undefined} />
+            )}
+          </button>
+
+          {lastFloor > 1 && floorScrubPreview === null && (
+            <>
+              <span
+                aria-hidden="true"
+                className="h-[15px] w-[0.5px] shrink-0"
+                style={{ backgroundColor: "var(--hairline)" }}
+              />
+              <button
+                type="button"
+                data-testid="reader-quick-jump-to-bottom-btn"
+                title="直达末楼底部"
+                aria-label="直达末楼底部"
+                disabled={currentVisibleFloor >= lastFloor}
+                onClick={() => {
+                  setFloorNavOpen(false);
+                  selectFloor(lastFloor, "last");
+                }}
+                className="lindo-interactive inline-flex h-full w-[34px] items-center justify-center cursor-pointer disabled:opacity-35 disabled:cursor-default"
+              >
+                <svg
+                  width={14.5}
+                  height={14.5}
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M5.5 19.25H18.5" />
+                  <path d="M12 4.5V15.25" />
+                  <path d="M7.5 10.75L12 15.25L16.5 10.75" />
+                </svg>
+              </button>
+            </>
+          )}
+        </div>
 
         {floorNavOpen && (
           <div
             data-floor-navigation=""
-            className="pointer-events-auto absolute bottom-[calc(100%+8px)] right-0 z-30 w-[280px] max-w-full rounded-2xl p-3.5 shadow-2xl"
+            className="pointer-events-auto absolute bottom-[calc(100%+8px)] right-0 z-30 w-[264px] max-w-full rounded-[13px] p-3 shadow-2xl"
             style={{
-              backgroundColor: "var(--subtle-surface)",
+              backgroundColor: "var(--card-surface)",
               border: "0.5px solid var(--hairline)",
             }}
           >
             <div
-              className="flex items-center justify-between text-[12px] font-semibold"
-              style={{ color: "var(--ink-primary)" }}
+              className="flex items-center justify-between text-[12px] font-medium"
+              style={{ color: "var(--ink-secondary)" }}
             >
-              <span>跳转楼层</span>
-              <span className="tabular-nums" style={{ color: "var(--brand-gold)" }}>
+              <span>跳转至指定楼层</span>
+              <span className="font-semibold tabular-nums" style={{ color: "var(--brand-gold)" }}>
                 #{floorInputVal} / {lastFloor}
               </span>
             </div>
@@ -7237,13 +7389,13 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
               }}
               className="mt-2.5 w-full accent-amber-400 cursor-pointer"
             />
-            <div className="mt-2.5 flex items-center gap-2">
+            <div className="mt-2.5 flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => selectFloor(1)}
-                className="lindo-interactive rounded-lg px-2.5 py-1 text-[11.5px]"
+                className="lindo-interactive h-7 rounded-md px-2.5 text-[11.5px] font-medium cursor-pointer"
                 style={{
-                  backgroundColor: "var(--tonal-pill)",
+                  backgroundColor: "var(--subtle-surface)",
                   color: "var(--ink-secondary)",
                 }}
               >
@@ -7253,6 +7405,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                 type="number"
                 aria-label="楼层号"
                 min={1}
+                max={lastFloor}
                 value={floorInputVal}
                 onChange={(e) => setFloorInputVal(e.target.value)}
                 onKeyDown={(e) => {
@@ -7262,7 +7415,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                     selectFloor(e.currentTarget.valueAsNumber);
                   }
                 }}
-                className="min-w-0 flex-1 rounded-lg bg-transparent px-2 py-1 text-center text-[12px] tabular-nums outline-none"
+                className="h-7 min-w-0 flex-1 rounded-md bg-transparent px-2 text-center text-[12px] tabular-nums outline-none"
                 style={{
                   border: "0.5px solid var(--hairline)",
                   color: "var(--ink-primary)",
@@ -7272,17 +7425,20 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                 type="button"
                 onClick={() => selectFloor(Number(floorInputVal))}
                 disabled={!Number.isSafeInteger(Number(floorInputVal)) || Number(floorInputVal) < 1}
-                className="lindo-interactive rounded-lg px-2 py-1 text-[11.5px] disabled:opacity-50"
-                style={{ color: "var(--active-chip-text)" }}
+                className="lindo-interactive h-7 rounded-md px-2.5 text-[11.5px] font-semibold cursor-pointer disabled:opacity-45"
+                style={{
+                  backgroundColor: "var(--active-chip-bg)",
+                  color: "var(--active-chip-text)",
+                }}
               >
                 跳转
               </button>
               <button
                 type="button"
                 onClick={() => selectFloor(lastFloor, "last")}
-                className="lindo-interactive ml-auto rounded-lg px-2.5 py-1 text-[11.5px]"
+                className="lindo-interactive h-7 rounded-md px-2.5 text-[11.5px] font-medium cursor-pointer"
                 style={{
-                  backgroundColor: "var(--tonal-pill)",
+                  backgroundColor: "var(--subtle-surface)",
                   color: "var(--ink-secondary)",
                 }}
               >

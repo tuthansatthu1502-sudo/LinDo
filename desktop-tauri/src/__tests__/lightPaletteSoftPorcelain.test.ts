@@ -207,4 +207,32 @@ describe("Desktop Light Theme Proposal A (柔雾瓷白 Soft Porcelain)", () => {
     }
     expect(offenders).toEqual([]);
   });
+
+  it("T4 (#27): applies linuxdo_web and soft_charcoal presets with WCAG-safe contrast and dataset marker", () => {
+    applyPaletteToDocument(true, "WARM_ORANGE", 1.0, "standard", "linuxdo_web");
+    expect(document.documentElement.dataset.colorSchemePreset).toBe("linuxdo_web");
+    expect(readVar("--canvas")).toBe("#222222");
+    expect(readVar("--card-surface")).toBe("#2A2A2A");
+    expect(readVar("--nav-bar-surface")).toBe("#1C1C1C");
+    expect(readVar("--ink-primary")).toBe("#DDDDDD");
+    expect(readVar("--ink-secondary")).toBe("#9A9A9A");
+    expect(readVar("--code-bg")).toBe("#1B1B1B");
+    expect(contrastRatio(readVar("--ink-primary"), readVar("--canvas"))).toBeGreaterThanOrEqual(7.0);
+    expect(contrastRatio(readVar("--ink-secondary"), readVar("--card-surface"))).toBeGreaterThanOrEqual(4.5);
+
+    applyPaletteToDocument(false, "GEEK_BLUE", 1.0, "standard", "linuxdo_web");
+    expect(document.documentElement.dataset.colorSchemePreset).toBe("linuxdo_web");
+    expect(readVar("--canvas")).toBe("#FFFFFF");
+    expect(readVar("--feed-surface")).toBe("#F5F6F7");
+    expect(readVar("--hairline")).toBe("#E5E7EB");
+    expect(contrastRatio(readVar("--ink-primary"), readVar("--canvas"))).toBeGreaterThanOrEqual(12.0);
+
+    applyPaletteToDocument(true, "OFFICIAL_GOLD", 1.0, "standard", "soft_charcoal");
+    expect(document.documentElement.dataset.colorSchemePreset).toBe("soft_charcoal");
+    expect(readVar("--canvas")).toBe("#1C2128");
+    expect(readVar("--card-surface")).toBe("#22272E");
+    expect(readVar("--hairline")).toBe("#373E47");
+    expect(readVar("--code-bg")).toBe("#191E24");
+    expect(contrastRatio(readVar("--ink-primary"), readVar("--card-surface"))).toBeGreaterThanOrEqual(7.0);
+  });
 });

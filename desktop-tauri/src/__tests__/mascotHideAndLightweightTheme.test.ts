@@ -326,18 +326,10 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
       profileBtn!.click();
     });
 
-    // Expand 佬友定制 and toggle 隐藏零度娘元素
-    const customBtn = Array.from(el.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("佬友定制")
+    // Toggle 隐藏看板娘形象 directly from 我的 -> 外观与动效
+    const hideMascotSwitch = el.querySelector<HTMLButtonElement>(
+      'button[role="switch"][aria-label="隐藏看板娘形象"]'
     );
-    expect(customBtn).toBeTruthy();
-    await act(async () => {
-      customBtn!.click();
-    });
-
-    const hideMascotSwitch = Array.from(el.querySelectorAll('button[role="switch"]')).find((b) =>
-      b.textContent?.includes("隐藏零度娘元素")
-    ) as HTMLButtonElement | undefined;
     expect(hideMascotSwitch).toBeTruthy();
     expect(hideMascotSwitch!.getAttribute("aria-checked")).toBe("false");
 
@@ -348,7 +340,7 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
     expect(document.documentElement.classList.contains("lindo-hide-mascot")).toBe(true);
     expect(el.querySelector('img[src="/brand/lindo-mark.svg"]')).toBeNull();
 
-    // Turn 隐藏零度娘元素 back OFF, then switch 界面主题 -> 轻量 and verify auto-linkage!
+    // Turn 隐藏看板娘形象 back OFF, then switch 界面主题 -> 轻量 and verify auto-linkage!
     await act(async () => {
       hideMascotSwitch!.click();
     });
@@ -374,15 +366,15 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
     expect(savedPrefsRef.current?.themeStyle).toBe("lightweight");
     expect(document.documentElement.classList.contains("lindo-theme-lightweight")).toBe(true);
     expect(document.documentElement.classList.contains("lindo-hide-mascot")).toBe(true);
-    // Lightweight theme also automatically forces zero motion (lindo-reduce-motion) and locks 界面与头像动效 off
+    // Lightweight theme also automatically forces zero motion (lindo-reduce-motion) and locks 界面过渡与头像动效 off
     expect(document.documentElement.classList.contains("lindo-reduce-motion")).toBe(true);
     expect(el.querySelector('img[src="/brand/lindo-mark.svg"]')).toBeNull();
-    const animSwitch = Array.from(el.querySelectorAll<HTMLButtonElement>('button[role="switch"]')).find((b) =>
-      b.textContent?.includes("界面与头像动效")
+    const animSwitch = el.querySelector<HTMLButtonElement>(
+      'button[role="switch"][aria-label="界面过渡与头像动效"]'
     );
     expect(animSwitch?.getAttribute("aria-checked")).toBe("false");
     expect(animSwitch?.disabled).toBe(true);
-    expect(animSwitch?.textContent).toContain("轻量主题已自动关闭");
+    expect(el.textContent).toContain("轻量主题下已关闭");
   });
 
   it("renders swaying mascot loader for earlier/later floors in standard theme and minimal spinner in lightweight theme", () => {

@@ -3,7 +3,7 @@ import { DiagnosticSendError, LINDO_AUTHOR_USERNAME, sendDiagnosticReport } from
 import {useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode} from "react";
 import {createPortal} from "react-dom";
 import {destinations, featureMarkdown, readGuestChoice, writeGuestChoice, type Destination} from "../lib/guestAndLinks";
-import {type DiagnosticHours, DESKTOP_APP_VERSION, saveDiagnostics, getDiagEntries} from "../lib/diagnostics";
+import {type DiagnosticHours, DESKTOP_APP_VERSION, saveDiagnostics, getDiagEntries, clearDiagEntries} from "../lib/diagnostics";
 import {LinDoIcons as I} from "./LinDoIcons";
 
 export function GuestWelcome({browse}:{browse:(saved:boolean)=>void}) {
@@ -95,7 +95,25 @@ export function CopyFeature({id}:{id: Destination["id"]}) {
   </>;
 }
 
-export function FeatureFrame({title,heading,subtitle,close,children,id,compact=false}:{compact?:boolean;title:string;heading?:string;subtitle?:string;close:()=>void;children:ReactNode;id?:Destination["id"]}) {
+export function FeatureFrame({
+  title,
+  heading,
+  subtitle,
+  close,
+  children,
+  id,
+  compact = false,
+  headerActions,
+}: {
+  compact?: boolean;
+  title: string;
+  heading?: string;
+  subtitle?: string;
+  close: () => void;
+  children: ReactNode;
+  id?: Destination["id"];
+  headerActions?: ReactNode;
+}) {
   const dialog=useRef<HTMLDialogElement>(null);
   const backdropDown=useRef(false);
   useEffect(()=>{
@@ -124,14 +142,22 @@ export function FeatureFrame({title,heading,subtitle,close,children,id,compact=f
       if((rect.width===0&&rect.height===0)||fromBackdrop)close();
     }}
     className={"lindo-settings-confirm" + (id === "shortcuts" ? " lindo-feature-wide" : "")}>
-    <div className="lindo-settings-confirm-body"><header className={subtitle ? "mb-3.5" : "mb-3 flex items-center gap-1"}>
-      <div className="flex items-center gap-1">
-        <strong className="min-w-0 grow text-[15.5px] font-semibold">{visibleTitle}</strong>
+    <header className="lindo-settings-confirm-header">
+      <strong className="min-w-0 grow truncate text-[14.5px] font-semibold">{visibleTitle}</strong>
+      <div className="flex shrink-0 items-center gap-0.5">
+        {headerActions}
         {id && <CopyFeature id={id}/>}
-        {!compact && <button type="button" aria-label="关闭" className="lindo-interactive lindo-feature-icon" onClick={close}><I.Close size={17}/></button>}
+        {!compact && (
+          <button type="button" title="关闭" aria-label="关闭" className="lindo-interactive lindo-feature-icon" onClick={close}>
+            <I.Close size={16}/>
+          </button>
+        )}
       </div>
-      {subtitle && <p className="mt-1 text-[12px] leading-relaxed" style={{ color: "var(--ink-tertiary)" }}>{subtitle}</p>}
-    </header>{children}</div>
+    </header>
+    <div className="lindo-settings-confirm-body">
+      {subtitle && <p className="mb-3 text-[12.5px] leading-relaxed" style={{ color: "var(--ink-secondary)" }}>{subtitle}</p>}
+      {children}
+    </div>
   </dialog>,document.body);
 }
 
@@ -141,24 +167,48 @@ type ExportProps = {
   onChat?: (channel: number) => void;
 };
 
-export function DiagnosticExportButton({authorized, user, onChat, notify, label, className, version}:
-  ExportProps & {notify:(text:string)=>void; label:string; className:string; version?:string}) {
-  const [show, setShow] = useState(false);
+export function DiagnosticExportModal({
+  authorized,
+  user,
+  version,
+  onChat,
+  notify,
+  onClose,
+}: ExportProps & {
+  version?: string;
+  notify?: (text: string) => void;
+  onClose: () => void;
+}) {
   const [hours, setHours] = useState<DiagnosticHours>(0);
-  const [share, setShare] = useState(false);
+  const canSend = Boolean(onChat && authorized && user?.trim() && user !== "linuxdo_user");
+  const [share, setShare] = useState(canSend);
   const [busy, setBusy] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [localNotice, setLocalNotice] = useState<string | null>(null);
+  const [hasEntries, setHasEntries] = useState(() => getDiagEntries("ALL").length > 0);
   const running = useRef(false);
   const mounted = useRef(false);
-  const canSend = Boolean(onChat && authorized && user?.trim() && user !== "linuxdo_user");
+
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; };
+    return () => {
+      mounted.current = false;
+    };
   }, []);
-  const close = () => { if (!running.current) { setShare(false); setShow(false); } };
+
+  useEffect(() => {
+    setShare(canSend);
+  }, [canSend]);
+
+  const safeClose = () => {
+    if (!running.current) onClose();
+  };
+
   const confirm = async () => {
     if (running.current) return;
     running.current = true;
     setBusy(true);
+    setLocalNotice(null);
     let saved = false;
     try {
       const report = await saveDiagnostics(version || DESKTOP_APP_VERSION, authorized, user, hours);
@@ -166,50 +216,147 @@ export function DiagnosticExportButton({authorized, user, onChat, notify, label,
       saved = true;
       if (canSend && share && user && onChat) {
         const id = await sendDiagnosticReport(user, report);
-        if (mounted.current) onChat(id);
+        if (mounted.current) {
+          onClose();
+          onChat(id);
+        }
       } else if (mounted.current) {
-        notify("已导出 " + report.path.split(/[/\\]/).pop());
+        const text = "已导出 " + report.path.split(/[/\\]/).pop();
+        notify?.(text);
+        onClose();
       }
     } catch (err) {
       const msg = typeof err === "string" ? err : err instanceof Error ? err.message : String(err || "");
       if (!saved && msg.trim().toUpperCase() === "CANCELLED") {
-        // User dismissed native Save File dialog; close cleanly without error toast or sending.
+        // User cancelled file save dialog
       } else if (mounted.current) {
-        notify(!saved ? "导出失败" : err instanceof DiagnosticSendError ? err.notice : "已导出，未发送");
+        const errText = !saved ? "导出失败，请重试" : err instanceof DiagnosticSendError ? err.notice : "已导出到本地，未发送";
+        notify?.(errText);
+        setLocalNotice(errText);
       }
     } finally {
       running.current = false;
-      if (mounted.current) { setBusy(false); close(); }
+      if (mounted.current) setBusy(false);
     }
   };
-  return <>
-    <button type="button" className={className} disabled={busy} onClick={() => {
-      setHours(0);
-      setShare(canSend);
-      setShow(true);
-    }}><I.Download size={16}/>{label}</button>
-    {show && <FeatureFrame title="导出日志？" heading="导出诊断日志" subtitle="已自动过滤 Cookie、Token 与隐私字段" compact close={close}>
-      <DiagnosticTimeRange hours={hours} onChange={setHours} disabled={busy}/>
-      {canSend && <label className="lindo-settings-check">
-        <input type="checkbox" checked={share} disabled={busy} onChange={e => setShare(e.target.checked)}/>
-        导出并发给 @{LINDO_AUTHOR_USERNAME}
-      </label>}
+
+  return (
+    <FeatureFrame
+      id="diagnostics"
+      title="导出诊断日志"
+      subtitle="选择时间范围导出运行日志用于排查异常，导出时会自动剔除 Cookie、Token 等隐私信息。"
+      close={safeClose}
+      headerActions={
+        hasEntries ? (
+          <button
+            type="button"
+            disabled={busy}
+            aria-label="清空诊断日志"
+            title="清空本地日志"
+            onClick={() => setConfirmClear((v) => !v)}
+            className="lindo-interactive lindo-feature-icon"
+          >
+            <I.Trash size={15.5} />
+          </button>
+        ) : undefined
+      }
+    >
+      {confirmClear && (
+        <div
+          className="mb-3 flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-[12px]"
+          style={{
+            backgroundColor: "var(--subtle-surface)",
+            color: "var(--ink-secondary)",
+          }}
+        >
+          <span>清空本地已记录的日志？不影响账号与草稿。</span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setConfirmClear(false)}
+              className="lindo-interactive rounded px-2 py-0.5 text-[11.5px] cursor-pointer"
+              style={{ color: "var(--ink-tertiary)" }}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                clearDiagEntries();
+                setConfirmClear(false);
+                setHasEntries(false);
+                setLocalNotice("已清空本地日志");
+                notify?.("已清空本地日志");
+              }}
+              className="lindo-interactive rounded px-2 py-0.5 text-[11.5px] font-semibold cursor-pointer"
+              style={{ color: "#EF4444" }}
+            >
+              确认清空
+            </button>
+          </div>
+        </div>
+      )}
+
+      <DiagnosticTimeRange hours={hours} onChange={setHours} disabled={busy} />
+
+      {canSend && (
+        <label className="lindo-settings-check">
+          <input
+            type="checkbox"
+            checked={share}
+            disabled={busy}
+            onChange={(e) => setShare(e.target.checked)}
+          />
+          <span>同时发送给 @{LINDO_AUTHOR_USERNAME}</span>
+        </label>
+      )}
+
+      {localNotice && (
+        <p role="status" className="mt-2.5 text-[12px]" style={{ color: "var(--ink-secondary)" }}>
+          {localNotice}
+        </p>
+      )}
+
       <div className="lindo-settings-actions">
-        <button type="button" className="lindo-settings-button" disabled={busy} onClick={close}>取消</button>
+        <button type="button" className="lindo-settings-button" disabled={busy} onClick={safeClose}>
+          取消
+        </button>
         <button type="button" className="lindo-settings-button is-primary" disabled={busy} onClick={confirm}>
-          {busy ? "处理中…" : canSend && share ? "导出并发送" : "导出"}
+          {busy ? "正在导出…" : canSend && share ? "导出并发送" : "导出"}
         </button>
       </div>
-    </FeatureFrame>}
+    </FeatureFrame>
+  );
+}
+
+export function DiagnosticExportButton({authorized, user, onChat, notify, label, className, version}:
+  ExportProps & {notify:(text:string)=>void; label:string; className:string; version?:string}) {
+  const [show, setShow] = useState(false);
+  return <>
+    <button type="button" className={className} onClick={() => setShow(true)}>
+      <I.Download size={16}/>{label}
+    </button>
+    {show && (
+      <DiagnosticExportModal
+        authorized={authorized}
+        user={user}
+        version={version}
+        onChat={onChat}
+        notify={notify}
+        onClose={() => setShow(false)}
+      />
+    )}
   </>;
 }
 
 export function DiagnosticEntry(props: ExportProps) {
   const [notice,setNotice]=useState("");
   return <div className="text-sm">
-    <p>本机记录了 {getDiagEntries("ALL").length} 条诊断日志。</p>
+    <p className="text-[12.5px] leading-relaxed" style={{ color: "var(--ink-secondary)" }}>
+      导出本地运行日志用于问题排查，已自动过滤 Cookie、Token 等隐私信息。
+    </p>
     <DiagnosticExportButton key={props.authorized ? props.user : ""} {...props} notify={setNotice} label="导出日志"
-      className="lindo-settings-button is-primary mt-4"/>
-    <p role="status">{notice}</p>
+      className="lindo-settings-button is-primary mt-3.5"/>
+    {notice && <p role="status" className="mt-2 text-[12px]" style={{ color: "var(--ink-secondary)" }}>{notice}</p>}
   </div>;
 }

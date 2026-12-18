@@ -207,15 +207,6 @@ describe("FloatingRefreshButton geometry, dragging, and 佬友定制 integration
       await new Promise((r) => setTimeout(r, 40));
     });
 
-    const customToggle = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
-      b.textContent?.includes("佬友定制")
-    )!;
-    expect(customToggle).toBeTruthy();
-    await act(async () => {
-      customToggle.click();
-      await new Promise((r) => setTimeout(r, 40));
-    });
-
     const floatingSwitch = host.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="悬浮刷新按钮"]')
       ?? Array.from(host.querySelectorAll<HTMLButtonElement>('button[role="switch"]')).find((btn) =>
         btn.parentElement?.textContent?.includes("悬浮刷新按钮")

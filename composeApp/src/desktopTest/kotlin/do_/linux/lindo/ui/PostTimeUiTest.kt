@@ -62,7 +62,7 @@ class PostTimeUiTest {
             }
             onAllNodesWithText("3h", substring = true).assertCountEquals(2)
             savePreview("post-time-$variant-relative")
-            onNodeWithText("显示完整回复时间").performClick()
+            onNodeWithText("显示具体发帖时间").performClick()
             onAllNodesWithText("2026/11/11 01:07", substring = true).assertCountEquals(2)
             savePreview("post-time-$variant-full")
             for (floor in listOf(2, 3)) {
@@ -90,7 +90,7 @@ class PostTimeUiTest {
                 }
             }
             assertTrue(changes.last().showExactPostTime)
-            onNodeWithText("显示完整回复时间").performClick()
+            onNodeWithText("显示具体发帖时间").performClick()
             onAllNodesWithText("3h", substring = true).assertCountEquals(2)
             assertFalse(changes.last().showExactPostTime)
         } finally {

@@ -78,11 +78,13 @@ it("shows incoming direct chat on both entry points until the server confirms it
     expect(reads).toBe(2);
     expect(dots()).toBe(2);
     expect(el.querySelector('aside [aria-label="有未读聊天"]')?.textContent).toBe("2");
+    expect(el.querySelector('.lindo-chat-tab-badge[aria-label="有未读聊天"]')?.getAttribute("data-count")).toBe("2");
     count = 3;
     notify({}, 12);
     await tick(9000);
     expect(reads).toBe(3);
     expect(el.querySelector('aside [aria-label="有未读聊天"]')?.textContent).toBe("3");
+    expect(el.querySelector('.lindo-chat-tab-badge[aria-label="有未读聊天"]')?.getAttribute("data-count")).toBe("3");
     await click("聊天");
     expect(opened).toEqual([]);
     expect(document.querySelector('[aria-label="社区聊天"]')?.textContent).toContain("会话 7");

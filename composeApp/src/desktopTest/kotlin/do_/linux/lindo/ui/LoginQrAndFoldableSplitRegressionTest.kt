@@ -1144,43 +1144,64 @@ class LoginQrAndFoldableSplitRegressionTest {
         savePreview("deep-$scenario-next")
         assertEquals(before + "$label-2", requests.toList())
 
-        val jumpLabel = if (allRead) "回到顶部" else "最新未读"
-        val latest = if (privateMail) "私信第3条" else if (unread) "通知第1条" else "通知第0条"
+        val topRowTitle = if (privateMail) "私信第1条" else if (unread) "通知第1条" else "通知第0条"
         val messages = onNode(hasText("消息") and hasClickAction())
         edt {
-            onNodeWithText(jumpLabel).assertIsDisplayed()
+            // Header no longer renders the jarring 最新未读 / 回到顶部 jump button
+            assertEquals(0, onAllNodesWithText("最新未读").fetchSemanticsNodes().size)
+            assertEquals(0, onAllNodesWithText("回到顶部").fetchSemanticsNodes().size)
+            // Single tap on bottom 消息 tab while scrolled down scrolls cleanly to top (row 0), reusing loaded pages
             messages.performClick()
         }
-        waitForIdle()
-        edt { onNodeWithText("${label}第41条").assertIsDisplayed() }
-        Thread.sleep(MAIN_TAB_DOUBLE_TAP_WINDOW_MS + 30L)
-        edt {
-            messages.performClick()
-            messages.performClick()
-        }
-        waitForText(latest)
+        waitForText(topRowTitle)
         waitForIdle()
         savePreview("deep-$scenario-jump")
-        // The translucent header can keep earlier rows composed underneath it. Compare
-        // the target with the original first row's actual position below the header.
-        val jumpY = edt { onNodeWithText(latest).assertIsDisplayed().fetchSemanticsNode().positionInRoot.y }
-        assertReturnY("jump-$scenario", firstRowY, jumpY)
-        if (privateMail) edt { onNodeWithTag("pm_open_1003").assert(unseen) }
-        edt { list.performScrollToIndex(25) }
-        waitForText(anchor)
-        edt { onNodeWithText(jumpLabel).performClick() }
-        waitForText(latest)
-        assertEquals(before + "$label-2", requests.toList(), "Jump must reuse all loaded pages")
+        val topY = edt { onNodeWithText(topRowTitle).assertIsDisplayed().fetchSemanticsNode().positionInRoot.y }
+        assertReturnY("jump-$scenario", firstRowY, topY)
+        assertEquals(before + "$label-2", requests.toList(), "Scroll-to-top must reuse all loaded pages")
+
         if (unread) {
             edt { onNodeWithTag("messages_filter_pill_all").performClick() }
             waitForText("通知第1条")
-        } else if (!privateMail) {
-            edt { list.performScrollToIndex(25) }
-            waitForText(anchor)
-            edt { onNodeWithContentDescription("刷新通知").performClick() }
-            waitForText("通知第0条")
-            assertTrue(requests.size > before.size)
+        } else {
+            // Tapping bottom 消息 tab again once already at top (after guard window) triggers fresh reload
+            Thread.sleep(460L)
+            edt { messages.performClick() }
+            waitUntil(timeoutMillis = 5_000L) { requests.size > before.size + 1 }
         }
+    }
+
+    @Test
+    fun mobileMessagesCrossTabFreshVsStaleAndNonDisruptiveUnreadPillWork() {
+        // 1. Deterministic TimeSource verification of cross-tab peek (<30s) vs stale re-entry (>=30s)
+        val clock = kotlin.time.TestTimeSource()
+        val lists = MessageLists(owner = "lucas", clock = clock)
+        lists.notifications.loaded = true
+        lists.inbox.loaded = true
+
+        // Detail-back (no markLeftMessagesTab) always preserves loaded state even after 10 minutes
+        clock += kotlin.time.Duration.parse("10m")
+        val (detailCross, detailStale) = lists.consumeCrossTabEntry(isPrivateMessages = false)
+        assertFalse(detailCross)
+        assertFalse(detailStale)
+        assertTrue(lists.notifications.canResumeNotifications(globalUnreadCount = 0, fromCrossTab = detailCross, crossTabStale = detailStale))
+
+        // Quick cross-tab peek (<30s) with no new unread preserves position
+        lists.notifications.loaded = true
+        lists.markLeftMessagesTab()
+        clock += kotlin.time.Duration.parse("12s")
+        val (quickCross, quickStale) = lists.consumeCrossTabEntry(isPrivateMessages = false)
+        assertTrue(quickCross)
+        assertFalse(quickStale)
+        assertTrue(lists.notifications.canResumeNotifications(globalUnreadCount = 0, fromCrossTab = quickCross, crossTabStale = quickStale))
+
+        // Cross-tab return after >=30s triggers fresh reload + scroll reset
+        lists.markLeftMessagesTab()
+        clock += kotlin.time.Duration.parse("35s")
+        val (staleCross, staleFlag) = lists.consumeCrossTabEntry(isPrivateMessages = false)
+        assertTrue(staleCross)
+        assertTrue(staleFlag)
+        assertFalse(lists.notifications.canResumeNotifications(globalUnreadCount = 0, fromCrossTab = staleCross, crossTabStale = staleFlag))
     }
 
     @Test fun mobileDeepBookmarksBackKeepsRowsButClosingSheetStartsFresh() =

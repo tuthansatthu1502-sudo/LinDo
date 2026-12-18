@@ -228,40 +228,118 @@ internal fun SettingsToggleRow(
     title: String,
     checked: Boolean,
     hint: String? = null,
+    info: String? = null,
+    statusNote: String? = null,
     enabled: Boolean = true,
+    showDivider: Boolean = true,
     onChange: (Boolean) -> Unit
 ) {
     val palette = LocalPalette.current
+    val animations = LocalLinDoAnimations.current
+    var infoOpen by remember { mutableStateOf(false) }
+    val explanation = info ?: hint
     val inset = if (icon == null) 0.dp else LinDoTokens.PageHorizontalPadding
-    Row(Modifier.fillMaxWidth().heightIn(min = LinDoTokens.SettingRowHeight)
-        .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand).rowToggleable(value = checked, onValueChange = onChange) else Modifier)
-        .padding(horizontal = inset),
-        verticalAlignment = Alignment.CenterVertically) {
-        if (icon != null) {
-            Icon(icon, null, Modifier.size(20.dp), tint = palette.inkSecondary)
-            Spacer(Modifier.width(14.dp))
+    val dividerStart = if (icon == null) 0.dp else 50.dp
+
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = LinDoTokens.SettingRowHeight)
+                .then(
+                    if (enabled) {
+                        Modifier.pointerHoverIcon(PointerIcon.Hand)
+                            .rowToggleable(value = checked, onValueChange = onChange)
+                    } else {
+                        Modifier
+                    }
+                )
+                .padding(horizontal = inset),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (icon != null) {
+                Icon(icon, null, Modifier.size(20.dp), tint = palette.inkSecondary)
+                Spacer(Modifier.width(14.dp))
+            }
+            Text(
+                text = title,
+                fontSize = 15.sp,
+                color = if (enabled) palette.inkPrimary else palette.inkSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (!statusNote.isNullOrBlank()) {
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = statusNote,
+                    fontSize = 11.5.sp,
+                    color = palette.inkTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (!explanation.isNullOrBlank()) {
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(if (infoOpen) palette.activeChipBg else Color.Transparent)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = if (infoOpen) platformCopy("收起说明", "Thu gọn giải thích") else platformCopy("查看说明", "Xem giải thích")
+                        ) { infoOpen = !infoOpen }
+                        .semantics { contentDescription = platformCopy("查看「$title」说明", "Xem giải thích \"$title\"") },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = LinDoIcons.InfoCircle,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = if (infoOpen) palette.activeChipText else palette.inkTertiary
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Switch(
+                checked = checked,
+                enabled = enabled,
+                onCheckedChange = null,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = palette.onAccent,
+                    checkedTrackColor = palette.brandGold,
+                    disabledCheckedThumbColor = palette.onAccent.copy(alpha = 0.85f),
+                    disabledCheckedTrackColor = palette.brandGold.copy(alpha = 0.65f)
+                )
+            )
         }
-        Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 15.sp, color = if (enabled) palette.inkPrimary else palette.inkSecondary)
-            if (!hint.isNullOrBlank()) {
-                Text(hint, fontSize = 11.5.sp, lineHeight = 15.sp, color = palette.inkTertiary)
+        if (!explanation.isNullOrBlank()) {
+            AnimatedVisibility(
+                visible = infoOpen,
+                enter = if (animations) expandVertically(expandFrom = Alignment.Top) + fadeIn() else EnterTransition.None,
+                exit = if (animations) shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut() else ExitTransition.None
+            ) {
+                Text(
+                    text = explanation,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    color = palette.inkSecondary,
+                    modifier = Modifier.padding(
+                        start = dividerStart,
+                        end = inset,
+                        bottom = 10.dp
+                    )
+                )
             }
         }
-        Spacer(Modifier.width(12.dp))
-        Switch(
-            checked = checked,
-            enabled = enabled,
-            onCheckedChange = null,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = palette.onAccent,
-                checkedTrackColor = palette.brandGold,
-                disabledCheckedThumbColor = palette.onAccent.copy(alpha = 0.85f),
-                disabledCheckedTrackColor = palette.brandGold.copy(alpha = 0.65f)
+        if (showDivider) {
+            HorizontalDivider(
+                Modifier.padding(start = dividerStart, end = inset),
+                thickness = 0.5.dp,
+                color = palette.hairline
             )
-        )
+        }
     }
-    HorizontalDivider(Modifier.padding(start = if (icon == null) 0.dp else 50.dp, end = inset),
-        thickness = 0.5.dp, color = palette.hairline)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

@@ -41,7 +41,11 @@ internal fun FeedToolbar(
         val height = with(LocalDensity.current) { maxOf(38.dp, 22.sp.toDp() + 8.dp) }
         val actions = Modifier.size(target, height).clip(LinDoTokens.ShapeXS).pointerHoverIcon(PointerIcon.Hand)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            val sorts = if (authorized) FeedSortFilter.entries else listOf(FeedSortFilter.LATEST, FeedSortFilter.TOP)
+            val sorts = if (authorized) {
+                FeedSortFilter.entries
+            } else {
+                listOf(FeedSortFilter.LATEST, FeedSortFilter.HOT, FeedSortFilter.TOP)
+            }
             Row(
                 modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(if (tight) 8.dp else if (wide) 16.dp else 11.dp)

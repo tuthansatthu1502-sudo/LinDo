@@ -162,17 +162,11 @@ describe("Collapsible left sidebar and top navigation bar gated by 佬友定制"
     expect(container.querySelector('[data-testid="sidebar-toggle-btn"]')).toBeNull();
     expect(container.querySelector('[data-testid="home-top-header-toggle-btn"]')).toBeNull();
 
-    // Open Profile -> 佬友定制 and enable both switches
+    // Open Profile -> 导航与交互 and enable both switches directly
     const profileBtn = Array.from(container.querySelectorAll("button")).find((b) =>
       b.textContent?.includes("我的")
     )!;
     act(() => profileBtn.click());
-    await flushUi(4);
-
-    const customBtn = Array.from(container.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("佬友定制")
-    )!;
-    act(() => customBtn.click());
     await flushUi(4);
 
     const findSwitchByRowTitle = (title: string) =>
@@ -182,8 +176,8 @@ describe("Collapsible left sidebar and top navigation bar gated by 佬友定制"
       ) ??
       null;
 
-    const sidebarSwitch = findSwitchByRowTitle("隐藏左侧导航栏按钮")!;
-    const topHeaderSwitch = findSwitchByRowTitle("隐藏顶部导航栏按钮")!;
+    const sidebarSwitch = findSwitchByRowTitle("显示侧边栏收起按钮")!;
+    const topHeaderSwitch = findSwitchByRowTitle("显示首页顶栏收起按钮")!;
     expect(sidebarSwitch).not.toBeNull();
     expect(topHeaderSwitch).not.toBeNull();
     expect(sidebarSwitch.getAttribute("aria-checked")).toBe("false");
@@ -191,7 +185,7 @@ describe("Collapsible left sidebar and top navigation bar gated by 佬友定制"
 
     act(() => sidebarSwitch.click());
     await flushUi(4);
-    act(() => findSwitchByRowTitle("隐藏顶部导航栏按钮")!.click());
+    act(() => findSwitchByRowTitle("显示首页顶栏收起按钮")!.click());
     await flushUi(4);
 
     expect(savedPrefsLog.some((p) => p?.showSidebarToggleButton === true)).toBe(true);

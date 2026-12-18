@@ -831,7 +831,54 @@ class EchRoutingAndVerifyFixTest {
                 host = "brunhild.challenges.cloudflare.com",
                 description = "net::ERR_ABORTED"
             ),
-            "Navigation cancellation ERR_ABORTED must not trigger split-tunnel challenge warnings"
+            "Navigation cancellation ERR_ABORTED must not trigger widget block warnings"
+        )
+        assertFalse(
+            policy.isCriticalChallengeWidgetSubresourceFailure(
+                host = "challenges.cloudflare.com",
+                description = "net::ERR_FAILED",
+                path = "/cdn-cgi/challenge-platform/h/g/fo/1703485880:1797513033:Q07Drav9qAyy-W",
+                errorCode = -1
+            ),
+            "Turnstile flow-orchestrator /fo/ internal XHR cancellation must not pop up widget-blocked banner"
+        )
+        assertFalse(
+            policy.isCriticalChallengeWidgetSubresourceFailure(
+                host = "challenges.cloudflare.com",
+                description = "net::ERR_FAILED",
+                errorCode = -1
+            ),
+            "Generic ERROR_UNKNOWN (-1) net::ERR_FAILED without transport failure must not false-alarm"
+        )
+        assertTrue(
+            policy.shouldStartDirectlyAtChallengeRoute(
+                forumUrl = policy.DEFAULT_FORUM_URL,
+                currentClearances = setOf("hard_403_cf"),
+                isHardChallenged = { it == "hard_403_cf" },
+                hasUnresolvedWriteChallenge = true,
+                shouldRecheckReadAfterVpnChange = false
+            ),
+            "Hard-challenged cf_clearance targeting generic forum root must skip 4s homepage detour and go straight to /challenge"
+        )
+        assertFalse(
+            policy.shouldStartDirectlyAtChallengeRoute(
+                forumUrl = policy.DEFAULT_FORUM_URL,
+                currentClearances = setOf("soft_429_cf"),
+                isHardChallenged = { false },
+                hasUnresolvedWriteChallenge = false,
+                shouldRecheckReadAfterVpnChange = false
+            ),
+            "Soft-429 clearance must still probe origin non-destructively first"
+        )
+        assertFalse(
+            policy.shouldStartDirectlyAtChallengeRoute(
+                forumUrl = "https://linux.do/t/12345",
+                currentClearances = setOf("hard_403_cf"),
+                isHardChallenged = { true },
+                hasUnresolvedWriteChallenge = false,
+                shouldRecheckReadAfterVpnChange = false
+            ),
+            "Explicit topic verification URLs must keep their direct topic destination"
         )
 
         assertTrue(
@@ -856,10 +903,10 @@ class EchRoutingAndVerifyFixTest {
         assertFalse(policy.canOfferSmartAutoRecovery(recoverableSnap.copy(lastError = "native library load failed")))
         assertFalse(policy.canOfferSmartAutoRecovery(recoverableSnap.copy(mode = EchRoutingMode.SMART_AUTO)))
 
-        assertTrue(
-            policy.describeChallengeWidgetSubresourceBlocked(vpnOrProxyActive = true, canEnableSmartEch = false)
-                .contains("challenges.cloudflare.com")
-        )
+        val vpnBlockedCopy = policy.describeChallengeWidgetSubresourceBlocked(vpnOrProxyActive = true, canEnableSmartEch = false)
+        assertTrue(vpnBlockedCopy.contains("重新加载"))
+        assertFalse(vpnBlockedCopy.contains("关闭 VPN"))
+        assertFalse(vpnBlockedCopy.contains("同节点"))
         assertTrue(
             policy.describeDirectFailedWithEchDisabled().contains("智能推荐")
         )

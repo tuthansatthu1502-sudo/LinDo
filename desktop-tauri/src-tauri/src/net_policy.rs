@@ -2152,7 +2152,7 @@ impl ChallengeLoopDetector {
     pub const POST_PASS_CHALLENGE_WINDOW_MS: u64 = 10 * 60 * 1_000;
     pub const RECENT_429_WINDOW_MS: u64 = 10 * 60 * 1_000;
     pub const DISMISS_TTL_MS: u64 = 24 * 60 * 60 * 1_000;
-    pub const SHORT_POST_PASS_ROTATE_WINDOW_MS: u64 = 90_000;
+    pub const SHORT_POST_PASS_ROTATE_WINDOW_MS: u64 = 5 * 60 * 1_000;
     pub const STICKY_ROTATE_COOLDOWN_MS: u64 = 60_000;
 
     fn prune(&mut self, now_ms: u64) {
@@ -2263,7 +2263,8 @@ impl ChallengeLoopDetector {
         let short_post_pass_repeat = self
             .last_pass_at_ms
             .is_some_and(|t| now_ms >= t && now_ms - t <= Self::SHORT_POST_PASS_ROTATE_WINDOW_MS);
-        if !short_post_pass_repeat && self.last_loop_hit_ms.is_none() {
+        let repeated_recent_challenge_429 = self.challenge_429_hits_ms.len() >= 2;
+        if !short_post_pass_repeat && !repeated_recent_challenge_429 && self.last_loop_hit_ms.is_none() {
             return false;
         }
         self.last_sticky_rotate_at_ms = Some(now_ms);
@@ -3607,8 +3608,15 @@ mod tests {
         assert!(det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 23_000));
         // Debounced within 60s
         assert!(!det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 25_000));
-        // After 60s cooldown, still within 90s post-pass window -> can rotate again
-        assert!(det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 85_000));
+        // After 60s cooldown, still within 5-minute post-pass window (e.g. 173s later) -> rotates!
+        assert!(det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 183_000));
+
+        // Two cold challenge-429 hits within 10 minutes also rotate sticky IP once
+        det.reset_all();
+        det.note_challenge_429(t0);
+        assert!(!det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0));
+        det.note_challenge_429(t0 + 65_000);
+        assert!(det.should_rotate_ech_sticky_ip_on_challenge_429(true, false, t0 + 65_000));
     }
 
     #[test]

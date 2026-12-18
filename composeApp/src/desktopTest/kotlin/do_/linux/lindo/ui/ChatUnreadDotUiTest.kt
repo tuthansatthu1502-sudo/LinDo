@@ -9,26 +9,34 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class ChatUnreadDotUiTest {
     @Test
     fun lastTabShowsEntireUnreadDot() =
-        checkChatTab(LinDoVisualStyle.STANDARD, width = 616, fontScale = 1f)
+        checkChatTab(LinDoVisualStyle.STANDARD, width = 616, fontScale = 1f, initialCount = 12, expectedState = "12 条未读")
 
     @Test
     fun lastTabShowsEntireUnreadDotAfterScrollingWithLargeText() =
-        checkChatTab(LinDoVisualStyle.LIGHTWEIGHT, width = 320, fontScale = 1.4f)
+        checkChatTab(LinDoVisualStyle.LIGHTWEIGHT, width = 320, fontScale = 1.4f, initialCount = 128, expectedState = "99+ 条未读")
 
-    private fun checkChatTab(style: LinDoVisualStyle, width: Int, fontScale: Float) =
+    private fun checkChatTab(
+        style: LinDoVisualStyle,
+        width: Int,
+        fontScale: Float,
+        initialCount: Int,
+        expectedState: String
+    ) =
         runDesktopComposeUiTest(width = width, height = 112) {
-            val unread = mutableStateOf(true)
+            val unreadCount = mutableStateOf(initialCount)
             val palette = buildLinDoPalette(isDark = true, visualStyle = style)
             setContent {
                 CompositionLocalProvider(LocalPalette provides palette, LocalDensity provides Density(2f, fontScale)) {
@@ -37,27 +45,30 @@ class ChatUnreadDotUiTest {
                             labels = listOf("通知", "私信", "聊天"),
                             selectedIndex = 0,
                             unreadTabIndex = 2,
-                            showUnreadDot = unread.value
-                        ) { if (it == 2) unread.value = false }
+                            showUnreadDot = unreadCount.value > 0,
+                            unreadBadgeCount = unreadCount.value
+                        ) { if (it == 2) unreadCount.value = 0 }
                     }
                 }
             }
             onNodeWithText("聊天").performScrollTo()
             captureVerificationScreenshot("chat-unread-${style.key}")
-            val dot = onNodeWithContentDescription("有未读聊天", useUnmergedTree = true)
-            val bounds = dot.fetchSemanticsNode().boundsInRoot
-            // Check the rendered row, since a clipped node can still report its full measured size.
+            val badge = onNodeWithContentDescription("有未读聊天", useUnmergedTree = true)
+            badge.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, expectedState))
+            val bounds = badge.fetchSemanticsNode().boundsInRoot
+            // Check the rendered row, verifying the rounded count badge renders red pixels without right-edge clipping.
             val pixels = runOnUiThread { captureToImage().toPixelMap() }
             val y = bounds.center.y.roundToInt()
-            val redWidth = (0 until pixels.width).count { x ->
+            val redXs = (0 until pixels.width).filter { x ->
                 val color = pixels[x, y]
                 color.red - color.green > 0.35f && color.red - color.blue > 0.35f
             }
-            assertEquals(16, redWidth, "The full 8dp unread dot should be visible at 2x density")
+            assertTrue(redXs.size >= 24, "Expected rounded count pill width >= 24px at 2x density, got ${redXs.size}")
+            assertTrue(redXs.last() < pixels.width - 4, "Count badge must not be clipped at right viewport edge")
             val label = onNodeWithText("聊天", useUnmergedTree = true)
             val before = label.fetchSemanticsNode().positionInRoot
             onNodeWithText("聊天").performClick()
-            dot.assertDoesNotExist()
+            badge.assertDoesNotExist()
             assertEquals(before, label.fetchSemanticsNode().positionInRoot)
         }
 }

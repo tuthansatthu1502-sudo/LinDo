@@ -105,6 +105,46 @@ const MAX_MEDIA_CACHE_TOTAL_BYTES: usize = 36 * 1024 * 1024;
 /// Hard ceiling on single binary asset pulled through the JS->Base64->IPC media bridge (12 MB).
 /// Prevents huge uploaded videos/GIFs from multiplying 6-8x across WebView2 + Rust IPC heaps.
 pub(crate) const MAX_MEDIA_BRIDGE_FETCH_BYTES: usize = 12 * 1024 * 1024;
+/// Idle timeout (3 minutes) after which the hidden `lindo-bridge-host` WebView is parked to
+/// `about:blank` (+ `SetMemoryUsageTargetLevel(LOW)` on Windows) to release `https://linux.do`
+/// renderer Document/V8 RAM while keeping disk & browser cookie jars (`_t`, `_forum_session`,
+/// `cf_clearance`) 100% intact.
+pub(crate) const BRIDGE_IDLE_EVICT_MS: u64 = 180_000;
+
+pub(crate) fn should_eagerly_warmup_bridge_at_startup(has_logged_in_user: bool) -> bool {
+    has_logged_in_user
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn can_evict_idle_bridge(
+    initialized: bool,
+    already_evicted: bool,
+    verifying: bool,
+    login_window_open: bool,
+    has_pending_connection: bool,
+    active_fg_requests: usize,
+    active_bridge_ops: usize,
+    idle_elapsed_ms: u64,
+) -> bool {
+    initialized
+        && !already_evicted
+        && !verifying
+        && !login_window_open
+        && !has_pending_connection
+        && active_fg_requests == 0
+        && active_bridge_ops == 0
+        && idle_elapsed_ms >= BRIDGE_IDLE_EVICT_MS
+}
+
+pub(crate) fn should_defer_passive_poll_for_lazy_or_evicted_bridge(
+    passive_poll: bool,
+    in_verification: bool,
+    initialized: bool,
+    is_logged_in: bool,
+    bridge_evicted_idle: bool,
+) -> bool {
+    passive_poll && !in_verification && (bridge_evicted_idle || (!initialized && !is_logged_in))
+}
 
 static MAIN_WINDOW_ACTIVE: AtomicBool = AtomicBool::new(true);
 static NET_ENV_WAKE: OnceLock<tokio::sync::Notify> = OnceLock::new();
@@ -1403,6 +1443,8 @@ pub struct BridgeEngine {
     api_pacer: StdMutex<AdaptiveTokenBucket>,
     media_pacer: StdMutex<AdaptiveTokenBucket>,
     active_fg_requests: AtomicUsize,
+    active_bridge_ops: AtomicUsize,
+    last_active_bridge_use_ms: AtomicU64,
     session_generation: AtomicU64,
     nav_nonce_seq: AtomicU64,
     warmup_spawned: AtomicBool,
@@ -1428,6 +1470,27 @@ impl<'a> FgRequestGuard<'a> {
 impl Drop for FgRequestGuard<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+struct ActiveBridgeOpGuard<'a> {
+    counter: &'a AtomicUsize,
+    last_use_ms: &'a AtomicU64,
+}
+impl<'a> ActiveBridgeOpGuard<'a> {
+    fn enter(counter: &'a AtomicUsize, last_use_ms: &'a AtomicU64) -> Self {
+        counter.fetch_add(1, Ordering::AcqRel);
+        last_use_ms.store(now_epoch_ms(), Ordering::Release);
+        Self {
+            counter,
+            last_use_ms,
+        }
+    }
+}
+impl Drop for ActiveBridgeOpGuard<'_> {
+    fn drop(&mut self) {
+        self.last_use_ms.store(now_epoch_ms(), Ordering::Release);
+        self.counter.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -2145,6 +2208,7 @@ struct BridgeRuntime {
     last_user_window: Option<ReplySessionSnapshot>,
     initialized: bool,
     origin_ready: bool,
+    bridge_evicted_idle: bool,
     bootstrap_challenged: bool,
     pending_interactive_challenge: bool,
     ui_composer_open: bool,
@@ -2192,7 +2256,7 @@ impl BridgeRuntime {
         let path = path.split(['?', '#']).next().unwrap_or_default();
         if method == "POST" { return matches!(path, "topics/timings" | "drafts.json"); }
         method == "GET" && (matches!(path,
-            "latest.json" | "new.json" | "unread.json" | "session/current.json"
+            "latest.json" | "hot.json" | "new.json" | "unread.json" | "read.json" | "session/current.json"
             | "notifications.json" | "chat/api/me/channels")
             || (path.starts_with("t/") && path.ends_with("/posts.json")))
     }
@@ -2358,6 +2422,8 @@ impl BridgeEngine {
             api_pacer: StdMutex::new(AdaptiveTokenBucket::new(6.0, 2.0, 0.8, 2.0)),
             media_pacer: StdMutex::new(AdaptiveTokenBucket::new(3.0, 2.0, 0.8, 2.5)),
             active_fg_requests: AtomicUsize::new(0),
+            active_bridge_ops: AtomicUsize::new(0),
+            last_active_bridge_use_ms: AtomicU64::new(now_epoch_ms()),
             session_generation: AtomicU64::new(1),
             nav_nonce_seq: AtomicU64::new(1),
             warmup_spawned: AtomicBool::new(false),
@@ -2365,6 +2431,7 @@ impl BridgeEngine {
                 last_user_window: None,
                 initialized: false,
                 origin_ready: false,
+                bridge_evicted_idle: false,
                 bootstrap_challenged: false,
                 pending_interactive_challenge: false,
                 ui_composer_open: false,
@@ -2416,16 +2483,110 @@ impl BridgeEngine {
         self.verify_event_notify.notify_one();
     }
 
+    fn enter_active_bridge_op(&self) -> ActiveBridgeOpGuard<'_> {
+        {
+            let mut rt = self.inner.lock().unwrap();
+            rt.bridge_evicted_idle = false;
+        }
+        ActiveBridgeOpGuard::enter(&self.active_bridge_ops, &self.last_active_bridge_use_ms)
+    }
+
+    pub async fn try_evict_idle_bridge(&self) -> bool {
+        let Ok(_boot) = self.bootstrap_lock.try_lock() else {
+            return false;
+        };
+        let Ok(_verify) = self.verify_lock.try_lock() else {
+            return false;
+        };
+        let Ok(_acct) = self.account_lock.try_read() else {
+            return false;
+        };
+        let Ok(_nav) = self.nav_lock.try_write() else {
+            return false;
+        };
+        let has_pending_conn = self
+            .verify_coord
+            .lock()
+            .unwrap()
+            .pending_connection()
+            .is_some();
+        let active_fg = self.active_fg_requests.load(Ordering::Acquire);
+        let active_ops = self.active_bridge_ops.load(Ordering::Acquire);
+        let idle_ms = now_epoch_ms().saturating_sub(self.last_active_bridge_use_ms.load(Ordering::Acquire));
+        {
+            let rt = self.inner.lock().unwrap();
+            if !can_evict_idle_bridge(
+                rt.initialized,
+                rt.bridge_evicted_idle,
+                rt.verifying,
+                rt.login_window_open,
+                has_pending_conn,
+                active_fg,
+                active_ops,
+                idle_ms,
+            ) {
+                return false;
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let parked = native_call("parkIdle", json!({}), 6)
+                .await
+                .ok()
+                .and_then(|v| v.get("parked")?.as_bool())
+                .unwrap_or(false);
+            if !parked {
+                return false;
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            if native_call("navigate", json!({ "url": "about:blank" }), 6)
+                .await
+                .is_err()
+            {
+                return false;
+            }
+            Self::park_hidden_bridge_frame().await;
+        }
+        {
+            let mut rt = self.inner.lock().unwrap();
+            rt.origin_ready = false;
+            rt.bridge_evicted_idle = true;
+        }
+        if let Some(app) = GLOBAL_APP_HANDLE.get() {
+            emit_diag(
+                app,
+                "INFO",
+                "SYSTEM",
+                "BridgeIdleEvict",
+                "隐藏桥接实例空闲满 3 分钟，已泊车至 about:blank 释放渲染进程内存",
+                Some(&format!("idleSecs={}", idle_ms / 1000)),
+            );
+        }
+        true
+    }
+
     pub fn spawn_warmup(self: &Arc<Self>) {
         if self.warmup_spawned.swap(true, Ordering::SeqCst) {
             return;
         }
-        let eng = Arc::clone(self);
+        let has_logged_in_user = self.state.lock().unwrap().current_user.is_some();
+        if should_eagerly_warmup_bridge_at_startup(has_logged_in_user) {
+            let eng = Arc::clone(self);
+            tauri::async_runtime::spawn(async move {
+                // Only warm same-origin `/about` when a persisted account exists; Welcome / cold guest
+                // sessions stay 100% lazy (`0` forum WebView2 processes) until first real request or login.
+                let _ = eng.ensure_ready(false).await;
+            });
+        }
+
+        let eng_idle = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
-            // Initialize same-origin bridge WebView without proactively hitting `/challenge`;
-            // verification runs strictly on-demand when an actual foreground request encounters a real challenge
-            // or when the user explicitly opens manual verification.
-            let _ = eng.ensure_ready(false).await;
+            loop {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                let _ = eng_idle.try_evict_idle_bridge().await;
+            }
         });
 
         // Adaptive network / proxy / VPN watcher (backed off: 15–20s active, 45–60s hidden/unfocused;
@@ -2616,9 +2777,23 @@ impl BridgeEngine {
             Some(&ech_snap.diag_line),
         );
         // Clear JS CSRF cooldown & gently refresh `/about` only if idle and not verifying
-        let idle = self.active_fg_requests.load(Ordering::Relaxed) == 0
-            && !self.inner.lock().map(|rt| rt.verifying).unwrap_or(true);
-        if idle {
+        let should_refresh_live_bridge = self.active_fg_requests.load(Ordering::Relaxed) == 0
+            && self
+                .inner
+                .lock()
+                .map(|mut rt| {
+                    if rt.verifying {
+                        return false;
+                    }
+                    if !rt.initialized || rt.bridge_evicted_idle {
+                        rt.origin_ready = false;
+                        rt.bootstrap_challenged = false;
+                        return false;
+                    }
+                    true
+                })
+                .unwrap_or(false);
+        if should_refresh_live_bridge {
             let _ = native_call(
                 "evaluate",
                 json!({ "script": "(() => { window.__lindoCsrf = null; window.__lindoIgnoreDomCsrf = true; window.__lindoCsrfCooldownUntil = 0; return true; })()" }),
@@ -2657,9 +2832,23 @@ impl BridgeEngine {
             "网络加速模式已实时生效，已清理连接池并重绑代理通道",
             Some(&ech_snap.diag_line),
         );
-        let idle = self.active_fg_requests.load(Ordering::Relaxed) == 0
-            && !self.inner.lock().map(|rt| rt.verifying).unwrap_or(true);
-        if idle {
+        let should_refresh_live_bridge = self.active_fg_requests.load(Ordering::Relaxed) == 0
+            && self
+                .inner
+                .lock()
+                .map(|mut rt| {
+                    if rt.verifying {
+                        return false;
+                    }
+                    if !rt.initialized || rt.bridge_evicted_idle {
+                        rt.origin_ready = false;
+                        rt.bootstrap_challenged = false;
+                        return false;
+                    }
+                    true
+                })
+                .unwrap_or(false);
+        if should_refresh_live_bridge {
             let _ = native_call(
                 "evaluate",
                 json!({ "script": "(() => { window.__lindoCsrf = null; window.__lindoIgnoreDomCsrf = true; window.__lindoCsrfCooldownUntil = 0; return true; })()" }),
@@ -3007,7 +3196,7 @@ impl BridgeEngine {
 
         let nonce = self.next_nav_nonce();
         self.stamp_leaving_nonce(&nonce).await;
-        let _ = native_call("navigate", json!({ "url": "https://linux.do/about" }), 6).await;
+        let _ = native_call("navigate", json!({ "url": "https://linux.do/about", "backgroundBootstrap": true }), 6).await;
         let probe_script = format!(
             r#"(() => {{
                 if (location.origin !== 'https://linux.do') return {{ state: 'waiting' }};
@@ -3483,14 +3672,15 @@ impl BridgeEngine {
             {
                 let mut rt = self.inner.lock().unwrap();
                 rt.origin_ready = false;
+                rt.bridge_evicted_idle = false;
                 rt.bootstrap_challenged = false;
             }
             let nav_nonce = self.next_nav_nonce();
             self.stamp_leaving_nonce(&nav_nonce).await;
             // Bootstrap same-origin `https://linux.do` via lightweight `/about` HTML document:
             // establishes genuine `Sec-Fetch-Mode: navigate` HTML context (`__cf_bm` + `_forum_session` + `<meta name="csrf-token">`)
-            // without loading heavy 30-topic image streams!
-            native_call("navigate", json!({ "url": "https://linux.do/about" }), 10).await?;
+            // without loading heavy 30-topic image streams (and blocks static Ember SPA bundles on Windows WebView2)!
+            native_call("navigate", json!({ "url": "https://linux.do/about", "backgroundBootstrap": true }), 10).await?;
             tokio::time::sleep(Duration::from_millis(80)).await;
             let boot_probe_script = format!(
                 r#"(() => {{
@@ -4243,6 +4433,15 @@ impl BridgeEngine {
             let rt = self.inner.lock().unwrap();
             if !in_verification {
                 if rt.login_window_open { return Err("正在确认登录账号，请稍后再试".into()); }
+                if should_defer_passive_poll_for_lazy_or_evicted_bridge(
+                    passive_poll,
+                    in_verification,
+                    rt.initialized,
+                    is_logged_in,
+                    rt.bridge_evicted_idle,
+                ) {
+                    return Ok(SiteHttpResponse::cooldown(15_000));
+                }
                 if rt.verifying {
                     if is_background || is_timings_req {
                         return Ok(SiteHttpResponse {
@@ -4266,6 +4465,8 @@ impl BridgeEngine {
                 }
             }
         }
+
+        let _active_bridge_op = (!passive_poll && !in_verification).then(|| self.enter_active_bridge_op());
 
         if joined_active_verify {
             return Err("请先完成已打开的站点验证，再重试操作".into());
@@ -4919,6 +5120,36 @@ impl BridgeEngine {
                 } else if !in_verification
                     && self.verify_coord.lock().unwrap().pending_connection().is_none()
                 {
+                    let now_ms = now_epoch_ms();
+                    let ech_snap = crate::ech_desktop::current_snapshot();
+                    let (rotated_sticky, pass_age, chl_count) = {
+                        let mut det = self.challenge_loop_detector.lock().unwrap();
+                        let rot = det.should_rotate_ech_sticky_ip_on_challenge_429(
+                            ech_snap.active,
+                            in_verification,
+                            now_ms,
+                        );
+                        (
+                            rot,
+                            det.last_pass_age_secs(now_ms),
+                            det.recent_challenge_429_count(now_ms),
+                        )
+                    };
+                    if rotated_sticky {
+                        let _ = lindo_ech::rotate_sticky_ip_for_challenge();
+                        emit_diag(
+                            app,
+                            "INFO",
+                            "NETWORK",
+                            "EchGateway",
+                            "过盾后短间隔再次触发前台挑战，已轮换 ECH stickyIp 边缘节点 (30m 冷宫)",
+                            Some(&format!(
+                                "stickyIp={} lastPassAge={}s chl429={chl_count}",
+                                if ech_snap.sticky_ip.is_empty() { "auto" } else { &ech_snap.sticky_ip },
+                                pass_age.map(|v| v as i64).unwrap_or(-1)
+                            )),
+                        );
+                    }
                     self.inner.lock().unwrap().cf_attention_notified = true;
                     true
                 } else {
@@ -5782,6 +6013,7 @@ impl BridgeEngine {
         if let Some(expected) = expected_session {
             expected.check(&self.state.lock().unwrap(), session_gen)?;
         }
+        let _active_bridge_op = self.enter_active_bridge_op();
         let resolved_upload_type = upload_type
             .map(str::trim)
             .filter(|v| !v.is_empty())
@@ -6323,6 +6555,7 @@ impl BridgeEngine {
                 return Err("Site verification required".to_string());
             }
         }
+        let _active_media_op = self.enter_active_bridge_op();
         self.ensure_ready(false).await?;
         {
             let rt = self.inner.lock().unwrap();
@@ -6478,6 +6711,7 @@ impl BridgeEngine {
         let Ok(_guard) = self.verify_lock.try_lock() else {
             return Ok(false);
         };
+        let _active_verify_op = self.enter_active_bridge_op();
         let changes_account = !matches!(window, SiteWindow::Verification);
         let _flag = VerifyingFlagGuard::enter(&self.inner, changes_account);
         let _account = if changes_account { Some(self.account_lock.write().await) } else { None };
@@ -8117,7 +8351,7 @@ impl BridgeEngine {
         }
         let nav_nonce = self.next_nav_nonce();
         self.stamp_leaving_nonce(&nav_nonce).await;
-        native_call("navigate", json!({ "url": "https://linux.do/about" }), 10).await?;
+        native_call("navigate", json!({ "url": "https://linux.do/about", "backgroundBootstrap": true }), 10).await?;
         let check_js = format!(
             "location.origin === 'https://linux.do' && window.__lindoLeavingNonce !== {} && document.readyState !== 'loading'",
             json!(nav_nonce)
@@ -8352,6 +8586,7 @@ impl BridgeEngine {
     }
 
     pub async fn open_forum_web_panel(&self, url: &str, is_dark: bool, compact: bool) -> Result<(), String> {
+        let _active_browser_op = self.enter_active_bridge_op();
         let generation = self.session_generation.load(Ordering::Acquire);
         let initialized = self.inner.lock().unwrap().initialized;
         if !initialized {
@@ -8386,6 +8621,7 @@ impl BridgeEngine {
                 origin_ready: false,
             });
         }
+        let _active_snap_op = self.enter_active_bridge_op();
         self.ensure_ready(false).await?;
         let cookies_val = native_call("cookies", json!({}), 10).await.ok();
 
@@ -8515,6 +8751,7 @@ impl BridgeEngine {
         max_bytes: usize,
     ) -> Result<WebViewAttachmentFetchResult, String> {
         use base64::{engine::general_purpose::STANDARD as BASE64_STD, Engine as _};
+        let _active_att_op = self.enter_active_bridge_op();
 
         #[cfg(target_os = "linux")]
         crate::linux_webview_bridge::ensure_host_cert_pinned_for_url(url).await;
@@ -10915,6 +11152,34 @@ mod tests {
         assert_eq!(passed_clean.connection_result, Some(true));
         assert!(!passed_clean.challenge_active);
         assert_eq!(passed_clean.observation, "forum");
+    }
+
+    #[test]
+    fn lazy_boot_and_idle_eviction_predicates_protect_active_sessions_and_defer_passive_polls() {
+        // 1. Lazy Boot: cold guest / Welcome screen does NOT eagerly spawn hidden bridge WebView:
+        assert!(!should_eagerly_warmup_bridge_at_startup(false));
+        assert!(should_eagerly_warmup_bridge_at_startup(true));
+
+        // 2. Idle Eviction requires 3 full minutes (180_000 ms) AND zero active fg/bridge/verify/login ops:
+        assert!(!can_evict_idle_bridge(false, false, false, false, false, 0, 0, 240_000));
+        assert!(!can_evict_idle_bridge(true, true, false, false, false, 0, 0, 240_000));
+        assert!(!can_evict_idle_bridge(true, false, true, false, false, 0, 0, 240_000));
+        assert!(!can_evict_idle_bridge(true, false, false, true, false, 0, 0, 240_000));
+        assert!(!can_evict_idle_bridge(true, false, false, false, true, 0, 0, 240_000));
+        assert!(!can_evict_idle_bridge(true, false, false, false, false, 1, 0, 240_000));
+        assert!(!can_evict_idle_bridge(true, false, false, false, false, 0, 1, 240_000));
+        assert!(!can_evict_idle_bridge(true, false, false, false, false, 0, 0, BRIDGE_IDLE_EVICT_MS - 1));
+        assert!(can_evict_idle_bridge(true, false, false, false, false, 0, 0, BRIDGE_IDLE_EVICT_MS));
+
+        // 3. Passive polls (`Discourse-Background: true`) never wake an idle-evicted or cold-guest bridge,
+        // while foreground/explicit requests ALWAYS wake it immediately:
+        assert!(BridgeRuntime::is_passive_poll(true, "GET", "https://linux.do/latest.json"));
+        assert!(BridgeRuntime::is_passive_poll(true, "GET", "https://linux.do/hot.json"));
+        assert!(BridgeRuntime::is_passive_poll(true, "GET", "https://linux.do/read.json"));
+        assert!(should_defer_passive_poll_for_lazy_or_evicted_bridge(true, false, true, true, true));
+        assert!(should_defer_passive_poll_for_lazy_or_evicted_bridge(true, false, false, false, false));
+        assert!(!should_defer_passive_poll_for_lazy_or_evicted_bridge(false, false, true, true, true));
+        assert!(!should_defer_passive_poll_for_lazy_or_evicted_bridge(false, false, false, false, false));
     }
 
     #[cfg(target_os = "macos")]

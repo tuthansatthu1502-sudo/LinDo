@@ -139,6 +139,70 @@ pub(crate) fn is_verification_origin(url: &url::Url) -> bool {
     url.scheme() == "https" && url.host_str() == Some("linux.do") && url.port().is_none()
 }
 
+/// Decides whether a subresource request inside the hidden `lindo-bridge-host` WebView2 instance
+/// should be short-circuited (`204 No Content`) during background fetch-origin bootstrap (`/about`).
+///
+/// Safety & anti-bloat invariants (`T5-A / LD-098`):
+/// - Returns `false` immediately whenever `hidden_bootstrap_only == false` (visible login, OTP,
+///   OAuth/Connect, or Cloudflare verification `SiteWindow`).
+/// - Only intercepts `"script"`, `"stylesheet"`, or `"font"` subresources — NEVER `"document"`,
+///   `"xhr"`, `"fetch"`, or WebSocket traffic.
+/// - NEVER intercepts `/cdn-cgi/` paths, `__cf_chl_*` challenge tokens, or `*.cloudflare.com`
+///   origins so automatic Cloudflare JS challenges remain 100% untouched.
+/// - Blocks Discourse's ~35 MB Ember SPA bundles (`/assets/`, `/stylesheets/`, `/theme-javascripts/`,
+///   `/extra-locales/`, `/svg-sprite/`, `/javascripts/`, `/service-worker`) before V8 compiles them
+///   into an 800 MB+ renderer heap.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn should_block_hidden_bridge_subresource(
+    hidden_bootstrap_only: bool,
+    resource_kind: &str,
+    raw_url: &str,
+) -> bool {
+    if !hidden_bootstrap_only {
+        return false;
+    }
+    if !matches!(resource_kind, "script" | "stylesheet" | "font") {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(raw_url) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host_lower = host.to_ascii_lowercase();
+    if host_lower.contains("cloudflare") {
+        return false;
+    }
+    let path = parsed.path();
+    if path.starts_with("/cdn-cgi/") {
+        return false;
+    }
+    if parsed
+        .query()
+        .is_some_and(|q| q.contains("__cf_chl_") || q.contains("cf_chl_"))
+    {
+        return false;
+    }
+    let is_forum_or_cdn_host = host_lower == "linux.do"
+        || host_lower.ends_with(".linux.do")
+        || host_lower == "ldstatic.com"
+        || host_lower.ends_with(".ldstatic.com");
+    if !is_forum_or_cdn_host {
+        return false;
+    }
+    path.starts_with("/assets/")
+        || path.starts_with("/stylesheets/")
+        || path.starts_with("/theme-javascripts/")
+        || path.starts_with("/extra-locales/")
+        || path.starts_with("/svg-sprite/")
+        || path.starts_with("/javascripts/")
+        || path.starts_with("/service-worker")
+}
+
 /// Adaptive poll backoff for Windows WebView2 async script slots:
 /// stays snappy (10–35ms) for fast API responses while cutting COM `ExecuteScript` overhead ~3x on slow calls.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -566,5 +630,85 @@ mod tests {
         assert!(is_cloudflare_challenge_nav_url(&cf_token));
         assert!(!is_cloudflare_challenge_nav_url(&plain_challenge_404));
         assert!(!is_cloudflare_challenge_nav_url(&forum_home));
+    }
+
+    #[test]
+    fn hidden_bridge_subresource_filter_blocks_ember_bundles_only_during_hidden_bootstrap() {
+        // 1. Blocked static Discourse Ember SPA bundles during hidden `/about` bootstrap:
+        for (kind, url) in [
+            ("script", "https://linux.do/assets/vendor-1a2b3c4d.js"),
+            ("script", "https://linux.do/assets/discourse-9f8e7d6c.js"),
+            ("script", "https://cdn.ldstatic.com/assets/plugins/chat-abc123.js"),
+            ("script", "https://linux.do/theme-javascripts/common_theme_138.js"),
+            ("script", "https://linux.do/extra-locales/zh_CN/mf.js"),
+            ("script", "https://linux.do/service-worker-34a1.js"),
+            ("stylesheet", "https://linux.do/stylesheets/desktop_1_2a3b4c.css"),
+            ("font", "https://cdn.ldstatic.com/assets/fontawesome-webfont.woff2"),
+        ] {
+            assert!(
+                should_block_hidden_bridge_subresource(true, kind, url),
+                "expected {kind} {url} to be blocked during hidden bootstrap"
+            );
+            assert!(
+                !should_block_hidden_bridge_subresource(false, kind, url),
+                "must NEVER block {kind} {url} during visible/SiteWindow auth or verification"
+            );
+        }
+
+        // 2. Never block main documents, JSON XHR/fetch calls, or Cloudflare challenge assets:
+        for (kind, url) in [
+            ("document", "https://linux.do/about"),
+            ("document", "https://linux.do/assets/vendor-1a2b3c4d.js"),
+            ("xhr", "https://linux.do/latest.json"),
+            ("fetch", "https://linux.do/session/csrf.json"),
+            ("fetch", "https://linux.do/assets/manifest.json"),
+            ("script", "https://linux.do/cdn-cgi/challenge-platform/scripts/jsd/main.js"),
+            ("script", "https://challenges.cloudflare.com/turnstile/v0/api.js"),
+            ("script", "https://linux.do/assets/probe.js?__cf_chl_tk=token123"),
+        ] {
+            assert!(
+                !should_block_hidden_bridge_subresource(true, kind, url),
+                "must NEVER block protected/API/challenge resource {kind} {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn windows_memory_diag_distinguishes_none_parked_hidden_and_visible_bridge_states() {
+        let main_only = vec![WinWebViewProcSample {
+            env_label: "main",
+            pid: 10,
+            kind: "renderer",
+            private_bytes: 110 * 1024 * 1024,
+            working_set_bytes: 128 * 1024 * 1024,
+        }];
+        let cold_guest = format_windows_memory_diag(
+            36 * 1024 * 1024,
+            48 * 1024 * 1024,
+            &main_only,
+            "none",
+            "closed",
+        );
+        assert!(cold_guest.contains("webview2Total=1p/110.0MB (main:1p/110.0MB[renderer=110.0MB])"));
+        assert!(cold_guest.contains("windows(bridge=none, forumBrowser=closed)"));
+
+        let parked = format_windows_memory_diag(
+            36 * 1024 * 1024,
+            48 * 1024 * 1024,
+            &[
+                main_only[0].clone(),
+                WinWebViewProcSample {
+                    env_label: "forum",
+                    pid: 20,
+                    kind: "renderer",
+                    private_bytes: 28 * 1024 * 1024,
+                    working_set_bytes: 34 * 1024 * 1024,
+                },
+            ],
+            "parked",
+            "closed",
+        );
+        assert!(parked.contains("forum:1p/28.0MB[renderer=28.0MB]"));
+        assert!(parked.contains("windows(bridge=parked, forumBrowser=closed)"));
     }
 }

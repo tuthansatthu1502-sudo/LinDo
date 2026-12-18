@@ -5,6 +5,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -62,7 +63,7 @@ class LightweightThemeAndMascotUiTest {
 
     @Test
     fun customizationToggleAndLightweightLinkageWorkEndToEnd() =
-        runDesktopComposeUiTest(width = 520, height = 760) {
+        runDesktopComposeUiTest(width = 520, height = 1100) {
             val savedPrefs = mutableListOf<CustomizationPreferences>()
             CommunityCustomization.onPersist = { savedPrefs.add(it) }
 
@@ -73,12 +74,11 @@ class LightweightThemeAndMascotUiTest {
                 }
             }
 
-            onNodeWithText("佬友定制").performClick()
             waitForIdle()
-            onNodeWithText("隐藏零度娘元素").assertIsDisplayed()
+            onNodeWithText("隐藏看板娘形象").assertIsDisplayed()
             assertFalse(CommunityCustomization.preferences.hideMascot)
 
-            onNodeWithText("隐藏零度娘元素").performClick()
+            onNodeWithText("隐藏看板娘形象").performClick()
             waitForIdle()
             assertTrue(CommunityCustomization.preferences.hideMascot)
             assertTrue(savedPrefs.last().hideMascot)
@@ -86,7 +86,7 @@ class LightweightThemeAndMascotUiTest {
 
     @Test
     fun lightweightPaletteLinksHideMascotHintInCustomizationSetting() =
-        runDesktopComposeUiTest(width = 520, height = 760) {
+        runDesktopComposeUiTest(width = 520, height = 1100) {
             setContent {
                 val litePalette = buildLinDoPalette(isDark = true, visualStyle = LinDoVisualStyle.LIGHTWEIGHT)
                 CompositionLocalProvider(
@@ -97,12 +97,11 @@ class LightweightThemeAndMascotUiTest {
                 }
             }
 
-            onNodeWithText("佬友定制").performClick()
             waitForIdle()
-            onNodeWithText("隐藏零度娘元素").assertIsDisplayed()
-            onNodeWithText("轻量主题已自动联动").assertIsDisplayed()
+            onNodeWithText("隐藏看板娘形象").assertIsDisplayed()
+            onNodeWithText("轻量主题已联动").assertIsDisplayed()
             // Clicking locked toggle under lightweight does not mutate user's independent standard preference
-            onNodeWithText("隐藏零度娘元素").performClick()
+            onNodeWithText("隐藏看板娘形象").performClick()
             waitForIdle()
             assertFalse(CommunityCustomization.preferences.hideMascot)
         }
@@ -157,7 +156,7 @@ class LightweightThemeAndMascotUiTest {
                     )
                 }
             }
-            onNodeWithText("轻量主题已自动关闭").assertIsDisplayed()
+            onNodeWithText("轻量主题下已关闭").assertIsDisplayed()
             onNodeWithText(BrandThemeOption.WARM_ORANGE.label).assertIsDisplayed()
         }
 
@@ -201,7 +200,7 @@ class LightweightThemeAndMascotUiTest {
 
     @Test
     fun expandFloorRepliesByDefaultToggleDefaultsOffAndPersistsInCustomizationSetting() =
-        runDesktopComposeUiTest(width = 520, height = 900) {
+        runDesktopComposeUiTest(width = 520, height = 1100) {
             val savedPrefs = mutableListOf<CustomizationPreferences>()
             CommunityCustomization.onPersist = { savedPrefs.add(it) }
 
@@ -212,21 +211,24 @@ class LightweightThemeAndMascotUiTest {
                 }
             }
 
-            onNodeWithText("佬友定制").performClick()
             waitForIdle()
-            onNodeWithText("默认展开楼层关联回复").assertIsDisplayed()
+            onNodeWithText("默认展开楼中楼回复").assertIsDisplayed()
             assertFalse(CommunityCustomization.preferences.expandFloorRepliesByDefault)
 
-            onNodeWithText("默认展开楼层关联回复").performClick()
+            onNodeWithText("默认展开楼中楼回复").performClick()
             waitForIdle()
             assertTrue(CommunityCustomization.preferences.expandFloorRepliesByDefault)
             assertTrue(savedPrefs.last().expandFloorRepliesByDefault)
 
-            onNodeWithText("精简紧邻上一楼引用").assertIsDisplayed()
+            // Obvious defaults (rememberReadingFloor & compactAdjacentReplyQuote) are baked in without noisy switches
+            onAllNodesWithText("精简紧邻上一楼引用").assertCountEquals(0)
+            onAllNodesWithText("记住上次查看楼层").assertCountEquals(0)
             assertTrue(CommunityCustomization.preferences.compactAdjacentReplyQuote)
-            onNodeWithText("精简紧邻上一楼引用").performClick()
+            assertTrue(CommunityCustomization.preferences.rememberReadingFloor)
+
+            // Enabling 按楼层顺序平铺阅读 dynamically hides the inapplicable 默认展开楼中楼回复 switch
+            onNodeWithText("按楼层顺序平铺阅读").performClick()
             waitForIdle()
-            assertFalse(CommunityCustomization.preferences.compactAdjacentReplyQuote)
-            assertFalse(savedPrefs.last().compactAdjacentReplyQuote)
+            onAllNodesWithText("默认展开楼中楼回复").assertCountEquals(0)
         }
 }

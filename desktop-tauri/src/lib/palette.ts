@@ -1,6 +1,45 @@
 import { flushSync } from "react-dom";
 import { computeTieredFontScales } from "./typographyScale";
-import type { ThemeStylePref } from "./types";
+import type { ColorSchemePreset, ThemeStylePref } from "./types";
+
+export interface ColorSchemePresetSpec {
+  key: ColorSchemePreset;
+  label: string;
+  description: string;
+  lightCanvas: string;
+  darkCanvas: string;
+}
+
+export const COLOR_SCHEME_PRESETS: ColorSchemePresetSpec[] = [
+  {
+    key: "lindo_default",
+    label: "Lindo 默认",
+    description: "温润白瓷浅色与沉静深蓝黑夜色（默认）",
+    lightCanvas: "#F4F6F8",
+    darkCanvas: "#161A23",
+  },
+  {
+    key: "linuxdo_web",
+    label: "官方网页版",
+    description: "严格对标 Linux.do 官网亮白与柔和炭灰阶（不死黑、不刺眼）",
+    lightCanvas: "#FFFFFF",
+    darkCanvas: "#222222",
+  },
+  {
+    key: "soft_charcoal",
+    label: "柔和深灰",
+    description: "低眩光温和蓝灰层级（对标 GitHub Dark Dimmed 长时间护眼阅读）",
+    lightCanvas: "#F2F4F7",
+    darkCanvas: "#1C2128",
+  },
+];
+
+export function normalizeColorSchemePreset(raw?: string | null): ColorSchemePreset {
+  const clean = (raw || "").trim().toLowerCase();
+  if (clean === "linuxdo_web") return "linuxdo_web";
+  if (clean === "soft_charcoal") return "soft_charcoal";
+  return "lindo_default";
+}
 
 export type BrandThemeKey =
   | "OFFICIAL_GOLD"
@@ -196,15 +235,18 @@ export function applyPaletteToDocument(
   isDark: boolean,
   optionKey: string,
   fontScale: number,
-  themeStyle: ThemeStylePref = "standard"
+  themeStyle: ThemeStylePref = "standard",
+  colorSchemePreset: ColorSchemePreset = "lindo_default"
 ): void {
   const opt = BRAND_THEMES.find((t) => t.key === optionKey) ?? BRAND_THEMES[0];
   const isLightweight = themeStyle === "lightweight";
+  const preset = normalizeColorSchemePreset(colorSchemePreset);
   const root = document.documentElement;
   const tiers = computeTieredFontScales(fontScale || 1);
   root.classList.toggle("dark", isDark);
   root.classList.toggle("lindo-theme-lightweight", isLightweight);
   root.dataset.themeStyle = isLightweight ? "lightweight" : "standard";
+  root.dataset.colorSchemePreset = preset;
   root.style.colorScheme = isDark ? "dark" : "light";
   root.style.setProperty("--font-scale", String(tiers.reading));
   root.style.setProperty("--font-scale-meta", String(tiers.meta));
@@ -212,42 +254,80 @@ export function applyPaletteToDocument(
 
   if (isLightweight) {
     if (isDark) {
-      root.style.setProperty("--canvas", "#111214");
-      root.style.setProperty("--grouped-canvas", "#111214");
-      root.style.setProperty("--card-surface", "#111214");
-      root.style.setProperty("--feed-surface", "#141619");
-      root.style.setProperty("--selected-card-bg", "#1C1F24");
+      if (preset === "linuxdo_web") {
+        root.style.setProperty("--canvas", "#222222");
+        root.style.setProperty("--grouped-canvas", "#1E1E1E");
+        root.style.setProperty("--card-surface", "#222222");
+        root.style.setProperty("--feed-surface", "#1E1E1E");
+        root.style.setProperty("--selected-card-bg", "#2C2C2C");
+        root.style.setProperty("--subtle-surface", "#2A2A2A");
+        root.style.setProperty("--nav-bar-surface", "#1C1C1C");
+        root.style.setProperty("--tonal-pill", "#343434");
+        root.style.setProperty("--on-tonal-pill", "#DDDDDD");
+        root.style.setProperty("--ink-primary", "#DDDDDD");
+        root.style.setProperty("--ink-body", "#D2D2D2");
+        root.style.setProperty("--ink-secondary", "#9A9A9A");
+        root.style.setProperty("--ink-tertiary", "#7E7E7E");
+        root.style.setProperty("--hairline", "#383838");
+        root.style.setProperty("--hairline-soft", "#2F2F2F");
+        root.style.setProperty("--code-bg", "#1B1B1B");
+      } else if (preset === "soft_charcoal") {
+        root.style.setProperty("--canvas", "#1C2128");
+        root.style.setProperty("--grouped-canvas", "#191E24");
+        root.style.setProperty("--card-surface", "#1C2128");
+        root.style.setProperty("--feed-surface", "#191E24");
+        root.style.setProperty("--selected-card-bg", "#262C35");
+        root.style.setProperty("--subtle-surface", "#22272E");
+        root.style.setProperty("--nav-bar-surface", "#171B21");
+        root.style.setProperty("--tonal-pill", "#2D333B");
+        root.style.setProperty("--on-tonal-pill", "#DCE3EA");
+        root.style.setProperty("--ink-primary", "#DCE3EA");
+        root.style.setProperty("--ink-body", "#CDD5DF");
+        root.style.setProperty("--ink-secondary", "#909DAB");
+        root.style.setProperty("--ink-tertiary", "#768390");
+        root.style.setProperty("--hairline", "#373E47");
+        root.style.setProperty("--hairline-soft", "#2D333B");
+        root.style.setProperty("--code-bg", "#191E24");
+      } else {
+        root.style.setProperty("--canvas", "#111214");
+        root.style.setProperty("--grouped-canvas", "#111214");
+        root.style.setProperty("--card-surface", "#111214");
+        root.style.setProperty("--feed-surface", "#141619");
+        root.style.setProperty("--selected-card-bg", "#1C1F24");
+        root.style.setProperty("--subtle-surface", "#1A1D22");
+        root.style.setProperty("--nav-bar-surface", "#141619");
+        root.style.setProperty("--tonal-pill", "#22252C");
+        root.style.setProperty("--on-tonal-pill", "#ECEEF2");
+        root.style.setProperty("--ink-primary", "#ECEEF2");
+        root.style.setProperty("--ink-body", "#D4D7DD");
+        root.style.setProperty("--ink-secondary", "#949BA8");
+        root.style.setProperty("--ink-tertiary", "#7D8492");
+        root.style.setProperty("--hairline", "#23262E");
+        root.style.setProperty("--hairline-soft", "#1C1F26");
+        root.style.setProperty("--code-bg", "#1A1D22");
+      }
       root.style.setProperty("--selected-card-border", "transparent");
-      root.style.setProperty("--subtle-surface", "#1A1D22");
-      root.style.setProperty("--nav-bar-surface", "#141619");
-      root.style.setProperty("--tonal-pill", "#22252C");
-      root.style.setProperty("--on-tonal-pill", "#ECEEF2");
-      root.style.setProperty("--ink-primary", "#ECEEF2");
-      root.style.setProperty("--ink-body", "#D4D7DD");
-      root.style.setProperty("--ink-secondary", "#949BA8");
-      root.style.setProperty("--ink-tertiary", "#7D8492");
-      root.style.setProperty("--hairline", "#23262E");
-      root.style.setProperty("--hairline-soft", "#1C1F26");
       root.style.setProperty("--publish-btn-fg", "#111214");
       root.style.setProperty("--hover-overlay", "rgba(236, 238, 242, 0.05)");
       root.style.setProperty("--press-overlay", "rgba(236, 238, 242, 0.085)");
     } else {
-      root.style.setProperty("--canvas", "#FFFFFF");
-      root.style.setProperty("--grouped-canvas", "#FFFFFF");
-      root.style.setProperty("--card-surface", "#FFFFFF");
-      root.style.setProperty("--feed-surface", "#FAFAFB");
+      root.style.setProperty("--canvas", preset === "soft_charcoal" ? "#F2F4F7" : "#FFFFFF");
+      root.style.setProperty("--grouped-canvas", preset === "linuxdo_web" ? "#F5F6F7" : preset === "soft_charcoal" ? "#EAECEF" : "#FFFFFF");
+      root.style.setProperty("--card-surface", preset === "soft_charcoal" ? "#F7F8FA" : "#FFFFFF");
+      root.style.setProperty("--feed-surface", preset === "linuxdo_web" ? "#F5F6F7" : preset === "soft_charcoal" ? "#EAECEF" : "#FAFAFB");
       root.style.setProperty("--selected-card-bg", "#F2F4F7");
       root.style.setProperty("--selected-card-border", "transparent");
-      root.style.setProperty("--subtle-surface", "#F3F4F6");
-      root.style.setProperty("--nav-bar-surface", "#F7F8FA");
+      root.style.setProperty("--subtle-surface", preset === "linuxdo_web" ? "#F5F6F7" : "#F3F4F6");
+      root.style.setProperty("--nav-bar-surface", preset === "linuxdo_web" ? "#FFFFFF" : "#F7F8FA");
       root.style.setProperty("--tonal-pill", "#EEF0F4");
       root.style.setProperty("--on-tonal-pill", "#111827");
-      root.style.setProperty("--ink-primary", "#111827");
-      root.style.setProperty("--ink-body", "#1F2937");
+      root.style.setProperty("--ink-primary", preset === "linuxdo_web" ? "#222222" : "#111827");
+      root.style.setProperty("--ink-body", preset === "linuxdo_web" ? "#222222" : "#1F2937");
       root.style.setProperty("--ink-secondary", "#525866");
       root.style.setProperty("--ink-tertiary", "#687080");
-      root.style.setProperty("--hairline", "#E9ECF0");
+      root.style.setProperty("--hairline", preset === "linuxdo_web" ? "#E5E7EB" : "#E9ECF0");
       root.style.setProperty("--hairline-soft", "#F0F2F5");
+      root.style.setProperty("--code-bg", preset === "linuxdo_web" ? "#F5F6F7" : "#F3F4F6");
       root.style.setProperty("--publish-btn-fg", "#FFFFFF");
       root.style.setProperty("--hover-overlay", "rgba(17, 24, 39, 0.04)");
       root.style.setProperty("--press-overlay", "rgba(17, 24, 39, 0.07)");
@@ -271,33 +351,78 @@ export function applyPaletteToDocument(
     root.style.setProperty("--error-fg", "#F87171");
     root.style.setProperty("--error-bg", "rgba(248, 113, 113, 0.11)");
     root.style.setProperty("--error-border", "rgba(248, 113, 113, 0.68)");
-    root.style.setProperty("--canvas", "#161A23");
-    root.style.setProperty("--grouped-canvas", "#161A23");
-    root.style.setProperty("--card-surface", "#161A23");
-    root.style.setProperty("--feed-surface", "#11141B");
-    root.style.setProperty("--selected-card-bg", "#1C212E");
+    if (preset === "linuxdo_web") {
+      root.style.setProperty("--canvas", "#222222");
+      root.style.setProperty("--grouped-canvas", "#1E1E1E");
+      root.style.setProperty("--card-surface", "#2A2A2A");
+      root.style.setProperty("--feed-surface", "#222222");
+      root.style.setProperty("--selected-card-bg", "#313131");
+      root.style.setProperty("--subtle-surface", "#1C1C1C");
+      root.style.setProperty("--nav-bar-surface", "#1C1C1C");
+      root.style.setProperty("--tonal-pill", "#363636");
+      root.style.setProperty("--on-tonal-pill", "#DDDDDD");
+      root.style.setProperty("--ink-primary", "#DDDDDD");
+      root.style.setProperty("--ink-body", "#D2D2D2");
+      root.style.setProperty("--ink-secondary", "#9A9A9A");
+      root.style.setProperty("--ink-tertiary", "#7E7E7E");
+      root.style.setProperty("--hairline", "#383838");
+      root.style.setProperty("--hairline-soft", "#2F2F2F");
+      root.style.setProperty("--code-bg", "#1B1B1B");
+      root.style.setProperty(
+        "--active-chip-bg",
+        `color-mix(in srgb, ${opt.darkChipText} 14%, #2A2A2A)`
+      );
+    } else if (preset === "soft_charcoal") {
+      root.style.setProperty("--canvas", "#1C2128");
+      root.style.setProperty("--grouped-canvas", "#191E24");
+      root.style.setProperty("--card-surface", "#22272E");
+      root.style.setProperty("--feed-surface", "#1C2128");
+      root.style.setProperty("--selected-card-bg", "#292F38");
+      root.style.setProperty("--subtle-surface", "#272D36");
+      root.style.setProperty("--nav-bar-surface", "#171B21");
+      root.style.setProperty("--tonal-pill", "#2D333B");
+      root.style.setProperty("--on-tonal-pill", "#DCE3EA");
+      root.style.setProperty("--ink-primary", "#DCE3EA");
+      root.style.setProperty("--ink-body", "#CDD5DF");
+      root.style.setProperty("--ink-secondary", "#909DAB");
+      root.style.setProperty("--ink-tertiary", "#768390");
+      root.style.setProperty("--hairline", "#373E47");
+      root.style.setProperty("--hairline-soft", "#2D333B");
+      root.style.setProperty("--code-bg", "#191E24");
+      root.style.setProperty(
+        "--active-chip-bg",
+        `color-mix(in srgb, ${opt.darkChipText} 14%, #22272E)`
+      );
+    } else {
+      root.style.setProperty("--canvas", "#161A23");
+      root.style.setProperty("--grouped-canvas", "#161A23");
+      root.style.setProperty("--card-surface", "#161A23");
+      root.style.setProperty("--feed-surface", "#11141B");
+      root.style.setProperty("--selected-card-bg", "#1C212E");
+      root.style.setProperty("--subtle-surface", "#1B202B");
+      root.style.setProperty("--nav-bar-surface", "#0C0E13");
+      root.style.setProperty("--tonal-pill", "#212735");
+      root.style.setProperty("--on-tonal-pill", "#DADBDF");
+      root.style.setProperty("--ink-primary", "#DADBDF");
+      root.style.setProperty("--ink-body", "#C9CBCF");
+      root.style.setProperty("--ink-secondary", "#9297A3");
+      root.style.setProperty("--ink-tertiary", "#6F7582");
+      root.style.setProperty("--hairline", "rgba(255, 255, 255, 0.058)");
+      root.style.setProperty("--hairline-soft", "rgba(255, 255, 255, 0.042)");
+      root.style.setProperty("--code-bg", "#1B202B");
+      root.style.setProperty(
+        "--active-chip-bg",
+        `color-mix(in srgb, ${opt.darkChipText} 12%, #1B202B)`
+      );
+    }
     root.style.setProperty(
       "--selected-card-border",
       `color-mix(in srgb, ${opt.darkChipText} 22%, rgba(255, 255, 255, 0.05))`
     );
-    root.style.setProperty("--subtle-surface", "#1B202B");
-    root.style.setProperty("--nav-bar-surface", "#0C0E13");
-    root.style.setProperty("--tonal-pill", "#212735");
-    root.style.setProperty("--on-tonal-pill", "#DADBDF");
-    root.style.setProperty("--ink-primary", "#DADBDF");
-    root.style.setProperty("--ink-body", "#C9CBCF");
-    root.style.setProperty("--ink-secondary", "#9297A3");
-    root.style.setProperty("--ink-tertiary", "#6F7582");
-    root.style.setProperty("--hairline", "rgba(255, 255, 255, 0.058)");
-    root.style.setProperty("--hairline-soft", "rgba(255, 255, 255, 0.042)");
     root.style.setProperty("--accent", opt.darkChipText);
     root.style.setProperty("--brand-gold", opt.darkChipText);
     root.style.setProperty("--logo-do", "#F59E0B");
     root.style.setProperty("--tab-indicator", opt.darkChipText);
-    root.style.setProperty(
-      "--active-chip-bg",
-      `color-mix(in srgb, ${opt.darkChipText} 12%, #1B202B)`
-    );
     root.style.setProperty("--active-chip-text", opt.darkChipText);
     root.style.setProperty("--publish-btn-bg", opt.darkChipText);
     root.style.setProperty("--publish-btn-fg", "#111827");
@@ -307,25 +432,62 @@ export function applyPaletteToDocument(
     root.style.setProperty("--solved-bg", "rgba(52, 211, 153, 0.13)");
     root.style.setProperty("--solved-rail", "rgba(52, 211, 153, 0.62)");
   } else {
-    root.style.setProperty("--canvas", "#F4F6F8");
-    root.style.setProperty("--grouped-canvas", "#F4F6F8");
-    root.style.setProperty("--card-surface", "#F8F9FB");
-    root.style.setProperty("--feed-surface", "#ECEEF2");
-    root.style.setProperty("--selected-card-bg", "#FAFBFD");
+    if (preset === "linuxdo_web") {
+      root.style.setProperty("--canvas", "#FFFFFF");
+      root.style.setProperty("--grouped-canvas", "#F5F6F7");
+      root.style.setProperty("--card-surface", "#FFFFFF");
+      root.style.setProperty("--feed-surface", "#F5F6F7");
+      root.style.setProperty("--selected-card-bg", "#F0F4F8");
+      root.style.setProperty("--subtle-surface", "#F5F6F7");
+      root.style.setProperty("--nav-bar-surface", "#FFFFFF");
+      root.style.setProperty("--tonal-pill", "#EAECEF");
+      root.style.setProperty("--on-tonal-pill", "#222222");
+      root.style.setProperty("--ink-primary", "#222222");
+      root.style.setProperty("--ink-body", "#222222");
+      root.style.setProperty("--ink-secondary", "#646464");
+      root.style.setProperty("--ink-tertiary", "#7A7A7A");
+      root.style.setProperty("--hairline", "#E5E7EB");
+      root.style.setProperty("--hairline-soft", "#EEF0F3");
+      root.style.setProperty("--code-bg", "#F5F6F7");
+    } else if (preset === "soft_charcoal") {
+      root.style.setProperty("--canvas", "#F2F4F7");
+      root.style.setProperty("--grouped-canvas", "#EAECEF");
+      root.style.setProperty("--card-surface", "#F7F8FA");
+      root.style.setProperty("--feed-surface", "#EAECEF");
+      root.style.setProperty("--selected-card-bg", "#FFFFFF");
+      root.style.setProperty("--subtle-surface", "#E4E7EC");
+      root.style.setProperty("--nav-bar-surface", "#E9ECF1");
+      root.style.setProperty("--tonal-pill", "#DCE0E6");
+      root.style.setProperty("--on-tonal-pill", "#1D242E");
+      root.style.setProperty("--ink-primary", "#1D242E");
+      root.style.setProperty("--ink-body", "#2A323F");
+      root.style.setProperty("--ink-secondary", "#545E6D");
+      root.style.setProperty("--ink-tertiary", "#6B7585");
+      root.style.setProperty("--hairline", "#D5DAE2");
+      root.style.setProperty("--hairline-soft", "#E1E5EC");
+      root.style.setProperty("--code-bg", "#EAECEF");
+    } else {
+      root.style.setProperty("--canvas", "#F4F6F8");
+      root.style.setProperty("--grouped-canvas", "#F4F6F8");
+      root.style.setProperty("--card-surface", "#F8F9FB");
+      root.style.setProperty("--feed-surface", "#ECEEF2");
+      root.style.setProperty("--selected-card-bg", "#FAFBFD");
+      root.style.setProperty("--subtle-surface", "#E5E7EB");
+      root.style.setProperty("--nav-bar-surface", "#E5E7EB");
+      root.style.setProperty("--tonal-pill", "#DFE1E5");
+      root.style.setProperty("--on-tonal-pill", "#161A22");
+      root.style.setProperty("--ink-primary", "#161A22");
+      root.style.setProperty("--ink-body", "#242933");
+      root.style.setProperty("--ink-secondary", "#4F5665");
+      root.style.setProperty("--ink-tertiary", "#5F6776");
+      root.style.setProperty("--hairline", "rgba(15, 23, 42, 0.088)");
+      root.style.setProperty("--hairline-soft", "rgba(15, 23, 42, 0.062)");
+      root.style.setProperty("--code-bg", "#E5E7EB");
+    }
     root.style.setProperty(
       "--selected-card-border",
       `color-mix(in srgb, ${opt.lightChipText} 22%, rgba(15, 23, 42, 0.08))`
     );
-    root.style.setProperty("--subtle-surface", "#E5E7EB");
-    root.style.setProperty("--nav-bar-surface", "#E5E7EB");
-    root.style.setProperty("--tonal-pill", "#DFE1E5");
-    root.style.setProperty("--on-tonal-pill", "#161A22");
-    root.style.setProperty("--ink-primary", "#161A22");
-    root.style.setProperty("--ink-body", "#242933");
-    root.style.setProperty("--ink-secondary", "#4F5665");
-    root.style.setProperty("--ink-tertiary", "#5F6776");
-    root.style.setProperty("--hairline", "rgba(15, 23, 42, 0.088)");
-    root.style.setProperty("--hairline-soft", "rgba(15, 23, 42, 0.062)");
     root.style.setProperty("--accent", opt.lightChipText);
     root.style.setProperty("--brand-gold", opt.key === "OFFICIAL_GOLD" ? "#936000" : opt.lightChipText);
     root.style.setProperty("--logo-do", "#E58E09");

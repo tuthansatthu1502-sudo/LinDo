@@ -454,12 +454,13 @@ describe("LD-023: Official Reader Mode Fusion (TopicMap, Linear Bidirectional Re
     });
     expect(onNavigateTopicLink).toHaveBeenCalledWith(9988, 1, "关联站内讨论帖", 1);
 
-    // 2. Persistent wide mini-timeline on right scrubber rail
-    const miniTimeline = el.querySelector<HTMLElement>(
-      '[data-testid="reader-persistent-mini-timeline"]'
-    );
-    expect(miniTimeline).not.toBeNull();
-    expect(miniTimeline!.textContent).toContain("/ 5");
+    // 2. Unified 3-segment bottom floor capsule replaces right-edge vertical scrubber rail
+    expect(el.querySelector('[data-testid="reader-persistent-mini-timeline"]')).toBeNull();
+    const floorCapsule = el.querySelector<HTMLElement>('[data-testid="reader-floor-capsule"]');
+    expect(floorCapsule).not.toBeNull();
+    expect(floorCapsule!.querySelector('[data-testid="reader-quick-back-to-top-btn"]')).not.toBeNull();
+    expect(floorCapsule!.querySelector('[data-testid="reader-floor-counter-center"]')?.textContent).toContain("/ 5");
+    expect(floorCapsule!.querySelector('[data-testid="reader-quick-jump-to-bottom-btn"]')).not.toBeNull();
 
     // 3. Upward in-place parent expansion on #4 (in-memory #3 -> 0 HTTP requests, no scroll jump)
     expect(requestedCalls).toHaveLength(0);
@@ -547,7 +548,8 @@ describe("LD-023: Official Reader Mode Fusion (TopicMap, Linear Bidirectional Re
     expect(toggleBtn().getAttribute("aria-pressed")).toBe("false");
     expect(mainEl().getAttribute("data-immersive-reader")).toBe("false");
     expect(el.querySelector(".lindo-signature-img")).not.toBeNull();
-    expect(el.querySelector('[data-testid="reader-persistent-mini-timeline"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="reader-floor-capsule"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="reader-persistent-mini-timeline"]')).toBeNull();
 
     // Activate via Ctrl+Alt+R shortcut
     await act(async () => {
@@ -563,9 +565,8 @@ describe("LD-023: Official Reader Mode Fusion (TopicMap, Linear Bidirectional Re
     });
     expect(toggleBtn().getAttribute("aria-pressed")).toBe("true");
     expect(mainEl().getAttribute("data-immersive-reader")).toBe("true");
-    // Post signature and persistent mini-timeline are hidden in distraction-free immersive mode
+    // Post signature is hidden in distraction-free immersive mode
     expect(el.querySelector(".lindo-signature-img")).toBeNull();
-    expect(el.querySelector('[data-testid="reader-persistent-mini-timeline"]')).toBeNull();
 
     // Open typography popover (portaled to document.body, height: auto, never .lindo-reader-glass)
     await act(async () => {

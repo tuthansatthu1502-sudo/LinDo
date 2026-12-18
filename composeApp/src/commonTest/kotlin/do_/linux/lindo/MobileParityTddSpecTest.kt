@@ -13,7 +13,9 @@ import do_.linux.lindo.core.render.MarkdownPreview
 import do_.linux.lindo.core.render.PostBlockNode
 import do_.linux.lindo.core.site.AdvancedSearchFilter
 import do_.linux.lindo.core.site.AuthorFeedbackSpec
+import do_.linux.lindo.core.site.PastedLinuxDoLinkTarget
 import do_.linux.lindo.core.site.buildAdvancedSearchQuery
+import do_.linux.lindo.core.site.extractPastedLinuxDoTopicLink
 import do_.linux.lindo.core.site.parseShortPostPermalink
 import do_.linux.lindo.ui.parseSmartTopicUrlTarget
 import java.io.File
@@ -49,6 +51,36 @@ class MobileParityTddSpecTest {
         assertEquals(9876543, parseShortPostPermalink("https://linux.do/p/9876543"))
         assertEquals(9876543, parseShortPostPermalink("/p/9876543"))
         assertNull(parseShortPostPermalink("https://example.com/p/9876543"))
+
+        assertEquals(
+            PastedLinuxDoLinkTarget.Topic(3328943, null, "https://linux.do/t/topic/3328943"),
+            extractPastedLinuxDoTopicLink("https://linux.do/t/topic/3328943")
+        )
+        assertEquals(
+            PastedLinuxDoLinkTarget.Topic(3328943, 28, "https://linux.do/t/3328943/28?u=lucas"),
+            extractPastedLinuxDoTopicLink("linux.do/t/3328943/28?u=lucas")
+        )
+        assertEquals(
+            PastedLinuxDoLinkTarget.Topic(3328943, 16, "https://www.linux.do/t/阿里云抽奖/3328943#post_16"),
+            extractPastedLinuxDoTopicLink("https://www.linux.do/t/阿里云抽奖/3328943#post_16")
+        )
+        assertEquals(
+            PastedLinuxDoLinkTarget.Topic(3328943, 999_999, "https://linux.do/t/topic/3328943/last"),
+            extractPastedLinuxDoTopicLink("https://linux.do/t/topic/3328943/last")
+        )
+        assertEquals(
+            PastedLinuxDoLinkTarget.Topic(3328943, 28, "https://linux.do/t/topic/3328943/28?u=lucas"),
+            extractPastedLinuxDoTopicLink("【好帖】快看 https://linux.do/t/topic/3328943/28?u=lucas，绝了！")
+        )
+        assertEquals(
+            PastedLinuxDoLinkTarget.Post(987654, "https://linux.do/p/987654"),
+            extractPastedLinuxDoTopicLink("[查看楼层](https://linux.do/p/987654)")
+        )
+        assertNull(extractPastedLinuxDoTopicLink("linux.do 每日签到"))
+        assertNull(extractPastedLinuxDoTopicLink("https://notlinux.do/t/topic/3328943"))
+        assertNull(extractPastedLinuxDoTopicLink("https://connect.linux.do/t/topic/3328943"))
+        assertNull(extractPastedLinuxDoTopicLink("https://linux.do/login"))
+        assertNull(extractPastedLinuxDoTopicLink("https://linux.do/u/lucas"))
     }
 
     @Test

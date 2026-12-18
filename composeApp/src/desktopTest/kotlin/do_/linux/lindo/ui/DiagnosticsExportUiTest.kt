@@ -64,22 +64,21 @@ class DiagnosticsExportUiTest {
                 DebugDiagnosticsSheet {}
             }
         }
-        for (tab in listOf("认证", "网络", "系统", "崩溃", "全部")) {
-            onNodeWithText(tab).performClick()
-            if (tab == "认证") captureVerificationScreenshot("forum-diagnostics-auth")
-            onNodeWithTag("debug_copy_logs_btn").assertDoesNotExist()
-            reports.clear()
-            onNodeWithTag("debug_export_logs_btn").performClick()
-            onNodeWithText("导出日志？").assertExists()
-            assertTrue(reports.isEmpty())
-            onNodeWithTag("diagnostic_export_confirm").performClick()
-            reports.single().let { report ->
-                assertTrue(report.contains("auth-only"))
-                assertTrue(report.contains("HTTP 429 cfMitigated=challenge"))
-                assertTrue(report.contains("verify ended"))
-                assertTrue(report.contains("openTopic"))
-                assertFalse(report.contains("private-test"))
-            }
+        onNodeWithText("导出诊断日志").assertIsDisplayed()
+        onNodeWithTag("debug_copy_logs_btn").assertDoesNotExist()
+        for (legacyTab in listOf("认证", "网络", "系统", "崩溃")) {
+            onNodeWithText(legacyTab).assertDoesNotExist()
+        }
+        captureVerificationScreenshot("forum-diagnostics-auth")
+        assertTrue(reports.isEmpty())
+        onNodeWithTag("diagnostic_export_confirm").performClick()
+        waitUntil(timeoutMillis = 3000L) { reports.isNotEmpty() }
+        reports.single().let { report ->
+            assertTrue(report.contains("auth-only"))
+            assertTrue(report.contains("HTTP 429 cfMitigated=challenge"))
+            assertTrue(report.contains("verify ended"))
+            assertTrue(report.contains("openTopic"))
+            assertFalse(report.contains("private-test"))
         }
     }
 
@@ -97,9 +96,12 @@ class DiagnosticsExportUiTest {
             log.info(DiagnosticCategory.AUTH, "Session", "current-session")
             var report = ""
             log.exportSaveHandler = { _, content, done -> report = content; done(true, "已导出") }
-            setContent { DebugDiagnosticsSheet {} }
-            onNodeWithText("认证").performClick()
-            onNodeWithTag("debug_export_logs_btn").performClick()
+            val visible = mutableStateOf(true)
+            setContent {
+                if (visible.value) {
+                    DebugDiagnosticsSheet { visible.value = false }
+                }
+            }
             onNodeWithText("全部时间").performClick()
             for (label in listOf("近 1 小时", "近 6 小时", "近 24 小时", "近 7 天", "近 30 天")) {
                 onNodeWithText(label).assertExists()
@@ -110,8 +112,11 @@ class DiagnosticsExportUiTest {
             waitUntil(timeoutMillis = 3000L) { report.isNotBlank() }
             assertFalse("older-session" in report || "older-step" in report)
             assertTrue("current-session" in report && "current-step" in report && "boundary-429" in report)
-            onNodeWithTag("debug_export_logs_btn").performClick()
-            onNodeWithText("全部时间").assertExists()
+            visible.value = false
+            waitForIdle()
+            visible.value = true
+            waitForIdle()
+            onNodeWithText("全部时间").assertIsSelected()
             onNodeWithTag("diagnostic_export_confirm").performClick()
             waitUntil(timeoutMillis = 3000L) { "older-session" in report && "older-step" in report }
         }
@@ -158,25 +163,35 @@ class DiagnosticsExportUiTest {
                 200 to """{"id":37,"url":"https://linux.do/uploads/default/original/1X/log.txt","original_filename":"log.txt"}"""
             }
             val lite = mutableStateOf(false)
+            val sheetOpen = mutableStateOf(false)
             setContent {
                 val style = if (lite.value) LinDoVisualStyle.LIGHTWEIGHT else LinDoVisualStyle.STANDARD
                 CompositionLocalProvider(LocalPalette provides buildLinDoPalette(isDark = !lite.value, visualStyle = style)) {
-                    DebugDiagnosticsSheet(onChat = { community.open("https://linux.do/chat/c/-/$it") }) {}
+                    if (sheetOpen.value) {
+                        DebugDiagnosticsSheet(onChat = { community.open("https://linux.do/chat/c/-/$it") }) {
+                            sheetOpen.value = false
+                        }
+                    }
                 }
             }
-            fun open() {
-                onNodeWithTag("debug_export_logs_btn").performClick()
-                onNodeWithText("导出并发给 @jedilus").assertIsOn()
+            fun reopen() {
+                sheetOpen.value = false
+                waitForIdle()
+                sheetOpen.value = true
+                waitForIdle()
+                onNodeWithText("同时发送给 @jedilus").assertIsOn()
                 onNodeWithText("导出并发送").assertIsDisplayed()
                 onNodeWithText("全部分类 · 已脱敏").assertDoesNotExist()
                 onNodeWithText("获得附件链接", substring = true).assertDoesNotExist()
             }
+            reopen()
             captureVerificationScreenshot("diagnostics-dark")
-            open()
             captureVerificationScreenshot("diagnostics-send-confirm")
             onNodeWithText("取消").performClick()
+            waitForIdle()
+            assertFalse(sheetOpen.value)
             assertTrue(steps.isEmpty())
-            open()
+            reopen()
             onNodeWithTag("diagnostic_export_confirm").performClick()
             waitForIdle()
             assertEquals(listOf("save"), steps.toList())
@@ -184,17 +199,17 @@ class DiagnosticsExportUiTest {
             onNodeWithTag("diagnostic_status_success").assertDoesNotExist()
             savedOk = true
             lite.value = true
-            open()
+            reopen()
             onNodeWithTag("diagnostic_status_info").assertDoesNotExist()
             captureVerificationScreenshot("diagnostics-send-lightweight")
-            onNodeWithText("导出并发给 @jedilus").performClick()
-            onNodeWithText("导出并发给 @jedilus").assertIsOff()
+            onNodeWithText("同时发送给 @jedilus").performClick()
+            onNodeWithText("同时发送给 @jedilus").assertIsOff()
             onNodeWithText("导出").assertIsDisplayed()
             onNodeWithTag("diagnostic_export_confirm").performClick()
             waitForIdle()
             assertEquals(listOf("save", "save"), steps.toList())
             onNodeWithTag("diagnostic_status_success").assertIsDisplayed()
-            open()
+            reopen()
             onNodeWithTag("diagnostic_status_success").assertDoesNotExist()
             onNodeWithTag("diagnostic_export_confirm").performClick()
             waitUntil(timeoutMillis = 6000L) { community.channel != null }

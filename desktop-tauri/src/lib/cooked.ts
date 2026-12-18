@@ -1735,6 +1735,8 @@ function normalizeInternalForumUrl(rawHref: string): URL | null {
       clean = `https:${clean}`;
     } else if (/^https?:\/\/linux\.do\/\/linux\.do\//i.test(clean)) {
       clean = clean.replace(/^https?:\/\/linux\.do\/\/linux\.do\//i, "https://linux.do/");
+    } else if (/^(?:www\.)?linux\.do(?=[/?#]|$)/i.test(clean)) {
+      clean = `https://${clean}`;
     }
     const u = new URL(clean, "https://linux.do");
     const host = u.hostname.toLowerCase();
@@ -1750,19 +1752,74 @@ export function parseInternalTopicLink(href: string): { topicId: number; postNum
   const u = normalizeInternalForumUrl(href);
   if (!u) return null;
   const pathname = u.pathname.replace(/\/{2,}/g, "/");
-  // Match bare numeric `/t/{topicId}` or `/t/{topicId}/{postNumber}` FIRST so greedy slug never swallows `topicId`!
+  // Match bare numeric `/t/{topicId}` or `/t/{topicId}/{postNumber|last}` FIRST so greedy slug never swallows `topicId`!
   const m =
-    pathname.match(/^\/t\/(\d+)(?:\/(\d+))?\/?$/) ||
-    pathname.match(/^\/t\/[^/]+\/(\d+)(?:\/(\d+))?\/?$/);
+    pathname.match(/^\/t\/(\d+)(?:\/(\d+|last))?\/?$/i) ||
+    pathname.match(/^\/t\/[^/]+\/(\d+)(?:\/(\d+|last))?\/?$/i);
   if (!m) return null;
   const topicId = Number(m[1]);
-  if (!topicId || topicId <= 0) return null;
-  let postNumber = m[2] ? Number(m[2]) : undefined;
+  if (!Number.isSafeInteger(topicId) || topicId <= 0) return null;
+  let postNumber: number | undefined;
+  if (m[2]) {
+    postNumber = /^last$/i.test(m[2]) ? 999_999 : Number(m[2]);
+    if (!postNumber || !Number.isSafeInteger(postNumber) || postNumber <= 0) {
+      postNumber = undefined;
+    }
+  }
   if (!postNumber && u.hash) {
     const hm = u.hash.match(/^#post_(\d+)$/i);
-    if (hm) postNumber = Number(hm[1]);
+    if (hm && Number(hm[1]) > 0 && Number.isSafeInteger(Number(hm[1]))) {
+      postNumber = Number(hm[1]);
+    }
   }
-  return { topicId, postNumber };
+  return { topicId, ...(postNumber ? { postNumber } : {}) };
+}
+
+export type PastedLinuxDoLinkTarget =
+  | { kind: "topic"; topicId: number; postNumber?: number; matchedUrl: string }
+  | { kind: "post"; postId: number; matchedUrl: string };
+
+const PASTED_LINUXDO_LINK_TOKEN_RE =
+  /(?:^|[^A-Za-z0-9.-])((?:https?:\/\/|\/\/)?(?:www\.)?linux\.do\/(?:t|p)\/[^\s<>"'()[\]{}，。！？；：、）》】」』”’]+)/gi;
+const TRAILING_LINK_PUNCTUATION_RE = /[.,;:!?'"，。！？；：、）》】」』”’]+$/;
+
+/**
+ * Extracts a `linux.do` / `www.linux.do` topic link (`/t/...`) or short post permalink (`/p/{postId}`)
+ * pasted or typed into a search input — tolerating scheme-less `linux.do/t/...`, `#post_N`, `/last`,
+ * percent-encoded slugs, and mixed WeChat / Telegram / Feishu / Markdown share copy.
+ */
+export function extractPastedLinuxDoTopicLink(rawInput: string): PastedLinuxDoLinkTarget | null {
+  if (!rawInput || !/linux\.do\//i.test(rawInput)) return null;
+  PASTED_LINUXDO_LINK_TOKEN_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = PASTED_LINUXDO_LINK_TOKEN_RE.exec(rawInput)) !== null) {
+    const candidate = (match[1] || "").replace(TRAILING_LINK_PUNCTUATION_RE, "").trim();
+    if (!candidate) continue;
+    const normalizedUrl = normalizeInternalForumUrl(candidate);
+    if (!normalizedUrl) continue;
+    const topicHit = parseInternalTopicLink(normalizedUrl.href);
+    if (topicHit) {
+      return {
+        kind: "topic",
+        topicId: topicHit.topicId,
+        ...(topicHit.postNumber ? { postNumber: topicHit.postNumber } : {}),
+        matchedUrl: normalizedUrl.href,
+      };
+    }
+    const pathname = normalizedUrl.pathname.replace(/\/{2,}/g, "/");
+    const pm = pathname.match(/^\/p\/(\d+)\/?$/i);
+    if (pm) {
+      const postId = Number(pm[1]);
+      if (Number.isSafeInteger(postId) && postId > 0) {
+        return {
+          kind: "post",
+          postId,
+          matchedUrl: normalizedUrl.href,
+        };
+      }
+    }
+  }
+  return null;
 }
 
 export type InternalForumLinkTarget =

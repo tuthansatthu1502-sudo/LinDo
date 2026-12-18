@@ -8,6 +8,8 @@ import {
   searchCommunity,
 } from "../lib/api";
 import { GlobalSearchModal } from "../components/SecondaryScreens";
+import { extractPastedLinuxDoTopicLink } from "../lib/cooked";
+import { readRecentSearches } from "../lib/recentSearches";
 
 describe("P0-02 Global Search & User Search UX", () => {
   let root: Root | null = null;
@@ -243,5 +245,132 @@ describe("P0-02 Global Search & User Search UX", () => {
       });
     });
     expect(userQueries.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("extractPastedLinuxDoTopicLink parses bare, scheme-less, #post_N, /last, /p/id, and mixed share text while rejecting non-topic links", () => {
+    expect(extractPastedLinuxDoTopicLink("https://linux.do/t/topic/3328943")).toEqual({
+      kind: "topic",
+      topicId: 3328943,
+      matchedUrl: "https://linux.do/t/topic/3328943",
+    });
+    expect(extractPastedLinuxDoTopicLink("linux.do/t/3328943/28?u=lucas")).toEqual({
+      kind: "topic",
+      topicId: 3328943,
+      postNumber: 28,
+      matchedUrl: "https://linux.do/t/3328943/28?u=lucas",
+    });
+    expect(extractPastedLinuxDoTopicLink("https://www.linux.do/t/阿里云抽奖/3328943#post_16")).toEqual({
+      kind: "topic",
+      topicId: 3328943,
+      postNumber: 16,
+      matchedUrl: "https://www.linux.do/t/%E9%98%BF%E9%87%8C%E4%BA%91%E6%8A%BD%E5%A5%96/3328943#post_16",
+    });
+    expect(extractPastedLinuxDoTopicLink("https://linux.do/t/topic/3328943/last")).toEqual({
+      kind: "topic",
+      topicId: 3328943,
+      postNumber: 999_999,
+      matchedUrl: "https://linux.do/t/topic/3328943/last",
+    });
+    expect(
+      extractPastedLinuxDoTopicLink("【好帖推荐】快看 https://linux.do/t/topic/3328943/28?u=lucas，绝了！")
+    ).toEqual({
+      kind: "topic",
+      topicId: 3328943,
+      postNumber: 28,
+      matchedUrl: "https://linux.do/t/topic/3328943/28?u=lucas",
+    });
+    expect(extractPastedLinuxDoTopicLink("[查看楼层](https://linux.do/p/987654)")).toEqual({
+      kind: "post",
+      postId: 987654,
+      matchedUrl: "https://linux.do/p/987654",
+    });
+
+    expect(extractPastedLinuxDoTopicLink("linux.do 每日签到")).toBeNull();
+    expect(extractPastedLinuxDoTopicLink("https://notlinux.do/t/topic/3328943")).toBeNull();
+    expect(extractPastedLinuxDoTopicLink("https://connect.linux.do/t/topic/3328943")).toBeNull();
+    expect(extractPastedLinuxDoTopicLink("https://linux.do/login")).toBeNull();
+    expect(extractPastedLinuxDoTopicLink("https://linux.do/u/lucas")).toBeNull();
+  });
+
+  it("GlobalSearchModal recognizes pasted linux.do topic & /p/ links with instant Enter/click direct jump, 0 /search.json calls, and clean RecentSearches", async () => {
+    mockWindows("main");
+    const searchCalls: string[] = [];
+    const postLookupCalls: string[] = [];
+    mockIPC(async (cmd, args: any) => {
+      if (cmd !== "site_request") return {};
+      const url = new URL(args.url);
+      if (url.pathname === "/search.json") {
+        searchCalls.push(url.href);
+        return { status: 200, body: JSON.stringify({ posts: [], topics: [] }) };
+      }
+      if (url.pathname === "/posts/987654.json") {
+        postLookupCalls.push(url.href);
+        return {
+          status: 200,
+          body: JSON.stringify({ id: 987654, topic_id: 445566, post_number: 19 }),
+        };
+      }
+      return { status: 200, body: "{}" };
+    });
+
+    const selected: Array<{ tid: number; floor?: number }> = [];
+    let closedCount = 0;
+    const owner = "test:direct-link-jump";
+    const container = mount(
+      React.createElement(GlobalSearchModal, {
+        historyOwner: owner,
+        onSelectHit: (tid, _title, floor) => selected.push({ tid, floor }),
+        onClose: () => {
+          closedCount += 1;
+        },
+      })
+    );
+
+    const setInputValue = (el: HTMLInputElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    const mainInput = container.querySelector<HTMLInputElement>('input[type="text"]')!;
+
+    // 1. Paste mixed WeChat share text with topic + floor -> direct-jump card renders immediately
+    await act(async () => {
+      setInputValue(mainInput, "【抽奖】看看 https://linux.do/t/topic/3328943/28?u=lucas 绝了！");
+    });
+    const directCard = container.querySelector<HTMLButtonElement>('[data-testid="search-direct-topic-link"]');
+    expect(directCard).toBeTruthy();
+    expect(directCard!.textContent).toContain("直达帖子 #3328943 · 第 28 楼");
+
+    // Press Enter -> opens topic #3328943 floor 28, closes modal, 0 /search.json, 0 RecentSearches pollution
+    await act(async () => {
+      mainInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(selected).toEqual([{ tid: 3328943, floor: 28 }]);
+    expect(closedCount).toBe(1);
+    expect(searchCalls).toEqual([]);
+    expect(readRecentSearches(owner)).toEqual([]);
+
+    // 2. Paste short post permalink `/p/987654` and click direct-jump row -> resolves via /posts/987654.json
+    await act(async () => {
+      setInputValue(mainInput, "linux.do/p/987654");
+    });
+    const postCard = container.querySelector<HTMLButtonElement>('[data-testid="search-direct-topic-link"]')!;
+    expect(postCard.textContent).toContain("直达楼层短链 #987654");
+    await act(async () => {
+      postCard.click();
+    });
+    await act(async () => {
+      await vi.waitFor(() => {
+        expect(selected).toEqual([
+          { tid: 3328943, floor: 28 },
+          { tid: 445566, floor: 19 },
+        ]);
+      });
+    });
+    expect(postLookupCalls).toHaveLength(1);
+    expect(searchCalls).toEqual([]);
+    expect(closedCount).toBe(2);
+    expect(readRecentSearches(owner)).toEqual([]);
   });
 });

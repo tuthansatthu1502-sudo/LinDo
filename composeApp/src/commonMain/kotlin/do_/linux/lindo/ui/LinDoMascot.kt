@@ -1,5 +1,4 @@
 package do_.linux.lindo.ui
-
 import do_.linux.lindo.core.copy.platformCopy
 
 import androidx.compose.foundation.Canvas
@@ -571,7 +570,7 @@ fun LinDoStatePanel(
     val isConnectionOrTimeoutFailure = errorKind == UiErrorKind.TRANSIENT_RECOVERABLE &&
         !hasActiveCountdown &&
         !displayMessage.contains("频繁") &&
-        !displayMessage.contains("限流")
+        !displayMessage.contains(platformCopy("限流", "Giới hạn tần suất"))
     val offerSmartEchRecovery = state == LinDoMascotState.NetworkError &&
         isConnectionOrTimeoutFailure &&
         !isPermissionOrAuth &&
@@ -633,16 +632,15 @@ internal fun ChallengeLoopGuidanceNotice(
     val openWeb = LocalOpenInAppWebUrl.current
     val env = NetworkPolicyEngine.currentChallengeLoopNetworkEnv()
     val hintText = when (env) {
-        ChallengeLoopNetworkEnv.SIDE_ROUTER_FAKE_IP ->
-            platformCopy("近期多次验证。检测到 Fake-IP，请检查 linux.do 和 challenges.cloudflare.com 是否使用同一出口。", "Gần đây phải xác minh nhiều lần. Phát hiện Fake-IP, hãy kiểm tra linux.do và challenges.cloudflare.com có dùng cùng một đường ra không.")
+        ChallengeLoopNetworkEnv.SIDE_ROUTER_FAKE_IP,
         ChallengeLoopNetworkEnv.LOCAL_VPN,
         ChallengeLoopNetworkEnv.SYSTEM_PROXY ->
-            platformCopy("近期多次验证。请检查代理或 VPN 的分流规则，验证期间尽量保持同一出口。", "Gần đây phải xác minh nhiều lần. Hãy kiểm tra quy tắc chia luồng của proxy hoặc VPN, giữ cùng một đường ra trong lúc xác minh.")
+            platformCopy("近期多次触发安全验证，当前网络出口可能波动，建议切换更稳定的网络节点或稍后再试。", "Gần đây liên tục kích hoạt xác minh bảo mật, cổng mạng hiện tại có thể chập chờn, nên đổi nút mạng ổn định hơn hoặc thử lại sau.")
         ChallengeLoopNetworkEnv.DIRECT ->
             if (do_.linux.lindo.core.network.EchRoutingPolicy.snapshot.active) {
-                platformCopy("近期多次验证。当前为直连/ECH 通道（已自动为您切换边缘节点），建议稍缓连续刷新；若路由器已开启透明代理（Redir-Host），请在网络设置切换为「跟随系统网络」。若仍反复出现，请导出全部诊断日志。", "Gần đây phải xác minh nhiều lần. Đang dùng kênh trực tiếp/ECH (đã tự chuyển nút biên). Hãy giảm tần suất làm mới; nếu bộ định tuyến bật proxy trong suốt (Redir-Host), hãy chọn «Theo mạng hệ thống» trong Cài đặt mạng. Nếu vẫn lặp lại, hãy xuất toàn bộ nhật ký chẩn đoán.")
+                platformCopy("近期多次触发安全验证。已自动为您切换直连边缘节点，建议稍缓连续刷新；若仍反复出现，可导出诊断日志以便排查。", "Gần đây liên tục kích hoạt xác minh bảo mật. Đã tự chuyển sang nút biên kết nối trực tiếp, nên hãm việc làm mới liên tục; nếu vẫn tái diễn, có thể xuất nhật ký chẩn đoán để kiểm tra.")
             } else {
-                platformCopy("近期多次验证。运营商共享出口高频请求可能触发限流验证，建议暂停刷新 30 秒或切换网络；若验证后仍反复出现，请导出全部诊断日志以便排查。", "Gần đây phải xác minh nhiều lần. Đường ra dùng chung của nhà mạng gửi nhiều yêu cầu có thể bị giới hạn và yêu cầu xác minh. Hãy ngừng làm mới 30 giây hoặc đổi mạng; nếu vẫn lặp lại sau khi xác minh, hãy xuất toàn bộ nhật ký chẩn đoán để kiểm tra.")
+                platformCopy("近期多次触发安全验证，建议稍缓连续刷新或切换网络；若仍反复出现，可导出诊断日志以便排查。", "Gần đây liên tục kích hoạt xác minh bảo mật, nên hãm làm mới liên tục hoặc đổi mạng; nếu vẫn tái diễn, có thể xuất nhật ký chẩn đoán để kiểm tra.")
             }
     }
     Column(
@@ -880,9 +878,8 @@ fun LinDoLoadFailure(
         )
     val isGuestLogin = !isSiteVerify &&
         !offerDualVerifyAndRetry &&
-        !isAuthorized &&
         requestGuestLogin != null &&
-        (errorKind == UiErrorKind.GUEST_LOGIN_REQUIRED || message.isAuthOrPermissionError())
+        (errorKind == UiErrorKind.GUEST_LOGIN_REQUIRED || (!isAuthorized && message.isAuthOrPermissionError()))
     val highlightAction = isSiteVerify || isGuestLogin
     val actionColor = if (highlightAction) palette.activeChipText else secondaryText
     Row(

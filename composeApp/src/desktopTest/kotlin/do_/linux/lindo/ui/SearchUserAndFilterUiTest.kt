@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.InternalTestApi
 import androidx.compose.ui.test.runInternalSkikoComposeUiTest
@@ -143,5 +144,69 @@ class SearchUserAndFilterUiTest {
             waitUntil(timeoutMillis = 5000) { searchUrls.size > beforePickAuthor }
             assertTrue(searchUrls.last().contains("%40wpd_dev"))
             assertTrue(userUrls.isNotEmpty())
+        }
+
+    @Test
+    @OptIn(InternalTestApi::class, androidx.compose.ui.InternalComposeUiApi::class)
+    fun searchRecognizesPastedLinuxDoTopicAndPostLinksWithoutSearchApiOrRecentHistoryPollution() =
+        runInternalSkikoComposeUiTest(
+            width = 520, height = 820, coroutineDispatcher = StandardTestDispatcher()
+        ) {
+            val searchUrls = CopyOnWriteArrayList<String>()
+            val postLookupUrls = CopyOnWriteArrayList<String>()
+            UserApiKeyAuthManager.requireBrowserTransportOnly = true
+            UserApiKeyAuthManager.webViewHttpExecutor = { url, _, _, _ ->
+                when {
+                    url.contains("/search.json") -> {
+                        searchUrls.add(url)
+                        200 to """{"posts":[],"topics":[]}"""
+                    }
+                    url.contains("/posts/987654.json") -> {
+                        postLookupUrls.add(url)
+                        200 to """{"id":987654,"topic_id":445566,"post_number":19}"""
+                    }
+                    else -> 200 to "{}"
+                }
+            }
+
+            val selectedHits = CopyOnWriteArrayList<Pair<Int, Int?>>()
+            val owner = "test:direct-topic-link"
+            setContent {
+                val palette = buildLinDoPalette(isDark = false, visualStyle = LinDoVisualStyle.STANDARD)
+                CompositionLocalProvider(
+                    LocalPalette provides palette,
+                    LocalLinDoAnimations provides false
+                ) {
+                    GlobalSearchModalSheet(
+                        initialQuery = "",
+                        historyOwner = owner,
+                        onDismiss = {},
+                        onSelectResult = { tid, _, postNum -> selectedHits.add(tid to postNum) }
+                    )
+                }
+            }
+
+            // 1. Paste mixed WeChat share text containing a linux.do topic+floor URL
+            onNode(hasSetTextAction()).performTextInput("【抽奖】看看 https://linux.do/t/topic/3328943/28?u=lucas 绝了")
+            onNodeWithTag("search_direct_topic_link").assertIsDisplayed()
+            onNodeWithText("直达帖子 #3328943 · 第 28 楼").assertIsDisplayed()
+            onNodeWithText("直达").assertIsDisplayed()
+
+            // IME Search opens topic #3328943 floor 28 with 0 /search.json calls and clean RecentSearches
+            onNode(hasSetTextAction()).performImeAction()
+            assertEquals(listOf(3328943 to 28), selectedHits.toList())
+            assertTrue(searchUrls.isEmpty())
+            assertTrue(RecentSearches.entries(owner).isEmpty())
+
+            // 2. Replace with scheme-less short post permalink `linux.do/p/987654` and click direct-jump card
+            onNode(hasSetTextAction()).performTextClearance()
+            onNode(hasSetTextAction()).performTextInput("linux.do/p/987654")
+            onNodeWithText("直达楼层短链 #987654").assertIsDisplayed()
+            onNodeWithTag("search_direct_topic_link").performClick()
+            waitUntil(timeoutMillis = 5000) { selectedHits.size == 2 }
+            assertEquals(listOf(3328943 to 28, 445566 to 19), selectedHits.toList())
+            assertEquals(1, postLookupUrls.size)
+            assertTrue(searchUrls.isEmpty())
+            assertTrue(RecentSearches.entries(owner).isEmpty())
         }
 }

@@ -660,6 +660,7 @@ describe("Desktop Native Craft & Zero-Layout-Jitter Stability", () => {
     );
     const editBtn = opPane.querySelector<HTMLButtonElement>('button[aria-label="编辑主贴"]');
     expect(editBtn).not.toBeNull();
+    expect(editBtn!.textContent?.trim()).toBe("主贴");
     await act(async () => {
       editBtn!.click();
     });

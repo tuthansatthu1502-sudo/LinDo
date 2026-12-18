@@ -43,7 +43,7 @@ enum class LinDoMessagesCopy(original: String, vietnamese: String = original) : 
     PM_TAB_SENT("已发送", "Đã gửi"),
     PM_TAB_NEW("新消息", "Mới"),
     PM_TAB_UNREAD("未读", "Chưa đọc"),
-    PM_TAB_ARCHIVE("归档", "Lưu trữ"),
+    PM_TAB_ARCHIVE("已归档", "Đã lưu trữ"),
     PM_WRITE_ACTION("写私信", "Viết tin nhắn riêng"),
     PM_SHEET_TITLE("站内私信", "Tin nhắn riêng"),
     PM_RECIPIENTS_PLACEHOLDER("接收人（多人用逗号分隔）", "Người nhận (nhiều người cách nhau bằng dấu phẩy)"),
@@ -105,7 +105,7 @@ enum class LinDoMessagesCopy(original: String, vietnamese: String = original) : 
 
     SECTION_APPEARANCE("外观", "Giao diện"),
     ROW_THEME_COLOR("主题色", "Màu chủ đạo"),
-    ROW_APP_ICON("应用图标", "Biểu tượng ứng dụng"),
+    ROW_APP_ICON("应用图标", "Áp dụng biểu tượng"),
     ROW_HOME_FEED_VIEW("首页列表视图", "Kiểu danh sách trang chủ"),
     FEED_DENSITY_SPACIOUS("宽松", "Thoáng"),
     FEED_DENSITY_COMPACT("紧凑", "Nhỏ gọn"),
@@ -176,16 +176,16 @@ enum class LinDoMessagesCopy(original: String, vietnamese: String = original) : 
     PRIMARY_GROUP_META("群组 {0}", "Nhóm {0}"),
     LOCATION_META("地区 {0}", "Khu vực {0}"),
     SOLVED_COUNT_META("已解决 {0} 个问题", "Đã giải quyết {0} vấn đề"),
-    STAT_LIKES_RECEIVED("收到赞", "Lượt thích nhận"),
+    STAT_LIKES_RECEIVED("收到赞", "Được thích"),
     STAT_DAYS_VISITED("访问天数", "Số ngày truy cập"),
     STAT_READ_TIME("阅读时长", "Thời gian đọc"),
     COLLAPSE_COMMUNITY_DATA("收起社区数据", "Thu gọn dữ liệu cộng đồng"),
     COMMUNITY_DATA_BTN("社区数据", "Dữ liệu cộng đồng"),
     STAT_TOPICS_ENTERED("浏览话题", "Chủ đề đã xem"),
     STAT_POSTS_READ("阅读帖子", "Bài đã đọc"),
-    STAT_LIKES_GIVEN("送出赞", "Lượt thích đã gửi"),
+    STAT_LIKES_GIVEN("送出赞", "Đã thích"),
     STAT_TOPICS_CREATED("发布主帖", "Chủ đề đã đăng"),
-    STAT_POSTS_CREATED("发表回复", "Trả lời đã đăng"),
+    STAT_POSTS_CREATED("发表回复", "Trả lời"),
     USER_TAB_ACTIVITY("动态", "Hoạt động"),
     USER_TAB_TOPICS_COUNT("主帖 {0}", "Chủ đề {0}"),
     USER_TAB_TOPICS("主帖", "Chủ đề"),
@@ -292,7 +292,7 @@ enum class LinDoMessagesCopy(original: String, vietnamese: String = original) : 
     CLEAR_ONLY_CACHE_OPTION("仅清理图片与数据缓存", "Chỉ xóa bộ nhớ đệm hình ảnh và dữ liệu"),
     CLEAR_ONLY_CACHE_SUB("释放图片内存/磁盘缓存与离线解析缓存，保留诊断日志", "Giải phóng bộ nhớ đệm ảnh (RAM/ổ đĩa) và bộ nhớ đệm phân tích ngoại tuyến, giữ lại nhật ký chẩn đoán"),
     CLEAR_CACHE_AND_LOGS_OPTION("同时清理缓存与诊断日志", "Xóa cả bộ nhớ đệm và nhật ký chẩn đoán"),
-    DIAGNOSTICS_SHEET_TITLE("诊断与崩溃日志", "Nhật ký chẩn đoán và sự cố"),
+    DIAGNOSTICS_SHEET_TITLE("导出诊断日志", "Xuất nhật ký chẩn đoán"),
     CLEARED_ALL_DIAGNOSTIC_LOGS("已清空全部本地诊断与崩溃日志", "Đã xóa toàn bộ nhật ký chẩn đoán và sự cố trên máy"),
     CLEAR_LOGS_ACTION("清空日志", "Xóa nhật ký"),
     DIAGNOSTICS_HEADER_SUMMARY("{0} · 共 {1} 条记录 · 本地占用 {2}", "{0} · {1} bản ghi · Dung lượng {2}"),
@@ -338,6 +338,5 @@ enum class LinDoMessagesCopy(original: String, vietnamese: String = original) : 
     MASCOT_BACK_TO_WELCOME("返回登录首屏", "Quay lại màn hình đăng nhập");
 
     override val text = platformCopy(original, vietnamese)
-
     override fun toString(): String = text
 }

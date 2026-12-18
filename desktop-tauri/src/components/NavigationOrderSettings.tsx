@@ -35,6 +35,7 @@ interface SortDrag {
 }
 
 function SortableOrderSettings<T extends string>({
+  icon,
   title,
   listAriaLabel,
   order,
@@ -42,8 +43,10 @@ function SortableOrderSettings<T extends string>({
   labels,
   icons,
   itemDataAttr,
+  hideDivider,
   onChange,
 }: {
+  icon: React.ReactNode;
   title: string;
   listAriaLabel: string;
   order: T[];
@@ -51,6 +54,7 @@ function SortableOrderSettings<T extends string>({
   labels: Record<T, string>;
   icons: Record<T, OrderIconComponent>;
   itemDataAttr: "nav" | "discover";
+  hideDivider?: boolean;
   onChange: (order: T[]) => void;
 }) {
   const summaryId = useId();
@@ -67,15 +71,26 @@ function SortableOrderSettings<T extends string>({
   }
 
   return <div className="lindo-custom-nav">
-    <button type="button" className="lindo-custom-row lindo-custom-disclosure" aria-label={title} aria-describedby={summaryId} aria-expanded={expanded}
-      onClick={() => { setDrag(null); setExpanded(!expanded); }}>
-      <span>{title}</span>
-      <span id={summaryId} className="lindo-custom-order-preview">
-        {expanded ? "拖动排序" : order.map(id => labels[id]).join(" · ")}
+    <button
+      type="button"
+      className="lindo-interactive flex min-h-[48px] w-full items-center justify-between gap-3 px-5 py-2.5 text-left cursor-pointer"
+      aria-label={title}
+      aria-describedby={summaryId}
+      aria-expanded={expanded}
+      onClick={() => { setDrag(null); setExpanded(!expanded); }}
+    >
+      <span className="flex items-center gap-3.5 text-[14.5px]" style={{ color: "var(--ink-primary)" }}>
+        <span className="inline-flex shrink-0" style={{ color: "var(--ink-secondary)" }}>{icon}</span>
+        <span>{title}</span>
       </span>
-      {expanded ? <LinDoIcons.ChevronUp size={14} /> : <LinDoIcons.ChevronDown size={14} />}
+      <span className="flex min-w-0 items-center gap-2 text-[13px]" style={{ color: "var(--ink-tertiary)" }}>
+        <span id={summaryId} className="max-w-[200px] truncate">
+          {expanded ? "拖动排序" : order.map(id => labels[id]).join(" · ")}
+        </span>
+        {expanded ? <LinDoIcons.ChevronUp size={14} /> : <LinDoIcons.ChevronDown size={14} />}
+      </span>
     </button>
-    {expanded && <>
+    {expanded && <div className="pl-[52px] pr-5 pb-3.5 max-w-[560px]">
       <ul aria-label={listAriaLabel} className="lindo-sort-list" style={{ height: `calc(${order.length} * var(--sort-row))` }}
         onPointerMove={e => {
           if (drag && drag.pointer === e.pointerId) setDrag({ ...drag, offset: offsetAt(e, drag) });
@@ -132,41 +147,50 @@ function SortableOrderSettings<T extends string>({
           </button>
         </div>
       )}
-    </>}
+    </div>}
+    {!hideDivider && (
+      <div className="ml-[52px] mr-5 h-[0.5px]" style={{ backgroundColor: "var(--hairline)" }} />
+    )}
   </div>;
 }
 
-export function NavigationOrderSettings({ saved, onChange }: {
+export function NavigationOrderSettings({ saved, hideDivider, onChange }: {
   saved?: string[];
+  hideDivider?: boolean;
   onChange: (order: NavItem[]) => void;
 }) {
   return (
     <SortableOrderSettings
-      title="导航顺序"
-      listAriaLabel="拖动调整导航顺序"
+      icon={<LinDoIcons.Layers size={19} />}
+      title="主导航栏排序"
+      listAriaLabel="拖动调整主导航栏排序"
       order={navigationOrder(saved)}
       defaultOrder={defaultNavOrder}
       labels={navLabels}
       icons={navIcons}
       itemDataAttr="nav"
+      hideDivider={hideDivider}
       onChange={onChange}
     />
   );
 }
 
-export function DiscoverSectionOrderSettings({ saved, onChange }: {
+export function DiscoverSectionOrderSettings({ saved, hideDivider, onChange }: {
   saved?: readonly string[];
+  hideDivider?: boolean;
   onChange: (order: DiscoverSectionId[]) => void;
 }) {
   return (
     <SortableOrderSettings
-      title="发现页板块顺序"
-      listAriaLabel="拖动调整发现页板块顺序"
+      icon={<LinDoIcons.Compass size={19} />}
+      title="发现页板块排序"
+      listAriaLabel="拖动调整发现页板块排序"
       order={discoverSectionOrder(saved)}
       defaultOrder={defaultDiscoverSectionOrder}
       labels={discoverSectionLabels}
       icons={discoverSectionIcons}
       itemDataAttr="discover"
+      hideDivider={hideDivider}
       onChange={onChange}
     />
   );

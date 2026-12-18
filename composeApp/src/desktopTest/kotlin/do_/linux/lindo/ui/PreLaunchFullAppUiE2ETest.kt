@@ -550,9 +550,13 @@ class PreLaunchFullAppUiE2ETest {
         waitForText("欢迎参与 Lindo v0.2.31 桌面双栏全链路自动化巡检", substring = true)
         assertTrue(backend.feedRequestCount.get() >= 1, "Entering guest mode must load initial feed")
 
-        // Sort: Top -> Latest
-        val topBefore = backend.topFeedRequestCount.get()
+        // Sort: Hot (/hot.json) -> Leaderboard (/top.json) -> Latest (/latest.json)
+        val hotBefore = backend.hotFeedRequestCount.get()
         onNodeWithText("热门").edtClick()
+        waitUntil(timeoutMillis = 5_000L) { backend.hotFeedRequestCount.get() > hotBefore }
+
+        val topBefore = backend.topFeedRequestCount.get()
+        onNodeWithText("排行榜").edtClick()
         waitUntil(timeoutMillis = 5_000L) { backend.topFeedRequestCount.get() > topBefore }
 
         val latestBefore = backend.latestFeedRequestCount.get()
@@ -1130,6 +1134,7 @@ class PreLaunchFullAppUiE2ETest {
 
         val feedRequestCount = AtomicInteger(0)
         val latestFeedRequestCount = AtomicInteger(0)
+        val hotFeedRequestCount = AtomicInteger(0)
         val topFeedRequestCount = AtomicInteger(0)
         val categoryFeedRequestCount = AtomicInteger(0)
         val aiSummaryRequestCount = AtomicInteger(0)
@@ -1203,6 +1208,9 @@ class PreLaunchFullAppUiE2ETest {
                 upperMethod == "GET" && isFeedEndpoint(path) -> {
                     if (headers["Discourse-Background"] != "true") {
                         feedRequestCount.incrementAndGet()
+                    }
+                    if (path.contains("hot.json")) {
+                        hotFeedRequestCount.incrementAndGet()
                     }
                     if (path.contains("top.json")) {
                         topFeedRequestCount.incrementAndGet()
@@ -1565,9 +1573,11 @@ class PreLaunchFullAppUiE2ETest {
 
         private fun isFeedEndpoint(path: String): Boolean {
             return path == "/latest.json" ||
+                path == "/hot.json" ||
                 path == "/top.json" ||
                 path == "/new.json" ||
                 path == "/unread.json" ||
+                path.endsWith("/l/hot.json") ||
                 path.endsWith("/l/top.json") ||
                 path.endsWith("/l/new.json") ||
                 path.endsWith("/l/unread.json") ||

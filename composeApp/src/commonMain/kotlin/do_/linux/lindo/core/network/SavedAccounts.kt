@@ -72,7 +72,9 @@ internal object SavedAccounts {
         val drafts: String? = null,
         val needsLogin: Boolean = false,
         val lastViewedFloors: String = "",
-        val pinnedTopics: String = ""
+        val pinnedTopics: String = "",
+        val notificationReads: String = "",
+        val chatReads: String = ""
     )
     @Serializable private data class Store(val sessions: List<Session>, val pendingSwitch: Boolean = false, val pendingUsername: String? = null, val addReturnTo: String? = null)
     private var pendingSwitch = false
@@ -169,7 +171,9 @@ internal object SavedAccounts {
             LinuxDoRepository.exportReadTopics(),
             LocalComposerDrafts.exportForAccount(user.username),
             lastViewedFloors = do_.linux.lindo.core.site.TopicLastViewedFloorStore.export(),
-            pinnedTopics = do_.linux.lindo.core.site.PinnedTopicsStore.export()
+            pinnedTopics = do_.linux.lindo.core.site.PinnedTopicsStore.export(),
+            notificationReads = NotificationReadCoordinator.export(),
+            chatReads = ChatReadCoordinator.export()
         )
         if (adding || sessions[key(user)] != value) {
             sessions[key(user)] = value
@@ -239,7 +243,8 @@ internal object SavedAccounts {
                 target?.cookies?.takeIf { it.isNotBlank() }?.let { CookieSentinel.ingestRawCookieString(it, domain = "linux.do", hostOnly = true) }
                 replaceBrowserCookies?.invoke(target?.cookies.orEmpty())
                 UserApiKeyAuthManager.replaceActiveSession(target?.profile, target?.apiKey, target?.cookies,
-                    target?.readTopics, target?.drafts, target?.lastViewedFloors, target?.pinnedTopics)
+                    target?.readTopics, target?.drafts, target?.lastViewedFloors, target?.pinnedTopics,
+                    target?.notificationReads, target?.chatReads)
             } catch (failure: Exception) {
                 try {
                     CookieSentinel.clearAuthCookiesOnly()

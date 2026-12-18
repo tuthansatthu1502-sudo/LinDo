@@ -1200,7 +1200,7 @@ class Wave2ParityUiRegressionTest {
                             username = "alice", displayName = "Alice", trustLevel = 3, title = "活跃用户"
                         ),
                         onAutoRefreshProfile = {}, onToggleDark = {}, onChangeFontScale = {},
-                        onToggleAnimations = {}, onOpenNotifications = {}, onOpenActivities = { actions += "活动" },
+                        onToggleAnimations = {}, onOpenNotifications = {}, onOpenMyTopics = { actions += "我的帖子" }, onOpenActivities = { actions += "活动" },
                         onOpenBookmarks = { actions += "收藏" }, onOpenReadHistory = { actions += "历史" },
                         onOpenCloudDrafts = { actions += "草稿" }, onOpenPrivateMessages = {},
                         onInspectBadge = {}, onOpenAuthSheet = {},
@@ -1215,10 +1215,10 @@ class Wave2ParityUiRegressionTest {
                 onNodeWithText("活跃用户").assertIsDisplayed()
                 onNodeWithText("@alice").assertIsDisplayed()
                 val level = onNodeWithText("Lv.3").fetchSemanticsNode().boundsInRoot
-                val firstShortcut = onNodeWithText("收藏").fetchSemanticsNode().boundsInRoot
+                val firstShortcut = onNodeWithText("我的帖子").fetchSemanticsNode().boundsInRoot
                 if (width == 360) assertTrue(firstShortcut.top >= level.bottom)
                 else assertTrue(firstShortcut.left >= level.right && firstShortcut.top <= level.bottom)
-                val shortcuts = listOf("收藏", "历史", "草稿", "活动")
+                val shortcuts = listOf("我的帖子", "收藏", "历史", "草稿", "活动")
                 shortcuts.forEach { onNodeWithText(it).performClick() }
                 assertEquals(shortcuts, actions)
                 val list = onAllNodes(hasScrollToNodeAction()).onFirst()
@@ -1227,7 +1227,7 @@ class Wave2ParityUiRegressionTest {
                 assertEquals("https://connect.linux.do/", actions.last())
                 list.performScrollToNode(hasText("账号管理"))
                 onNodeWithText("账号与偏好设置").assertDoesNotExist()
-                val support = listOf("问题与建议反馈", "诊断与崩溃日志", "检查更新", "Beta 版本", "关于 Lindo")
+                val support = listOf("问题与建议反馈", "导出诊断日志", "检查更新", "Beta 版本", "关于 Lindo")
                 list.performScrollToNode(hasText(support.last()))
                 val positions = support.map { onNodeWithText(it).fetchSemanticsNode().boundsInRoot.top }
                 assertTrue(positions.zipWithNext().all { (a, b) -> a < b })

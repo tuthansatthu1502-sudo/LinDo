@@ -78,6 +78,13 @@ const WORKBENCH_TABS: ReadonlyArray<{
   guestSub: string;
 }> = [
   {
+    key: "topics",
+    label: "我的帖子",
+    authOnly: true,
+    guestTitle: "登录后查看我的帖子",
+    guestSub: "登录 LINUX DO 账号后可随时查看你发布过的所有话题",
+  },
+  {
     key: "bookmarks",
     label: "收藏",
     authOnly: true,
@@ -360,6 +367,7 @@ export const ProfileWorkbenchPane: React.FC<{
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const scrollTopBySectionRef = useRef<Record<ProfileWorkbenchSection, number>>({
+    topics: 0,
     bookmarks: 0,
     history: 0,
     drafts: 0,
@@ -379,6 +387,15 @@ export const ProfileWorkbenchPane: React.FC<{
     const t = setTimeout(() => setToast(null), 2600);
     return () => clearTimeout(t);
   }, [toast]);
+
+  // 0. My Topics state (`我的帖子` — dedicated published topics stream)
+  const [myTopics, setMyTopics] = useState<any[]>([]);
+  const [myTopicsLoadedOwner, setMyTopicsLoadedOwner] = useState<string | null>(null);
+  const [myTopicsLoading, setMyTopicsLoading] = useState(false);
+  const [myTopicsHasMore, setMyTopicsHasMore] = useState(false);
+  const [loadingMoreMyTopics, setLoadingMoreMyTopics] = useState(false);
+  const [myTopicsError, setMyTopicsError] = useState<SubLoadErrorState | null>(null);
+  const [myTopicsRetryNonce, setMyTopicsRetryNonce] = useState(0);
 
   // 1. Bookmarks state (preserved across item clicks & tab switches!)
   const [bookmarks, setBookmarks] = useState<any[]>([]);
@@ -455,6 +472,8 @@ export const ProfileWorkbenchPane: React.FC<{
   useEffect(() => {
     if (prevOwnerRef.current === ownerKey) return;
     prevOwnerRef.current = ownerKey;
+    setMyTopics([]);
+    setMyTopicsLoadedOwner(null);
     setBookmarks([]);
     setBookmarksLoadedOwner(null);
     setBookmarkTagFilter(null);
@@ -474,6 +493,33 @@ export const ProfileWorkbenchPane: React.FC<{
       setLocalHistory(getLocalTopicHistory());
     }
   }, [section, selectedTopicId]);
+
+  // Load My Topics once per session (or on explicit retry)
+  useEffect(() => {
+    if (section !== "topics" || !isAuthorized || !currentUser?.username) return;
+    if (myTopicsLoadedOwner === ownerKey && myTopicsRetryNonce === 0) return;
+    let cancelled = false;
+    setMyTopicsLoading(myTopics.length === 0);
+    setMyTopicsError(null);
+    fetchUserActions(currentUser.username, "4", 0)
+      .then((list) => {
+        if (cancelled) return;
+        setMyTopics(list);
+        setMyTopicsHasMore(list.length >= 25);
+        setMyTopicsLoadedOwner(ownerKey);
+        setMyTopicsError(null);
+      })
+      .catch((err: any) => {
+        if (cancelled) return;
+        setMyTopicsError(classifyVerifyRecoveryError(err, "我的帖子加载失败，请重试"));
+      })
+      .finally(() => {
+        if (!cancelled) setMyTopicsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [section, isAuthorized, currentUser?.username, ownerKey, myTopicsRetryNonce]);
 
   // Load Bookmarks once per session (or on explicit retry)
   useEffect(() => {
@@ -689,11 +735,12 @@ export const ProfileWorkbenchPane: React.FC<{
   useEffect(() => {
     if (!lastVerifiedAtMs || lastVerifiedAtMs === lastHandledVerifyAtRef.current) return;
     lastHandledVerifyAtRef.current = lastVerifiedAtMs;
-    if (section === "bookmarks" && bookmarksError) setBookmarksRetryNonce((n) => n + 1);
+    if (section === "topics" && myTopicsError) setMyTopicsRetryNonce((n) => n + 1);
+    else if (section === "bookmarks" && bookmarksError) setBookmarksRetryNonce((n) => n + 1);
     else if (section === "history" && historyError) setHistoryRetryNonce((n) => n + 1);
     else if (section === "drafts" && draftsError) setDraftsRetryNonce((n) => n + 1);
     else if (section === "activity" && activityError) setActivityRetryNonce((n) => n + 1);
-  }, [lastVerifiedAtMs, section, bookmarksError, historyError, draftsError, activityError]);
+  }, [lastVerifiedAtMs, section, myTopicsError, bookmarksError, historyError, draftsError, activityError]);
 
   const localDraftList = useMemo(() => Object.values(drafts), [drafts]);
 
@@ -833,11 +880,11 @@ export const ProfileWorkbenchPane: React.FC<{
             </div>
           </div>
 
-          {/* 快捷切换胶囊：收藏 | 历史 | 草稿 | 活动 */}
+          {/* 快捷切换胶囊：我的帖子 | 收藏 | 历史 | 草稿 | 活动 */}
           <div
             role="tablist"
             aria-label="我的内容切换"
-            className="lindo-no-drag mt-2 grid grid-cols-4 gap-1 rounded-xl p-1"
+            className="lindo-no-drag mt-2 grid grid-cols-5 gap-1 rounded-xl p-1"
             style={{ backgroundColor: "var(--subtle-surface)" }}
           >
             {WORKBENCH_TABS.map((tab) => {
@@ -1023,6 +1070,163 @@ export const ProfileWorkbenchPane: React.FC<{
           className="lindo-feed-centered-track divide-y py-1"
           style={centeredTrackStyle}
         >
+          {/* ==================== 0. 我的帖子 ==================== */}
+          {section === "topics" &&
+            (myTopicsLoading ? (
+              <div>
+                {Array.from({ length: 6 }).map((_, i) => (
+                  <div key={i} className="flex items-center gap-3 px-4 py-3.5">
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <div className="lindo-shimmer h-4 w-4/5 rounded" />
+                      <div className="lindo-shimmer h-3 w-2/5 rounded" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : myTopicsError && myTopics.length === 0 ? (
+              <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
+                <p className="text-[13px]" style={{ color: "var(--ink-secondary)" }}>
+                  {myTopicsError.message}
+                </p>
+                <div className="mt-3 flex items-center gap-2">
+                  {resolveVerifyRecoveryLabel(myTopicsError) && onTriggerVerify && (
+                    <button
+                      type="button"
+                      onClick={onTriggerVerify}
+                      className="rounded-lg px-3.5 py-1 text-[12px] font-semibold cursor-pointer"
+                      style={{
+                        backgroundColor: "var(--publish-btn-bg)",
+                        color: "var(--publish-btn-fg)",
+                      }}
+                    >
+                      {resolveVerifyRecoveryLabel(myTopicsError)}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setMyTopicsRetryNonce((n) => n + 1)}
+                    className="rounded-lg px-3.5 py-1 text-[12px] font-semibold cursor-pointer"
+                    style={{
+                      backgroundColor: "var(--subtle-surface)",
+                      color: "var(--ink-primary)",
+                      border: "0.5px solid var(--hairline)",
+                    }}
+                  >
+                    重试
+                  </button>
+                </div>
+              </div>
+            ) : myTopics.length === 0 ? (
+              <div
+                className="p-12 text-center text-[13px]"
+                style={{ color: "var(--ink-tertiary)" }}
+              >
+                暂未发布过话题
+              </div>
+            ) : (
+              <>
+                {myTopics.map((act: any, idx: number) => {
+                  const actTopicId = Number(act.topic_id || 0);
+                  const selected =
+                    selectedTopicId !== null && selectedTopicId === actTopicId;
+                  const catId = act.category_id ? Number(act.category_id) : undefined;
+                  const catMeta = catId ? findCategoryMeta(catId) : undefined;
+                  const cv = catMeta
+                    ? resolveCategoryVisual(catMeta.name, catMeta.colorHex)
+                    : null;
+                  const actTitle = String(act.title || "无标题话题");
+                  return (
+                    <button
+                      key={`my_topic_${actTopicId}_${idx}`}
+                      type="button"
+                      data-my-topic-id={actTopicId}
+                      onMouseDown={(e) => {
+                        if (e.button === 1 && keepOpenTopics) e.preventDefault();
+                      }}
+                      onAuxClick={(e) =>
+                        triggerTopicAuxClick(e, actTopicId, actTitle, 1)
+                      }
+                      onClick={(e) =>
+                        triggerTopicClick(e, actTopicId, actTitle, 1)
+                      }
+                      className="cursor-pointer flex w-full flex-col px-4 py-3 text-left transition-colors"
+                      style={
+                        selected
+                          ? { backgroundColor: "var(--selected-card-bg)" }
+                          : undefined
+                      }
+                    >
+                      <div className="flex items-start justify-between gap-2.5">
+                        <span
+                          className="line-clamp-2 text-[13.8px] font-semibold leading-snug"
+                          style={{ color: "var(--ink-primary)" }}
+                        >
+                          {actTitle}
+                        </span>
+                        <span
+                          className="shrink-0 pt-0.5 text-[11px] tabular-nums"
+                          style={{ color: "var(--ink-tertiary)" }}
+                        >
+                          {formatRelativeTime(act.created_at)}
+                        </span>
+                      </div>
+                      {catMeta && cv && (
+                        <div className="mt-1 flex items-center gap-1.5 text-[11px]">
+                          <LinDoCategoryBadge
+                            name={catMeta.displayName || catMeta.name}
+                            fallbackColor={cv.dotColor}
+                            iconSize={10.5}
+                            className="text-[11px]"
+                          />
+                        </div>
+                      )}
+                      {act.excerpt && (
+                        <SafeForumExcerptHtml
+                          as="span"
+                          html={act.excerpt}
+                          className="lindo-excerpt-html mt-1 line-clamp-2 text-[12px] leading-relaxed"
+                          style={{ color: "var(--ink-secondary)" }}
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+
+                {myTopicsHasMore && (
+                  <div className="py-3 text-center">
+                    <button
+                      type="button"
+                      disabled={loadingMoreMyTopics}
+                      onClick={async () => {
+                        if (!currentUser?.username || loadingMoreMyTopics) return;
+                        setLoadingMoreMyTopics(true);
+                        setMyTopicsError(null);
+                        try {
+                          const more = await fetchUserActions(
+                            currentUser.username,
+                            "4",
+                            myTopics.length
+                          );
+                          setMyTopics((prev) => [...prev, ...more]);
+                          setMyTopicsHasMore(more.length >= 25);
+                        } catch (err: any) {
+                          setMyTopicsError(
+                            classifyVerifyRecoveryError(err, "加载更多帖子失败，请重试")
+                          );
+                        } finally {
+                          setLoadingMoreMyTopics(false);
+                        }
+                      }}
+                      className="lindo-interactive rounded-full px-4 py-1 text-[12px] font-medium cursor-pointer"
+                      style={{ color: "var(--active-chip-text)" }}
+                    >
+                      {loadingMoreMyTopics ? "正在加载…" : "加载更多帖子"}
+                    </button>
+                  </div>
+                )}
+              </>
+            ))}
+
           {/* ==================== 1. 收藏 ==================== */}
           {section === "bookmarks" &&
             (bookmarksLoading ? (

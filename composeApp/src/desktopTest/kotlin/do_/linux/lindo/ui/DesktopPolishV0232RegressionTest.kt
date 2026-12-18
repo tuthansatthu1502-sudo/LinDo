@@ -539,16 +539,15 @@ class DesktopPolishV0232RegressionTest {
                 onEdt { onNodeWithTag("about_version_debug_trigger").performClick() }
             }
             waitUntil(timeoutMillis = 3_000L) {
-                onEdt { onAllNodesWithText("诊断与崩溃日志").fetchSemanticsNodes().isNotEmpty() }
+                onEdt { onAllNodesWithTag("debug_diagnostics_sheet").fetchSemanticsNodes().isNotEmpty() }
             }
-            onEdt { onNodeWithText("889900.json", substring = true).assertIsDisplayed() }
 
-            // Export .log file via platform save handler
-            onEdt { onNodeWithTag("debug_export_logs_btn").performClick() }
-            onEdt { onNodeWithText("导出并发给 @jedilus").assertIsOn().performClick() }
+            // Export .log file directly from single-step DebugDiagnosticsSheet modal
+            onEdt { onNodeWithText("同时发送给 @jedilus").assertIsOn().performClick() }
             onEdt { onNodeWithTag("diagnostic_export_confirm").performClick() }
             waitUntil(timeoutMillis = 3_000L) { exportedText != null }
             assertNotNull(exportedText)
+            assertTrue(exportedText!!.contains("889900.json"))
             assertTrue(exportedText!!.contains("test-ray-999"))
 
             waitUntil(timeoutMillis = 3_000L) {

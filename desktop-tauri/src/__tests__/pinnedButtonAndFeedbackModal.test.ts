@@ -301,9 +301,10 @@ describe("ProfileSettingsView Feedback modal & Pinned Topics sub-sheet", () => {
   it("renders all 3 structured Feedback rows and routes topic 3328943, native PM @jedilus, and GitHub Issues cleanly", () => {
     const { el, props } = mountProfile();
 
-    // Top 4 Profile shortcuts remain untouched (no 我的发帖 added)
+    // Top 5 Profile shortcuts start with 我的帖子 followed by 收藏 / 历史 / 草稿 / 活动
     const shortcuts = el.querySelector('[role="group"][aria-label="快捷入口"]')!;
     expect(Array.from(shortcuts.querySelectorAll("button"), (b) => b.textContent)).toEqual([
+      "我的帖子",
       "收藏",
       "历史",
       "草稿",
@@ -314,7 +315,6 @@ describe("ProfileSettingsView Feedback modal & Pinned Topics sub-sheet", () => {
     act(() => findButton(el, "问题与建议反馈").click());
     const dialog = el.querySelector<HTMLElement>('[role="dialog"]')!;
     expect(dialog).toBeTruthy();
-    expect(dialog.textContent).toContain("欢迎通过以下方式查看更新日志、反馈问题或交流建议：");
     expect(dialog.textContent).toContain("社区主贴与更新日志");
     expect(dialog.textContent).toContain("私信作者 @jedilus");
     expect(dialog.textContent).toContain("前往 GitHub Issues");

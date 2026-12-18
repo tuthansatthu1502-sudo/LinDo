@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom";
 import { resolveFeature, guestBoot, readGuestChoice, writeGuestChoice, type Destination, type GuestTarget } from "./lib/guestAndLinks";
-import { DiagnosticEntry, FeatureFrame } from "./components/FeatureControls";
+import { DiagnosticExportModal, FeatureFrame } from "./components/FeatureControls";
 import { ShortcutGuide } from "./components/ShortcutGuide";
 import { BetaUpdateConfirmModal } from "./components/SecondaryScreens";
 import { chooseResumeFloor, createTopicPositions } from "./lib/topicResume";
@@ -63,6 +63,7 @@ import {
   fetchSiteCategories,
   fetchTopicDetail,
   fetchTopicFeed,
+  fetchPinnedTopicOpMetadata,
   flushTopicTimingsNow,
   getCachedCategories,
   getCachedTopicDetail,
@@ -100,7 +101,11 @@ import {
   switchSavedAccount,
   triggerInteractiveVerifyOnce,
 } from "./lib/api";
-import { applyPaletteToDocument, performSmoothThemeSwitch } from "./lib/palette";
+import {
+  applyPaletteToDocument,
+  normalizeColorSchemePreset,
+  performSmoothThemeSwitch,
+} from "./lib/palette";
 import {
   DEFAULT_GUEST_LOGIN_PROMPT,
   MESSAGES_GUEST_LOGIN_PROMPT,
@@ -149,6 +154,7 @@ import { SideRail } from "./components/SideRail";
 import { HomeFeedPane } from "./components/HomeFeedPane";
 import { TopicReaderPane } from "./components/TopicReaderPane";
 import { ComposerModal } from "./components/ComposerModal";
+import { EnhancedReadingModal } from "./components/EnhancedReadingModal";
 import {
   FloatingRefreshButton,
   FLOATING_REFRESH_DEFAULT_EDGE,
@@ -181,6 +187,7 @@ const DEFAULT_PREFS: UserPreferences = {
   appearance: "dark",
   themeOption: "WARM_ORANGE",
   themeStyle: "standard",
+  colorSchemePreset: "lindo_default",
   fontScale: 1.0,
   splitFraction: 0.42,
   compactFeed: true,
@@ -188,6 +195,7 @@ const DEFAULT_PREFS: UserPreferences = {
   enableAnimations: false,
   showHomeMotto: false,
   autoOpenFirstTopic: false,
+  rememberReadingFloor: true,
   hideMascot: false,
   expandFloorRepliesByDefault: false,
   showExactPostTime: false,
@@ -199,6 +207,7 @@ const DEFAULT_PREFS: UserPreferences = {
   floatingRefreshYRatio: FLOATING_REFRESH_DEFAULT_Y_RATIO,
   multiTabBrowserClickMode: false,
   pendingFeedNewTopicsOnly: false,
+  enhanceReading: false,
   readerFontFamily: "sans",
   readerFontStep: 0,
   readerWidthMode: "standard",
@@ -225,8 +234,12 @@ function normalizeUserPreferences(raw?: Partial<UserPreferences> | null): UserPr
   if (!Number.isFinite(merged.fontScale) || merged.fontScale <= 0) {
     merged.fontScale = DEFAULT_PREFS.fontScale;
   }
+  merged.rememberReadingFloor = true;
+  merged.compactAdjacentReplyQuote = true;
   merged.multiTabBrowserClickMode = Boolean(merged.multiTabBrowserClickMode);
   merged.pendingFeedNewTopicsOnly = Boolean(merged.pendingFeedNewTopicsOnly);
+  merged.enhanceReading = Boolean(merged.enhanceReading);
+  merged.colorSchemePreset = normalizeColorSchemePreset(merged.colorSchemePreset);
   merged.readerFontFamily = normalizeReaderFontFamily(merged.readerFontFamily);
   merged.readerFontStep = clampReaderFontStep(merged.readerFontStep);
   merged.readerWidthMode = normalizeReaderWidthMode(merged.readerWidthMode);
@@ -343,6 +356,7 @@ export const App: React.FC = () => {
   const [pinnedTopics, setPinnedTopics] = useState<PinnedTopicRecord[]>([]);
   const pinnedTopicsRef = useRef<PinnedTopicRecord[]>([]);
   pinnedTopicsRef.current = pinnedTopics;
+  const attemptedPinOpHealIdsRef = useRef<Set<number>>(new Set());
   const pinnedTopicIdSet = useMemo(
     () => new Set(pinnedTopics.map((item) => item.topicId)),
     [pinnedTopics]
@@ -544,6 +558,14 @@ export const App: React.FC = () => {
     images?: string[];
     index?: number;
   } | null>(null);
+  // 当前增强阅读弹窗要展示的话题；nonce 用于强制重建弹窗（同一话题再次点击时也能重新加载）。
+  // 该状态同时作为阻塞浮层标记，暂停底层快捷键、背景动画、阅读计时等。
+  const [enhancedTopic, setEnhancedTopic] = useState<{
+    topicId: number;
+    targetPostNumber?: number | null;
+    title?: string;
+    nonce: number;
+  } | null>(null);
   const [globalNotice, setGlobalNotice] = useState<string | null>(null);
   const [pendingReviewNotice, setPendingReviewNotice] = useState<{
     action: "NEW_TOPIC" | "REPLY";
@@ -562,6 +584,7 @@ export const App: React.FC = () => {
     setHomeTopHeaderCollapsed((v) => !v);
   }, []);
   const [profileWorkbench, setProfileWorkbench] = useState<ProfileWorkbenchSection | null>(null);
+  const [profileResetNonce, setProfileResetNonce] = useState(0);
   const [profileWorkbenchActivityFilter, setProfileWorkbenchActivityFilter] =
     useState<ActivitySubFilter | undefined>(undefined);
   const [profileWorkbenchActivityNonce, setProfileWorkbenchActivityNonce] = useState(0);
@@ -720,12 +743,13 @@ export const App: React.FC = () => {
   const [installingBetaUpdate, setInstallingBetaUpdate] = useState(false);
   const [betaUpdateError, setBetaUpdateError] = useState<string | null>(null);
 
+  // 增强阅读弹窗等阻塞浮层打开期间不弹出更新提示，避免多层弹窗叠加。
   const update = useUpdatePrompt(
     bootstrapped,
     (isAuthorized || isGuestMode) && !composerReq && !showAuthModal && !showQrLoginModal &&
       !guestPrompt && !authCompleting && !switchingBusy && !showLogoutConfirm &&
       !verifyActive && verification.stage !== "panel" && !globalNotice && !pendingReviewNotice && !showGlobalSearch &&
-      !lightboxState && !inspectedBadge && !inspectedUsername && !showSiteBadgesModal &&
+      !lightboxState && !enhancedTopic && !inspectedBadge && !inspectedUsername && !showSiteBadgesModal &&
       !betaModalInfo && !checkingBetaUpdate && !installingBetaUpdate,
     setGlobalNotice
   );
@@ -760,6 +784,7 @@ export const App: React.FC = () => {
       const split = Number.isFinite(p.splitFraction) ? p.splitFraction.toFixed(2) : "0.39";
       return [
         `themeStyle=${p.themeStyle || "standard"}`,
+        `colorScheme=${normalizeColorSchemePreset(p.colorSchemePreset)}`,
         `darkMode=${isDarkRef.current}`,
         `hideMascot=${Boolean(p.hideMascot)}`,
         `enableAnimations=${p.enableAnimations !== false}`,
@@ -767,6 +792,7 @@ export const App: React.FC = () => {
         `splitFraction=${split}`,
         `readerCollapsed=${readerCollapsedRef.current}`,
         `floatingRefreshButton=${Boolean(p.floatingRefreshButton)}`,
+        `enhanceReading=${Boolean(p.enhanceReading)}`,
         `pinnedCount=${pinnedTopicsRef.current.length}`,
       ].join(" · ");
     });
@@ -894,10 +920,18 @@ export const App: React.FC = () => {
       isDark,
       preferences.themeOption,
       preferences.fontScale,
-      uiVisualMode.themeStyle
+      uiVisualMode.themeStyle,
+      preferences.colorSchemePreset
     );
     document.documentElement.classList.toggle("lindo-hide-mascot", uiVisualMode.hideMascot);
-  }, [isDark, preferences.themeOption, preferences.fontScale, uiVisualMode.themeStyle, uiVisualMode.hideMascot]);
+  }, [
+    isDark,
+    preferences.themeOption,
+    preferences.fontScale,
+    preferences.colorSchemePreset,
+    uiVisualMode.themeStyle,
+    uiVisualMode.hideMascot,
+  ]);
 
   useLayoutEffect(() => {
     document.documentElement.classList.toggle("lindo-reduce-motion", !effectiveAnimations);
@@ -992,6 +1026,7 @@ export const App: React.FC = () => {
       ++msgReqSeqRef.current;
       setHomeReadyAccount(undefined);
       initialSessionSyncedAccountRef.current = null;
+      attemptedPinOpHealIdsRef.current.clear();
       setTopics([]);
       baselineMaxTopicIdRef.current = 0;
       setBaselineMaxTopicId(0);
@@ -1064,7 +1099,70 @@ export const App: React.FC = () => {
     setPreferences(normalizeUserPreferences(boot.state.preferences));
     setReadFloors(boot.state.readFloors ?? {});
     setDrafts(boot.state.drafts ?? {});
-    setPinnedTopics(normalizePinnedTopicList(boot.state.pinnedTopics ?? []));
+    const normalizedPins = normalizePinnedTopicList(boot.state.pinnedTopics ?? []);
+    pinnedTopicsRef.current = normalizedPins;
+    setPinnedTopics(normalizedPins);
+    const unverifiedPinIds = normalizedPins
+      .filter((item) => !item.opVerified && !attemptedPinOpHealIdsRef.current.has(item.topicId))
+      .map((item) => item.topicId);
+    if (unverifiedPinIds.length > 0) {
+      for (const tid of unverifiedPinIds) {
+        attemptedPinOpHealIdsRef.current.add(tid);
+      }
+      void Promise.all(unverifiedPinIds.map((tid) => fetchPinnedTopicOpMetadata(tid))).then(
+        (resolvedList) => {
+          if (serial !== bootSerial.current) return;
+          const byId = new Map<number, NonNullable<(typeof resolvedList)[number]>>();
+          for (const meta of resolvedList) {
+            if (meta?.opUsername) byId.set(meta.topicId, meta);
+          }
+          if (byId.size === 0 || pinnedTopicsRef.current.length === 0) return;
+          let changed = false;
+          const healed = pinnedTopicsRef.current.map((item) => {
+            const meta = byId.get(item.topicId);
+            if (!meta) return item;
+            const nextTitle = item.title && !item.title.startsWith("话题 #") ? item.title : meta.title || item.title;
+            const nextCat = item.categoryName || meta.categoryName || "";
+            const nextColor = item.categoryColorHex || meta.categoryColorHex || "";
+            const nextTags = item.tags && item.tags.length > 0 ? item.tags : meta.tags;
+            const nextAuthor = meta.opUsername;
+            const nextAvatar = meta.opAvatarTemplate || (
+              item.authorUsername && item.authorUsername.toLowerCase() === nextAuthor.toLowerCase()
+                ? item.authorAvatarTemplate || ""
+                : ""
+            );
+            const nextOpVerified = Boolean(nextAuthor && nextAvatar);
+            if (
+              nextTitle === item.title &&
+              nextCat === (item.categoryName || "") &&
+              nextColor === (item.categoryColorHex || "") &&
+              nextAuthor === (item.authorUsername || "") &&
+              nextAvatar === (item.authorAvatarTemplate || "") &&
+              nextOpVerified === Boolean(item.opVerified)
+            ) {
+              return item;
+            }
+            changed = true;
+            return {
+              ...item,
+              title: nextTitle,
+              ...(nextCat ? { categoryName: nextCat } : {}),
+              ...(nextColor ? { categoryColorHex: nextColor } : {}),
+              ...(nextTags && nextTags.length > 0 ? { tags: nextTags } : {}),
+              authorUsername: nextAuthor,
+              ...(nextAvatar ? { authorAvatarTemplate: nextAvatar } : { authorAvatarTemplate: undefined }),
+              ...(nextOpVerified ? { opVerified: true } : {}),
+            };
+          });
+          if (changed) {
+            const normalizedHealed = normalizePinnedTopicList(healed);
+            pinnedTopicsRef.current = normalizedHealed;
+            setPinnedTopics(normalizedHealed);
+            savePinnedTopicsInRust(normalizedHealed).catch(() => {});
+          }
+        }
+      );
+    }
     setUnreadCount(boot.state.unreadNotifications ?? 0);
     setBootstrapped(true);
     return boot;
@@ -2304,11 +2402,43 @@ export const App: React.FC = () => {
           : summary.tags && summary.tags.length > 0
             ? summary.tags
             : [];
-      const firstPost = detail?.posts?.find((p) => p.postNumber === 1) ?? detail?.posts?.[0];
-      const authorUsername =
-        firstPost?.username || detail?.opUsername || summary.originalPoster?.username || "";
-      const authorAvatarTemplate =
-        firstPost?.avatarTemplate || summary.originalPoster?.avatarTemplate || "";
+      const firstPost = detail?.posts?.find((p) => p.postNumber === 1);
+      const detailOpUsername = (detail?.opUsername || firstPost?.username || "").trim();
+      const firstPostMatchesDetailOp =
+        !detailOpUsername ||
+        firstPost?.username?.toLowerCase() === detailOpUsername.toLowerCase();
+      const detailOpAvatar = (
+        detail?.opAvatarTemplate ||
+        (firstPostMatchesDetailOp ? firstPost?.avatarTemplate : "") ||
+        ""
+      ).trim();
+      const feedTopic =
+        currentSort !== "follow" ? topics.find((t) => t.id === summary.id) : undefined;
+      const feedOpUsername =
+        feedTopic?.originalPoster?.username && feedTopic.originalPoster.username !== "linuxdo"
+          ? feedTopic.originalPoster.username.trim()
+          : "";
+      const feedOpAvatar = feedOpUsername
+        ? (feedTopic?.originalPoster?.avatarTemplate || "").trim()
+        : "";
+      const summaryOpUsername =
+        summary.originalPoster?.username && summary.originalPoster.username !== "linuxdo"
+          ? summary.originalPoster.username.trim()
+          : "";
+      const summaryOpAvatar = summaryOpUsername
+        ? (summary.originalPoster?.avatarTemplate || "").trim()
+        : "";
+      const authorUsername = detailOpUsername || feedOpUsername || summaryOpUsername || "";
+      const authorAvatarTemplate = detailOpUsername
+        ? detailOpAvatar ||
+          (feedOpUsername.toLowerCase() === detailOpUsername.toLowerCase() ? feedOpAvatar : "") ||
+          (summaryOpUsername.toLowerCase() === detailOpUsername.toLowerCase() ? summaryOpAvatar : "")
+        : feedOpUsername
+          ? feedOpAvatar
+          : summaryOpAvatar;
+      const opVerified = Boolean(
+        (detailOpUsername && authorAvatarTemplate) || (feedOpUsername && feedOpAvatar)
+      );
       const record: PinnedTopicRecord = {
         topicId: summary.id,
         title: (detail?.title || summary.title || "").trim() || `话题 #${summary.id}`,
@@ -2319,15 +2449,16 @@ export const App: React.FC = () => {
         ...(tags.length > 0 ? { tags } : {}),
         ...(authorUsername ? { authorUsername } : {}),
         ...(authorAvatarTemplate ? { authorAvatarTemplate } : {}),
+        ...(opVerified ? { opVerified: true } : {}),
         pinnedAt: Date.now(),
       };
       persistPinnedTopics([record, ...current]);
       setGlobalNotice("已固定到侧边栏");
     },
-    [categories, persistPinnedTopics]
+    [categories, currentSort, persistPinnedTopics, topics]
   );
 
-  // Backfill rich metadata (avatar, category color, tags) onto already-pinned legacy entries when their detail loads
+  // Backfill & heal authoritative OP metadata onto already-pinned entries when their detail or Home Feed loads
   useEffect(() => {
     const details = [activeDetail, msgDetail].filter((d): d is TopicDetailModel => Boolean(d?.id));
     if (details.length === 0 || pinnedTopicsRef.current.length === 0) return;
@@ -2338,14 +2469,32 @@ export const App: React.FC = () => {
       const matchedCat =
         categories.find((c) => c.id === detail.categoryId) ??
         categories.find((c) => c.name === detail.categoryName || c.displayName === detail.categoryName);
-      const firstPost = detail.posts.find((p) => p.postNumber === 1) ?? detail.posts[0];
+      const firstPost = detail.posts.find((p) => p.postNumber === 1);
+      const detailOpUsername = (detail.opUsername || firstPost?.username || "").trim();
+      const firstPostMatchesOp =
+        !detailOpUsername ||
+        firstPost?.username?.toLowerCase() === detailOpUsername.toLowerCase();
+      const detailOpAvatar = (
+        detail.opAvatarTemplate ||
+        (firstPostMatchesOp ? firstPost?.avatarTemplate : "") ||
+        ""
+      ).trim();
       const nextTitle = detail.title?.trim() || item.title;
       const nextCat = detail.categoryName || item.categoryName || matchedCat?.name || "";
       const nextColor = detail.categoryColorHex || item.categoryColorHex || matchedCat?.colorHex || "";
       const nextRestricted = Boolean(item.categoryRestricted || matchedCat?.readRestricted);
       const nextTags = detail.tags && detail.tags.length > 0 ? detail.tags.slice(0, 5) : item.tags;
-      const nextAuthor = firstPost?.username || detail.opUsername || item.authorUsername || "";
-      const nextAvatar = firstPost?.avatarTemplate || item.authorAvatarTemplate || "";
+      const prevAuthor = item.authorUsername || "";
+      const nextAuthor = detailOpUsername || prevAuthor;
+      const authorChanged =
+        Boolean(detailOpUsername) &&
+        Boolean(prevAuthor) &&
+        detailOpUsername.toLowerCase() !== prevAuthor.toLowerCase();
+      const nextAvatar =
+        detailOpAvatar || (authorChanged ? "" : item.authorAvatarTemplate || "");
+      const nextOpVerified = Boolean(
+        (detailOpUsername && nextAvatar) || (!authorChanged && item.opVerified)
+      );
       const tagsSame =
         (nextTags?.length ?? 0) === (item.tags?.length ?? 0) &&
         (nextTags ?? []).every((t, i) => t === item.tags?.[i]);
@@ -2356,7 +2505,8 @@ export const App: React.FC = () => {
         nextRestricted === Boolean(item.categoryRestricted) &&
         tagsSame &&
         nextAuthor === (item.authorUsername || "") &&
-        nextAvatar === (item.authorAvatarTemplate || "")
+        nextAvatar === (item.authorAvatarTemplate || "") &&
+        nextOpVerified === Boolean(item.opVerified)
       ) {
         return item;
       }
@@ -2369,13 +2519,45 @@ export const App: React.FC = () => {
         ...(nextRestricted ? { categoryRestricted: true } : {}),
         ...(nextTags && nextTags.length > 0 ? { tags: nextTags } : {}),
         ...(nextAuthor ? { authorUsername: nextAuthor } : {}),
-        ...(nextAvatar ? { authorAvatarTemplate: nextAvatar } : {}),
+        authorAvatarTemplate: nextAvatar || undefined,
+        opVerified: nextOpVerified ? true : undefined,
       };
     });
     if (changed) {
       persistPinnedTopics(next);
     }
   }, [activeDetail, msgDetail, categories, persistPinnedTopics]);
+
+  useEffect(() => {
+    if (currentSort === "follow" || topics.length === 0 || pinnedTopicsRef.current.length === 0) {
+      return;
+    }
+    let changed = false;
+    const next = pinnedTopicsRef.current.map((item) => {
+      if (item.opVerified) return item;
+      const live = topics.find((t) => t.id === item.topicId);
+      const liveOpUser = live?.originalPoster?.username?.trim() || "";
+      const liveOpAvatar = live?.originalPoster?.avatarTemplate?.trim() || "";
+      if (!live || !liveOpUser || liveOpUser === "linuxdo" || !liveOpAvatar) return item;
+      if (
+        item.authorUsername === liveOpUser &&
+        item.authorAvatarTemplate === liveOpAvatar &&
+        item.opVerified
+      ) {
+        return item;
+      }
+      changed = true;
+      return {
+        ...item,
+        authorUsername: liveOpUser,
+        authorAvatarTemplate: liveOpAvatar,
+        opVerified: true,
+      };
+    });
+    if (changed) {
+      persistPinnedTopics(next);
+    }
+  }, [topics, currentSort, persistPinnedTopics]);
 
   const getPinnedDrawerAnchorRect = useCallback(() => {
     if (typeof window === "undefined") return null;
@@ -2450,20 +2632,27 @@ export const App: React.FC = () => {
     []
   );
 
-  const handleSelectTopicFromHomeWide = useCallback(
-    (t: TopicSummary, resumeFloor?: number | null, opts?: { newTab?: boolean }) => {
-      setHomeReaderHistory([]);
-      void openTopicRef.current(t, {
-        floor: resumeFloor ?? null,
-        resumeTab: true,
-        newTab: opts?.newTab,
-      });
+  /** 打开增强阅读弹窗：postNumber 为 0 表示按未读进度定位，null/undefined 表示从头打开。 */
+  const openEnhancedTopic = useCallback(
+    (tid: number, title?: string, postNumber?: number | null) => {
+      if (!Number.isFinite(tid) || tid <= 0) return;
+      setEnhancedTopic((prev) => ({
+        topicId: tid,
+        title: title?.trim() || undefined,
+        targetPostNumber: postNumber ?? null,
+        nonce: (prev?.nonce ?? 0) + 1,
+      }));
     },
     []
   );
 
-  const handleSelectTopicFromHomeNarrow = useCallback(
+  const handleSelectTopicFromHomeWide = useCallback(
     (t: TopicSummary, resumeFloor?: number | null, opts?: { newTab?: boolean }) => {
+      // 开启增强阅读后，首页宽屏阅读流点击话题改为弹窗速览。
+      if (preferencesRef.current.enhanceReading === true) {
+        openEnhancedTopic(t.id, t.title, resumeFloor ?? 0);
+        return;
+      }
       setHomeReaderHistory([]);
       void openTopicRef.current(t, {
         floor: resumeFloor ?? null,
@@ -2471,7 +2660,24 @@ export const App: React.FC = () => {
         newTab: opts?.newTab,
       });
     },
-    []
+    [openEnhancedTopic]
+  );
+
+  const handleSelectTopicFromHomeNarrow = useCallback(
+    (t: TopicSummary, resumeFloor?: number | null, opts?: { newTab?: boolean }) => {
+      // 开启增强阅读后，首页窄屏阅读流点击话题改为弹窗速览。
+      if (preferencesRef.current.enhanceReading === true) {
+        openEnhancedTopic(t.id, t.title, resumeFloor ?? 0);
+        return;
+      }
+      setHomeReaderHistory([]);
+      void openTopicRef.current(t, {
+        floor: resumeFloor ?? null,
+        resumeTab: true,
+        newTab: opts?.newTab,
+      });
+    },
+    [openEnhancedTopic]
   );
 
   const appendPostsToActiveReader = useCallback(
@@ -2581,6 +2787,7 @@ export const App: React.FC = () => {
       timer = setTimeout(async () => {
         if (!active()) return;
         await drainPendingMarkReads().catch(() => {});
+        await chatList.drainPendingReads?.().catch(() => {});
         if (active()) timer = setTimeout(() => {
           if (active()) void flushTopicTimingsNow().catch(() => {});
         }, 1_200);
@@ -2786,6 +2993,8 @@ export const App: React.FC = () => {
     composerReq ||
       showGlobalSearch ||
       community ||
+      // 增强阅读弹窗打开时也视为阻塞浮层，暂停背景动画与模糊效果。
+      enhancedTopic ||
       inspectedUsername ||
       showSiteBadgesModal ||
       inspectedBadge ||
@@ -3475,6 +3684,8 @@ export const App: React.FC = () => {
       composerReq ||
         showGlobalSearch ||
         lightboxState ||
+        // 增强阅读弹窗打开期间屏蔽全局右键/快捷键行为。
+        enhancedTopic ||
         showAuthModal ||
         showQrLoginModal ||
         showLogoutConfirm ||
@@ -3643,7 +3854,7 @@ export const App: React.FC = () => {
         } else if (currentTab === "MESSAGES" && msgSummary) {
           openMessageTopic(msgSummary, { floor: msgTargetFloor, forceRefresh: true });
         }
-      } else if (e.key === "Escape") {
+      } else if (e.key === "Escape" && !e.defaultPrevented) {
         if (lightboxState) setLightboxState(null);
         else if (betaModalInfo) setBetaModalInfo(null);
         else if (inspectedBadge) setInspectedBadge(null);
@@ -3661,7 +3872,7 @@ export const App: React.FC = () => {
           guestTarget.current = undefined;
           setAuthModalStartAdding(false);
           setShowAuthModal(false);
-        }
+        } else if (enhancedTopic) setEnhancedTopic(null); // 按 Esc 关闭增强阅读弹窗
       }
     };
     const tryHandleMouseSideBack = (target: EventTarget | null): boolean => {
@@ -3726,6 +3937,7 @@ export const App: React.FC = () => {
     msgReaderHistory.length,
     goBackInReaderHistory,
     lightboxState,
+    enhancedTopic,
     showSiteBadgesModal,
     inspectedBadge,
     inspectedUsername,
@@ -3967,9 +4179,12 @@ export const App: React.FC = () => {
       const themeChanged =
         next.appearance !== preferences.appearance ||
         next.themeOption !== preferences.themeOption ||
-        normalizeThemeStyle(next.themeStyle) !== normalizeThemeStyle(preferences.themeStyle);
+        normalizeThemeStyle(next.themeStyle) !== normalizeThemeStyle(preferences.themeStyle) ||
+        normalizeColorSchemePreset(next.colorSchemePreset) !==
+          normalizeColorSchemePreset(preferences.colorSchemePreset);
       if (themeChanged) {
         const nextStyle = normalizeThemeStyle(next.themeStyle);
+        const nextPreset = normalizeColorSchemePreset(next.colorSchemePreset);
         const allowThemeAnim = next.enableAnimations && nextStyle !== "lightweight";
         performSmoothThemeSwitch(() => {
           const nextDark =
@@ -3978,7 +4193,7 @@ export const App: React.FC = () => {
               : next.appearance === "dark"
                 ? true
                 : systemPrefersDark;
-          applyPaletteToDocument(nextDark, next.themeOption, next.fontScale, nextStyle);
+          applyPaletteToDocument(nextDark, next.themeOption, next.fontScale, nextStyle, nextPreset);
           document.documentElement.classList.toggle(
             "lindo-hide-mascot",
             Boolean(next.hideMascot) || nextStyle === "lightweight"
@@ -4300,9 +4515,10 @@ export const App: React.FC = () => {
   };
 
   const hasOpenTopicBar = Boolean(preferences.keepOpenTopics && openTopics.length > 0);
+  // 增强阅读弹窗打开时屏蔽 OpenTopicBar，防止弹窗与标签栏同时响应点击。
   const renderOpenTopics = (activeId?: number, topEdge = false) => preferences.keepOpenTopics && (
     <OpenTopicBar topics={openTopics} activeId={activeId} topEdge={topEdge}
-      blocked={Boolean(community || feature || (isWideLayout && readerCollapsed) || composerReq || showGlobalSearch ||
+      blocked={Boolean(community || feature || enhancedTopic || (isWideLayout && readerCollapsed) || composerReq || showGlobalSearch ||
         lightboxState || showAuthModal || showQrLoginModal || showLogoutConfirm || showCloseAllTabsConfirm || showSiteBadgesModal ||
         inspectedUsername || inspectedBadge || guestPrompt || betaModalInfo || update.detailsOpen)}
       onSelect={(topic) => {
@@ -4741,10 +4957,15 @@ export const App: React.FC = () => {
             connectionPending={connectionPending}
             verifyActive={verifyActive}
             pinnedTopics={pinnedTopics}
-            knownTopics={topics}
+            knownTopics={currentSort === "follow" ? undefined : topics}
             categories={categories}
             getPinnedDrawerAnchorRect={getPinnedDrawerAnchorRect}
             onOpenPinnedTopic={(item) => {
+              // 开启增强阅读后，从置顶抽屉打开话题也走弹窗（按未读进度定位）。
+              if (preferencesRef.current.enhanceReading === true) {
+                openEnhancedTopic(item.topicId, item.title, 0);
+                return;
+              }
               setHomeReaderHistory([]);
               openTopicById(item.topicId, item.title, undefined, false);
             }}
@@ -4767,6 +4988,16 @@ export const App: React.FC = () => {
                 if (feedCollapsed) {
                   triggerPaneAnim("feed");
                   setFeedCollapsed(false);
+                }
+                if (tab === "PROFILE") {
+                  if (profileWorkbench !== null) {
+                    setProfileWorkbench(null);
+                    setProfilePreviewDraft(null);
+                    setNarrowShowingReader(false);
+                  } else {
+                    setProfileResetNonce((n) => n + 1);
+                  }
+                  return;
                 }
                 if (tab === "MESSAGES") {
                   setMessagesTabTapNonce((n) => n + 1);
@@ -4830,12 +5061,13 @@ export const App: React.FC = () => {
           />
 
           {/* 右侧主内容分栏容器 */}
+          {/* 增强阅读弹窗打开时让聊天工作区进入 obscured 状态，暂停其动效与交互。 */}
           <ChatWorkspace
             key={communityOwner} username={communityOwner} active={viewingChat}
             channels={channels} updates={chatUpdates} chatList={chatList}
             channel={chatChannel} onSelect={channel => { setChatChannel(channel); setChatCollapsed(false); }}
             refreshRef={chatRefreshRef} narrow={narrowChat} listCollapsed={feedCollapsed} onToggleList={toggleFeedCollapse}
-            obscured={readerCollapsed || Boolean(composerReq || showGlobalSearch || lightboxState || showAuthModal || showQrLoginModal || showLogoutConfirm || showCloseAllTabsConfirm || showSiteBadgesModal || inspectedUsername || inspectedBadge || guestPrompt || betaModalInfo || community || feature) || verifyActive}
+            obscured={readerCollapsed || Boolean(composerReq || showGlobalSearch || lightboxState || enhancedTopic || showAuthModal || showQrLoginModal || showLogoutConfirm || showCloseAllTabsConfirm || showSiteBadgesModal || inspectedUsername || inspectedBadge || guestPrompt || betaModalInfo || community || feature) || verifyActive}
             nudgeNonce={notifRefreshNonce}
             onWeb={openCommunityWeb} onVerify={handleReactiveVerify}
             verifyNeeded={cfAttentionNeeded} lastVerifiedAtMs={lastVerifiedAtMs}
@@ -4881,6 +5113,11 @@ export const App: React.FC = () => {
                 onOpenInAppUrl={handleOpenInAppUrl}
                 onRequestLogout={() => setShowLogoutConfirm(true)}
                 onOpenTopicById={(tid, title, floor, opts) => {
+                  // 「我的」个人中心里的话题入口：开启增强阅读时改用弹窗。
+                  if (preferencesRef.current.enhanceReading === true) {
+                    openEnhancedTopic(tid, title, floor ?? 0);
+                    return;
+                  }
                   setHomeReaderHistory([]);
                   openTopicById(tid, title, floor, true, false, { newTab: opts?.newTab });
                 }}
@@ -4931,6 +5168,7 @@ export const App: React.FC = () => {
                 }}
                 openSheetRequest={profileOpenRequest}
                 onConsumeOpenSheetRequest={() => setProfileOpenRequest(null)}
+                resetNonce={profileResetNonce}
                 lastVerifiedAtMs={lastVerifiedAtMs}
                 onTriggerVerify={handleReactiveVerify}
               />
@@ -5043,6 +5281,7 @@ export const App: React.FC = () => {
                       selectedTopicId={viewingChat ? null : msgSummary?.id ?? null}
                       unreadCount={unreadCount}
                       chatUnread={chatUnread}
+                      chatUnreadCount={chatUnreadCount}
                       pmRefreshNonce={pmRefreshNonce}
                       notifRefreshNonce={notifRefreshNonce}
                       tabActivateNonce={messagesTabTapNonce}
@@ -5052,6 +5291,15 @@ export const App: React.FC = () => {
                       initialComposeRecipient={pendingPmRecipient}
                       onConsumeInitialRecipient={() => setPendingPmRecipient(null)}
                       onOpenNotificationTopic={(tid, title, postNum, opts) => {
+                        // 通知中心点击话题：开启增强阅读时弹窗打开并定位到对应楼层。
+                        if (preferencesRef.current.enhanceReading === true) {
+                          openEnhancedTopic(
+                            tid,
+                            title,
+                            postNum && postNum > 0 ? postNum : 0
+                          );
+                          return;
+                        }
                         setMsgReaderHistory([]);
                         openMessageTopicById(tid, title, postNum, true, Boolean(opts?.focusFooter));
                       }}
@@ -5109,6 +5357,11 @@ export const App: React.FC = () => {
                         setFeedCollapsed(false);
                       }}
                       onOpenTopicById={(tid, title, floor, opts) => {
+                        // 资料页等入口打开话题：开启增强阅读时改用弹窗。
+                        if (preferencesRef.current.enhanceReading === true) {
+                          openEnhancedTopic(tid, title, floor ?? 0);
+                          return;
+                        }
                         setHomeReaderHistory([]);
                         setProfilePreviewDraft(null);
                         openTopicById(tid, title, floor, false, false, {
@@ -5338,6 +5591,7 @@ export const App: React.FC = () => {
                       onViewportScroll={rememberTabScroll}
                       resumeScrollTop={viewingMessage ? messageResumeTop : homeResumeTop}
                       pauseLiveUpdates={pauseTimings || Boolean(composerReq || guestPrompt) || showAuthModal || showQrLoginModal || authCompleting || switchingBusy}
+                      pauseReaderTracking={Boolean(enhancedTopic)}
                       summary={activeRightSummary}
                       detail={activeRightDetail}
                       isLoading={activeRightLoading}
@@ -5484,6 +5738,7 @@ export const App: React.FC = () => {
                 selectedTopicId={null}
                 unreadCount={unreadCount}
                 chatUnread={chatUnread}
+                chatUnreadCount={chatUnreadCount}
                 pmRefreshNonce={pmRefreshNonce}
                 notifRefreshNonce={notifRefreshNonce}
                 tabActivateNonce={messagesTabTapNonce}
@@ -5493,6 +5748,15 @@ export const App: React.FC = () => {
                 initialComposeRecipient={pendingPmRecipient}
                 onConsumeInitialRecipient={() => setPendingPmRecipient(null)}
                 onOpenNotificationTopic={(tid, title, postNum, opts) => {
+                  // 通知中心点击话题：开启增强阅读时弹窗打开并定位到对应楼层。
+                  if (preferencesRef.current.enhanceReading === true) {
+                    openEnhancedTopic(
+                      tid,
+                      title,
+                      postNum && postNum > 0 ? postNum : 0
+                    );
+                    return;
+                  }
                   setHomeReaderHistory([]);
                   openTopicById(tid, title, postNum, true, Boolean(opts?.focusFooter));
                 }}
@@ -5541,6 +5805,11 @@ export const App: React.FC = () => {
                   setNarrowShowingReader(false);
                 }}
                 onOpenTopicById={(tid, title, floor, opts) => {
+                  // 资料页等入口打开话题：开启增强阅读时改用弹窗。
+                  if (preferencesRef.current.enhanceReading === true) {
+                    openEnhancedTopic(tid, title, floor ?? 0);
+                    return;
+                  }
                   setHomeReaderHistory([]);
                   setProfilePreviewDraft(null);
                   openTopicById(tid, title, floor, false, false, {
@@ -5676,6 +5945,7 @@ export const App: React.FC = () => {
                   onViewportScroll={rememberTabScroll}
                   resumeScrollTop={homeResumeTop}
                   pauseLiveUpdates={pauseTimings || Boolean(composerReq || guestPrompt) || showAuthModal || showQrLoginModal || authCompleting || switchingBusy}
+                  pauseReaderTracking={Boolean(enhancedTopic)}
                   summary={activeSummary}
                   detail={activeDetail}
                   isLoading={readerLoading}
@@ -5752,10 +6022,12 @@ export const App: React.FC = () => {
               </div>
             )}
             {(() => {
+              // 增强阅读弹窗打开时同样隐藏悬浮刷新按钮。
               const hasFloatingRefreshBlocker = Boolean(
                 composerReq ||
                   showGlobalSearch ||
                   lightboxState ||
+                  enhancedTopic ||
                   showAuthModal ||
                   showQrLoginModal ||
                   showLogoutConfirm ||
@@ -6073,6 +6345,12 @@ export const App: React.FC = () => {
           lastVerifiedAtMs={lastVerifiedAtMs}
           onTriggerVerify={handleReactiveVerify}
           onSelectHit={(tid, title, floor, opts) => {
+            // 搜索命中：开启增强阅读时先关闭搜索弹窗，再以增强阅读弹窗打开目标楼层。
+            if (preferencesRef.current.enhanceReading === true) {
+              setShowGlobalSearch(false);
+              openEnhancedTopic(tid, title, floor ?? 0);
+              return;
+            }
             setHomeReaderHistory([]);
             openTopicById(tid, title, floor, false, false, { newTab: opts?.newTab });
           }}
@@ -6104,6 +6382,12 @@ export const App: React.FC = () => {
           }}
           onStartChat={handleStartDirectChat}
           onOpenTopic={(tid, title, floor) => {
+            // 用户名片内打开话题：开启增强阅读时关闭名片并改用增强阅读弹窗。
+            if (preferencesRef.current.enhanceReading === true) {
+              setInspectedUsername(null);
+              openEnhancedTopic(tid, title, floor ?? 0);
+              return;
+            }
             setHomeReaderHistory([]);
             openTopicById(tid, title, floor, false);
           }}
@@ -6159,13 +6443,23 @@ export const App: React.FC = () => {
       {feature?.id === "beta" && createPortal(
         <BetaUpdateConfirmModal onCancel={()=>setFeature(undefined)}
           onConfirm={()=>{setFeature(undefined);void handleConfirmBetaUpdate();}} />,document.body)}
-      {feature && feature.id !== "beta" && <FeatureFrame id={feature.id} title={feature.path} close={()=>setFeature(undefined)}>
+      {feature?.id === "diagnostics" && (
+        <DiagnosticExportModal
+          authorized={isAuthorized}
+          user={currentUser?.username}
+          version={updateInfo?.currentVersion}
+          onChat={(channel) => {
+            setFeature(undefined);
+            openChat(channel);
+          }}
+          onClose={() => setFeature(undefined)}
+        />
+      )}
+      {feature && feature.id !== "beta" && feature.id !== "diagnostics" && <FeatureFrame id={feature.id} title={feature.path} close={()=>setFeature(undefined)}>
         {feature.id === "network" && <NetworkRoutingSetting initiallyOpen mode={preferences.echRoutingMode}
           onSelect={echRoutingMode=>updatePreferences({...preferences,echRoutingMode})}/>}
         {feature.id === "appearance" && <VisualStyleChoices value={preferences.themeStyle}
           onSelect={themeStyle => updatePreferences({...preferences, themeStyle})} />}
-        {feature.id === "diagnostics" && <DiagnosticEntry authorized={isAuthorized} user={currentUser?.username}
-          onChat={channel => { setFeature(undefined); openChat(channel); }}/>}
         {feature.id === "shortcuts" && (
           <ShortcutGuide
             platform={platform === "macos" ? "macOS" : platform === "windows" ? "Windows" : "Linux"}
@@ -6211,6 +6505,32 @@ export const App: React.FC = () => {
             setFeedCollapsed(false);
             setProfileReaderCollapsed(false);
           }}
+        />
+      )}
+
+      {/* 增强阅读弹窗：key 中的 nonce 保证同一话题重复打开时重新加载，回调支持继续弹窗内跳转或回到原生阅读器 */}
+      {enhancedTopic && (
+        <EnhancedReadingModal
+          key={`${enhancedTopic.topicId}:${enhancedTopic.nonce}`}
+          topicId={enhancedTopic.topicId}
+          initialPostNumber={enhancedTopic.targetPostNumber ?? null}
+          fallbackTitle={enhancedTopic.title}
+          currentUser={currentUser}
+          isAuthorized={isAuthorized}
+          categories={categories}
+          onClose={() => setEnhancedTopic(null)}
+          onOpenImageLightbox={handleOpenImageLightbox}
+          onInspectUser={handleInspectUser}
+          onOpenInAppUrl={handleOpenInAppUrl}
+          onOpenEnhancedTopic={(tid, title, floor) =>
+            openEnhancedTopic(tid, title, floor ?? 0)
+          }
+          onOpenNativeTopic={(tid, title, floor) => {
+            setEnhancedTopic(null);
+            openTopicById(tid, title, floor ?? undefined, false);
+          }}
+          onFloorSeen={handleFloorSeen}
+          onRequestGuestLogin={requestGuestLogin}
         />
       )}
 
@@ -6365,14 +6685,14 @@ export const App: React.FC = () => {
                 style={{ color: "var(--ink-secondary)" }}
               >
                 {challengeLoopHint.env === "fake_ip"
-                  ? "检测到路由器/网关透明代理（Fake-IP），请确认 linux.do 与 challenges.cloudflare.com 走同一出口。"
+                  ? "检测到透明代理（Fake-IP），当前网络出口可能波动，建议切换更稳定的网络节点或稍后再试。"
                   : challengeLoopHint.env === "tun"
-                    ? "请检查 TUN / 全局代理的分流规则，验证期间尽量保持同一出口。"
+                    ? "当前使用 TUN / 全局代理，网络出口可能波动，建议切换更稳定的网络节点或稍后再试。"
                     : challengeLoopHint.env === "system_proxy"
-                      ? "请检查系统代理的分流规则，验证期间尽量保持同一出口。"
+                      ? "当前使用系统代理，网络出口可能波动，建议切换更稳定的代理节点或稍后再试。"
                       : challengeLoopHint.echMode !== "system_default"
                         ? "当前为直连/ECH 通道（已自动为您切换边缘节点）；若路由器已开启透明代理（Redir-Host），建议在网络设置切换为「跟随系统网络」。若仍反复出现，请导出全部诊断日志以便排查。"
-                        : "若验证后仍反复出现，请导出全部诊断日志以便排查。"}
+                        : "建议稍缓连续刷新或切换网络；若验证后仍反复出现，请导出全部诊断日志以便排查。"}
               </p>
               <div className="mt-2.5 flex flex-wrap items-center gap-2">
                 <button

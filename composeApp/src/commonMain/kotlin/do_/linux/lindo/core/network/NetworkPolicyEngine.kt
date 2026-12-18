@@ -881,7 +881,8 @@ data class BackgroundChallengeDecision(
     val invalidateClearance: Boolean,
     val requestPrewarm: Boolean,
     val streak: Int,
-    val writeStreak: Int
+    val writeStreak: Int,
+    val rotateEchStickyIp: Boolean = false
 )
 
 /**
@@ -899,6 +900,7 @@ class BackgroundChallengeTracker(
     private var lastReadWaveAtMs: Long = 0L
     private var consecutiveWriteHits: Int = 0
     private var telemetryHitsWithoutCf: Int = 0
+    private var consecutiveTelemetryHits: Int = 0
     private var lastHitAtMs: Long = 0L
 
     @Synchronized
@@ -913,12 +915,19 @@ class BackgroundChallengeTracker(
             lastReadWaveAtMs = 0L
             consecutiveWriteHits = 0
             telemetryHitsWithoutCf = 0
+            consecutiveTelemetryHits = 0
         }
         lastHitAtMs = nowMs
         // Telemetry polling (MessageBus / topic timings) fires automatically on a timer without user intent:
         // 1) Never poison an incumbent cf_clearance or inflate readWaves / consecutiveWriteHits;
-        // 2) When cf_clearance is absent, trigger at most ONE prewarm per window (prevents 90s prewarm storms -> 429).
+        // 2) When cf_clearance is absent, trigger at most ONE prewarm per window (prevents 90s prewarm storms -> 429);
+        // 3) When ECH direct hits >= 3 consecutive telemetry challenges, allow a quiet sticky-IP rotation without touching cf_clearance.
         if (isTelemetryPoll) {
+            consecutiveTelemetryHits += 1
+            val rotateSticky = consecutiveTelemetryHits >= 3
+            if (rotateSticky) {
+                consecutiveTelemetryHits = 0
+            }
             if (!hasHealthyClearance) {
                 telemetryHitsWithoutCf += 1
             } else {
@@ -928,7 +937,8 @@ class BackgroundChallengeTracker(
                 invalidateClearance = false,
                 requestPrewarm = !hasHealthyClearance && telemetryHitsWithoutCf == 1,
                 streak = readWaves + consecutiveWriteHits + telemetryHitsWithoutCf,
-                writeStreak = consecutiveWriteHits
+                writeStreak = consecutiveWriteHits,
+                rotateEchStickyIp = rotateSticky
             )
         }
         if (isWrite) {
@@ -942,7 +952,8 @@ class BackgroundChallengeTracker(
                 invalidateClearance = false,
                 requestPrewarm = true,
                 streak = readWaves + consecutiveWriteHits,
-                writeStreak = consecutiveWriteHits
+                writeStreak = consecutiveWriteHits,
+                rotateEchStickyIp = (readWaves + consecutiveWriteHits) >= 2
             )
         }
         val shouldEscalate = consecutiveWriteHits >= 2 || readWaves >= 3
@@ -950,7 +961,8 @@ class BackgroundChallengeTracker(
             invalidateClearance = shouldEscalate,
             requestPrewarm = shouldEscalate,
             streak = readWaves + consecutiveWriteHits,
-            writeStreak = consecutiveWriteHits
+            writeStreak = consecutiveWriteHits,
+            rotateEchStickyIp = shouldEscalate
         )
     }
 
@@ -961,11 +973,12 @@ class BackgroundChallengeTracker(
             readWaves = 0
             lastReadWaveAtMs = 0L
             consecutiveWriteHits = 0
+            consecutiveTelemetryHits = 0
             lastHitAtMs = 0L
         } else {
             readWaves = 0
             lastReadWaveAtMs = 0L
-            if (consecutiveWriteHits == 0) {
+            if (consecutiveWriteHits == 0 && consecutiveTelemetryHits == 0) {
                 lastHitAtMs = 0L
             }
         }
@@ -980,6 +993,7 @@ class BackgroundChallengeTracker(
         lastReadWaveAtMs = 0L
         consecutiveWriteHits = 0
         telemetryHitsWithoutCf = 0
+        consecutiveTelemetryHits = 0
         lastHitAtMs = 0L
     }
 }
@@ -1012,7 +1026,7 @@ class ChallengeLoopDetector(
     private var dismissedNetSig: String = ""
 
     companion object {
-        const val SHORT_POST_PASS_ROTATE_WINDOW_MS: Long = 90_000L
+        const val SHORT_POST_PASS_ROTATE_WINDOW_MS: Long = 5L * 60_000L
         const val STICKY_ROTATE_COOLDOWN_MS: Long = 60_000L
     }
 
@@ -1082,8 +1096,8 @@ class ChallengeLoopDetector(
     }
 
     /**
-     * 当 `Native ECH` 处于活跃直连态且不在验证窗口中时，若刚过完盾 `< 90s` 内又再次遭遇前台 `challenge-429`（或已进入验证循环），
-     * 触发一次 60s 去抖的 `stickyIp` 轮换，切离当前对该住宅出口处于高频风控的 Cloudflare 边缘节点。
+     * 当 `Native ECH` 处于活跃直连态且不在验证窗口中时，若过完盾 `<= 5 分钟` 内再次遭遇前台挑战、10 分钟内累计 `>= 2` 次 `challenge-429`、
+     * 或已进入验证循环，触发一次 60s 去抖的 `stickyIp` 轮换（30m 冷宫），切离当前对该出口高频风控的 Cloudflare 边缘节点。
      */
     @Synchronized
     fun shouldRotateEchStickyIpOnChallenge429(
@@ -1099,7 +1113,22 @@ class ChallengeLoopDetector(
         val shortPostPassRepeat = lastPassAtMs > 0L &&
             nowMs >= lastPassAtMs &&
             (nowMs - lastPassAtMs) <= SHORT_POST_PASS_ROTATE_WINDOW_MS
-        if (!shortPostPassRepeat && !isLoopDetected(nowMs)) {
+        val repeatedRecentChallenge429 = challenge429TimesMs.size >= 2
+        if (!shortPostPassRepeat && !repeatedRecentChallenge429 && !isLoopDetected(nowMs)) {
+            return false
+        }
+        lastStickyRotateAtMs = nowMs
+        return true
+    }
+
+    @Synchronized
+    fun tryAcquireBackgroundStickyRotate(
+        echActive: Boolean,
+        verifying: Boolean,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (!echActive || verifying) return false
+        if (lastStickyRotateAtMs > 0L && nowMs - lastStickyRotateAtMs in 0L until STICKY_ROTATE_COOLDOWN_MS) {
             return false
         }
         lastStickyRotateAtMs = nowMs
@@ -1697,6 +1726,27 @@ object NetworkPolicyEngine {
             nowMs = nowMs
         )
         return serverWaitMs == null || serverWaitMs <= 0L
+    }
+
+    const val FIRST_SOFT_CHALLENGE429_CROSS_OP_GUARD_MS: Long = 6_000L
+
+    /**
+     * 首次软 `challenge-429`（`sessionHits <= 1`）且持有未受挑战的 `cf_clearance`（`!missingClearanceColdChallenge`）时：
+     * - 同一操作（`same_op`）继续由 `cf429Classifier` 维持 30s 退避；
+     * - 全局跨操作本地冷却仅施加 6s 突发缓冲，避免单个列表接口偶发 1 次软 429 就把点开其他话题一刀切本地锁死 30s；
+     * - 若跨操作或重试触发第 2 次 `challenge-429`（`sessionHits >= 2`）或本就缺失健康 `cf_clearance`，则升级为完整全局退避。
+     */
+    fun effectiveGlobalChallenge429CooldownMs(
+        classifierRemainingMs: Long,
+        sessionHits: Int,
+        missingClearanceColdChallenge: Boolean
+    ): Long {
+        val safeRemain = classifierRemainingMs.coerceAtLeast(0L)
+        return if (sessionHits <= 1 && !missingClearanceColdChallenge) {
+            min(safeRemain, FIRST_SOFT_CHALLENGE429_CROSS_OP_GUARD_MS)
+        } else {
+            safeRemain
+        }
     }
 
     /** Back off an API challenge and expose an explicit verification action. */

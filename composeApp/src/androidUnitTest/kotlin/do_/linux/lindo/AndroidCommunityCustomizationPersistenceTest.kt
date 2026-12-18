@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import do_.linux.lindo.ui.CommunityCustomization
 import do_.linux.lindo.ui.CustomizationPreferences
 import do_.linux.lindo.ui.DiscoverSection
+import do_.linux.lindo.ui.LinDoColorSchemePreset
 import do_.linux.lindo.ui.NavigationItem
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -138,7 +139,8 @@ class AndroidCommunityCustomizationPersistenceTest {
             readerPaperMode = "sepia",
             openExternalLinksInAppTab = false,
             lockPhonePortrait = true,
-            pendingFeedNewTopicsOnly = true
+            pendingFeedNewTopicsOnly = true,
+            colorSchemePreset = LinDoColorSchemePreset.LINUXDO_WEB
         )
 
         persistAndroidCommunityCustomization(prefs, persistedInput)
@@ -160,12 +162,20 @@ class AndroidCommunityCustomizationPersistenceTest {
         assertEquals(false, prefs.getBoolean("ui_open_external_links_in_app_tab", true))
         assertEquals(true, prefs.getBoolean("ui_lock_phone_portrait", false))
         assertEquals(true, prefs.getBoolean("ui_pending_feed_new_topics_only", false))
+        assertEquals("linuxdo_web", prefs.getString("ui_color_scheme_preset", null))
 
         // Reset in-memory state to defaults, then verify restore normalizes mobile keepOpenTopics to false
         CommunityCustomization.restore(false, false, null, false, true, null, false)
         restoreAndroidCommunityCustomization(prefs)
 
-        assertEquals(persistedInput.copy(keepOpenTopics = false), CommunityCustomization.preferences)
+        assertEquals(
+            persistedInput.copy(
+                keepOpenTopics = false,
+                rememberReadingFloor = true,
+                compactAdjacentReplyQuote = true
+            ),
+            CommunityCustomization.preferences
+        )
     }
 
     @Test

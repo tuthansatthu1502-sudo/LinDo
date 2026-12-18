@@ -650,6 +650,7 @@ mod challenge_tunnel {
     pub(super) fn is_challenge_host(host: &str) -> bool {
         let clean = crate::ca::normalize_host(host);
         clean == "challenges.cloudflare.com"
+            || clean.ends_with(".challenges.cloudflare.com")
     }
 
     pub(super) fn begin(host: &str, port: u16) -> Option<Instant> {
@@ -1999,6 +2000,93 @@ fn winhttp_resolve_pac_sync(
     }
 }
 
+async fn append_os_dns_tunnel_fallbacks(
+    addrs: &mut Vec<SocketAddr>,
+    already_tried: &[SocketAddr],
+    host: &str,
+    port: u16,
+) {
+    let clean_host = crate::ca::normalize_host(host);
+    let cf_zone = crate::doh::is_cloudflare_zone_host(&clean_host);
+    let Ok(Ok(resolved)) = timeout(
+        Duration::from_millis(2500),
+        tokio::net::lookup_host((host, port)),
+    )
+    .await
+    else {
+        return;
+    };
+    let mut v4_fallback: Vec<SocketAddr> = Vec::new();
+    let mut v6_fallback: Vec<SocketAddr> = Vec::new();
+    for a in resolved {
+        if already_tried.contains(&a) || addrs.contains(&a) {
+            continue;
+        }
+        match a.ip() {
+            IpAddr::V4(v4) => {
+                let valid = if cf_zone {
+                    crate::doh::is_cloudflare_anycast_ipv4(v4)
+                } else {
+                    v4.is_loopback() || crate::doh::is_valid_public_ipv4(v4)
+                };
+                if valid && !v4_fallback.contains(&a) {
+                    v4_fallback.push(a);
+                }
+            }
+            IpAddr::V6(v6) if !cf_zone && !v6.is_unspecified() => {
+                if !v6_fallback.contains(&a) {
+                    v6_fallback.push(a);
+                }
+            }
+            _ => {}
+        }
+    }
+    // Prefer IPv4 when available so Turnstile tunnels match ECH's IPv4 egress IP
+    // instead of splitting across IPv6/IPv4 Dual-Stack Cloudflare sessions.
+    if !v4_fallback.is_empty() {
+        addrs.extend(v4_fallback);
+    } else if addrs.is_empty() {
+        addrs.extend(v6_fallback);
+    }
+}
+
+async fn race_tunnel_tcp_candidates(
+    doh: &DohResolver,
+    host: &str,
+    candidates: &[SocketAddr],
+    per_attempt_timeout: Duration,
+) -> Result<TcpStream, String> {
+    let mut set = tokio::task::JoinSet::new();
+    for (idx, &addr) in candidates.iter().take(4).enumerate() {
+        set.spawn(async move {
+            if idx > 0 {
+                tokio::time::sleep(Duration::from_millis(250 * idx as u64)).await;
+            }
+            match net_bind::connect_tcp(addr, per_attempt_timeout).await {
+                Ok((stream, _)) => Ok(stream),
+                Err(e) => Err((addr, format!("tunnel connect {addr}: {e}"))),
+            }
+        });
+    }
+    let mut last_err = String::from("tunnel connect failed");
+    while let Some(joined) = set.join_next().await {
+        match joined {
+            Ok(Ok(stream)) => {
+                set.abort_all();
+                return Ok(stream);
+            }
+            Ok(Err((failed_addr, err_msg))) => {
+                if let IpAddr::V4(failed_v4) = failed_addr.ip() {
+                    doh.rotate_host_cache_ip(host, failed_v4);
+                }
+                last_err = err_msg;
+            }
+            Err(_) => {}
+        }
+    }
+    Err(last_err)
+}
+
 async fn connect_tunnel_target(
     doh: &DohResolver,
     host: &str,
@@ -2025,38 +2113,17 @@ async fn connect_tunnel_target(
     let mut addrs: Vec<SocketAddr> = Vec::new();
     if let Ok(clean_ips) = doh.resolve_clean_a(host).await {
         for ip in clean_ips {
-            addrs.push(SocketAddr::new(IpAddr::V4(ip), port));
+            let sa = SocketAddr::new(IpAddr::V4(ip), port);
+            if !addrs.contains(&sa) {
+                addrs.push(sa);
+            }
         }
     }
+    let had_doh_candidates = !addrs.is_empty();
     // When bypass_vpn is enabled, NEVER fall back to OS DNS (which yields Clash 198.18.x.x FakeIPs
     // or VPN-polluted routes, causing physical-interface blackholes and cross-NIC IP split).
     if addrs.is_empty() && !bypass {
-        if let Ok(resolved) = tokio::net::lookup_host((host, port)).await {
-            let mut v4_fallback: Vec<SocketAddr> = Vec::new();
-            let mut v6_fallback: Vec<SocketAddr> = Vec::new();
-            for a in resolved {
-                match a.ip() {
-                    IpAddr::V4(v4) if v4.is_loopback() || crate::doh::is_valid_public_ipv4(v4) => {
-                        if !v4_fallback.contains(&a) {
-                            v4_fallback.push(a);
-                        }
-                    }
-                    IpAddr::V6(v6) if !v6.is_unspecified() => {
-                        if !v6_fallback.contains(&a) {
-                            v6_fallback.push(a);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            // Prefer IPv4 when available so Turnstile tunnels match ECH's IPv4 egress IP
-            // instead of splitting across IPv6/IPv4 Dual-Stack Cloudflare sessions.
-            if !v4_fallback.is_empty() {
-                addrs.extend(v4_fallback);
-            } else {
-                addrs.extend(v6_fallback);
-            }
-        }
+        append_os_dns_tunnel_fallbacks(&mut addrs, &[], host, port).await;
     }
     if addrs.is_empty() {
         return Ok(Err(if bypass {
@@ -2068,19 +2135,29 @@ async fn connect_tunnel_target(
         }));
     }
 
-    let mut last_err = String::from("tunnel connect failed");
-    for addr in addrs.into_iter().take(4) {
-        match net_bind::connect_tcp(addr, Duration::from_millis(3000)).await {
-            Ok((stream, _)) => return Ok(Ok(stream)),
-            Err(e) => {
-                if let IpAddr::V4(failed_v4) = addr.ip() {
-                    doh.rotate_host_cache_ip(host, failed_v4);
+    let first_wave: Vec<SocketAddr> = addrs.iter().copied().take(4).collect();
+    match race_tunnel_tcp_candidates(doh, host, &first_wave, Duration::from_millis(3500)).await {
+        Ok(stream) => return Ok(Ok(stream)),
+        Err(first_err) => {
+            if had_doh_candidates && !bypass {
+                let mut fallback_addrs = Vec::new();
+                append_os_dns_tunnel_fallbacks(&mut fallback_addrs, &first_wave, host, port).await;
+                if !fallback_addrs.is_empty() {
+                    if let Ok(stream) = race_tunnel_tcp_candidates(
+                        doh,
+                        host,
+                        &fallback_addrs,
+                        Duration::from_millis(3500),
+                    )
+                    .await
+                    {
+                        return Ok(Ok(stream));
+                    }
                 }
-                last_err = format!("tunnel connect {addr}: {e}");
             }
+            Ok(Err(first_err))
         }
     }
-    Ok(Err(last_err))
 }
 
 fn split_authority(authority: &str) -> (String, u16) {
@@ -2422,8 +2499,15 @@ mod tests {
         assert_eq!(recent_challenge_tunnel_stage(), None);
 
         assert!(challenge_tunnel::begin("linux.do", 443).is_none());
+        assert!(challenge_tunnel::begin("notchallenges.cloudflare.com", 443).is_none());
         assert!(challenge_tunnel::begin("challenges.cloudflare.com", 80).is_none());
         assert_eq!(recent_challenge_tunnel_stage(), None);
+
+        let sub = challenge_tunnel::begin("brunhild.challenges.cloudflare.com", 443)
+            .expect("should track dynamic *.challenges.cloudflare.com Turnstile shard");
+        assert_eq!(recent_challenge_tunnel_stage(), Some("connecting"));
+        challenge_tunnel::update(Some(sub), "connect_failed");
+        assert_eq!(recent_challenge_tunnel_stage(), Some("connect_failed"));
 
         let a1 = challenge_tunnel::begin("Challenges.Cloudflare.com.", 443).expect("should track challenge host");
         assert_eq!(recent_challenge_tunnel_stage(), Some("connecting"));
@@ -2542,5 +2626,51 @@ mod tests {
 
         server.stop();
         upstream_task.abort();
+    }
+
+    #[tokio::test]
+    async fn race_tunnel_tcp_candidates_happy_eyeballs_recovers_onto_healthy_loopback_candidate() {
+        use std::net::Ipv4Addr;
+
+        let doh = DohResolver::new().unwrap();
+        let closed_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_addr = closed_listener.local_addr().unwrap();
+        drop(closed_listener);
+
+        let healthy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let healthy_addr = healthy_listener.local_addr().unwrap();
+        let accept_task = tokio::spawn(async move {
+            let _ = healthy_listener.accept().await;
+        });
+
+        let bad_cf_ip = Ipv4Addr::new(104, 16, 123, 96);
+        let good_cf_ip = Ipv4Addr::new(172, 66, 166, 61);
+        doh.seed_host_cache_for_test(
+            "brunhild.challenges.cloudflare.com",
+            vec![Ipv4Addr::LOCALHOST, good_cf_ip, bad_cf_ip],
+        );
+
+        let started = std::time::Instant::now();
+        let stream = race_tunnel_tcp_candidates(
+            &doh,
+            "brunhild.challenges.cloudflare.com",
+            &[closed_addr, healthy_addr],
+            Duration::from_millis(3500),
+        )
+        .await
+        .expect("staggered healthy candidate should succeed");
+        assert_eq!(stream.peer_addr().unwrap(), healthy_addr);
+        assert!(
+            started.elapsed() < Duration::from_millis(2000),
+            "Happy Eyeballs should win rapidly without full serial timeout, elapsed={:?}",
+            started.elapsed()
+        );
+        // Failed loopback candidate rotated to back of host_cache
+        assert_eq!(
+            doh.cached_host_ips_for_test("brunhild.challenges.cloudflare.com"),
+            Some(vec![good_cf_ip, bad_cf_ip, Ipv4Addr::LOCALHOST])
+        );
+        assert!(crate::doh::is_cloudflare_zone_host("brunhild.challenges.cloudflare.com"));
+        let _ = accept_task.await;
     }
 }

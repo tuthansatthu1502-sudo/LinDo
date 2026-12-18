@@ -670,30 +670,28 @@ describe("Cross-component desktop debounce, memoization & IME audit regressions"
     );
     await flushMicrotasks();
 
-    // Open 诊断日志与导出
+    // Open 导出诊断日志 (single-step export modal does not render raw log stream or poll snapshot IPC on bursts)
     const diagBtn = Array.from(el.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("诊断日志与导出")
+      b.textContent?.includes("导出诊断日志")
     )!;
+    expect(diagBtn).toBeTruthy();
     act(() => diagBtn.click());
     await flushMicrotasks();
-    const initialCalls = diagSnapCalls;
-    expect(initialCalls).toBe(1);
+    expect(document.querySelector('dialog[aria-label="导出诊断日志"]')).not.toBeNull();
+    expect(diagSnapCalls).toBe(0);
 
-    // Emit a burst of 12 distinct log entries synchronously
+    // Emit a burst of 12 distinct log entries synchronously while modal is open
     act(() => {
       for (let i = 0; i < 12; i += 1) {
         diagLog("INFO", "NETWORK", "Burst", `GET /t/${100 + i}.json -> HTTP 200`);
       }
     });
-
-    // Must NOT fire 12 synchronous IPC snapshots
-    expect(diagSnapCalls).toBe(initialCalls);
-
-    // After 180ms throttle window, coalesces into a single snapshot refresh
     act(() => {
-      vi.advanceTimersByTime(200);
+      vi.advanceTimersByTime(250);
     });
     await flushMicrotasks();
-    expect(diagSnapCalls).toBe(initialCalls + 1);
+
+    // Zero wasted runtime snapshot IPC calls until the user explicitly confirms export
+    expect(diagSnapCalls).toBe(0);
   });
 });

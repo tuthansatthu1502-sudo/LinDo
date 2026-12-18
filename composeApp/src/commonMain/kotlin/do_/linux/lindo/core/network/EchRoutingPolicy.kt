@@ -171,6 +171,9 @@ object EchRoutingPolicy {
     @Volatile
     var onSelectMode: ((EchRoutingMode) -> Unit)? = null
 
+    @Volatile
+    var onRotateStickyIpForChallenge: (() -> Unit)? = null
+
     @Volatile var clearNetworkMemory: (() -> Boolean)? = null
 
     @Volatile
@@ -192,6 +195,7 @@ object EchRoutingPolicy {
 
     fun resetForTest() {
         onSelectMode = null
+        onRotateStickyIpForChallenge = null
         clearNetworkMemory = null
         leafVerifier = null
         runUiSafeStateWrite {

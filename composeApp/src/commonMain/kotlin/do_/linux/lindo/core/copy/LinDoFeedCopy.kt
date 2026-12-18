@@ -23,8 +23,9 @@ enum class LinDoFeedCopy(original: String, vietnamese: String = original) : LinD
     SWITCH_TO_DARK_MODE_DESC("切换至深色模式", "Chuyển sang chế độ tối"),
 
     // 话题排序与热门周期
-    SORT_LATEST("动态", "Mới nhất"),
-    SORT_TOP("热门", "Nổi bật"),
+    SORT_LATEST("动态", "Hoạt động"),
+    SORT_HOT("热门", "Nổi bật"),
+    SORT_TOP("排行榜", "Bảng xếp hạng"),
     SORT_NEW("新帖", "Bài mới"),
     SORT_UNREAD("未读", "Chưa đọc"),
     SORT_FOLLOW("关注", "Theo dõi"),
@@ -119,6 +120,5 @@ enum class LinDoFeedCopy(original: String, vietnamese: String = original) : LinD
     SEARCH_END_TOTAL_COUNT("没有更多了 · 共找到 {0} 条相关结果", "Đã hết · Tìm thấy {0} kết quả liên quan");
 
     override val text = platformCopy(original, vietnamese)
-
     override fun toString(): String = text
 }

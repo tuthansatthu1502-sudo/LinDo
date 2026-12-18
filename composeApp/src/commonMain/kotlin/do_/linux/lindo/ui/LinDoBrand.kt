@@ -173,7 +173,7 @@ internal fun LinDoWelcomeScreen(
     showHeader: Boolean = true,
     statusMessage: String? = null
 ) {
-    val palette = LocalPalette.current.let { if (it.isDark == isDark) it else buildLinDoPalette(isDark, it.themeOption, it.visualStyle) }
+    val palette = LocalPalette.current.let { if (it.isDark == isDark) it else buildLinDoPalette(isDark, it.themeOption, it.visualStyle, it.colorSchemePreset) }
     BoxWithConstraints(Modifier.fillMaxSize().background(palette.canvas)
         .then(if (showHeader) Modifier.windowInsetsPadding(WindowInsets.statusBars).windowInsetsPadding(WindowInsets.navigationBars) else Modifier)) {
         val hideMascot = LocalLinDoHideMascot.current
@@ -350,7 +350,7 @@ fun LinDoMascotLoginTransitionView(
     modifier: Modifier = Modifier,
     onRetry: (() -> Unit)? = null
 ) {
-    val palette = LocalPalette.current.let { if (it.isDark == isDark) it else buildLinDoPalette(isDark, it.themeOption, it.visualStyle) }
+    val palette = LocalPalette.current.let { if (it.isDark == isDark) it else buildLinDoPalette(isDark, it.themeOption, it.visualStyle, it.colorSchemePreset) }
     CompositionLocalProvider(LocalLinDoDarkTheme provides isDark) {
         Column(modifier.fillMaxSize().background(palette.canvas)
             .windowInsetsPadding(WindowInsets.statusBars).windowInsetsPadding(WindowInsets.navigationBars)

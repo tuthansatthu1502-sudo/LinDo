@@ -153,9 +153,25 @@ private fun normalizeGuestAuthMessage(serverMsg: String?): String? {
     val parsedErrorType = DiscourseErrorType.fromRaw(trimmed)
     val isGenericDiscourseDenial = trimmed.contains("您无权查看") ||
         trimmed.contains("您需要登录") ||
+        trimmed.contains("需要登录") ||
+        trimmed.contains("you need to be logged in", ignoreCase = true) ||
+        trimmed.contains("not logged in", ignoreCase = true) ||
         parsedErrorType == DiscourseErrorType.NOT_LOGGED_IN ||
         parsedErrorType == DiscourseErrorType.INVALID_ACCESS
     return if (isGenericDiscourseDenial) LinDoNetworkCopy.GUEST_CONTENT_LOGIN_REQUIRED.text else trimmed
+}
+
+private fun normalizeAuthenticationMessage(serverMsg: String?): String? {
+    if (!UserApiKeyAuthManager.isAuthorized()) return normalizeGuestAuthMessage(serverMsg)
+    val trimmed = serverMsg?.trim().orEmpty()
+    if (trimmed.isEmpty()) return LinDoNetworkCopy.AUTH_EXPIRED_RELOGIN_RETRY.text
+    val parsedErrorType = DiscourseErrorType.fromRaw(trimmed)
+    val isGenericLoginRequired = trimmed.contains("您需要登录") ||
+        trimmed.contains("需要登录") ||
+        trimmed.contains("you need to be logged in", ignoreCase = true) ||
+        trimmed.contains("not logged in", ignoreCase = true) ||
+        parsedErrorType == DiscourseErrorType.NOT_LOGGED_IN
+    return if (isGenericLoginRequired) LinDoNetworkCopy.AUTH_EXPIRED_RELOGIN_RETRY.text else trimmed
 }
 
 private val LOCAL_GATEWAY_502_PREFIXES = listOf(
@@ -249,9 +265,9 @@ internal fun checkedApiBody(response: Pair<Int, String>?, retryAfterHeader: Stri
         }
 
         throw when (status) {
-            401 -> ApiReadException(ApiFailureKind.Authentication, customMessage = normalizeGuestAuthMessage(serverMsg))
+            401 -> ApiReadException(ApiFailureKind.Authentication, customMessage = normalizeAuthenticationMessage(serverMsg))
             403 -> if (errorType == DiscourseErrorType.NOT_LOGGED_IN) {
-                ApiReadException(ApiFailureKind.Authentication, customMessage = normalizeGuestAuthMessage(serverMsg))
+                ApiReadException(ApiFailureKind.Authentication, customMessage = normalizeAuthenticationMessage(serverMsg))
             } else {
                 ApiReadException(ApiFailureKind.PermissionDenied, customMessage = normalizeGuestAuthMessage(serverMsg))
             }

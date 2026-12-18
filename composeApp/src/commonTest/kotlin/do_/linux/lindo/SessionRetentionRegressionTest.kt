@@ -445,4 +445,98 @@ class SessionRetentionRegressionTest {
         assertNull(CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["_t"])
         assertEquals("cf_guest_ok", CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value)
     }
+
+    @Test fun passiveAuthCheckPolicyCatchesSimultaneousLoggedOutHeaderAndSetCookieClearWithoutFalsePositiveOnRotation() {
+        // 1. Discourse returns HTTP 200 on `/latest.json` with `Discourse-Logged-Out: true` AND `Set-Cookie: _t=; Max-Age=0`
+        //    (so `postTVal` is null even though `dispatchedT` was sent): must schedule passive auth check!
+        assertTrue(
+            AndroidVerificationEnginePolicy.shouldSchedulePassiveAuthCheckAfterResponse(
+                loggedOutHint = true,
+                isAuthorized = true,
+                dispatchedT = "tok_9cf60f",
+                postTVal = null,
+                statusCode = 200,
+                isChallengeMitigated = false,
+                latestCookiesNonBlank = true
+            )
+        )
+        // 2. Non-challenge 200 response cleared `_t` (`postTVal == null`) while `_rt` / `cf_clearance` remain readable
+        assertTrue(
+            AndroidVerificationEnginePolicy.shouldSchedulePassiveAuthCheckAfterResponse(
+                loggedOutHint = false,
+                isAuthorized = true,
+                dispatchedT = "tok_076029",
+                postTVal = null,
+                statusCode = 200,
+                isChallengeMitigated = false,
+                latestCookiesNonBlank = true
+            )
+        )
+        // 3. `_t` rotated to a brand-new token during the request -> NEVER schedule auth failure check!
+        assertFalse(
+            AndroidVerificationEnginePolicy.shouldSchedulePassiveAuthCheckAfterResponse(
+                loggedOutHint = true,
+                isAuthorized = true,
+                dispatchedT = "tok_old",
+                postTVal = "tok_rotated_fresh",
+                statusCode = 200,
+                isChallengeMitigated = false,
+                latestCookiesNonBlank = true
+            )
+        )
+        // 4. Cloudflare challenge or blank CookieManager hiccup or guest request -> NEVER trigger
+        assertFalse(
+            AndroidVerificationEnginePolicy.shouldSchedulePassiveAuthCheckAfterResponse(
+                loggedOutHint = false,
+                isAuthorized = true,
+                dispatchedT = "tok_076029",
+                postTVal = null,
+                statusCode = 200,
+                isChallengeMitigated = true,
+                latestCookiesNonBlank = true
+            )
+        )
+        assertFalse(
+            AndroidVerificationEnginePolicy.shouldSchedulePassiveAuthCheckAfterResponse(
+                loggedOutHint = false,
+                isAuthorized = true,
+                dispatchedT = "tok_076029",
+                postTVal = null,
+                statusCode = 200,
+                isChallengeMitigated = false,
+                latestCookiesNonBlank = false
+            )
+        )
+        assertFalse(
+            AndroidVerificationEnginePolicy.shouldSchedulePassiveAuthCheckAfterResponse(
+                loggedOutHint = true,
+                isAuthorized = true,
+                dispatchedT = null,
+                postTVal = null,
+                statusCode = 200,
+                isChallengeMitigated = false,
+                latestCookiesNonBlank = true
+            )
+        )
+
+        // 5. Cookie `Expires` diagnostic TTL formatter parses RFC1123 & RFC6265 without leaking raw strings
+        val baseNowMs = java.time.ZonedDateTime.parse(
+            "Thu, 17 Dec 2026 00:00:00 GMT",
+            java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME
+        ).toInstant().toEpochMilli()
+        assertEquals(
+            "5184000s",
+            AndroidVerificationEnginePolicy.formatCookieExpiresTtlTag("Mon, 15 Feb 2027 00:00:00 GMT", baseNowMs)
+        )
+        assertEquals(
+            "5184000s",
+            AndroidVerificationEnginePolicy.formatCookieExpiresTtlTag("Mon, 15-Feb-2027 00:00:00 GMT", baseNowMs)
+        )
+        assertEquals(
+            "expired",
+            AndroidVerificationEnginePolicy.formatCookieExpiresTtlTag("Thu, 01 Jan 1970 00:00:00 GMT", baseNowMs)
+        )
+        assertEquals("none", AndroidVerificationEnginePolicy.formatCookieExpiresTtlTag("", baseNowMs))
+        assertEquals("unparsed", AndroidVerificationEnginePolicy.formatCookieExpiresTtlTag("not-a-date", baseNowMs))
+    }
 }

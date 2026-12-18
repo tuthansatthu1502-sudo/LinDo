@@ -217,4 +217,39 @@ class PinnedTopicsStoreTest {
         assertTrue(PinnedTopicsStore.entries.isEmpty())
         assertEquals("", persistedSnapshots.last())
     }
+
+    @Test
+    fun healingAuthorReplacesCorruptedCommenterAvatarAndPersistsOpVerified() {
+        PinnedTopicsStore.pin(
+            topicId = 990011,
+            title = "【开源推广 Lindo】",
+            categoryName = "资源荟萃",
+            authorUsername = "wrong_commenter",
+            authorAvatarTemplate = "/user_avatar/linux.do/wrong_commenter/{size}/9.png",
+            opVerified = false
+        )
+        assertFalse(PinnedTopicsStore.entries.single().opVerified)
+
+        // Updating with true OP heals username & avatar and marks opVerified = true
+        assertTrue(
+            PinnedTopicsStore.updateMetadataIfPinned(
+                topicId = 990011,
+                title = "【开源推广 Lindo】",
+                authorUsername = "jedilus",
+                authorAvatarTemplate = "/user_avatar/linux.do/jedilus/{size}/777.png",
+                opVerified = true
+            )
+        )
+        val healed = PinnedTopicsStore.entries.single()
+        assertEquals("jedilus", healed.authorUsername)
+        assertEquals("/user_avatar/linux.do/jedilus/{size}/777.png", healed.authorAvatarTemplate)
+        assertTrue(healed.opVerified)
+
+        // Export & restore preserves opVerified = true
+        val encoded = PinnedTopicsStore.export()
+        PinnedTopicsStore.resetForTest()
+        PinnedTopicsStore.restore(encoded)
+        assertTrue(PinnedTopicsStore.entries.single().opVerified)
+        assertEquals("jedilus", PinnedTopicsStore.entries.single().authorUsername)
+    }
 }

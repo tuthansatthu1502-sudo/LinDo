@@ -583,6 +583,8 @@ private object DesktopStateStore {
         LinuxDoRepository.restoreReadTopics(props.getProperty("read_topic_posts"))
         do_.linux.lindo.core.site.TopicLastViewedFloorStore.restore(props.getProperty("topic_last_viewed_floors"))
         do_.linux.lindo.core.site.PinnedTopicsStore.restore(props.getProperty("pinned_topics"))
+        do_.linux.lindo.core.network.NotificationReadCoordinator.restore(props.getProperty("notification_read_ledger"))
+        do_.linux.lindo.core.network.ChatReadCoordinator.restore(props.getProperty("chat_read_ledger"))
 
         val username = props.getProperty("username")?.trim()
         val profile = if (!username.isNullOrBlank() && username != "linuxdo_user") {
@@ -815,6 +817,12 @@ private object DesktopStateStore {
         do_.linux.lindo.core.site.PinnedTopicsStore.onPersist = { encoded ->
             update { putOrRemove("pinned_topics", encoded) }
         }
+        do_.linux.lindo.core.network.NotificationReadCoordinator.onPersist = { encoded ->
+            update { putOrRemove("notification_read_ledger", encoded) }
+        }
+        do_.linux.lindo.core.network.ChatReadCoordinator.onPersist = { encoded ->
+            update { putOrRemove("chat_read_ledger", encoded) }
+        }
         UserApiKeyAuthManager.onSyncCookieToPlatform = { rawSetCookie ->
             if (rawSetCookie.contains("_t=") ||
                 rawSetCookie.contains("_forum_session=")
@@ -865,6 +873,8 @@ private object DesktopStateStore {
                 remove("unread_notifications")
                 remove("read_topic_posts")
                 remove("topic_last_viewed_floors")
+                remove("notification_read_ledger")
+                remove("chat_read_ledger")
                 remove("composer_drafts")
                 remove("raw_cookies")
             }

@@ -291,6 +291,26 @@ internal fun shouldExtractVideoPreviewFromProbe(probe: ResolvedMediaPlaybackProb
 internal fun resolveSafeMediaPlaybackUrlWithProbe(rawUrl: String): ResolvedMediaPlaybackProbe {
     var current = rawUrl.toHttpUrlOrNull() ?: return ResolvedMediaPlaybackProbe(rawUrl)
     if (!isFirstPartyLinuxDoOrigin(current)) return ResolvedMediaPlaybackProbe(rawUrl)
+    val shortKey = LinuxDoRepository.normalizeShortUploadKey(current.toString())
+    if (shortKey != null && UserApiKeyAuthManager.webViewHttpExecutor != null) {
+        val resolvedShort = runCatching {
+            kotlinx.coroutines.runBlocking {
+                LinuxDoRepository.resolveUploadShortUrlSingleFlight(shortKey)
+            }
+        }.getOrNull()
+        val resolvedUrl = resolvedShort?.toHttpUrlOrNull()?.takeIf { it.isHttps }
+        if (resolvedUrl != null) {
+            current = resolvedUrl
+            if (!isFirstPartyLinuxDoOrigin(current)) {
+                return ResolvedMediaPlaybackProbe(current.toString())
+            }
+        }
+    }
+    // Enforce 100% single-stack browser isolation on Android: never probe https://linux.do via Java
+    // OkHttp TLS with bare `_t` cookies when the Chromium WebView transport owns the forum origin.
+    if (UserApiKeyAuthManager.requireBrowserTransportOnly || UserApiKeyAuthManager.webViewHttpExecutor != null) {
+        return ResolvedMediaPlaybackProbe(current.toString())
+    }
     val ua = UserApiKeyAuthManager.customUserAgent?.takeIf { it.isNotBlank() }
     repeat(5) {
         if (!isFirstPartyLinuxDoOrigin(current)) {
@@ -348,11 +368,25 @@ internal fun resolveSafeMediaPlaybackUrl(rawUrl: String): String =
     resolveSafeMediaPlaybackUrlWithProbe(rawUrl).url
 
 private suspend fun fetchImageBytes(rawUrl: String): ByteArray? {
-    val parsed = rawUrl.toHttpUrlOrNull() ?: return null
+    var effectiveUrl = rawUrl
+    var parsed = effectiveUrl.toHttpUrlOrNull() ?: return null
     if (!parsed.isHttps) return null
     if (isFirstPartyLinuxDoOrigin(parsed)) {
+        val shortKey = LinuxDoRepository.normalizeShortUploadKey(effectiveUrl)
+        if (shortKey != null && UserApiKeyAuthManager.webViewHttpExecutor != null) {
+            val resolvedShort = runCatching {
+                LinuxDoRepository.resolveUploadShortUrlSingleFlight(shortKey)
+            }.getOrNull()
+            val resolvedHttpUrl = resolvedShort?.toHttpUrlOrNull()?.takeIf { it.isHttps }
+            if (resolvedHttpUrl != null) {
+                effectiveUrl = resolvedHttpUrl.toString()
+                parsed = resolvedHttpUrl
+            }
+        }
+    }
+    if (isFirstPartyLinuxDoOrigin(parsed)) {
         val webViewBin = runCatching {
-            UserApiKeyAuthManager.webViewBinaryFetcher?.invoke(rawUrl)
+            UserApiKeyAuthManager.webViewBinaryFetcher?.invoke(effectiveUrl)
         }.getOrNull()
         if (webViewBin != null && webViewBin.status in 200..299 && webViewBin.bytes.isNotEmpty() &&
             webViewBin.bytes.size <= MAX_IMAGE_DOWNLOAD_BYTES
