@@ -1,0 +1,20 @@
+name: TranslationPatch167
+on:
+  push:
+    branches: [update/lindo-167-vi]
+permissions: {contents: write}
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch https://github.com/lucaslus/LinDo.git refs/tags/v1.1.67
+          test "$(git rev-parse FETCH_HEAD^{commit})" = c62c878e8b0da1d8134efbb47fd83cf4d75ed13e
+          git diff FETCH_HEAD^{commit} f92f53fbc1ebd07eb887882e4f22e6b784d093b9 -- composeApp/src > lindo-1.1.67-vi-translation.patch
+          wc -l lindo-1.1.67-vi-translation.patch
+          git apply --check --reverse lindo-1.1.67-vi-translation.patch
+          gh release upload v1.1.67-vi.1 lindo-1.1.67-vi-translation.patch --clobber
