@@ -245,6 +245,10 @@ for rel in sorted(changed):
     s = p.read_text(); orig = s
     if '/core/copy/' in rel and rel.endswith('Copy.kt'):
         s = apply_enum(s)
+        s = re.sub(r'enum class (LinDo\w+Copy)\(override val text: String\) : LinDoCopyEntry \{',
+                   r'enum class \1(original: String, vietnamese: String = original) : LinDoCopyEntry {', s, count=1)
+        s = s.replace('    override fun toString(): String = text\n}',
+                      '    override val text = platformCopy(original, vietnamese)\n    override fun toString(): String = text\n}')
     elif rel in FILE_WRAP:
         s = apply_mapping(s, FILE_WRAP[rel])
     if s != orig:
