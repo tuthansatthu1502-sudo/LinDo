@@ -88,16 +88,20 @@ for path in unmerged:
         p.write_text(s)
     sh('git', 'add', path)
 
-# 3. Scan remaining Chinese literals in changed composeApp sources
+# 3. Scan remaining Chinese literals in upstream-changed composeApp sources
+UPSTREAM_165 = '7f279ca55ec3319a4e8869cd266147bdf57c3bf9'
+UPSTREAM_167 = sh('git', 'rev-parse', 'HEAD^2').strip()
+changed = set(sh('git', 'diff', '--name-only', UPSTREAM_165, UPSTREAM_167, '--', 'composeApp/src/commonMain', 'composeApp/src/androidMain').splitlines())
 report = []
 for p in sorted(Path('composeApp/src').rglob('*.kt')):
     rel = str(p)
-    if '/commonMain/' not in rel and '/androidMain/' not in rel:
+    if rel not in changed:
         continue
     s = p.read_text()
-    # mask already-wrapped platformCopy pairs
     masked = re.sub(r'platformCopy\(\s*"((?:[^"\\]|\\.)*)"\s*,\s*"(?:[^"\\]|\\.)*"\s*\)',
-                    lambda m: 'platformCopy("__VI__"' + ' ' * len(m.group(0)), s)
+                    lambda m: 'platformCopy("__VI__")', s)
+    masked = re.sub(r'^(\s*[A-Z][A-Z0-9_]+\(\s*)"((?:[^"\\]|\\.)*)"(\s*,\s*"(?:[^"\\]|\\.)*"\s*\))',
+                    r'\1"__VI__"\3', masked, flags=re.M)
     for i, line in enumerate(masked.splitlines(), 1):
         st = line.lstrip()
         if st.startswith('//') or st.startswith('*') or st.startswith('/*'):

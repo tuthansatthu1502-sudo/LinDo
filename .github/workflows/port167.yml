@@ -22,6 +22,7 @@ jobs:
           echo '=== UNMERGED ==='; cat /tmp/unmerged.txt
           python3 /tmp/port167.py /tmp/unmerged.txt | tee /tmp/report.txt
           git diff --stat | tail -3
+          git checkout HEAD -- .github/workflows
           git add composeApp
           git commit -m 'Merge LinDo v1.1.67 (build 210) into Android Vietnamese build'
           git log --oneline -1
