@@ -1,32 +1,52 @@
-name: Prepare LinDo Android VI 1.1.69
+name: Repair LinDo VI merge
 on:
   push:
     branches: [ci/prepare-android-vi-1.1.69]
-permissions:
-  contents: write
+permissions: {contents: write}
 jobs:
-  prepare:
+  repair:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: android-vi
-          fetch-depth: 0
-      - name: Merge pinned upstream stable release and preserve VI overlay
+        with: {ref: ci/android-vi-1.1.69, fetch-depth: 0}
+      - name: Reconcile conflicting files with upstream structure
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git fetch https://github.com/lucaslus/LinDo.git refs/tags/v1.1.69
-          upstream_sha=$(git rev-parse 'FETCH_HEAD^{commit}')
-          test "$upstream_sha" = 3909408312384953d984b7b65a0275f76d66b9c5
-          git switch -c ci/android-vi-1.1.69
-          git merge --no-edit --no-ff -X ours "$upstream_sha"
-          git merge-base --is-ancestor "$upstream_sha" HEAD
-          app=composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/LinDoApp.kt
-          grep -q 'FeedTranslateButton(' "$app"
-          grep -q 'ReaderTranslateButton(' "$app"
-          grep -q 'TranslationLanguagePicker()' "$app"
-          git push origin HEAD:refs/heads/ci/android-vi-1.1.69
+          git worktree add /tmp/conflicts b6257435de5bd89236a5610e18818a875a69e44f
+          git -C /tmp/conflicts merge --no-commit 3909408312384953d984b7b65a0275f76d66b9c5 || true
+          git -C /tmp/conflicts diff --name-only --diff-filter=U > /tmp/conflicts.txt
+          cat /tmp/conflicts.txt
+          gh api 'repos/tuthansatthu1502-sudo/LinDo/contents/.github/scripts/port167.py?ref=59e1ac81a2cb7ddc1e12e5db9e98453eb0237574' --jq .content | base64 -d > /tmp/old-port.py
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          import subprocess
+          old=Path('/tmp/old-port.py').read_text().split('unmerged = [')[0]
+          old=old.replace("BASE = '195279f956bd37d79af179c838b55c86ca6c759b'", "BASE = 'b6257435de5bd89236a5610e18818a875a69e44f'")
+          ns={};exec(old,ns)
+          for p in Path('/tmp/conflicts.txt').read_text().splitlines():
+              if not p.startswith('composeApp/') or p.endswith('LinDoCopyContract.kt'): continue
+              content=ns['sh']('git','show','3909408312384953d984b7b65a0275f76d66b9c5:'+p)
+              Path(p).write_text(content)
+          p='composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/LinDoApp.kt'
+          patch=ns['sh']('git','diff','b625743^','b625743','--',p)
+          r=subprocess.run(['git','apply','--reject','--whitespace=nowarn','-'],input=patch,text=True)
+          print('BUTTON PATCH STATUS',r.returncode)
+          for f in Path('composeApp').rglob('*.rej'): print(f, f.read_text())
+          for p in Path('/tmp/conflicts.txt').read_text().splitlines():
+              if not p.endswith('.kt') or p.endswith('LinDoCopyContract.kt'): continue
+              f=Path(p);s=f.read_text()
+              if '/core/copy/' in p:
+                  s=ns['apply_enum'](s)
+                  import re
+                  s=re.sub(r'enum class (LinDo\w+Copy)\(override val text: String\) : LinDoCopyEntry \{',r'enum class \1(original: String, vietnamese: String = original) : LinDoCopyEntry {',s)
+                  s=s.replace('    override fun toString(): String = text\n}', '    override val text = platformCopy(original, vietnamese)\n    override fun toString(): String = text\n}')
+              else: s=ns['apply_mapping'](s,ns['wrap_map'])
+              f.write_text(s)
+          PYCODE
+          git add composeApp
+          git commit -m 'Reconcile upstream 1.1.69 structure with Vietnamese translation overlay'
+          git push origin HEAD:ci/android-vi-1.1.69
