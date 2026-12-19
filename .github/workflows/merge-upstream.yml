@@ -1,0 +1,23 @@
+name: Merge upstream into Android VI
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: android-vi
+          fetch-depth: 0
+      - name: Merge upstream v1.1.69 and preserve Android VI conflicts
+        run: |
+          git remote add upstream https://github.com/lucaslus/LinDo.git
+          git fetch upstream refs/tags/v1.1.69
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git merge --no-ff -X ours FETCH_HEAD -m 'Merge upstream LinDo v1.1.69 into Android Vietnamese build'
+          grep -q 'ReaderTranslateButton' composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/LinDoApp.kt
+          ./gradlew :composeApp:testDebugUnitTest --tests 'do_.linux.lindo.ui.TranslationTextTest' --console=plain
+          git push origin HEAD:android-vi
