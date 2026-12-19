@@ -7627,7 +7627,20 @@ internal fun isTransientRecoverableLoadError(err: String?): Boolean {
 
 internal fun isRateLimitErrorMessage(err: String?): Boolean {
     val clean = err?.trim().orEmpty()
-    return clean.contains("频繁") || clean.contains("429") || clean.contains(platformCopy("限流", "Giới hạn tần suất"))
+    return clean.contains("频繁") || clean.contains("429") || clean.contains("限流") ||
+        clean.contains("giới hạn tần suất", ignoreCase = true) ||
+        clean.contains("quá nhanh", ignoreCase = true) || clean.contains("quá thường xuyên", ignoreCase = true)
+}
+/** Keys of the list items on screen, updated only once scrolling stops. */
+@Composable
+internal fun rememberSettledVisibleKeys(state: androidx.compose.foundation.lazy.LazyListState): Set<Any> {
+    var keys by remember(state) { mutableStateOf(emptySet<Any>()) }
+    LaunchedEffect(state) {
+        androidx.compose.runtime.snapshotFlow {
+            if (state.isScrollInProgress) null else state.layoutInfo.visibleItemsInfo.mapTo(HashSet()) { it.key }
+        }.collect { if (it != null) keys = it }
+    }
+    return keys
 }
 
 internal enum class RecoverableRead { TOPIC, FEED, NEXT_PAGE }
