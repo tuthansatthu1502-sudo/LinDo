@@ -1,4 +1,5 @@
 package do_.linux.lindo
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.VerificationDialogResult
 import do_.linux.lindo.ui.PlatformSessionRecovery
@@ -925,7 +926,7 @@ class MainActivity : ComponentActivity() {
                 if (decoded != null) {
                     callback(Result.success(decoded))
                 } else {
-                    callback(Result.failure(IllegalStateException("Không nhận diện được mã QR hợp lệ trong ảnh")))
+                    callback(Result.failure(IllegalStateException("未能从图片中识别到有效二维码")))
                 }
             }
         }
@@ -1092,7 +1093,7 @@ class MainActivity : ComponentActivity() {
             activityScope.launch {
                 val valid = withContext(Dispatchers.IO) { runCatching { AppUpdateManager.cachedFileMatches(pendingApk, expected) }.getOrDefault(false) }
                 if (valid) runCatching { launchApkViewInstaller(pendingApk) }
-                else android.widget.Toast.makeText(applicationContext, "Bộ cài không vượt qua kiểm tra. Vui lòng tải lại.", android.widget.Toast.LENGTH_LONG).show()
+                else android.widget.Toast.makeText(applicationContext, "安装包校验失败，请重新下载", android.widget.Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -1172,21 +1173,21 @@ class MainActivity : ComponentActivity() {
                 false
             }
         }
-        if (!launched) return Result.failure(IllegalStateException("Không thể mở trình chọn nơi lưu tệp của hệ thống"))
+        if (!launched) return Result.failure(IllegalStateException("无法打开系统文件保存选择器"))
         val targetUri = try {
             withTimeoutOrNull(120_000L) { deferred.await() }
         } finally {
             if (pendingSafImageSaveDeferred === deferred) {
                 pendingSafImageSaveDeferred = null
             }
-        } ?: return Result.failure(IllegalStateException("Đã hủy lưu ảnh"))
+        } ?: return Result.failure(IllegalStateException("已取消保存图片"))
         return withContext(Dispatchers.IO) {
             runCatching {
                 contentResolver.openOutputStream(targetUri, "wt")?.use { out ->
                     out.write(bytes)
                     out.flush()
-                } ?: error("Không thể ghi vào vị trí đã chọn")
-                "Đã lưu ảnh vào vị trí đã chọn"
+                } ?: error("无法写入所选位置")
+                "已保存图片到所选位置"
             }
         }
     }
@@ -1252,9 +1253,9 @@ class MainActivity : ComponentActivity() {
             }
             withContext(Dispatchers.Main) {
                 if (writeResult.isSuccess) {
-                    cb(true, "Đã xuất tài liệu Markdown")
+                    cb(true, "已导出 Markdown 文档")
                 } else {
-                    cb(false, "Xuất thất bại: ${writeResult.exceptionOrNull()?.message ?: "lỗi ghi tệp"}")
+                    cb(false, "导出失败：${writeResult.exceptionOrNull()?.message ?: "写入异常"}")
                 }
             }
         }
@@ -1390,11 +1391,11 @@ class MainActivity : ComponentActivity() {
                 if (item != null) picked += item
             }
             val notices = buildList {
-                if (truncatedCount > 0) add("Mỗi lần chọn tối đa $maxFileCount tệp, đã bỏ qua $truncatedCount tệp")
-                if (oversizeCount > 0) add("Đã bỏ qua $oversizeCount tệp vượt giới hạn 20MB")
-                if (batchLimitSkippedCount > 0) add("Đã đạt giới hạn bộ nhớ 36MB mỗi lượt, đã bỏ qua $batchLimitSkippedCount tệp")
-                if (oomOccurred) add("Không đủ bộ nhớ, đã dừng tải các ảnh còn lại")
-                if (failedCount > 0) add("Không đọc được $failedCount tệp")
+                if (truncatedCount > 0) add("单次最多选择 $maxFileCount 个文件，已略过 $truncatedCount 个")
+                if (oversizeCount > 0) add("有 $oversizeCount 个文件超过 20MB 限制已跳过")
+                if (batchLimitSkippedCount > 0) add("已达单批 36MB 内存上限，已跳过 $batchLimitSkippedCount 个文件")
+                if (oomOccurred) add("可用内存不足，已停止加载剩余图片")
+                if (failedCount > 0) add("有 $failedCount 个文件读取失败")
             }
             withContext(Dispatchers.Main) {
                 if (picked.isNotEmpty()) {
@@ -1402,12 +1403,12 @@ class MainActivity : ComponentActivity() {
                     if (notices.isNotEmpty()) {
                         android.widget.Toast.makeText(
                             this@MainActivity,
-                            notices.joinToString("; "),
+                            notices.joinToString("；"),
                             android.widget.Toast.LENGTH_LONG
                         ).show()
                     }
                 } else {
-                    val emptyMsg = notices.joinToString("; ").ifBlank { "Không đọc được tệp đã chọn hoặc tệp vượt giới hạn 20MB" }
+                    val emptyMsg = notices.joinToString("；").ifBlank { "所选文件无法读取或超过 20MB 限制" }
                     android.widget.Toast.makeText(
                         this@MainActivity,
                         emptyMsg,
@@ -1904,9 +1905,9 @@ class MainActivity : ComponentActivity() {
                     pendingApkInstall = null
                     val exported = saveApkToSystemDownloads(apkFile)
                     if (exported) {
-                        error("Chữ ký bản thử nghiệm cũ không khớp nên không thể cài đè. Gói cài mới đã được lưu vào thư mục «Tải xuống», hãy gỡ bản cũ rồi cài lại (các bản sau có thể nâng cấp trực tiếp)")
+                        error("当前旧版测试包签名不一致，无法直接覆盖。新安装包已保存至系统「下载」目录，请先卸载旧版再安装（后续版本均可直接升级）")
                     } else {
-                        error("Chữ ký bản thử nghiệm cũ không khớp, hãy gỡ bản cũ rồi tải và cài bản mới (các bản sau có thể nâng cấp trực tiếp)")
+                        error("当前旧版测试包签名不一致，请先卸载旧版后再下载安装新版本（后续版本均可直接升级）")
                     }
                 }
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
@@ -1916,7 +1917,7 @@ class MainActivity : ComponentActivity() {
                     runOnUiThread {
                         android.widget.Toast.makeText(
                             applicationContext,
-                            "Hãy cho phép cài ứng dụng không rõ nguồn, sau khi cấp quyền sẽ tự tiếp tục nâng cấp",
+                            "请先允许安装未知应用，授权后将自动继续升级",
                             android.widget.Toast.LENGTH_LONG
                         ).show()
                         val settingsIntent = Intent(
@@ -2048,7 +2049,7 @@ class MainActivity : ComponentActivity() {
                 runCatching { topicMarkdownExportLauncher.launch(createIntent) }.onFailure { err ->
                     pendingTopicMarkdownExportContent = null
                     pendingTopicMarkdownExportCallback = null
-                    onResult(false, "Không thể mở hộp thoại lưu của hệ thống: ${err.message ?: "lỗi không xác định"}")
+                    onResult(false, "无法打开系统保存对话框：${err.message ?: "未知错误"}")
                 }
             }
         }
@@ -2067,7 +2068,7 @@ class MainActivity : ComponentActivity() {
             pendingQrImageCallback = onResult
             runCatching { qrImagePickerLauncher.launch("image/*") }.onFailure { err ->
                 pendingQrImageCallback = null
-                onResult(Result.failure(IllegalStateException(err.message ?: "Không thể mở thư viện ảnh")))
+                onResult(Result.failure(IllegalStateException(err.message ?: "无法打开相册")))
             }
         }
 
@@ -3756,7 +3757,7 @@ class MainActivity : ComponentActivity() {
     ) {
         runOnUiThread {
             if (isFinishing || isDestroyed) {
-                onResult(false, "Trang đã đóng, không thể mở in")
+                onResult(false, "页面已关闭，无法调起打印")
                 return@runOnUiThread
             }
             destroyIsolatedTopicPrintWebView()
@@ -3809,7 +3810,7 @@ class MainActivity : ComponentActivity() {
                         dispatched = true
                         val printManager = getSystemService(android.content.Context.PRINT_SERVICE) as? android.print.PrintManager
                         if (printManager == null) {
-                            onResult(false, "Dịch vụ in của hệ thống không khả dụng")
+                            onResult(false, "系统打印服务不可用")
                             return
                         }
                         runCatching {
@@ -3820,16 +3821,16 @@ class MainActivity : ComponentActivity() {
                                 adapter,
                                 android.print.PrintAttributes.Builder().build()
                             )
-                            onResult(true, "Đã mở xem trước bản in (có thể lưu thành PDF)")
+                            onResult(true, "已调起系统打印预览（可另存为 PDF）")
                         }.onFailure { err ->
-                            onResult(false, "Không thể mở in hệ thống: ${err.message ?: "lỗi không xác định"}")
+                            onResult(false, "调起系统打印失败：${err.message ?: "未知错误"}")
                         }
                     }
                 }
                 printWebView.loadDataWithBaseURL("about:blank", printHtml, "text/html", "UTF-8", null)
             }.onFailure { err ->
                 destroyIsolatedTopicPrintWebView()
-                onResult(false, "Không thể tạo bản xem trước in: ${err.message ?: "lỗi không xác định"}")
+                onResult(false, "创建打印预览失败：${err.message ?: "未知错误"}")
             }
         }
     }
@@ -5520,7 +5521,7 @@ class MainActivity : ComponentActivity() {
             dataUri.startsWith("lindo://auth_redirect")
         ) {
             val handled = UserApiKeyAuthManager.handleAuthRedirectUri(dataUri) {
-                android.widget.Toast.makeText(this, "Không nhận được mã đăng nhập một lần hợp lệ. Hãy cấp quyền lại.", android.widget.Toast.LENGTH_LONG).show()
+                android.widget.Toast.makeText(this, "授权返回缺少有效的一次性登录码，请重新授权", android.widget.Toast.LENGTH_LONG).show()
             }
             LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "BrowserAuth", "Browser callback processed (accepted=$handled)")
             // 清空 intent.data 防止旋转或重建重复消费一次性 OTP
@@ -7097,7 +7098,6 @@ internal fun AndroidWebLoginModal(
         isLoading = false
         progress = 100
         runCatching { view?.stopLoading() }
-        pageError = "Trang hiện tại không có bước xác minh bảo mật nào để hoàn tất. Hãy quay lại trang trước và tự thử lại thao tác vừa rồi."
         LinDoDiagnosticLogger.warn(
             DiagnosticCategory.NETWORK,
             "SiteVerify",
@@ -7628,7 +7628,7 @@ internal fun AndroidWebLoginModal(
                     if (err is CancellationException) throw err
                     isLoading = false
                     progress = 100
-                    pageError = "Tải trang thất bại, hãy nhấn Tải lại."
+                    pageError = "页面加载失败，请点击重新加载。"
                     LinDoDiagnosticLogger.warn(DiagnosticCategory.NETWORK, "SiteVerify",
                         "Modal verify loadUrl failed: ${err.javaClass.simpleName}", throwable = err)
                 }
@@ -7644,14 +7644,15 @@ internal fun AndroidWebLoginModal(
                     if (err is CancellationException) throw err
                     isLoading = false
                     progress = 100
-                    pageError = "Tải trang thất bại, hãy nhấn Tải lại hoặc nhấn góc trên bên phải để mở bằng trình duyệt hệ thống."
+                    pageError = "页面加载失败，请点击重新加载，或点击右上角在系统浏览器中打开。"
                     LinDoDiagnosticLogger.warn(DiagnosticCategory.SYSTEM, "WebModal", "Modal browse loadUrl failed: ${err.javaClass.simpleName}")
                 }
             }
         }
     }
 
-    val toolbarTitle = if (verifying) "Xác nhận bảo mật" else webPageToolbarLabel(initialUrl, currentUrl.ifBlank { startUrl }, pageTitle)
+    var showFaqSheet by remember(initialUrl) { mutableStateOf(false) }
+    val toolbarTitle = if (verifying) platformCopy("安全确认", "Xác nhận bảo mật") else webPageToolbarLabel(initialUrl, currentUrl.ifBlank { startUrl }, pageTitle)
     val echSnap = do_.linux.lindo.core.network.EchRoutingPolicy.snapshot
     val hasSystemTunnel = echSnap.vpnActive || echSnap.upstreamFakeIpDetected
     val proxyOrVpnPresent = hasSystemTunnel || do_.linux.lindo.ech.EchGatewayManager.isSystemHttpProxySet()
@@ -7680,32 +7681,13 @@ internal fun AndroidWebLoginModal(
         }
     }
     val effectiveErrorPrimaryLabel = when {
-        noChallengePrompted -> "Quay lại trang trước"
-        circuitBroken && canOfferSystemSwitch -> "Chuyển sang mạng hệ thống và thử lại"
-        circuitBroken -> "Tải lại"
-        offerSmartEchOnError -> "Bật đề xuất thông minh và thử lại"
+        circuitBroken -> platformCopy("重新加载", "Tải lại")
         pageError == LinDoNetworkCopy.CONNECTION_FAILED.text -> LinDoCommonCopy.RETRY.text
-        else -> "Tải lại"
+        else -> platformCopy("重新加载", "Tải lại")
     }
-    val effectiveErrorPrimaryAction: (() -> Unit)? = when {
-        noChallengePrompted -> ::closePage
-        circuitBroken && canOfferSystemSwitch -> ::switchToSystemNetworkAndReload
-        circuitBroken -> ::triggerReload
-        offerSmartEchOnError -> ::switchToSmartAutoAndReload
-        else -> null
-    }
-    val effectiveErrorSecondaryLabel = when {
-        circuitBroken -> "Đóng"
-        offerSmartEchOnError -> LinDoCommonCopy.RETRY.text
-        !noChallengePrompted && verifying && pageError != null && canOfferSystemSwitch -> "Chuyển sang mạng hệ thống"
-        else -> null
-    }
-    val effectiveErrorSecondaryAction: (() -> Unit)? = when {
-        circuitBroken -> ::closePage
-        offerSmartEchOnError -> ::triggerReload
-        !noChallengePrompted && verifying && pageError != null && canOfferSystemSwitch -> ::switchToSystemNetworkAndReload
-        else -> null
-    }
+    val effectiveErrorPrimaryAction: (() -> Unit)? = if (circuitBroken) ::triggerReload else null
+    val effectiveErrorSecondaryLabel = if (circuitBroken) platformCopy("关闭", "Đóng") else null
+    val effectiveErrorSecondaryAction: (() -> Unit)? = if (circuitBroken) ::closePage else null
 
     VerificationModalScaffold(
         purpose = purpose,
@@ -7750,7 +7732,7 @@ internal fun AndroidWebLoginModal(
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                 ) {
                     androidx.compose.material3.Text(
-                        text = "Ẩn bàn phím",
+                        text = "收起键盘",
                         fontSize = 12.5.sp,
                         fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
                         color = palette.brandGold,
@@ -7765,7 +7747,7 @@ internal fun AndroidWebLoginModal(
                     modifier = Modifier.heightIn(min = 40.dp).testTag("login_fit_viewport"),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                 ) {
-                    androidx.compose.material3.Text(if (fitLoginPage) "Khôi phục kích thước" else "Vừa màn hình",
+                    androidx.compose.material3.Text(if (fitLoginPage) "还原大小" else "适应屏幕",
                         fontSize = 12.5.sp, color = palette.activeChipText, maxLines = 1)
                 }
             }
@@ -7792,11 +7774,9 @@ internal fun AndroidWebLoginModal(
                     )
                 }
             } else null
-            val loadingHint = if (loginPageSlow && isLoading && pageError == null && !imeVisible && !fitLoginPage)
-                "Đang tải trang đăng nhập. Bạn cũng có thể quay lại để đăng nhập bằng mã QR." else null
-            (widgetBlockedHint ?: loginHint ?: loadingHint)?.let { hint ->
-                val useSmartSwitch = widgetBlockedHint != null && canOfferSmartEchSwitch
-                val useReload = widgetBlockedHint != null && !canOfferSmartEchSwitch
+            (widgetBlockedHint ?: loginHint)?.let { hint ->
+                val useForceDirect = widgetBlockedHint != null && proxyOrVpnPresent && canOfferForceDirectSwitch
+                val useReload = widgetBlockedHint != null && !useForceDirect
                 val bannerAction: (() -> Unit)? = when {
                     useForceDirect -> ::switchToForceDirectAndReload
                     useReload -> ::triggerReload
@@ -7810,9 +7790,9 @@ internal fun AndroidWebLoginModal(
                 WebModalInlineBanner(
                     message = hint,
                     actionLabel = when {
-                        useSmartSwitch -> "Bật đề xuất thông minh"
-                        useReload -> "Tải lại"
-                        canRetryLookup -> "Xác nhận lại đăng nhập"
+                        useForceDirect -> "切换内置直连"
+                        useReload -> platformCopy("重新加载", "Tải lại")
+                        canRetryLookup -> "重新确认登录"
                         else -> null
                     },
                     onAction = bannerAction
@@ -7853,9 +7833,9 @@ internal fun AndroidWebLoginModal(
                         isLoading = false
                         progress = 100
                         pageError = if (verifying) {
-                            "Thành phần kiểm tra bảo mật tích hợp khởi tạo lỗi, hãy nhấn Tải lại."
+                            "内置安全校验组件初始化异常，请点击重新加载。"
                         } else {
-                            "Thành phần trình duyệt tích hợp khởi tạo lỗi, hãy nhấn góc trên bên phải để mở bằng trình duyệt hệ thống, hoặc nhấn Tải lại."
+                            "内置浏览器组件初始化异常，请点击右上角在系统浏览器中打开，或点击重新加载。"
                         }
                     } else {
                         val createSeq = factoryCreateCount.incrementAndGet()
@@ -8352,9 +8332,9 @@ internal fun AndroidWebLoginModal(
                                 pageError = if (code == ERROR_HOST_LOOKUP || code == ERROR_CONNECT || code == ERROR_TIMEOUT) {
                                     LinDoNetworkCopy.CONNECTION_FAILED.text
                                 } else if (verifying) {
-                                    "Tải trang thất bại, hãy kiểm tra mạng rồi tải lại."
+                                    "页面加载失败，请检查网络后重新加载。"
                                 } else {
-                                    "Tải trang thất bại, hãy kiểm tra mạng rồi tải lại, hoặc nhấn góc trên bên phải để mở bằng trình duyệt hệ thống."
+                                    "页面加载失败，请检查网络后重新加载，或点击右上角在系统浏览器中打开。"
                                 }
                                 LinDoDiagnosticLogger.warn(
                                     DiagnosticCategory.NETWORK,
@@ -8400,9 +8380,9 @@ internal fun AndroidWebLoginModal(
                                     isLoading = false
                                     progress = 100
                                     pageError = if (verifying) {
-                                        "Hiển thị trang bị gián đoạn, hãy nhấn Tải lại."
+                                        "页面渲染异常中断，请点击重新加载。"
                                     } else {
-                                        "Hiển thị trang bị gián đoạn, hãy nhấn Tải lại hoặc nhấn góc trên bên phải để mở bằng trình duyệt hệ thống."
+                                        "页面渲染异常中断，请点击重新加载，或点击右上角在系统浏览器中打开。"
                                     }
                                 }
                                 runCatching { releaseNativeWebView(v, rendererGone = true) }
@@ -8450,7 +8430,7 @@ internal fun AndroidWebLoginModal(
             )
             if (verifying && settlingToComplete) {
                 Box(Modifier.fillMaxSize().background(palette.cardSurface), contentAlignment = Alignment.Center) {
-                    Text("Đang xác nhận kết quả xác minh…", color = palette.inkSecondary)
+                    Text("正在确认验证结果…", color = palette.inkSecondary)
                 }
             }
         }
@@ -8781,11 +8761,11 @@ internal fun AndroidWebLoginModal(
                     val state = obj.optCleanString("state")
                     canRetryLookup = state in setOf("guest", "lookupChallenge", "denied") || (state == "error" && !obj.has("rateLimitAttempt"))
                     loginHint = when (state) {
-                        "guest" -> "Trang chưa xác nhận tài khoản đăng nhập. Hoàn tất đăng nhập web rồi xác nhận lại."
-                        "lookupChallenge" -> "Trang yêu cầu xác nhận thêm. Hãy làm theo hướng dẫn trên trang rồi xác nhận lại."
-                        "denied" -> "Trang từ chối truy vấn trạng thái đăng nhập, có thể xác nhận lại."
-                        "error" -> if (obj.has("rateLimitAttempt")) "Trang tạm giới hạn truy vấn trạng thái đăng nhập, hãy thử lại sau."
-                            else "Chưa xác định được trạng thái đăng nhập. Bạn có thể kiểm tra lại."
+                        "guest" -> "站点尚未确认登录账号，完成网页登录后可重新确认。"
+                        "lookupChallenge" -> "站点要求进一步确认，请按站点页面提示操作，完成后重新确认。"
+                        "denied" -> "站点拒绝了登录状态查询，可重新确认。"
+                        "error" -> if (obj.has("rateLimitAttempt")) "站点暂时限制了登录状态查询，请稍后重试。"
+                            else "暂时无法确认登录状态，可重新确认。"
                         else -> null
                     }
                     if (state == "ready") {
@@ -8794,7 +8774,7 @@ internal fun AndroidWebLoginModal(
                             val now = android.os.SystemClock.elapsedRealtime()
                             if (identityReadySince == 0L) identityReadySince = now
                             if (now - identityReadySince >= 3_000) {
-                                loginHint = "Trang đã nhận diện tài khoản nhưng trình duyệt chưa lưu phiên đăng nhập. Có thể tiếp tục chờ ở trang này hoặc đóng lại rồi đăng nhập lại."
+                                loginHint = "站点已识别账号，浏览器尚未保存登录会话。可在此页继续等待或关闭后重新登录。"
                             }
                         }
                     } else identityReadySince = 0L

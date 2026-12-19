@@ -1,5 +1,4 @@
 package do_.linux.lindo.core.network
-
 import do_.linux.lindo.core.copy.platformCopy
 
 import androidx.compose.runtime.getValue
@@ -286,7 +285,9 @@ object EchRoutingPolicy {
         ) {
             return platformCopy("检测到代理/VPN · 已自动使用代理通道（关闭代理后自动启用直连）", "Phát hiện proxy/VPN · Đã tự dùng kênh proxy (tắt proxy sẽ tự bật kết nối trực tiếp)")
         }
-        if (snap.mode == EchRoutingMode.SMART_AUTO && !snap.hasIpv4Route && !snap.active) {
+        if ((snap.mode == EchRoutingMode.SMART_AUTO || snap.mode == EchRoutingMode.FORCE_DIRECT) &&
+            !snap.hasIpv4Route && !snap.active
+        ) {
             return platformCopy("当前没有 IPv4 出站路由 · 跟随系统网络", "Hiện không có tuyến IPv4 ra ngoài · Theo mạng hệ thống")
         }
         if (!snap.active) {

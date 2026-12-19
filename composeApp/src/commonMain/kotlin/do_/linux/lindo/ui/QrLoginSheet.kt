@@ -1,5 +1,4 @@
 package do_.linux.lindo.ui
-
 import do_.linux.lindo.core.copy.platformCopy
 
 import androidx.compose.foundation.BorderStroke
@@ -221,7 +220,7 @@ internal fun QrLoginSheet(
 
     LinDoFullScreenPage(onBack = onDismiss, containerColor = palette.cardSurface) {
         LinDoPageTopBar(
-            title = if (isAuthorized) platformCopy("登录二维码", "Mã QR đăng nhập") else platformCopy("扫码 / 口令登录", "Đăng nhập bằng mã QR hoặc mã đăng nhập"),
+            title = if (mode == QrLoginMode.GENERATE) platformCopy("登录二维码", "Mã QR đăng nhập") else platformCopy("扫码 / 口令登录", "Đăng nhập bằng mã QR hoặc mã đăng nhập"),
             onBack = onDismiss
         )
         HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
@@ -233,52 +232,6 @@ internal fun QrLoginSheet(
                 .padding(horizontal = 24.dp, vertical = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            if (isAuthorized) {
-                Row(
-                    modifier = Modifier
-                        .widthIn(max = 360.dp)
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(palette.subtleSurface)
-                        .border(0.5.dp, palette.hairline, RoundedCornerShape(12.dp))
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    val tabs = listOf(
-                        QrLoginMode.GENERATE to platformCopy("生成登录码", "Tạo mã đăng nhập"),
-                        QrLoginMode.REDEEM to platformCopy("扫码 / 口令", "Quét mã / Nhập mã")
-                    )
-                    tabs.forEach { (tabMode, label) ->
-                        val selected = mode == tabMode
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(36.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(if (selected) palette.cardSurface else Color.Transparent)
-                                .semantics { role = Role.Tab }
-                                .clickable {
-                                    redeemError = null
-                                    if (tabMode == QrLoginMode.REDEEM) {
-                                        redeemTab = QrRedeemTab.TOKEN
-                                    }
-                                    mode = tabMode
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                fontSize = 13.5.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (selected) palette.inkPrimary else palette.inkTertiary,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(18.dp))
-            }
-
             if (mode == QrLoginMode.GENERATE && isAuthorized) {
                 val resolvedUsername = generatedPayload?.username?.takeIf { it.isNotBlank() } ?: username
                 if (resolvedUsername.isNotBlank()) {
@@ -381,7 +334,7 @@ internal fun QrLoginSheet(
                                 )
                                 if (!offerVerification) {
                                     Text(
-                                        text = platformCopy("点击下方按钮生成登录码", "Nhấn nút bên dưới để tạo mã đăng nhập"),
+                                        text = if (generatedUri != null) "请复制下方登录口令" else platformCopy("点击下方按钮生成登录码", "Nhấn nút bên dưới để tạo mã đăng nhập"),
                                         color = Color(0xFF6B7280),
                                         fontSize = 12.sp,
                                         textAlign = TextAlign.Center
@@ -447,8 +400,8 @@ internal fun QrLoginSheet(
 
                 LinDoPrimaryButton(
                     label = when {
-                        offerVerification -> platformCopy("去验证", "Đi xác minh")
-                        matrix == null -> platformCopy("生成登录码", "Tạo mã đăng nhập")
+                        offerVerification -> platformCopy("去验证", "để xác minh")
+                        generatedUri == null -> platformCopy("生成登录码", "Tạo mã đăng nhập")
                         else -> platformCopy("重新生成", "Tạo lại")
                     },
                     onClick = {

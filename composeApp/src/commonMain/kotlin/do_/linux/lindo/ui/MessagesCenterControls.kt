@@ -62,8 +62,8 @@ internal fun MessageUnreadCountBadge(
             .background(badgeColor, shape)
             .padding(horizontal = if (count < 10) 4.dp else 4.5.dp)
             .semantics {
-                contentDescription = platformCopy("有未读聊天", "Có trò chuyện chưa đọc")
-                stateDescription = platformCopy("$label 条未读", "$label chưa đọc")
+                contentDescription = "有未读$label"
+                stateDescription = "$valueText 条未读"
             },
         contentAlignment = Alignment.Center
     ) {

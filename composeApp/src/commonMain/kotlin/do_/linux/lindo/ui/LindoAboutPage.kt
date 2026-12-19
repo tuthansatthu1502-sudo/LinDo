@@ -1,5 +1,4 @@
 package do_.linux.lindo.ui
-
 import do_.linux.lindo.core.copy.platformCopy
 
 import androidx.compose.foundation.Image
@@ -52,10 +51,11 @@ internal fun LindoAboutPage(
                                 ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
                             } else null
                         }
-                        Image(
-                            painterResource(if (hideMascot) Res.drawable.lindo_linuxdo_mark else Res.drawable.lindo_brand_mark),
-                            if (hideMascot) "Lindo LOGO" else platformCopy("Lindo 零度娘 LOGO", "Logo Lindo và linh vật"),
-                            Modifier.size(if (hideMascot) 64.dp else 76.dp),
+                        LinDoIconArtworkImage(
+                            artwork = displayedArtwork,
+                            modifier = Modifier.size(if (!displayedArtwork.isMascot) 64.dp else 76.dp),
+                            contentDescription = displayedArtwork.description,
+                            respectHideMascot = false,
                             colorFilter = monochromeFilter
                         )
                         Spacer(Modifier.height(14.dp))
@@ -86,7 +86,7 @@ internal fun LindoAboutPage(
                 }
                 item { LinDoSettingRow(LinDoIcons.Globe, platformCopy("项目主页", "Trang dự án"), onClick = { onOpenLink(LINDO_PROJECT_URL) }) }
                 item { LinDoSettingRow(LinDoIcons.MessageCircle, "GitHub Issues", onClick = { onOpenLink("$LINDO_PROJECT_URL/issues") }) }
-                item { LinDoSettingRow(LinDoIcons.Code, platformCopy("开源许可", "Giấy phép mã nguồn mở"), showDivider = false, onClick = { showLicenses = true }) }
+                item { LinDoSettingRow(LinDoIcons.Code, platformCopy("开源许可", "Giấy phép nguồn mở"), showDivider = false, onClick = { showLicenses = true }) }
             }
         }
     }

@@ -37,13 +37,13 @@ private const val LAST_FLOOR_SENTINEL = 999_999
 internal fun formatSearchDirectTopicLinkTitle(target: PastedLinuxDoLinkTarget): String = when (target) {
     is PastedLinuxDoLinkTarget.Topic -> {
         val floorSuffix = when {
-            target.postNumber == 999_999 -> platformCopy(" · 末楼", " · tầng cuối")
+            target.postNumber == LAST_FLOOR_SENTINEL -> platformCopy(" · 末楼", " · tầng cuối")
             target.postNumber != null && target.postNumber > 1 -> platformCopy(" · 第 ${target.postNumber} 楼", " · tầng ${target.postNumber}")
             else -> ""
         }
-        platformCopy("直达帖子 #${target.topicId}$floorSuffix", "Truy cập thẳng bài #${target.topicId}$floorSuffix")
+        "帖子 #${target.topicId}$floorSuffix"
     }
-    is PastedLinuxDoLinkTarget.Post -> platformCopy("直达楼层短链 #${target.postId}", "Truy cập thẳng link ngắn tầng #${target.postId}")
+    is PastedLinuxDoLinkTarget.Post -> "楼层链接 #${target.postId}"
 }
 
 private fun PastedLinuxDoLinkTarget.previewKey(ownerScope: String): String = when (this) {
@@ -130,73 +130,23 @@ internal fun SearchDirectTopicLinkCard(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalPalette.current
-    val shape = RoundedCornerShape(12.dp)
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("search_direct_topic_link")
-            .clip(shape)
-            .background(palette.subtleSurface)
-            .border(0.6.dp, palette.hairline, shape)
-            .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(enabled = !resolving, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(palette.activeChipBg),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = LinDoIcons.Link,
-                contentDescription = null,
-                modifier = Modifier.size(15.dp),
-                tint = palette.activeChipText
-            )
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = formatSearchDirectTopicLinkTitle(target),
-                fontSize = 13.8.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = palette.inkPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = target.matchedUrl,
-                fontSize = 11.5.sp,
-                color = palette.inkTertiary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        Row(
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(palette.cardSurface)
-                .border(0.5.dp, palette.hairline, CircleShape)
-                .padding(horizontal = 9.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            Text(
-                text = if (resolving) platformCopy("解析中…", "Đang phân tích…") else platformCopy("回车直达", "Enter để truy cập"),
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Medium,
-                color = palette.activeChipText,
-                maxLines = 1
-            )
-            Icon(
-                imageVector = LinDoIcons.ChevronRight,
-                contentDescription = null,
-                modifier = Modifier.size(12.dp),
-                tint = palette.activeChipText
-            )
+    val ownerScope = "${UserApiKeyAuthManager.sessionGeneration}:${UserApiKeyAuthManager.currentUser?.username?.trim()?.lowercase().orEmpty()}"
+    val key = target.previewKey(ownerScope)
+    var preview by remember(key) { mutableStateOf(SearchDirectLinkPreviewCache.get(key)) }
+    var loading by remember(key) {
+        mutableStateOf(preview == null && target is PastedLinuxDoLinkTarget.Topic)
+    }
+    if (target is PastedLinuxDoLinkTarget.Topic) {
+        LaunchedEffect(key) {
+            if (preview != null) return@LaunchedEffect
+            // 粘贴/输入过程中短暂去抖，避免逐字符触发请求
+            delay(260L)
+            val loaded = loadSearchDirectLinkPreview(target)
+            if (loaded != null) {
+                SearchDirectLinkPreviewCache.put(key, loaded)
+                preview = loaded
+            }
+            loading = false
         }
     }
 
@@ -283,11 +233,11 @@ internal suspend fun resolvePastedSearchPostPermalink(
                 loc.second
             )
         } else {
-            onFailed(platformCopy("未能解析楼层短链 #$postId，请检查链接是否有效", "Không phân tích được link ngắn tầng #$postId, hãy kiểm tra liên kết có hợp lệ không"))
+            onFailed("未能解析楼层链接 #$postId，请检查链接是否有效")
         }
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (err: Exception) {
-        onFailed(err.message ?: platformCopy("解析楼层短链 #$postId 失败，请稍后重试", "Phân tích link ngắn tầng #$postId thất bại, vui lòng thử lại sau"))
+        onFailed(err.message ?: "解析楼层链接 #$postId 失败，请稍后重试")
     }
 }

@@ -1,8 +1,7 @@
 package do_.linux.lindo.ui
-
 import do_.linux.lindo.core.copy.platformCopy
-import do_.linux.lindo.core.links.NativeFeature
 
+import do_.linux.lindo.core.links.NativeFeature
 import do_.linux.lindo.core.network.EchRoutingMode
 import do_.linux.lindo.core.network.EchRoutingPolicy
 import do_.linux.lindo.core.network.LinuxDoRepository
@@ -289,7 +288,7 @@ internal fun SettingsToggleRow(
                             role = Role.Button,
                             onClickLabel = if (infoOpen) platformCopy("收起说明", "Thu gọn giải thích") else platformCopy("查看说明", "Xem giải thích")
                         ) { infoOpen = !infoOpen }
-                        .semantics { contentDescription = platformCopy("查看「$title」说明", "Xem giải thích \"$title\"") },
+                        .semantics { contentDescription = platformCopy("查看「$title」说明", "Xem giải thích \\\"$title\\\"") },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -455,38 +454,7 @@ internal fun NetworkRoutingSetting(
                 test = { if (state == RouteAction.CONFIRM) state = RouteAction.IDLE else runAction(false) },
                 erase = { if (state == RouteAction.CONFIRM) runAction(true) else state = RouteAction.CONFIRM }
             )
-            val snap = EchRoutingPolicy.snapshot
-            if (selected == EchRoutingMode.SYSTEM_DEFAULT &&
-                state == RouteAction.FAILED &&
-                snap.supported &&
-                !snap.vpnActive &&
-                !snap.upstreamFakeIpDetected
-            ) {
-                val p = LocalPalette.current
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 2.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = platformCopy("未检测到代理或 VPN，直连建议开启智能推荐", "Không phát hiện proxy hoặc VPN; khi kết nối trực tiếp nên bật Đề xuất thông minh"),
-                        fontSize = 11.5.sp,
-                        color = p.inkSecondary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = platformCopy("切回智能推荐", "Quay lại Đề xuất thông minh"),
-                        fontSize = 11.8.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = p.accent,
-                        modifier = Modifier
-                            .clickable(role = Role.Button) { EchRoutingPolicy.selectMode(EchRoutingMode.SMART_AUTO) }
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
-            }
+            VerificationFaqCollapsibleCard()
         }
     }
     if (initialExpanded) controls() else {
@@ -543,7 +511,7 @@ private fun RouteActionRow(
                 } else Icon(icon, null, Modifier.size(16.dp), tint = tint)
             }
             Spacer(Modifier.width(7.dp))
-            Text(if (confirm) platformCopy("取消", "Hủy") else state.label, fontSize = 13.sp, color = tint, fontWeight = FontWeight.Medium)
+            Text(if (confirm) platformCopy("取消", "Hủy bỏ") else state.label, fontSize = 13.sp, color = tint, fontWeight = FontWeight.Medium)
         }
         if (showClear) {
             val tint = if (confirm) { if (p.isDark) Color(0xFFFF9090) else Color(0xFFB33838) } else p.inkSecondary

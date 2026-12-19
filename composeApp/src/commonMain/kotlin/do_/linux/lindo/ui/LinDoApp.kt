@@ -7627,20 +7627,7 @@ internal fun isTransientRecoverableLoadError(err: String?): Boolean {
 
 internal fun isRateLimitErrorMessage(err: String?): Boolean {
     val clean = err?.trim().orEmpty()
-    return clean.contains("频繁") || clean.contains("429") || clean.contains("限流") ||
-        clean.contains("giới hạn tần suất", ignoreCase = true) ||
-        clean.contains("quá nhanh", ignoreCase = true) || clean.contains("quá thường xuyên", ignoreCase = true)
-}
-/** Keys of the list items on screen, updated only once scrolling stops. */
-@Composable
-internal fun rememberSettledVisibleKeys(state: androidx.compose.foundation.lazy.LazyListState): Set<Any> {
-    var keys by remember(state) { mutableStateOf(emptySet<Any>()) }
-    LaunchedEffect(state) {
-        androidx.compose.runtime.snapshotFlow {
-            if (state.isScrollInProgress) null else state.layoutInfo.visibleItemsInfo.mapTo(HashSet()) { it.key }
-        }.collect { if (it != null) keys = it }
-    }
-    return keys
+    return clean.contains("频繁") || clean.contains("429") || clean.contains(platformCopy("限流", "Giới hạn tần suất"))
 }
 
 internal enum class RecoverableRead { TOPIC, FEED, NEXT_PAGE }
@@ -7977,7 +7964,7 @@ internal fun DesktopSideRail(
                                         )
                                         .clip(if (palette.isLightweight) RectangleShape else CircleShape)
                                         .background(MessageBadgeRed)
-                                        .semantics { if (chatUnread) contentDescription = platformCopy("有未读聊天", "Có tin nhắn chưa đọc") }
+                                        .semantics { if (chatUnread) contentDescription = platformCopy("有未读聊天", "Có trò chuyện chưa đọc") }
                                         .padding(horizontal = if (isSingleDigit) 0.dp else 4.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -8510,7 +8497,7 @@ internal fun GoogleM3NavigationBar(
                                             )
                                             .clip(CircleShape)
                                             .background(MessageBadgeRed)
-                                            .semantics { if (chatUnread) contentDescription = platformCopy("有未读聊天", "Có tin nhắn chưa đọc") }
+                                            .semantics { if (chatUnread) contentDescription = platformCopy("有未读聊天", "Có trò chuyện chưa đọc") }
                                             .padding(horizontal = if (isSingleDigit) 0.dp else 4.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
@@ -23149,7 +23136,7 @@ internal fun GlobalSearchResultRow(
             Spacer(modifier = Modifier.height(7.dp))
             Text(
                 text = item.title,
-                modifier = Modifier.fillMaxWidth().semantics { if (opened) stateDescription = "已浏览" },
+                modifier = Modifier.fillMaxWidth().semantics { if (opened) stateDescription = platformCopy("已浏览", "Đã xem") },
                 fontSize = 15.2.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = if (opened) palette.inkSecondary else palette.inkPrimary,
@@ -24508,125 +24495,6 @@ internal fun GlobalSearchModalSheet(
                             openedResults = openedResults + resultKey
                             onSelectResult(item.topicId, item.title, item.postNumber)
                         }
-                    }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(palette.cardSurface)
-                            .clickable {
-                                openedResults = openedResults + resultKey
-                                onSelectResult(item.topicId, item.title, item.postNumber)
-                            }
-                            .padding(horizontal = 16.dp, vertical = 13.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            SmartAvatar(
-                                username = item.username.ifBlank { "L" },
-                                avatarTemplate = item.avatarTemplate,
-                                animatedAvatar = null,
-                                primaryGroupName = null,
-                                flair = null,
-                                size = 26.dp,
-                                enableAnimations = false
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = item.username,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = palette.inkSecondary,
-                                maxLines = 1
-                            )
-                            val resultMeta = listOfNotNull(
-                                item.postNumber.takeIf { it > 1 }?.let { LinDoReaderCopy.FLOOR_LABEL.format(it) },
-                                item.createdAtText.takeIf { it.isNotBlank() }
-                            )
-                            if (resultMeta.isNotEmpty()) Text(
-                                text = resultMeta.joinToString(" · ", prefix = " · "),
-                                fontSize = 11.2.sp,
-                                color = palette.inkTertiary,
-                                maxLines = 1,
-                                modifier = Modifier.weight(1f)
-                            ) else Spacer(Modifier.weight(1f))
-                            if (item.categoryName.isNotBlank()) {
-                                LinDoCategoryLabel(
-                                    name = item.categoryName,
-                                    dotColor = catDotColor,
-                                    dotSize = 12.dp
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(7.dp))
-                        Text(
-                            text = item.title,
-                            modifier = Modifier.fillMaxWidth().semantics { if (opened) stateDescription = platformCopy("已浏览", "Đã xem") },
-                            fontSize = 15.2.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (opened) palette.inkSecondary else palette.inkPrimary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (item.blurb.isNotBlank()) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = item.blurb,
-                                fontSize = 12.6.sp,
-                                color = palette.inkSecondary,
-                                lineHeight = 18.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (item.likeCount > 0 || item.postsCount > 1) {
-                            Spacer(modifier = Modifier.height(7.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                if (item.likeCount > 0) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = LinDoIcons.Heart,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(12.dp),
-                                            tint = palette.inkTertiary
-                                        )
-                                        Text(
-                                            text = "${item.likeCount}",
-                                            fontSize = 11.2.sp,
-                                            color = palette.inkTertiary
-                                        )
-                                    }
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = LinDoIcons.MessageCircle,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(12.dp),
-                                        tint = palette.inkTertiary
-                                    )
-                                    Text(
-                                        text = LinDoFeedCopy.SEARCH_DISCUSSIONS_COUNT.format(item.postsCount),
-                                        fontSize = 11.2.sp,
-                                        color = palette.inkTertiary
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        thickness = 0.5.dp,
-                        color = palette.hairline
                     )
                 }
 

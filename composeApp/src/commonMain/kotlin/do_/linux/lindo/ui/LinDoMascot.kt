@@ -1,5 +1,4 @@
 package do_.linux.lindo.ui
-import do_.linux.lindo.core.copy.platformCopy
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -574,26 +573,7 @@ fun LinDoStatePanel(
         else -> null
     }
     val offerRefreshAlongsideVerify = (offerDualVerifyAndRetry || isSiteVerify) && onRetry != null
-    val isConnectionOrTimeoutFailure = errorKind == UiErrorKind.TRANSIENT_RECOVERABLE &&
-        !hasActiveCountdown &&
-        !displayMessage.contains("频繁") &&
-        !displayMessage.contains(platformCopy("限流", "Giới hạn tần suất"))
-    val offerSmartEchRecovery = state == LinDoMascotState.NetworkError &&
-        isConnectionOrTimeoutFailure &&
-        !isPermissionOrAuth &&
-        !isSiteVerify &&
-        !offerDualVerifyAndRetry &&
-        onRetry != null &&
-        secondaryActionLabel == null &&
-        do_.linux.lindo.core.network.AndroidVerificationEnginePolicy.canOfferSmartAutoRecovery(
-            do_.linux.lindo.core.network.EchRoutingPolicy.snapshot,
-            do_.linux.lindo.core.network.EchRoutingPolicy.mode
-        )
-    val effectiveSecondaryLabel = when {
-        offerRefreshAlongsideVerify && secondaryActionLabel == null -> actionLabel
-        offerSmartEchRecovery -> platformCopy("开启智能推荐并重试", "Bật đề xuất thông minh và thử lại")
-        else -> secondaryActionLabel
-    }
+    val effectiveSecondaryLabel = if (offerRefreshAlongsideVerify && secondaryActionLabel == null) actionLabel else secondaryActionLabel
     val effectiveSecondaryIcon = if (offerRefreshAlongsideVerify && secondaryActionLabel == null && showActionIcon) LinDoIcons.Refresh else null
     val effectiveSecondaryAction: (() -> Unit)? = if (offerRefreshAlongsideVerify && secondaryActionLabel == null) onRetry else onSecondaryAction
     Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -610,86 +590,6 @@ fun LinDoStatePanel(
             emphasizeSecondaryAction = false,
             onSecondaryAction = effectiveSecondaryAction
         )
-        if (showLoopGuidance) {
-            Spacer(Modifier.height(10.dp))
-            ChallengeLoopGuidanceNotice(compact = false)
-        }
-    }
-}
-
-private const val VERIFY_LOOP_GUIDE_URL = "https://lucaslus.github.io/LinDo/docs/verification/#proxy-verify-loop"
-
-@Composable
-internal fun ChallengeLoopGuidanceNotice(
-    compact: Boolean = false,
-    modifier: Modifier = Modifier
-) {
-    val palette = LocalPalette.current
-    val openWeb = LocalOpenInAppWebUrl.current
-    val env = NetworkPolicyEngine.currentChallengeLoopNetworkEnv()
-    val hintText = when (env) {
-        ChallengeLoopNetworkEnv.SIDE_ROUTER_FAKE_IP,
-        ChallengeLoopNetworkEnv.LOCAL_VPN,
-        ChallengeLoopNetworkEnv.SYSTEM_PROXY ->
-            platformCopy("近期多次触发安全验证，当前网络出口可能波动，建议切换更稳定的网络节点或稍后再试。", "Gần đây liên tục kích hoạt xác minh bảo mật, cổng mạng hiện tại có thể chập chờn, nên đổi nút mạng ổn định hơn hoặc thử lại sau.")
-        ChallengeLoopNetworkEnv.DIRECT ->
-            if (do_.linux.lindo.core.network.EchRoutingPolicy.snapshot.active) {
-                platformCopy("近期多次触发安全验证。已自动为您切换直连边缘节点，建议稍缓连续刷新；若仍反复出现，可导出诊断日志以便排查。", "Gần đây liên tục kích hoạt xác minh bảo mật. Đã tự chuyển sang nút biên kết nối trực tiếp, nên hãm việc làm mới liên tục; nếu vẫn tái diễn, có thể xuất nhật ký chẩn đoán để kiểm tra.")
-            } else {
-                platformCopy("近期多次触发安全验证，建议稍缓连续刷新或切换网络；若仍反复出现，可导出诊断日志以便排查。", "Gần đây liên tục kích hoạt xác minh bảo mật, nên hãm làm mới liên tục hoặc đổi mạng; nếu vẫn tái diễn, có thể xuất nhật ký chẩn đoán để kiểm tra.")
-            }
-    }
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = if (compact) 12.dp else 16.dp, vertical = if (compact) 6.dp else 0.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(palette.subtleSurface)
-            .border(0.6.dp, palette.hairline, RoundedCornerShape(12.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Text(
-            text = hintText,
-            fontSize = 12.sp,
-            lineHeight = 17.sp,
-            color = palette.inkSecondary
-        )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TextButton(
-                onClick = {
-                    val external = UserApiKeyAuthManager.openExternalUrlLauncher
-                    if (external != null) {
-                        external(VERIFY_LOOP_GUIDE_URL)
-                    } else {
-                        openWeb?.invoke(VERIFY_LOOP_GUIDE_URL)
-                    }
-                },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                modifier = Modifier.heightIn(min = 28.dp)
-            ) {
-                Text(
-                    text = platformCopy("查看排查方法", "Xem cách khắc phục"),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.activeChipText
-                )
-            }
-            TextButton(
-                onClick = { NetworkPolicyEngine.dismissChallengeLoopHint() },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                modifier = Modifier.heightIn(min = 28.dp)
-            ) {
-                Text(
-                    text = platformCopy("不再提示", "Không nhắc lại"),
-                    fontSize = 12.sp,
-                    color = palette.inkTertiary
-                )
-            }
-        }
     }
 }
 

@@ -26,6 +26,7 @@ enum class LinDoComposerCopy(original: String, vietnamese: String = original) : 
     // 编辑器顶栏与上下文条
     HEADER_NEW_TOPIC("新话题", "Chủ đề mới"),
     HEADER_EDIT_TOPIC("编辑话题", "Chỉnh sửa chủ đề"),
+    HEADER_EDIT_PM("编辑私信"),
     HEADER_EDIT_REPLY_FLOOR("编辑回复 · {0} 楼", "Sửa trả lời · #{0}"),
     HEADER_EDIT_POST("编辑帖子", "Chỉnh sửa bài viết"),
     HEADER_REPLY_TOPIC("回复话题", "Trả lời chủ đề"),
@@ -44,6 +45,7 @@ enum class LinDoComposerCopy(original: String, vietnamese: String = original) : 
     MANAGE_TAGS_COUNT("管理标签 ({0}/{1})", "Quản lý thẻ ({0}/{1})"),
     REQUIRED_TAG_GROUP_HINT("需选标签：{0}", "Cần chọn thẻ: {0}"),
     TOPIC_TITLE_PLACEHOLDER("话题标题", "Tiêu đề chủ đề"),
+    PM_TITLE_PLACEHOLDER("私信标题"),
 
     // 云端草稿冲突与正文占位符
     CLOUD_CONFLICT_DETECTED("检测到其他设备上的云端草稿", "Phát hiện bản nháp đám mây từ thiết bị khác"),
@@ -234,6 +236,5 @@ enum class LinDoComposerCopy(original: String, vietnamese: String = original) : 
     ANIMATED_AVATAR_DESC("{0} animated avatar");
 
     override val text = platformCopy(original, vietnamese)
-
     override fun toString(): String = text
 }

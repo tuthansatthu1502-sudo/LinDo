@@ -1355,14 +1355,8 @@ internal object AndroidVerificationEnginePolicy {
         val observedClearanceTag: String?
     )
 
-    fun describeCircuitBreakerRecovery(echActive: Boolean, vpnActive: Boolean): String = when {
-        echActive ->
-            platformCopy("验证结果连续未生效，可切换为跟随系统网络后重试，或稍后再试。", "Kết quả xác minh liên tục chưa có hiệu lực, hãy chuyển sang mạng hệ thống rồi thử lại, hoặc thử lại sau.")
-        vpnActive ->
-            platformCopy("验证结果连续未生效，当前网络出口可能不稳定，建议切换网络节点后点击重新加载。", "Kết quả xác minh liên tục chưa có hiệu lực, cổng mạng hiện tại có thể không ổn định, nên đổi nút mạng rồi bấm Tải lại.")
-        else ->
-            platformCopy("验证结果连续未生效，请切换网络环境后点击重新加载，或稍后再试。", "Kết quả xác minh liên tục chưa có hiệu lực, hãy đổi môi trường mạng rồi bấm Tải lại, hoặc thử lại sau.")
-    }
+    fun describeCircuitBreakerRecovery(echActive: Boolean = false, vpnActive: Boolean = false): String =
+        "验证未生效，请重试"
 
     fun isCriticalChallengeWidgetSubresourceFailure(
         host: String?,
@@ -1492,18 +1486,34 @@ internal object AndroidVerificationEnginePolicy {
 
     fun describeChallengeWidgetSubresourceBlocked(
         vpnOrProxyActive: Boolean,
-        canEnableSmartEch: Boolean
-    ): String = when {
-        canEnableSmartEch ->
-            platformCopy("验证组件加载受阻，当前内置智能直连已关闭，可开启「智能推荐」后重试。", "Thành phần xác minh bị chặn tải, kết nối trực tiếp thông minh tích hợp đang tắt, hãy bật \"Đề xuất thông minh\" rồi thử lại.")
-        vpnOrProxyActive ->
-            platformCopy("验证组件连接异常，请点击重新加载，或切换网络节点后重试。", "Kết nối thành phần xác minh gặp lỗi, hãy bấm Tải lại hoặc đổi nút mạng rồi thử lại.")
-        else ->
-            platformCopy("验证组件连接中断，请检查网络或点击重新加载。", "Kết nối thành phần xác minh bị ngắt, hãy kiểm tra mạng hoặc bấm Tải lại.")
+        canEnableSmartEch: Boolean = false,
+        canForceDirectEch: Boolean = false,
+        vpnLockdownYielded: Boolean = false
+    ): String = if (vpnLockdownYielded) {
+        "验证码加载受阻，可切换代理为全局模式重试"
+    } else {
+        "验证码加载受阻"
     }
 
-    fun describeDirectFailedWithEchDisabled(): String =
-        platformCopy("无法连接到站点。当前未检测到 VPN/代理，且内置智能直连已关闭（跟随系统网络），可开启「智能推荐」直连后重试。", "Không thể kết nối với trang. Không phát hiện VPN/proxy. Hãy bật đề xuất thông minh rồi thử lại.")
+    const val CHALLENGE_LOOP_MIN_RESPONSES = 3
+    const val CHALLENGE_LOOP_IMMEDIATE_RESPONSES = 4
+    const val CHALLENGE_LOOP_MIN_ELAPSED_MS = 8_000L
+
+    fun isChallengeLooping(
+        challengeResponses: Int,
+        elapsedSinceFirstChallengeMs: Long
+    ): Boolean = challengeResponses >= CHALLENGE_LOOP_IMMEDIATE_RESPONSES ||
+        (challengeResponses >= CHALLENGE_LOOP_MIN_RESPONSES &&
+            elapsedSinceFirstChallengeMs >= CHALLENGE_LOOP_MIN_ELAPSED_MS)
+
+    fun describeChallengeLooping(
+        canSwitchForceDirect: Boolean = false,
+        vpnLockdownYielded: Boolean = false
+    ): String = when {
+        vpnLockdownYielded -> "验证反复跳转，可切换代理为全局模式重试"
+        canSwitchForceDirect -> "验证反复跳转，可切换内置直连重试"
+        else -> "验证反复跳转"
+    }
 
     /**
      * Tracks newly minted `cf_clearance` cookies that are immediately rejected by subsequent challenged
