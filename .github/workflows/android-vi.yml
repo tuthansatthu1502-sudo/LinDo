@@ -84,3 +84,5 @@ jobs:
           name: LinDo-vi
           path: dist-android/*.apk
           if-no-files-found: error
+
+# Rebuild after upstream structure and floating translation reconciliation.
