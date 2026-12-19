@@ -1,0 +1,32 @@
+name: Prepare LinDo Android VI 1.1.69
+on:
+  push:
+    branches: [ci/prepare-android-vi-1.1.69]
+permissions:
+  contents: write
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: android-vi
+          fetch-depth: 0
+      - name: Merge pinned upstream stable release and preserve VI overlay
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch https://github.com/lucaslus/LinDo.git refs/tags/v1.1.69
+          upstream_sha=$(git rev-parse 'FETCH_HEAD^{commit}')
+          test "$upstream_sha" = 3909408312384953d984b7b65a0275f76d66b9c5
+          git switch -c ci/android-vi-1.1.69
+          git merge --no-edit --no-ff -X ours "$upstream_sha"
+          git merge-base --is-ancestor "$upstream_sha" HEAD
+          app=composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/LinDoApp.kt
+          grep -q 'FeedTranslateButton(' "$app"
+          grep -q 'ReaderTranslateButton(' "$app"
+          grep -q 'TranslationLanguagePicker()' "$app"
+          git push origin HEAD:refs/heads/ci/android-vi-1.1.69
