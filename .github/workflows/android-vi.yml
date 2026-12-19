@@ -27,6 +27,15 @@ jobs:
           printf '%s' "$KEYSTORE_B64" | base64 --decode > "$keystore"
           keytool -list -keystore "$keystore" -storepass android -alias androiddebugkey >/dev/null
           echo "LINDO_KEYSTORE_PATH=$keystore" >> "$GITHUB_ENV"
+      - name: Check floating translation wiring
+        run: |
+          python3 - <<'CHECK'
+          from pathlib import Path
+          s=Path("composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/LinDoApp.kt").read_text()
+          for x in ["FeedTranslateButton(", "ReaderTranslateButton(", "TranslationLanguagePicker()", "translatedTitle = translatedTopicTitles[topic.id]", "translatedExcerpt = translatedTopicExcerpts[topic.id]", "translatedHtml = translatedHtmlByPost[post.id]", "cookedHtml = translatedHtml ?: post.cookedHtml", "rememberSettledVisibleKeys(readerListState)"]:
+              assert x in s, x
+          print("Floating translation source wiring: PASS (8 checks)")
+          CHECK
       - run: ./gradlew :composeApp:testDebugUnitTest --tests "do_.linux.lindo.ui.TranslationTextTest" --tests "do_.linux.lindo.core.update.AppUpdateManagerTest" --console=plain
       - run: ./gradlew :composeApp:assembleRelease --no-daemon --console=plain
       - name: Verify Vietnamese APK signer
