@@ -189,7 +189,8 @@ class SearchUserAndFilterUiTest {
             // 1. Paste mixed WeChat share text containing a linux.do topic+floor URL
             onNode(hasSetTextAction()).performTextInput("【抽奖】看看 https://linux.do/t/topic/3328943/28?u=lucas 绝了")
             onNodeWithTag("search_direct_topic_link").assertIsDisplayed()
-            onNodeWithText("直达帖子 #3328943 · 第 28 楼").assertIsDisplayed()
+            onNodeWithText("帖子 #3328943 · 第 28 楼").assertIsDisplayed()
+            onNodeWithText("回车直达").assertDoesNotExist()
             onNodeWithText("直达").assertIsDisplayed()
 
             // IME Search opens topic #3328943 floor 28 with 0 /search.json calls and clean RecentSearches
@@ -201,7 +202,7 @@ class SearchUserAndFilterUiTest {
             // 2. Replace with scheme-less short post permalink `linux.do/p/987654` and click direct-jump card
             onNode(hasSetTextAction()).performTextClearance()
             onNode(hasSetTextAction()).performTextInput("linux.do/p/987654")
-            onNodeWithText("直达楼层短链 #987654").assertIsDisplayed()
+            onNodeWithText("楼层链接 #987654").assertIsDisplayed()
             onNodeWithTag("search_direct_topic_link").performClick()
             waitUntil(timeoutMillis = 5000) { selectedHits.size == 2 }
             assertEquals(listOf(3328943 to 28, 445566 to 19), selectedHits.toList())

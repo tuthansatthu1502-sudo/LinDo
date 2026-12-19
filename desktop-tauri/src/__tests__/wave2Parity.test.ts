@@ -282,6 +282,45 @@ describe("forum writing and reading", () => {
     if (field === "title") expect(edited).toHaveBeenCalledWith(7, { title: value });
   });
 
+  it("edits a private-message first post without category or tag requirements", async () => {
+    const published = vi.fn();
+    const edited = vi.fn();
+    const writes: { url: string; form: Record<string, string> }[] = [];
+    invokeMock.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd !== "site_request") return {};
+      if (args.method === "PUT") {
+        writes.push(args);
+        return jsonResponse({ post: { id: 9, post_number: 1, topic_id: 7, username: "alice" } });
+      }
+      return jsonResponse({ results: [], required_tag_group: { name: "必选标签组", min_count: 1 } });
+    });
+    const el = mountElement(React.createElement(ComposerModal, {
+      request: { action: "EDIT", topicId: 7, postId: 9, postNumber: 1, isPrivateMessage: true, initialTitle: "原来的私信标题足够长", initialRaw: "原来的私信正文" },
+      categories: SAMPLE_CATEGORIES, onTopicEdited: edited, onPublished: published, onClose: vi.fn(), onTriggerVerify: vi.fn(),
+    }));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(el.textContent).toContain("编辑私信");
+    expect(el.textContent).not.toContain("选择标签");
+    expect(el.textContent).not.toContain("开发调优");
+    const titleInput = el.querySelector<HTMLInputElement>('input[placeholder="私信标题"]')!;
+    expect(titleInput.value).toBe("原来的私信标题足够长");
+    const textarea = el.querySelector("textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(titleInput), "value")!.set!.call(titleInput, "修改后的私信标题足够长");
+      titleInput.dispatchEvent(new Event("input", { bubbles: true }));
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(textarea), "value")!.set!.call(textarea, "修改后的私信正文");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { el.querySelector<HTMLButtonElement>('button[aria-label="保存"]')!.click(); });
+    expect(el.textContent).not.toContain("需选标签");
+    expect(writes.map((r) => [new URL(r.url).pathname, r.form])).toEqual([
+      ["/t/-/7.json", { title: "修改后的私信标题足够长" }],
+      ["/posts/9.json", { "post[raw]": "修改后的私信正文" }],
+    ]);
+    expect(edited).toHaveBeenCalledWith(7, { title: "修改后的私信标题足够长" });
+    expect(published).toHaveBeenCalledOnce();
+  });
+
   it("compares a resumed edit draft with the published original and submits its saved text", async () => {
     invokeMock.mockImplementation(async (cmd: string, args: any) => {
       if (cmd !== "site_request") return {};
@@ -530,6 +569,42 @@ describe("P1-2: Real dwell-time ScreenTrack engine & official Discourse headers"
       "Discourse-Logged-In": "true",
       "Discourse-Background": "true",
     });
+  });
+
+  it("tells native timing deferrals apart from a real 429, including a challenge with a wait", async () => {
+    const batch = { topicId: 1, topicTimeMs: 1000, timings: { 1: 1000 }, isPresent: true };
+    invokeMock.mockResolvedValueOnce({ ...jsonResponse({}, 429), rateLimitedMs: 80_000, diag: { localCooldown: true } });
+    expect(await sendTopicTimingsBatch(batch)).toEqual({ deferMs: 80_000, local: true });
+    invokeMock.mockResolvedValueOnce({ ...jsonResponse({}, 429), rateLimitedMs: 8000, isChallenge: true });
+    expect(await sendTopicTimingsBatch(batch)).toEqual({ deferMs: 8000, local: false });
+    invokeMock.mockResolvedValueOnce({ ...jsonResponse({}, 403), isChallenge: true });
+    expect(await sendTopicTimingsBatch(batch)).toBe("drop");
+  });
+
+  it("keeps rejected timings queued until the server deadline and ignores old-account results", async () => {
+    let now = 100_000;
+    const sent: TimingBatchPayload[] = [];
+    const tracker = new ScreenTrackController({
+      now: () => now,
+      sendBatch: async batch => {
+        sent.push(batch);
+        return sent.length === 1 ? { deferMs: 90_000, local: true } : "ok";
+      },
+    });
+    tracker.recordManualTimings(123, [1]);
+    await flushPromises(2);
+    expect(tracker.getPendingQueueLength()).toBe(1);
+    tracker.recordManualTimings(123, [2]);
+    await tracker.flushNow(now += 89_999);
+    expect(sent).toHaveLength(1);
+    await tracker.flushNow(++now);
+    expect(sent[1].timings).toEqual({ 1: 1000, 2: 1000 });
+    const stale = new ScreenTrackController({ now: () => now, sendBatch: async () => ({ deferMs: 90_000, local: true }) });
+    stale.recordManualTimings(123, [3]);
+    stale.resetAll();
+    await flushPromises(2);
+    expect(stale.getPendingQueueLength()).toBe(0);
+    expect(stale.getBlockSendingUntilMs()).toBe(0);
   });
 
   it("enforces 15s minSendIntervalMs and 20s postVerifyQuietMs across rapid topic skimming without losing dwell time", async () => {

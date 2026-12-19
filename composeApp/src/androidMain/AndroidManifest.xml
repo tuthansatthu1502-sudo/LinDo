@@ -295,5 +295,117 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
+        <activity-alias android:name=".LauncherIcon_code_system"
+            android:targetActivity=".MainActivity" android:enabled="false"
+            android:exported="true" android:icon="@mipmap/ic_lindo_code_system">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherIcon_code_white"
+            android:targetActivity=".MainActivity" android:enabled="false"
+            android:exported="true" android:icon="@mipmap/ic_lindo_code_white">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherIcon_code_black"
+            android:targetActivity=".MainActivity" android:enabled="false"
+            android:exported="true" android:icon="@mipmap/ic_lindo_code_black">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherIcon_feather_system"
+            android:targetActivity=".MainActivity" android:enabled="false"
+            android:exported="true" android:icon="@mipmap/ic_lindo_feather_system">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherIcon_feather_white"
+            android:targetActivity=".MainActivity" android:enabled="false"
+            android:exported="true" android:icon="@mipmap/ic_lindo_feather_white">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherIcon_feather_black"
+            android:targetActivity=".MainActivity" android:enabled="false"
+            android:exported="true" android:icon="@mipmap/ic_lindo_feather_black">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherIcon_bolt_blue"
+            android:targetActivity=".MainActivity" android:enabled="false"
+            android:exported="true" android:icon="@mipmap/ic_lindo_bolt_blue">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherIcon_bolt_system"
+            android:targetActivity=".MainActivity" android:enabled="false"
+            android:exported="true" android:icon="@mipmap/ic_lindo_bolt_system">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherIcon_bolt_white"
+            android:targetActivity=".MainActivity" android:enabled="false"
+            android:exported="true" android:icon="@mipmap/ic_lindo_bolt_white">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherIcon_bolt_black"
+            android:targetActivity=".MainActivity" android:enabled="false"
+            android:exported="true" android:icon="@mipmap/ic_lindo_bolt_black">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherIcon_chat_green"
+            android:targetActivity=".MainActivity" android:enabled="false"
+            android:exported="true" android:icon="@mipmap/ic_lindo_chat_green">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherIcon_chat_system"
+            android:targetActivity=".MainActivity" android:enabled="false"
+            android:exported="true" android:icon="@mipmap/ic_lindo_chat_system">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherIcon_chat_white"
+            android:targetActivity=".MainActivity" android:enabled="false"
+            android:exported="true" android:icon="@mipmap/ic_lindo_chat_white">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherIcon_chat_black"
+            android:targetActivity=".MainActivity" android:enabled="false"
+            android:exported="true" android:icon="@mipmap/ic_lindo_chat_black">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
     </application>
 </manifest>

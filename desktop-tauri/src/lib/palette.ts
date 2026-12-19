@@ -1,4 +1,5 @@
 import { flushSync } from "react-dom";
+import { parseDesktopAppIcon } from "./appIcons";
 import { computeTieredFontScales } from "./typographyScale";
 import type { ColorSchemePreset, ThemeStylePref } from "./types";
 
@@ -651,11 +652,20 @@ function normalizeSizedAvatarTemplate(trimmed: string, targetSize: string): stri
  * with normalized pre-generated Discourse sizes (`24/48/96/144/288`) for zero 302 redirects and instant load.
  */
 export function resolveAvatarUrl(template?: string | null, size = 96): string {
-  const defaultFallback =
-    typeof document !== "undefined" &&
-    document.documentElement.classList.contains("lindo-hide-mascot")
-      ? "/brand/linuxdo-mark.svg"
-      : "/brand/lindo-mark.svg";
+  const defaultFallback = (() => {
+    if (typeof document !== "undefined") {
+      const hideMascot = document.documentElement.classList.contains("lindo-hide-mascot");
+      const iconKey = document.documentElement.dataset.appIcon;
+      if (iconKey) {
+        const parsed = parseDesktopAppIcon(iconKey);
+        if (!parsed.artwork.isMascot && !(hideMascot && parsed.artwork.id === "official")) {
+          return parsed.artwork.baseUrl;
+        }
+      }
+      if (hideMascot) return "/brand/linuxdo-mark.svg";
+    }
+    return "/brand/lindo-mark.svg";
+  })();
   if (!template) return defaultFallback;
   const trimmed = template.trim();
   if (!trimmed) return defaultFallback;

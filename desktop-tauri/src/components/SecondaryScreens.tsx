@@ -1,7 +1,14 @@
+import { isPrivateNotice } from "../lib/messageUnread";
 import { pastedFeature, type GuestTarget } from "../lib/guestAndLinks";
 import { LINDO_AUTHOR_USERNAME, saveBinaryFileInRust } from "../lib/api";
 import { DiagnosticExportModal, FeatureFrame, GuestWelcome, GuestPreference, CopyFeature, FeaturePicker } from "./FeatureControls";
+import { AppIconPickerPanel, AppIconTile } from "./AppIconControls";
 import { BrandMarkIcon, MascotIllustration } from "./MascotIllustration";
+import {
+  DEFAULT_DESKTOP_APP_ICON,
+  parseDesktopAppIcon,
+  resolveDisplayedDesktopArtwork,
+} from "../lib/appIcons";
 import { normalizeThemeStyle, resolveUiVisualMode, useUiVisualMode } from "../lib/uiVisualMode";
 import { isBackgroundMotionAllowed, subscribeBackgroundMotion } from "../lib/scrollActivity";
 import {
@@ -36,6 +43,12 @@ import {
   type ExternalUrlAssessment,
   type PastedLinuxDoLinkTarget,
 } from "../lib/cooked";
+import {
+  fetchSearchDirectLinkPreview,
+  formatSearchDirectLinkFallbackTitle,
+  getCachedSearchDirectLinkPreview,
+  searchDirectLinkPreviewKey,
+} from "../lib/searchDirectLinkPreview";
 import { renderDiscourseMarkdownPreview } from "../lib/markdownPreview";
 import {
   fetchForumMediaBlobUrl,
@@ -101,6 +114,9 @@ import {
   fetchPendingPosts,
   fetchPostLocationById,
   fetchPrivateMessages,
+  isPrivateThreadUnread,
+  hasLocalNotificationRead,
+  subscribeInboxRefresh,
   type PrivateMailbox,
   type PrivateMessageSummary,
   fetchPublicUserProfile,
@@ -136,7 +152,6 @@ import {
   readDroppedFilesInRust,
   refreshCurrentUserSession,
   requestUserArchive,
-  resolveAuthoritativeUnreadCount,
   searchCommunity,
   searchDirectoryUsers,
   searchTopicsForLinkPicker,
@@ -2329,12 +2344,17 @@ export const PanelRightToggleIcon: React.FC<{ collapsed?: boolean; size?: number
 );
 
 /* ==================== 2. 消息中心 (CommunityMessagesScreen 1:1 对齐) ==================== */
+function MessageUnreadDot() {
+  return <span role="img" aria-label="未读" className="h-2 w-2 shrink-0 self-center rounded-full bg-[#eb3649]" />;
+}
+
 export const MessagesView: React.FC<{
   isAuthorized: boolean;
   isDark?: boolean;
   currentUser: UserProfile | null;
   selectedTopicId?: number | null;
   unreadCount?: number;
+  pmUnreadCount?: number;
   pmRefreshNonce?: number;
   notifRefreshNonce?: number;
   tabActivateNonce?: number;
@@ -2349,9 +2369,7 @@ export const MessagesView: React.FC<{
     postNumber?: number,
     opts?: { focusFooter?: boolean }
   ) => void;
-  onUnreadCleared: () => void;
-  onDecrementUnread?: () => void;
-  onSyncUnreadCount?: (count: number) => void;
+  onUnreadCleared?: () => void;
   onInspectUser?: (username: string) => void;
   onInspectBadge?: (badge: GrantedBadge) => void;
   onOpenAuth: () => void;
@@ -2372,6 +2390,7 @@ export const MessagesView: React.FC<{
   currentUser,
   selectedTopicId,
   unreadCount = 0,
+  pmUnreadCount = 0,
   pmRefreshNonce = 0,
   notifRefreshNonce = 0,
   tabActivateNonce = 0,
@@ -2382,8 +2401,6 @@ export const MessagesView: React.FC<{
   onConsumeInitialRecipient,
   onOpenNotificationTopic,
   onUnreadCleared,
-  onDecrementUnread,
-  onSyncUnreadCount,
   onInspectUser,
   onInspectBadge,
   onOpenAuth,
@@ -2411,6 +2428,13 @@ export const MessagesView: React.FC<{
   const [loadingMoreNotifs, setLoadingMoreNotifs] = useState(false);
   const [notifsLoadMoreErr, setNotifsLoadMoreErr] = useState<string | null>(null);
   const [pmList, setPmList] = useState<PrivateMessageSummary[]>([]);
+  useEffect(() => {
+    if (!isAuthorized || subTab !== "PM" || pmBox !== "inbox") return;
+    return subscribeInboxRefresh(rows => {
+      const ids = new Set(rows.map(row => row.id));
+      setPmList(prev => [...rows, ...prev.slice(25).filter(row => !ids.has(row.id))]);
+    });
+  }, [isAuthorized, subTab, pmBox, currentUser?.username]);
   // Reuse a loaded mailbox only when cancelling a composer opened from that mailbox.
   const pmResume = useRef<{ owner: string; box: PrivateMailbox; nonce: number; top: number } | null>(null);
   const [movingPm, setMovingPm] = useState<number | null>(null);
@@ -2615,10 +2639,6 @@ export const MessagesView: React.FC<{
         setItems(page.items);
         setNextNotifsUrl(page.nextPageUrl);
         setHasMoreNotifs(Boolean(page.nextPageUrl));
-      }
-      const pageUnread = page.items.filter((x) => !x.read).length;
-      if (page.items.length < 60 || pageUnread < page.items.length) {
-        onSyncUnreadCount?.(resolveAuthoritativeUnreadCount(page.items, pageUnread, 60));
       }
     } catch (err: any) {
       if (generation !== messageListRequest.current) return;
@@ -2860,7 +2880,7 @@ export const MessagesView: React.FC<{
   const unreadCountLatestRef = useRef(unreadCount);
   unreadCountLatestRef.current = unreadCount;
   const visibleUnreadCount = useMemo(
-    () => items.reduce((acc, item) => acc + (item.read ? 0 : 1), 0),
+    () => items.reduce((acc, item) => acc + (item.read || isPrivateNotice(item) ? 0 : 1), 0),
     [items]
   );
 
@@ -2899,7 +2919,8 @@ export const MessagesView: React.FC<{
     if (!isAuthorized || subTab !== "NOTIFICATIONS") return;
     lastHandledNotifNonceRef.current = notifRefreshNonce;
     lastAutoSyncForUnreadRef.current = { unread: unreadCountLatestRef.current, nonce: notifRefreshNonce };
-    void loadNotifications(true, hasLoadedNotifsOnceRef.current && items.length > 0);
+    // A background list reconciliation may already have fetched the new rows.
+    void loadNotifications(getShortCachedUnreadCount() !== unreadCountLatestRef.current, hasLoadedNotifsOnceRef.current && items.length > 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [notifRefreshNonce, isAuthorized, subTab]);
 
@@ -2948,15 +2969,15 @@ export const MessagesView: React.FC<{
     onRefreshStateChange?.({ loading, failed: Boolean(loadError) });
   }, [loading, loadError, onRefreshStateChange]);
 
-  const filteredItems = items.filter((n) => {
+  const filteredItems = items.map(n => !n.read && hasLocalNotificationRead(n.id) ? { ...n, read: true } : n).filter((n) => {
     if (catFilter === "ALL") return true;
-    if (catFilter === "UNREAD") return !n.read;
+    if (catFilter === "UNREAD") return !n.read && !isPrivateNotice(n);
     return classifyNotificationCategory(n) === catFilter;
   });
 
   const [scrolled, setScrolled] = useState(false);
   const unreadIndex = subTab === "PM"
-    ? pmList.findIndex((pm) => pm.unseen || pm.unreadPosts > 0)
+    ? pmList.findIndex(isPrivateThreadUnread)
     : filteredItems.findIndex((n) => !n.read);
   const jumpToLatest = useCallback(() => {
     const root = msgScrollRef.current;
@@ -3098,7 +3119,7 @@ export const MessagesView: React.FC<{
                     try {
                       await markAllNotificationsRead();
                       setItems((prev) => prev.map((x) => ({ ...x, read: true })));
-                      onUnreadCleared();
+                      onUnreadCleared?.();
                     } catch (err) {
                       setPmActionNotice(err instanceof Error ? err.message : "未能将通知标为已读");
                     }
@@ -3183,9 +3204,9 @@ export const MessagesView: React.FC<{
         {isAuthorized && (
           <div className="lindo-no-drag mt-2 flex select-none items-center gap-5 text-[13.5px]">
             {([
-              { key: "NOTIFICATIONS", label: "通知" },
-              { key: "PM", label: "私信" },
-              { key: "CHAT", label: "聊天" },
+              { key: "NOTIFICATIONS", label: "通知", count: unreadCount },
+              { key: "PM", label: "私信", count: pmUnreadCount },
+              { key: "CHAT", label: "聊天", count: chatUnreadCount || (chatUnread ? 1 : 0) },
             ] as const).map((t) => {
               const active =
                 t.key === "PM" ? subTab === "PM" || subTab === "COMPOSE_PM" : subTab === t.key;
@@ -3215,15 +3236,12 @@ export const MessagesView: React.FC<{
                     <span className="lindo-tab-label" data-label={t.label}>
                       <span>{t.label}</span>
                     </span>
-                    {t.key === "CHAT" && (chatUnreadCount > 0 || chatUnread) && (
+                    {t.count > 0 && (
                       <span
                         role="img"
-                        aria-label="有未读聊天"
-                        data-count={
-                          chatUnreadCount > 99
-                            ? "99+"
-                            : String(chatUnreadCount > 0 ? chatUnreadCount : 1)
-                        }
+                        aria-label={`有未读${t.label}`}
+                        title={`${t.count} 条未读${t.label}`}
+                        data-count={t.count > 99 ? "99+" : String(t.count)}
                         className="lindo-chat-tab-badge"
                       />
                     )}
@@ -3987,12 +4005,9 @@ export const MessagesView: React.FC<{
                         />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5">
-                            {(pm.unseen || pm.unreadPosts > 0) && (
-                              <span className="h-[7px] w-[7px] shrink-0 rounded-full" role="img" aria-label="未读"
-                                style={{ backgroundColor: "var(--brand-gold)" }} />
-                            )}
+                            {isPrivateThreadUnread(pm) && <MessageUnreadDot />}
                             <span
-                              className={`line-clamp-2 break-words text-[14px] leading-5 ${pm.unseen || pm.unreadPosts > 0 ? "font-semibold" : "font-medium"}`}
+                              className={`line-clamp-2 break-words text-[14px] leading-5 ${isPrivateThreadUnread(pm) ? "font-semibold" : "font-medium"}`}
                               style={{ color: "var(--ink-primary)" }}
                             >
                               {pm.title}
@@ -4182,8 +4197,7 @@ export const MessagesView: React.FC<{
                               item.id === n.id ? { ...item, read: true } : item
                             )
                           );
-                          markSingleNotificationRead(n.id).catch(() => {});
-                          onDecrementUnread?.();
+                          markSingleNotificationRead(n.id, n).catch(() => {});
                         }
                         if (n.topicId) {
                           const focusFooter = isReactionOrBoostNotification(n);
@@ -4254,6 +4268,7 @@ export const MessagesView: React.FC<{
                       <div className="min-w-0 flex-1">
                         <div className="flex items-baseline justify-between gap-2">
                           <div className="flex min-w-0 items-baseline gap-1.5">
+                            {!n.read && <MessageUnreadDot />}
                             <span
                               className="truncate text-[13.8px] font-bold leading-snug"
                               style={{ color: "var(--ink-primary)" }}
@@ -4961,6 +4976,9 @@ export const ProfileSettingsView: React.FC<{
   connectionPending?: boolean;
   lastVerifiedAtMs?: number | null;
   onTriggerVerify?: () => void;
+  systemDark?: boolean;
+  onSelectAppIcon?: (nextIconKey: string) => Promise<void> | void;
+  appIconStatus?: { error?: string | null; appliedKey?: string | null };
 }> = ({
   isAuthorized,
   isDark,
@@ -5004,11 +5022,14 @@ export const ProfileSettingsView: React.FC<{
   resetNonce = 0,
   lastVerifiedAtMs = null,
   onTriggerVerify,
+  systemDark,
+  onSelectAppIcon,
+  appIconStatus,
 }) => {
   const platformName = desktopPlatformName();
   const profileScrollRef = useRef<HTMLDivElement | null>(null);
   const [expandedRow, setExpandedRow] = useState<
-    "appearance" | "themeStyle" | "colorScheme" | "theme" | "density" | "font" | "shortcuts" | null
+    "appearance" | "themeStyle" | "colorScheme" | "theme" | "app_icon" | "density" | "font" | "shortcuts" | null
   >(null);
   const [subSheet, setSubSheet] = useState<
     | "bookmarks"
@@ -5836,6 +5857,54 @@ export const ProfileSettingsView: React.FC<{
                 />
               </div>
             </ExpandableSetting>
+
+            {(() => {
+              const currentIconKey = preferences.appIcon || DEFAULT_DESKTOP_APP_ICON;
+              const effectiveSystemDark = systemDark ?? isDark;
+              const parsedIcon = parseDesktopAppIcon(currentIconKey);
+              const visualMode = resolveUiVisualMode(
+                preferences.themeStyle,
+                preferences.hideMascot,
+                preferences.enableAnimations
+              );
+              const displayedArtwork = resolveDisplayedDesktopArtwork(
+                parsedIcon.artwork,
+                visualMode.hideMascot
+              );
+              return (
+                <ExpandableSetting
+                  icon={<LinDoIcons.AppsGrid size={19} />}
+                  title="应用图标"
+                  value={displayedArtwork.label}
+                  valueVisual={
+                    <AppIconTile
+                      iconKey={currentIconKey}
+                      systemDark={effectiveSystemDark}
+                      sizePx={22}
+                      respectHideMascot={true}
+                    />
+                  }
+                  expanded={expandedRow === "app_icon"}
+                  onToggle={() =>
+                    setExpandedRow(expandedRow === "app_icon" ? null : "app_icon")
+                  }
+                >
+                  <AppIconPickerPanel
+                    selectedKey={currentIconKey}
+                    systemDark={effectiveSystemDark}
+                    appliedKey={appIconStatus?.appliedKey}
+                    errorMessage={appIconStatus?.error}
+                    onSelect={(nextKey) => {
+                      if (onSelectAppIcon) {
+                        void onSelectAppIcon(nextKey);
+                      } else {
+                        onUpdatePreferences({ ...preferences, appIcon: nextKey });
+                      }
+                    }}
+                  />
+                </ExpandableSetting>
+              );
+            })()}
 
             {(() => {
               const isLite = normalizeThemeStyle(preferences.themeStyle) === "lightweight";
@@ -8514,10 +8583,90 @@ const ExpandableSetting: React.FC<{
   </div>
 );
 
+export const VERIFICATION_FAQ_ITEMS: ReadonlyArray<{ question: string; answer: string }> = [
+  {
+    question: "用 Lindo 需要开梯子/代理吗？",
+    answer:
+      "不用，国内网络推荐直接裸连。Lindo 内置了免代理直连通道（DoH + ECH），使用自己的宽带/5G 独享 IP，比共用代理节点更稳、更少弹验证。",
+  },
+  {
+    question: "验证框一直转圈刷不出来，或浏览器点完“允许”回 Lindo 还是登不上？",
+    answer:
+      "当前代理的“分流规则”把 L 站和验证码拆到了不同线路。任选一种即可解决：① 点弹窗里的「切换内置直连」，让 Lindo 自动绕开代理直连；② 若仍想走代理，把代理软件从“规则模式”临时切到「全局模式（Global）」，过完验证即可。",
+  },
+  {
+    question: "刚过完验证，刷几下又弹验证或提示请求频繁（429）？",
+    answer:
+      "说明当前代理节点共用人数太多，或开启了“自动测速换节点”（中途变 IP 会让刚过的验证失效）。建议切到「强制直连」，或固定一个干净单节点。",
+  },
+  {
+    question: "安卓端验证界面文字全变成小圆圈 ○○○○ 怎么办？",
+    answer:
+      "部分手机自定义字体与测试版系统 WebView 的兼容问题：① 先切到「强制直连」（干净 IP 大多免弹验证直接进站）；② 若仍需验证，恢复手机默认系统字体，或卸载 Android System WebView Beta 更新。",
+  },
+  {
+    question: "校园网 / 公司内网直连也连不上怎么办？",
+    answer:
+      "部分内网屏蔽了公共加密 DNS（223.5.5.5 / 1.12.12.12），可先切换手机热点完成登录。",
+  },
+];
+
+export function VerificationFaqPanel({
+  initiallyOpen = false,
+  compact = false,
+}: {
+  initiallyOpen?: boolean;
+  compact?: boolean;
+}) {
+  const [open, setOpen] = useState(initiallyOpen);
+  return (
+    <div
+      data-testid="verification-faq-panel"
+      className={compact ? "mt-2 rounded-xl overflow-hidden" : "mt-2.5 rounded-xl overflow-hidden"}
+      style={{
+        backgroundColor: "var(--subtle-surface)",
+        border: "0.5px solid var(--hairline)",
+      }}
+    >
+      <button
+        type="button"
+        data-testid="verification-faq-toggle"
+        onClick={() => setOpen((v) => !v)}
+        className="lindo-interactive flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[12px] font-medium cursor-pointer"
+        style={{ color: "var(--ink-primary)" }}
+      >
+        <span className="inline-flex items-center gap-1.5">
+          <LinDoIcons.InfoCircle size={13.5} style={{ color: "var(--ink-secondary)" }} />
+          <span>登录与验证常见问题</span>
+        </span>
+        <span className="text-[11px]" style={{ color: "var(--ink-tertiary)" }}>
+          {open ? "收起" : "展开"}
+        </span>
+      </button>
+      {open && (
+        <div
+          data-testid="verification-faq-content"
+          className="space-y-2.5 px-3 pb-3 pt-1.5 text-[11.5px] leading-relaxed"
+          style={{ borderTop: "0.5px solid var(--hairline)" }}
+        >
+          {VERIFICATION_FAQ_ITEMS.map((item, idx) => (
+            <div key={idx} className="space-y-0.5">
+              <div className="font-semibold" style={{ color: "var(--ink-primary)" }}>
+                {idx + 1}. {item.question}
+              </div>
+              <div style={{ color: "var(--ink-secondary)" }}>{item.answer}</div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function NetworkRoutingSetting({ mode, onSelect, initiallyOpen = false }: {
   initiallyOpen?: boolean;
   mode: UserPreferences["echRoutingMode"];
-  onSelect: (mode: "smart_auto" | "system_default") => void;
+  onSelect: (mode: EchRoutingModePref) => void;
 }) {
   const { enableAnimations } = useUiVisualMode();
   const [expanded, setExpanded] = useState(initiallyOpen);
@@ -8526,7 +8675,12 @@ export function NetworkRoutingSetting({ mode, onSelect, initiallyOpen = false }:
   const generation = useRef(0);
   const busy = useRef(false);
   const [pending, setPending] = useState(false);
-  const selected = mode === "system_default" ? mode : "smart_auto";
+  const selected: EchRoutingModePref =
+    mode === "system_default"
+      ? "system_default"
+      : mode === "ech_force_direct"
+        ? "ech_force_direct"
+        : "smart_auto";
   useLayoutEffect(() => {
     generation.current++;
     setAction("idle");
@@ -8576,6 +8730,7 @@ export function NetworkRoutingSetting({ mode, onSelect, initiallyOpen = false }:
   }
   const options = [
     { key: "smart_auto", label: "智能推荐" },
+    { key: "ech_force_direct", label: "强制直连" },
     { key: "system_default", label: "跟随系统网络" },
   ] as const satisfies ReadonlyArray<{ key: EchRoutingModePref; label: string }>;
   const labels = { idle:"测试连接", testing:"测试中", ok:"连接正常", verify:"需要验证", limited:"请求受限",
@@ -8586,28 +8741,9 @@ export function NetworkRoutingSetting({ mode, onSelect, initiallyOpen = false }:
   const working = action === "testing" || action === "clearing";
   const Icon = success ? LinDoIcons.Check : confirm ? LinDoIcons.Close
     : failure || action === "verify" || action === "limited" ? LinDoIcons.AlertTriangle : LinDoIcons.WifiSpeed;
-  const noSystemProxyDetected = status?.proxyOrVpnActive === false && status?.tunActive === false;
-  const showNoProxySystemWarning = selected === "system_default" && noSystemProxyDetected;
   const controls = (
       <div className="lindo-route-controls">
         <SettingsSegmentedChoices options={[...options]} selected={selected} onSelect={key => { if (selected !== key) onSelect(key); }} />
-        {showNoProxySystemWarning && (
-          <div
-            data-testid="no-proxy-system-mode-warning"
-            className="mt-2 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[12px]"
-            style={{ background: "var(--subtle-surface)", color: "var(--ink-secondary)" }}
-          >
-            <span>未检测到系统代理或 VPN，关闭智能直连可能无法连接站点</span>
-            <button
-              type="button"
-              onClick={() => onSelect("smart_auto")}
-              className="lindo-interactive shrink-0 font-medium cursor-pointer"
-              style={{ color: "var(--accent)" }}
-            >
-              切回智能推荐
-            </button>
-          </div>
-        )}
         <div className="mt-2 flex gap-2">
           <button type="button" onClick={() => confirm ? setAction("idle") : void runAction(false)}
             disabled={!confirm && (pending || status?.mode !== selected)}
@@ -8625,6 +8761,7 @@ export function NetworkRoutingSetting({ mode, onSelect, initiallyOpen = false }:
             <LinDoIcons.Trash size={16}/>{confirm && "清除记忆"}
           </button>
         </div>
+        <VerificationFaqPanel />
       </div>
   );
   if (initiallyOpen) return controls;
@@ -9405,9 +9542,9 @@ export const QrLoginModal: React.FC<{
   onImported: () => void;
   onClose: () => void;
 }> = ({ isAuthorized, isDark, currentUser, initialMode, onImported, onClose }) => {
-  const defaultMode: "generate" | "redeem" =
-    initialMode ?? (isAuthorized && currentUser ? "generate" : "redeem");
-  const [mode, setMode] = useState<"generate" | "redeem">(defaultMode);
+  // The entry point fixes the role for this dialog, even when adding a second account.
+  const mode = isAuthorized && initialMode !== "redeem" ? "generate" : "redeem";
+  const title = mode === "generate" ? "登录二维码" : "二维码 / 口令登录";
 
   // Generate state (PC 已登录 -> 生成二维码供手机扫码)
   const [generating, setGenerating] = useState(false);
@@ -9430,15 +9567,24 @@ export const QrLoginModal: React.FC<{
   const generateQr = async () => {
     if (!isAuthorized) return;
     const seq = ++genSeqRef.current;
+    setGrant(null);
+    setQrSvg(null);
     setGenerating(true);
     setGenError(null);
     setCopiedToken(false);
     try {
       const dto = await generateQrLoginInRust();
       if (seq !== genSeqRef.current) return;
-      const svg = encodeQrSvg(dto.uri, 2, "M");
+      if (dto.username && currentUser && dto.username.toLowerCase() !== currentUser.username.toLowerCase()) {
+        setGenError("当前账号已切换，请关闭后重新打开登录二维码");
+        return;
+      }
       setGrant(dto);
-      setQrSvg(svg);
+      try {
+        setQrSvg(encodeQrSvg(dto.uri, 2, "M"));
+      } catch {
+        setGenError("二维码显示失败，请复制登录口令");
+      }
     } catch (err: any) {
       if (seq !== genSeqRef.current) return;
       setGenError(String(err?.message || err || "生成登录二维码失败，请稍后重试"));
@@ -9450,14 +9596,17 @@ export const QrLoginModal: React.FC<{
   };
 
   useEffect(() => {
-    if (mode === "generate" && isAuthorized && !qrSvg && !generating) {
-      void generateQr();
-    }
+    if (mode !== "generate") return;
+    // Avoid issuing two single-use grants on a StrictMode effect remount.
+    const seq = genSeqRef.current;
+    queueMicrotask(() => {
+      if (seq === genSeqRef.current) void generateQr();
+    });
     return () => {
       genSeqRef.current += 1;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, isAuthorized]);
+  }, [mode, currentUser?.username]);
 
   useEffect(() => {
     if (!copiedToken) return;
@@ -9707,73 +9856,35 @@ export const QrLoginModal: React.FC<{
             <button
               type="button"
               onClick={onClose}
-              aria-label="关闭登录二维码"
+              aria-label={"关闭" + title}
               className="lindo-interactive flex h-8 w-8 items-center justify-center rounded-full"
               style={{ color: "var(--ink-primary)" }}
             >
               <LinDoIcons.Close size={17} />
             </button>
             <span className="text-[16px] font-bold" style={{ color: "var(--ink-primary)" }}>
-              登录二维码
+              {title}
             </span>
           </div>
-
-          {isAuthorized && currentUser && (
-            <div
-              className="flex items-center rounded-lg p-0.5 text-[12px]"
-              style={{
-                backgroundColor: "var(--subtle-surface)",
-                border: "0.5px solid var(--hairline)",
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  setRedeemError(null);
-                  setMode("generate");
-                }}
-                className="rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer"
-                style={{
-                  backgroundColor: mode === "generate" ? "var(--card-surface)" : "transparent",
-                  color: mode === "generate" ? "var(--ink-primary)" : "var(--ink-tertiary)",
-                }}
-              >
-                生成登录码
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setRedeemError(null);
-                  setRedeemTab("token");
-                  setMode("redeem");
-                }}
-                className="rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer"
-                style={{
-                  backgroundColor: mode === "redeem" ? "var(--card-surface)" : "transparent",
-                  color: mode === "redeem" ? "var(--ink-primary)" : "var(--ink-tertiary)",
-                }}
-              >
-                口令 / 识图
-              </button>
-            </div>
-          )}
         </div>
 
         {/* 主体内容 */}
         <div className="lindo-scroll flex-1 min-h-0 px-6 py-5">
-          {mode === "generate" && isAuthorized && currentUser ? (
+          {mode === "generate" ? (
             <div className="flex flex-col items-center text-center">
-              <div className="flex items-center gap-2">
-                <AvatarWithFlair
-                  username={currentUser.username}
-                  avatarTemplate={currentUser.avatarTemplate}
-                  animatedAvatar={currentUser.animatedAvatar}
-                  sizePx={24}
-                />
-                <span className="text-[14.5px] font-semibold" style={{ color: "var(--ink-primary)" }}>
-                  @{grant?.username || currentUser.username}
-                </span>
-              </div>
+              {currentUser && (
+                <div className="flex items-center gap-2">
+                  <AvatarWithFlair
+                    username={currentUser.username}
+                    avatarTemplate={currentUser.avatarTemplate}
+                    animatedAvatar={currentUser.animatedAvatar}
+                    sizePx={24}
+                  />
+                  <span className="text-[14.5px] font-semibold" style={{ color: "var(--ink-primary)" }}>
+                    @{grant?.username || currentUser.username}
+                  </span>
+                </div>
+              )}
 
               <p
                 className="mt-2 max-w-[360px] text-[12.5px] leading-relaxed"
@@ -9807,7 +9918,7 @@ export const QrLoginModal: React.FC<{
                 ) : (
                   <div className="flex flex-col items-center gap-2 px-4 text-[#6B7280]">
                     <LinDoIcons.QrCode size={42} />
-                    <span className="text-[12px]">点击下方生成登录码</span>
+                    <span className="text-[12px]">{grant ? "请复制下方登录口令" : "点击下方生成登录码"}</span>
                   </div>
                 )}
               </div>
@@ -9832,11 +9943,18 @@ export const QrLoginModal: React.FC<{
                 {grant?.uri && (
                   <button
                     type="button"
-                    onClick={() => {
-                      navigator.clipboard
-                        .writeText(grant.uri)
-                        .then(() => setCopiedToken(true))
-                        .catch(() => {});
+                    onClick={async () => {
+                      const seq = genSeqRef.current;
+                      try {
+                        await navigator.clipboard.writeText(grant.uri);
+                        if (seq !== genSeqRef.current) return;
+                        setCopiedToken(true);
+                        setGenError(null);
+                      } catch {
+                        if (seq !== genSeqRef.current) return;
+                        setCopiedToken(false);
+                        setGenError("复制失败，请检查剪贴板权限后重试");
+                      }
                     }}
                     className="lindo-interactive flex h-[44px] w-full items-center justify-center gap-2 rounded-xl text-[13.5px] font-medium"
                     style={{
@@ -9863,7 +9981,7 @@ export const QrLoginModal: React.FC<{
                   <span>
                     {generating
                       ? "正在生成…"
-                      : qrSvg
+                      : grant
                         ? "重新生成"
                         : "生成登录码"}
                   </span>
@@ -10309,6 +10427,63 @@ export const HOT_SEARCH_KEYWORDS = [
   "教程",
 ] as const;
 
+/** 全站搜索结果行内容（普通搜索命中与粘贴帖子链接预览共用，保证两者视觉完全一致） */
+const SearchHitRowBody: React.FC<{ hit: CommunitySearchHit; opened: boolean }> = ({ hit: h, opened }) => {
+  const cv = resolveCategoryVisual(h.categoryName || "", h.categoryColorHex);
+  return (
+    <>
+      <AvatarWithFlair
+        username={h.username}
+        avatarTemplate={h.avatarTemplate}
+        sizePx={32}
+        className="mt-0.5"
+      />
+      <div className="min-w-0 flex-1">
+        <div className="min-w-0">
+          <div title={opened ? "已浏览" : undefined} className="text-[13.8px] font-semibold"
+            style={{ color: opened ? "var(--ink-secondary)" : "var(--ink-primary)" }}>
+            {h.title}
+            {h.postNumber > 1 && (
+              <span
+                className="ml-1.5 text-[11.5px]"
+                style={{ color: "var(--brand-gold)" }}
+              >
+                #{h.postNumber} 楼
+              </span>
+            )}
+          </div>
+        </div>
+        {h.blurb && (
+          <p
+            className="mt-0.5 line-clamp-2 text-[12px]"
+            style={{ color: "var(--ink-secondary)" }}
+          >
+            {h.blurb}
+          </p>
+        )}
+        <div
+          className="mt-1 flex flex-wrap items-center gap-2 text-[11px]"
+          style={{ color: "var(--ink-tertiary)" }}
+        >
+          {h.categoryName && (
+            <LinDoCategoryBadge
+              name={h.categoryName}
+              fallbackColor={cv.dotColor}
+              iconSize={10.5}
+              className="text-[11px]"
+            />
+          )}
+          {h.username && <span>@{h.username}</span>}
+          {h.username && h.createdAt && <span>·</span>}
+          {h.createdAt && <span>{formatRelativeTime(h.createdAt)}</span>}
+          {h.postsCount > 0 && <span>· {h.postsCount} 帖</span>}
+          {h.likeCount > 0 && <span>· {h.likeCount} 赞</span>}
+        </div>
+      </div>
+    </>
+  );
+};
+
 export const GlobalSearchModal: React.FC<{
   visible?: boolean;
   historyOwner?: string;
@@ -10383,6 +10558,39 @@ export const GlobalSearchModal: React.FC<{
   const lastImmediateNonceRef = useRef(0);
   const lastHandledVerifyAtRef = useRef<number | null>(lastVerifiedAtMs ?? null);
   const recognizedLink = useMemo(() => extractPastedLinuxDoTopicLink(query), [query]);
+  const previewOwner = historyOwner || "guest";
+  const recognizedLinkKey = recognizedLink ? searchDirectLinkPreviewKey(recognizedLink, previewOwner) : "";
+  const [directPreview, setDirectPreview] = useState<{
+    key: string;
+    hit: CommunitySearchHit | null;
+    loading: boolean;
+  }>({ key: "", hit: null, loading: false });
+  useEffect(() => {
+    if (!recognizedLink) {
+      setDirectPreview({ key: "", hit: null, loading: false });
+      return;
+    }
+    const key = recognizedLinkKey;
+    const cached = getCachedSearchDirectLinkPreview(recognizedLink, previewOwner);
+    if (cached || recognizedLink.kind !== "topic") {
+      setDirectPreview({ key, hit: cached, loading: false });
+      return;
+    }
+    setDirectPreview({ key, hit: null, loading: true });
+    let cancelled = false;
+    // 粘贴/输入过程中短暂去抖，避免逐字符触发请求
+    const timer = setTimeout(() => {
+      void fetchSearchDirectLinkPreview(recognizedLink, previewOwner).then((hit) => {
+        if (!cancelled) setDirectPreview({ key, hit, loading: false });
+      });
+    }, 260);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recognizedLinkKey]);
+  const activeDirectPreview = directPreview.key === recognizedLinkKey ? directPreview : null;
 
   function openRecognizedLink(
     target: PastedLinuxDoLinkTarget,
@@ -11093,78 +11301,59 @@ export const GlobalSearchModal: React.FC<{
 
         <div className="lindo-scroll flex-1 divide-y">
           {recognizedLink && (
-            <div className="px-4 py-3">
-              <button
-                type="button"
-                data-testid="search-direct-topic-link"
-                disabled={resolvingDirectLink}
-                onMouseDown={(e) => {
-                  if (e.button === 1 && keepOpenTopics) e.preventDefault();
-                }}
-                onAuxClick={(e) => {
-                  if (e.button === 1) {
-                    e.preventDefault();
-                    openRecognizedLink(recognizedLink, { newTab: true });
-                  }
-                }}
-                onClick={(e) => {
-                  openRecognizedLink(
-                    recognizedLink,
-                    e.metaKey || e.ctrlKey ? { newTab: true } : undefined
-                  );
-                }}
-                className="lindo-interactive flex w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left disabled:opacity-60"
-                style={{
-                  backgroundColor: "var(--subtle-surface)",
-                  border: "0.5px solid var(--hairline)",
-                }}
-              >
-                <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                  <div
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
-                    style={{
-                      backgroundColor: "var(--active-chip-bg)",
-                      color: "var(--active-chip-text)",
-                    }}
-                  >
-                    <LinDoIcons.Link size={15} />
-                  </div>
+            <button
+              type="button"
+              data-testid="search-direct-topic-link"
+              disabled={resolvingDirectLink}
+              onMouseDown={(e) => {
+                if (e.button === 1 && keepOpenTopics) e.preventDefault();
+              }}
+              onAuxClick={(e) => {
+                if (e.button === 1) {
+                  e.preventDefault();
+                  openRecognizedLink(recognizedLink, { newTab: true });
+                }
+              }}
+              onClick={(e) => {
+                openRecognizedLink(
+                  recognizedLink,
+                  e.metaKey || e.ctrlKey ? { newTab: true } : undefined
+                );
+              }}
+              className="lindo-interactive flex w-full items-start gap-3 px-4 py-3 text-left disabled:opacity-60"
+            >
+              {activeDirectPreview?.hit ? (
+                <SearchHitRowBody hit={activeDirectPreview.hit} opened={activeDirectPreview.hit.visited === true} />
+              ) : (
+                <>
+                  {activeDirectPreview?.loading ? (
+                    <div className="lindo-shimmer mt-0.5 h-8 w-8 shrink-0 rounded-full" />
+                  ) : (
+                    <div
+                      className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
+                      style={{ backgroundColor: "var(--subtle-surface)", color: "var(--ink-tertiary)" }}
+                    >
+                      <LinDoIcons.Link size={14} />
+                    </div>
+                  )}
                   <div className="min-w-0 flex-1">
-                    <div
-                      className="truncate text-[13.5px] font-semibold"
-                      style={{ color: "var(--ink-primary)" }}
-                    >
-                      {recognizedLink.kind === "topic"
-                        ? `直达帖子 #${recognizedLink.topicId}${
-                            recognizedLink.postNumber === 999_999
-                              ? " · 末楼"
-                              : recognizedLink.postNumber && recognizedLink.postNumber > 1
-                                ? ` · 第 ${recognizedLink.postNumber} 楼`
-                                : ""
-                          }`
-                        : `直达楼层短链 #${recognizedLink.postId}`}
+                    <div className="text-[13.8px] font-semibold" style={{ color: "var(--ink-primary)" }}>
+                      {formatSearchDirectLinkFallbackTitle(recognizedLink)}
                     </div>
-                    <div
-                      className="truncate text-[11.5px]"
-                      style={{ color: "var(--ink-tertiary)" }}
-                    >
-                      {recognizedLink.matchedUrl}
-                    </div>
+                    {activeDirectPreview?.loading ? (
+                      <div className="mt-1.5 space-y-1.5">
+                        <div className="lindo-shimmer h-3 w-full rounded" />
+                        <div className="lindo-shimmer h-3 w-1/3 rounded" />
+                      </div>
+                    ) : (
+                      <p className="mt-0.5 truncate text-[12px]" style={{ color: "var(--ink-tertiary)" }}>
+                        {recognizedLink.matchedUrl}
+                      </p>
+                    )}
                   </div>
-                </div>
-                <span
-                  className="inline-flex w-max shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 text-[11.5px] font-medium"
-                  style={{
-                    backgroundColor: "var(--card-surface)",
-                    border: "0.5px solid var(--hairline)",
-                    color: "var(--active-chip-text)",
-                  }}
-                >
-                  <span>{resolvingDirectLink ? "解析中…" : "回车直达"}</span>
-                  <LinDoIcons.ChevronRight size={11.5} />
-                </span>
-              </button>
-            </div>
+                </>
+              )}
+            </button>
           )}
           {!query.trim() && recent.length > 0 && (
             <section aria-label="搜索记录" className="space-y-2 px-6 pt-4 pb-3">
@@ -11461,7 +11650,6 @@ export const GlobalSearchModal: React.FC<{
               )}
 
               {hits.map((h) => {
-                const cv = resolveCategoryVisual(h.categoryName || "", h.categoryColorHex);
                 const resultKey = `${h.topicId}:${h.postNumber}`;
                 const opened = openedResults.has(resultKey) || (readFloors[String(h.topicId)] ?? 0) > 0 || h.visited === true;
                 return (
@@ -11494,54 +11682,7 @@ export const GlobalSearchModal: React.FC<{
                     }}
                     className="lindo-interactive flex w-full items-start gap-3 px-4 py-3 text-left"
                   >
-                    <AvatarWithFlair
-                      username={h.username}
-                      avatarTemplate={h.avatarTemplate}
-                      sizePx={32}
-                      className="mt-0.5"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="min-w-0">
-                        <div title={opened ? "已浏览" : undefined} className="text-[13.8px] font-semibold"
-                          style={{ color: opened ? "var(--ink-secondary)" : "var(--ink-primary)" }}>
-                          {h.title}
-                          {h.postNumber > 1 && (
-                            <span
-                              className="ml-1.5 text-[11.5px]"
-                              style={{ color: "var(--brand-gold)" }}
-                            >
-                              #{h.postNumber} 楼
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      {h.blurb && (
-                        <p
-                          className="mt-0.5 line-clamp-2 text-[12px]"
-                          style={{ color: "var(--ink-secondary)" }}
-                        >
-                          {h.blurb}
-                        </p>
-                      )}
-                      <div
-                        className="mt-1 flex flex-wrap items-center gap-2 text-[11px]"
-                        style={{ color: "var(--ink-tertiary)" }}
-                      >
-                        {h.categoryName && (
-                          <LinDoCategoryBadge
-                            name={h.categoryName}
-                            fallbackColor={cv.dotColor}
-                            iconSize={10.5}
-                            className="text-[11px]"
-                          />
-                        )}
-                        <span>@{h.username}</span>
-                        <span>·</span>
-                        <span>{formatRelativeTime(h.createdAt)}</span>
-                        {h.postsCount > 0 && <span>· {h.postsCount} 帖</span>}
-                        {h.likeCount > 0 && <span>· {h.likeCount} 赞</span>}
-                      </div>
-                    </div>
+                    <SearchHitRowBody hit={h} opened={opened} />
                   </button>
                 );
               })}

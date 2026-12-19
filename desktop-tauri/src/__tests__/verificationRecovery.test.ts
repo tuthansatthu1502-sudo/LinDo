@@ -1079,12 +1079,10 @@ it("GlobalSearchModal, PublicUserCardModal, and SiteBadgesModal offer verify/ret
   }
 });
 
-it("challenge-loop-hint banner displays env-specific actions, dismisses via command, and diag report includes chl429 & lastPassAge", async () => {
+it("does not mount unsolicited challenge-loop guidance cards while diag report still includes chl429 & lastPassAge", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
-  const commands: string[] = [];
   invoke.mockReset().mockImplementation(async (cmd: string) => {
-    commands.push(cmd);
     if (cmd === "bootstrap_state") {
       return {
         platform: "macos",
@@ -1099,50 +1097,12 @@ it("challenge-loop-hint banner displays env-specific actions, dismisses via comm
   });
   const node = document.body.appendChild(document.createElement("div"));
   const root = createRoot(node);
-  const buttonContaining = (label: string) =>
-    [...node.querySelectorAll("button")].find((el) => el.textContent?.includes(label));
   try {
     await act(async () => root.render(React.createElement(App)));
-    const listener = listeners.get("lindo://challenge-loop-hint");
-    expect(listener).toBeDefined();
-
-    // 1. System proxy shows proxy title, guidance link, and dismiss action
-    await act(async () =>
-      listener!({
-        payload: { visible: true, env: "system_proxy", echMode: "smart_auto" },
-      })
-    );
-    expect(node.querySelector('[data-testid="challenge-loop-guidance"]')).toBeTruthy();
-    expect(node.textContent).toContain("近期多次触发站点验证");
-    expect(node.textContent).not.toContain("当前代理节点可能正被站点频繁风控");
-    expect(node.textContent).toContain("系统代理");
-    expect(buttonContaining("查看排查方法")).toBeDefined();
-    expect(buttonContaining("不再提示")).toBeDefined();
-
-    // Dismissing calls dismiss_challenge_loop_hint and hides card
-    await act(async () => buttonContaining("不再提示")!.click());
-    expect(commands).toContain("dismiss_challenge_loop_hint");
+    expect(listeners.get("lindo://challenge-loop-hint")).toBeUndefined();
     expect(node.querySelector('[data-testid="challenge-loop-guidance"]')).toBeNull();
 
-    // 2. TUN env shows TUN guidance
-    await act(async () =>
-      listener!({
-        payload: { visible: true, env: "tun", echMode: "smart_auto" },
-      })
-    );
-    expect(node.textContent).toContain("TUN / 全局代理");
-
-    // 3. Direct env uses direct-network title (does not blame a proxy node) and surfaces Redir-Host router hint
-    await act(async () =>
-      listener!({
-        payload: { visible: true, env: "direct", echMode: "smart_auto" },
-      })
-    );
-    expect(node.textContent).toContain("Redir-Host");
-    expect(node.textContent).toContain("导出全部诊断日志");
-    expect(node.textContent).not.toContain("当前代理节点可能正被站点频繁风控");
-
-    // 4. Diagnostics report contains chl429 and lastPassAge fields
+    // Diagnostics report still preserves chl429 and lastPassAge fields silently.
     const report = buildDiagReport("1.1.57", true, "ALL", {
       os: "macos",
       arch: "aarch64",
@@ -1381,4 +1341,114 @@ it("records one HTTP sample when two operations share a single failed CSRF fetch
   expect(formatLast10sApiTraffic()?.match(/csrf.json->429/g)).toHaveLength(1);
   expect(getDiagEntries()[0].detail).toContain("sharedCsrf=true");
   clearDiagEntries();
+});
+
+it("site-window-rescue bar renders compact copy without embedded FAQ and invokes backend force-direct rescue command", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const commands: string[] = [];
+  invoke.mockReset().mockImplementation(async (cmd: string) => {
+    commands.push(cmd);
+    if (cmd === "bootstrap_state") {
+      return {
+        platform: "macos",
+        isAuthorized: true,
+        state: {
+          preferences: { echRoutingMode: "smart_auto" },
+        },
+      };
+    }
+    if (cmd === "switch_to_force_direct_and_retry_site_window") {
+      return { mode: "ech_force_direct", active: true, vpnYielded: false };
+    }
+    if (cmd === "site_request") return { status: 200, body: "{}" };
+    return {};
+  });
+  const node = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(node);
+  try {
+    await act(async () => root.render(React.createElement(App)));
+    const rescueListener = listeners.get("lindo://site-window-rescue");
+    expect(rescueListener).toBeDefined();
+
+    await act(async () =>
+      rescueListener!({
+        payload: {
+          visible: true,
+          mode: "browser_callback",
+          canForceDirect: true,
+          vpnYielded: false,
+          proxyOrVpnActive: true,
+          tunActive: true,
+        },
+      })
+    );
+    const card = document.body.querySelector('[data-testid="site-window-rescue-card"]');
+    expect(card).toBeTruthy();
+    expect(card?.textContent).toContain("验证码加载受阻");
+    expect(card?.querySelector('[data-testid="verification-faq-toggle"]')).toBeNull();
+
+    const rescueBtn = card?.querySelector<HTMLButtonElement>('[data-testid="site-window-rescue-force-direct-btn"]');
+    expect(rescueBtn).toBeTruthy();
+    expect(rescueBtn?.textContent).toBe("切换内置直连");
+    await act(async () => rescueBtn!.click());
+    expect(commands).toContain("switch_to_force_direct_and_retry_site_window");
+    expect(document.body.querySelector('[data-testid="site-window-rescue-card"]')).toBeNull();
+
+    // Challenge-loop rescue copy for force-direct, VPN lockdown yield, and already-direct states
+    await act(async () =>
+      rescueListener!({
+        payload: {
+          visible: true,
+          mode: "browser_callback",
+          reason: "challenge_loop",
+          canForceDirect: true,
+          vpnYielded: false,
+          proxyOrVpnActive: true,
+          tunActive: true,
+        },
+      })
+    );
+    const loopCard = document.body.querySelector('[data-testid="site-window-rescue-card"]');
+    expect(loopCard?.textContent).toContain("验证反复跳转，可切换内置直连重试");
+    expect(loopCard?.querySelector('[data-testid="site-window-rescue-force-direct-btn"]')?.textContent).toBe("切换内置直连");
+
+    await act(async () =>
+      rescueListener!({
+        payload: {
+          visible: true,
+          mode: "login",
+          reason: "challenge_loop",
+          canForceDirect: false,
+          vpnYielded: true,
+          proxyOrVpnActive: true,
+          tunActive: true,
+        },
+      })
+    );
+    expect(document.body.querySelector('[data-testid="site-window-rescue-card"]')?.textContent).toContain(
+      "验证反复跳转，可切换代理为全局模式重试"
+    );
+    expect(document.body.querySelector('[data-testid="site-window-rescue-force-direct-btn"]')).toBeNull();
+
+    await act(async () =>
+      rescueListener!({
+        payload: {
+          visible: true,
+          mode: "login",
+          reason: "challenge_loop",
+          canForceDirect: false,
+          vpnYielded: false,
+          proxyOrVpnActive: false,
+          tunActive: false,
+        },
+      })
+    );
+    expect(document.body.querySelector('[data-testid="site-window-rescue-card"]')?.textContent?.trim()).toBe(
+      "验证反复跳转"
+    );
+  } finally {
+    await act(async () => root.unmount());
+    node.remove();
+  }
 });

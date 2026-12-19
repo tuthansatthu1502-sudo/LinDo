@@ -1,3 +1,4 @@
+import { unicodeForShortcode } from "./emojiShortcodes";
 import { resolveFeature } from "./featureRoutes";
 /**
  * Full Discourse-Flavored Markdown (GFM + Discourse BBCode) live preview renderer.
@@ -15,51 +16,6 @@ import { resolveFeature } from "./featureRoutes";
  */
 
 import { getCachedUploadShortUrl } from "./forumMedia";
-
-const SHORTCODE_TO_UNICODE: Record<string, string> = {
-  distorted_face: "🫠",
-  tada: "🎉",
-  rocket: "🚀",
-  fire: "🔥",
-  eyes: "👀",
-  thinking: "🤔",
-  saluting_face: "🫡",
-  partying_face: "🥳",
-  "100": "💯",
-  heart: "❤️",
-  pray: "🙏",
-  "+1": "👍",
-  thumbsup: "👍",
-  "-1": "👎",
-  thumbsdown: "👎",
-  smile: "😄",
-  grinning: "😀",
-  joy: "😂",
-  rofl: "🤣",
-  laughing: "😆",
-  blush: "😊",
-  heart_eyes: "😍",
-  sunglasses: "😎",
-  clap: "👏",
-  confetti_ball: "🎉",
-  hugs: "🤗",
-  sob: "😭",
-  sweat_smile: "😅",
-  handshake: "🤝",
-  sparkles: "✨",
-  bulb: "💡",
-  warning: "⚠️",
-  white_check_mark: "✅",
-  x: "❌",
-  raised_hands: "🙌",
-  muscle: "💪",
-  dart: "🎯",
-  brain: "🧠",
-  zap: "⚡",
-  whale: "🐳",
-  penguin: "🐧",
-  open_mouth: "😮",
-};
 
 const CUSTOM_SITE_EMOJI_IMG: Record<string, string> = {
   tieba_087: "https://linux.do/uploads/default/original/3X/2/e/2e092708f7b0a5e8f8a4b2520e3f452d62a3ef59.png",
@@ -109,7 +65,7 @@ const RE_BOLD_STAR = /\*\*([^*\n]+?)\*\*/g;
 const RE_BOLD_UNDER = /__([^_\n]+?)__/g;
 const RE_STRIKE = /~~([^~\n]+?)~~/g;
 const RE_ITALIC_STAR = /(^|[^\w*])\*([^*\n]+?)\*(?!\*)/g;
-const RE_EMOJI_SHORTCODE = /:([a-z0-9_+-]+):/gi;
+const RE_EMOJI_SHORTCODE = /(?<!\d):([a-z0-9_+-]+(?::t\d+)?):(?!\d)/gi;
 const RE_MENTION = /(^|[\s(（【,，])@([A-Za-z0-9_.-]{2,32})/g;
 const RE_TRAILING_BACKSLASH = /\\\s*$/;
 const RE_STASH_TOKEN = /\uE000T(\d+)\uE001/g;
@@ -374,10 +330,9 @@ function renderInlineMarkdown(
   if (s.includes(":")) {
     s = s.replace(RE_EMOJI_SHORTCODE, (full, rawCode: string) => {
       const code = rawCode.toLowerCase();
-      if (SHORTCODE_TO_UNICODE[code]) {
-        return SHORTCODE_TO_UNICODE[code];
-      }
-      if (CUSTOM_SITE_EMOJI_IMG[code]) {
+      const unicode = unicodeForShortcode(code);
+      if (unicode) return unicode;
+      if (Object.prototype.hasOwnProperty.call(CUSTOM_SITE_EMOJI_IMG, code)) {
         return stash(
           `<img class="emoji" alt=":${escapeAttr(code)}:" title=":${escapeAttr(code)}:" src="${escapeAttr(CUSTOM_SITE_EMOJI_IMG[code])}" />`
         );

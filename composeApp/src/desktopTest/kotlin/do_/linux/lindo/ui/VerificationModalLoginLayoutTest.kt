@@ -138,7 +138,7 @@ class VerificationModalLoginLayoutTest {
                 }
                 waitForIdle()
                 edt {
-                    onNodeWithText("验证组件连接异常", substring = true).assertIsDisplayed()
+                    onNodeWithText("验证码加载受阻").assertIsDisplayed()
                     onNodeWithText("重新加载").performClick()
                 }
                 waitForIdle()
@@ -147,11 +147,12 @@ class VerificationModalLoginLayoutTest {
                 showFeedError = true
                 waitForIdle()
                 edt {
-                    onNodeWithText("开启智能推荐并重试").assertIsDisplayed()
-                    onNodeWithText("开启智能推荐并重试").performClick()
+                    onNodeWithText("网络连接失败").assertIsDisplayed()
+                    onAllNodesWithText("开启智能推荐并重试").assertCountEquals(0)
+                    onNodeWithText("重试").performClick()
                 }
                 waitForIdle()
-                assertEquals(do_.linux.lindo.core.network.EchRoutingMode.SMART_AUTO, selectedMode)
+                assertEquals(null, selectedMode)
                 assertEquals(1, feedRetries)
             } finally {
                 edt { do_.linux.lindo.core.network.EchRoutingPolicy.resetForTest() }

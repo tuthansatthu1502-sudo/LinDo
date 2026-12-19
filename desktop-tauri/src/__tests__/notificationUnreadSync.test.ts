@@ -4,8 +4,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   fetchNotificationsPage,
+  getForumBadges,
   invalidateNotificationShortCache,
+  markAllNotificationsRead,
   parseSessionUnreadCount,
+  recordConfirmedTopicFloorForNotifications,
   refreshCurrentUserSession,
   resetNotificationReadState,
 } from "../lib/api";
@@ -153,11 +156,134 @@ describe("Foreground unread notification parsing and live badge sync", () => {
     const session = await refreshCurrentUserSession();
     expect(session.unread).toBe(1);
 
-    // Because shortNotifCache was invalidated on unread increase, opening notifications fetches fresh data immediately
+    // Opening Notifications can reuse the background reconciliation.
     const nextPage = await fetchNotificationsPage(null, false);
     expect(notifFetches).toBe(2);
     expect(nextPage.items[0].id).toBe(902);
     expect(nextPage.items[0].read).toBe(false);
+  });
+
+  it("does not restore a stale badge after the list wins a focus race, but shows a different unread with the same total", async () => {
+    mockWindows("main");
+    let finishSession!: () => void;
+    let waitForList = true;
+    let newReply = false;
+    const badgeWrites: number[] = [];
+    const lanes: string[] = [];
+    mockIPC(async (cmd, args: any) => {
+      if (cmd === "set_unread_badge") badgeWrites.push(args.count);
+      if (cmd !== "site_request") return {};
+      if (args.url.endsWith("/session/current.json")) {
+        if (waitForList) await new Promise<void>(resolve => { finishSession = resolve; });
+        return { status: 200, body: JSON.stringify({
+          current_user: { id: 42, username: "reader", unread_notifications: 1 },
+        }) };
+      }
+      if (args.url.includes("/notifications.json")) {
+        lanes.push(args.headers?.["Discourse-Background"] === "true" ? "bg" : "fg");
+        return { status: 200, body: JSON.stringify({ notifications: [
+          { id: newReply ? 92 : 91, notification_type: 2, read: !newReply, data: {} },
+        ] }) };
+      }
+      throw new Error("Unexpected request");
+    });
+    const poll = refreshCurrentUserSession();
+    await fetchNotificationsPage(null, true);
+    waitForList = false;
+    finishSession();
+    expect((await poll).unread).toBe(0);
+    expect((await refreshCurrentUserSession()).unread).toBe(0);
+    expect(badgeWrites).not.toContain(1);
+    newReply = true;
+    expect((await refreshCurrentUserSession()).unread).toBe(1);
+    expect((await fetchNotificationsPage()).items[0].id).toBe(92);
+    expect(lanes).toEqual(["fg", "bg", "bg"]);
+  });
+
+  it("retains PM-only evidence when the session has no PM field and isolates a late mark-all from the next account", async () => {
+    mockWindows("main");
+    let finish!: () => void;
+    let nextAccount = false;
+    mockIPC(async (cmd, args: any) => {
+      if (cmd !== "site_request") return {};
+      if (args.method === "PUT") {
+        if (nextAccount) await new Promise<void>(resolve => { finish = resolve; });
+        return { status: 200, body: '{"success":"OK"}' };
+      }
+      const row = { id: 44, notification_type: nextAccount ? 2 : 6, topic_id: 19, post_number: 1, read: false };
+      return { status: 200, body: JSON.stringify({ notifications: [row] }) };
+    });
+    await fetchNotificationsPage(null, true);
+    await markAllNotificationsRead();
+    expect(getForumBadges()).toEqual({ notifications: 0, privateMessages: 1 });
+    recordConfirmedTopicFloorForNotifications(19, 1);
+    expect(getForumBadges().privateMessages).toBe(0);
+    nextAccount = true;
+    const pending = markAllNotificationsRead();
+    resetNotificationReadState();
+    await fetchNotificationsPage(null, true);
+    finish();
+    await pending;
+    expect(getForumBadges()).toEqual({ notifications: 1, privateMessages: 0 });
+  });
+
+  it("shows independent counts on the three tabs, without adding a PM twice or reviving a read thread", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+    mockWindows("main");
+    let highest = 2;
+    const inboxRequests: boolean[] = [];
+    const ok = (data: unknown) => ({ status: 200, body: JSON.stringify(data) });
+    mockIPC((cmd, args: any) => {
+      if (cmd === "bootstrap_state") return { platform: "macos", isAuthorized: true,
+        state: { currentUser: { userId: 42, username: "reader" }, unreadNotifications: 3 } };
+      if (cmd !== "site_request") return {};
+      switch (new URL(args.url).pathname) {
+        case "/session/current.json":
+          return ok({ current_user: { id: 42, username: "reader", all_unread_notifications_count: 3, unread_private_messages: 1 } });
+        case "/chat/api/me/channels":
+          return ok({ direct_message_channels: [{ id: 7, current_user_membership: { muted: false } }],
+            tracking: { channel_tracking: { 7: { unread_count: 3 } } } });
+        case "/notifications.json":
+          return ok({ notifications: [
+            { id: 10, notification_type: 2, topic_id: 42, read: false, data: {} },
+            { id: 11, notification_type: 5, topic_id: 43, read: false, data: {} },
+            { id: 12, notification_type: 6, topic_id: 45, post_number: 1, read: false, data: {} },
+            { id: 13, notification_type: 6, topic_id: 45, post_number: 2, read: false, data: {} },
+          ] });
+        case "/topics/private-messages/reader.json":
+          inboxRequests.push(args.headers?.["Discourse-Background"] === "true");
+          return ok({ topic_list: { topics: [{ id: 45, title: "Inbox", unseen: true, highest_post_number: highest }] } });
+        default: return ok({});
+      }
+    }, { shouldMockEvents: true });
+    host = document.body.appendChild(document.createElement("div"));
+    root = createRoot(host);
+    const rail = () => Array.from(host!.querySelectorAll("aside button")).find(b => b.textContent?.includes("消息")) as HTMLButtonElement;
+    const tabs = () => ["通知", "私信", "聊天"].map(label =>
+      Number(host!.querySelector('[role="img"][aria-label="有未读' + label + '"]')?.getAttribute("data-count") ?? 0));
+    await act(async () => root!.render(React.createElement(App)));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1600); });
+    expect(rail().textContent).toContain("6");
+    await act(async () => rail().click());
+    expect(tabs()).toEqual([2, 1, 3]);
+    expect(rail().textContent).toContain("6");
+    await act(async () => host!.querySelector<HTMLButtonElement>('button[title="全部标为已读"]')!.click());
+    expect(tabs()).toEqual([0, 1, 3]);
+    expect(rail().textContent).toContain("4");
+    await act(async () => host!.querySelector<HTMLElement>('[data-label="私信"]')!.click());
+    expect(tabs()).toEqual([0, 1, 3]);
+    await act(async () => { recordConfirmedTopicFloorForNotifications(45, 2); });
+    expect(tabs()).toEqual([0, 0, 3]);
+    expect(rail().textContent).toContain("3");
+    expect(host!.querySelector('[data-msg-topic-id="45"] [aria-label="未读"]')).toBeNull();
+    await act(async () => { await refreshCurrentUserSession(); });
+    expect(getForumBadges()).toEqual({ notifications: 0, privateMessages: 0 });
+    highest++;
+    await act(async () => { await refreshCurrentUserSession(); });
+    expect(tabs()).toEqual([0, 1, 3]);
+    expect(inboxRequests).toEqual([false, true, true]);
   });
 
   it("App syncs high-priority unread badge on 60s cadence + 1.5s-deferred focus with 0 MessageBus probes, no tab-switch spam, and 429 backoff", async () => {

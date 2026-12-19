@@ -68,6 +68,8 @@ pub async fn native_webview_call(
 pub(crate) struct DocumentChallenge {
     current: std::sync::atomic::AtomicBool,
     seen: std::sync::atomic::AtomicBool,
+    doc_counted: std::sync::atomic::AtomicBool,
+    challenge_rounds: std::sync::atomic::AtomicU64,
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux", test))]
@@ -76,25 +78,36 @@ impl DocumentChallenge {
         Self {
             current: std::sync::atomic::AtomicBool::new(false),
             seen: std::sync::atomic::AtomicBool::new(false),
+            doc_counted: std::sync::atomic::AtomicBool::new(false),
+            challenge_rounds: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
     pub fn begin_document(&self) {
         self.current.store(false, std::sync::atomic::Ordering::Release);
+        self.doc_counted.store(false, std::sync::atomic::Ordering::Release);
     }
 
     pub fn begin_round(&self) {
         self.begin_document();
         self.seen.store(false, std::sync::atomic::Ordering::Release);
+        self.challenge_rounds.store(0, std::sync::atomic::Ordering::Release);
     }
 
     pub fn observe(&self) {
         self.seen.store(true, std::sync::atomic::Ordering::Release);
         self.current.store(true, std::sync::atomic::Ordering::Release);
+        if !self.doc_counted.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            self.challenge_rounds.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        }
     }
 
     pub fn seen(&self) -> bool {
         self.seen.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn rounds(&self) -> u64 {
+        self.challenge_rounds.load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub fn protects_error(&self, status: u64) -> bool {

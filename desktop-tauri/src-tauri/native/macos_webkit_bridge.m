@@ -544,6 +544,29 @@ __attribute__((visibility("default"))) int lindo_macos_test_attachment_proxy(voi
     }
 }
 
+static BOOL lindoIsVirtualOrTunIfaceName(NSString *name) {
+    if (![name isKindOfClass:NSString.class] || name.length == 0) return YES;
+    NSString *lower = name.lowercaseString;
+    NSArray<NSString *> *prefixes = @[
+        @"utun", @"ppp", @"ipsec", @"lo", @"awdl", @"llw",
+        @"bridge", @"gif", @"stf", @"anpi", @"ap", @"vmnet", @"vmenet", @"tun", @"tap"
+    ];
+    for (NSString *prefix in prefixes) {
+        if ([lower hasPrefix:prefix]) return YES;
+    }
+    return NO;
+}
+
+static BOOL lindoIsPrivateOrPublicPhysicalIpv4(uint32_t ipHostOrder) {
+    uint8_t o0 = (uint8_t)((ipHostOrder >> 24) & 0xFF);
+    uint8_t o1 = (uint8_t)((ipHostOrder >> 16) & 0xFF);
+    if (o0 == 0 || o0 == 127 || o0 >= 224) return NO;
+    if (o0 == 169 && o1 == 254) return NO; // link-local
+    if (o0 == 198 && (o1 == 18 || o1 == 19)) return NO; // Fake-IP / benchmark TUN
+    if (o0 == 172 && o1 == 19) return NO; // Clash TUN default subnet
+    return YES;
+}
+
 __attribute__((visibility("default"))) void lindo_macos_detect_proxy_json(const char *local_ip_utf8, char *buf, size_t buf_len) {
     if (!buf || buf_len == 0) return;
     buf[0] = '\0';
@@ -624,11 +647,70 @@ __attribute__((visibility("default"))) void lindo_macos_detect_proxy_json(const 
                 identity = lindoDigestDynamicStoreDictionary(@{@"signature":signature, @"interface":routeIface});
             }
         }
+        // Discover the underlying physical IPv4 interface (`en0`, `en1`, etc.) so `ech_force_direct`
+        // can bind sockets via `IP_BOUND_IF` and cleanly bypass `utun*` without tearing down user VPNs.
+        NSString *physIface = @"";
+        if (!hasTunIface && routeIface.length > 0 && !lindoIsVirtualOrTunIfaceName(routeIface)) {
+            physIface = routeIface;
+        }
+        if (physIface.length == 0 && [ipv4 isKindOfClass:NSDictionary.class]) {
+            NSString *primaryIf = ipv4[@"PrimaryInterface"];
+            if ([primaryIf isKindOfClass:NSString.class] && primaryIf.length > 0 && !lindoIsVirtualOrTunIfaceName(primaryIf)) {
+                physIface = primaryIf;
+            }
+        }
+        if (physIface.length == 0) {
+            NSDictionary *servicesIpv4 = CFBridgingRelease(
+                SCDynamicStoreCopyMultiple(NULL, NULL, (__bridge CFArrayRef)@[@"State:/Network/Service/[^/]+/IPv4"])
+            );
+            if ([servicesIpv4 isKindOfClass:NSDictionary.class]) {
+                for (id key in servicesIpv4) {
+                    NSDictionary *svc = servicesIpv4[key];
+                    if (![svc isKindOfClass:NSDictionary.class]) continue;
+                    NSString *ifaceName = svc[@"InterfaceName"];
+                    NSString *router = svc[@"Router"];
+                    if ([ifaceName isKindOfClass:NSString.class] &&
+                        [router isKindOfClass:NSString.class] && router.length > 0 &&
+                        !lindoIsVirtualOrTunIfaceName(ifaceName)) {
+                        physIface = ifaceName;
+                        if ([ifaceName isEqualToString:@"en0"]) break;
+                    }
+                }
+            }
+        }
+        if (physIface.length == 0) {
+            struct ifaddrs *ifap = NULL;
+            if (getifaddrs(&ifap) == 0 && ifap != NULL) {
+                int bestRank = -1;
+                for (struct ifaddrs *ifa = ifap; ifa != NULL; ifa = ifa->ifa_next) {
+                    if (!ifa->ifa_addr || !ifa->ifa_name) continue;
+                    if (ifa->ifa_addr->sa_family != AF_INET) continue;
+                    unsigned int flags = ifa->ifa_flags;
+                    if (!(flags & IFF_UP) || !(flags & IFF_RUNNING)) continue;
+                    if (flags & (IFF_LOOPBACK | IFF_POINTOPOINT)) continue;
+                    NSString *name = [NSString stringWithUTF8String:ifa->ifa_name] ?: @"";
+                    if (lindoIsVirtualOrTunIfaceName(name)) continue;
+                    struct sockaddr_in *sin = (struct sockaddr_in *)ifa->ifa_addr;
+                    uint32_t ipHost = ntohl(sin->sin_addr.s_addr);
+                    if (!lindoIsPrivateOrPublicPhysicalIpv4(ipHost)) continue;
+                    int rank = [name isEqualToString:@"en0"] ? 3 : ([name hasPrefix:@"en"] ? 2 : 1);
+                    if (rank > bestRank) {
+                        bestRank = rank;
+                        physIface = name;
+                    }
+                }
+                freeifaddrs(ifap);
+            }
+        }
+        unsigned int physIfIndex = physIface.length > 0 ? if_nametoindex(physIface.UTF8String) : 0;
+
         NSDictionary *out = @{
             @"sysProxy": @(sysProxy),
             @"httpProxy": httpProxy,
             @"routeIface": routeIface,
             @"hasTunIface": @(hasTunIface),
+            @"physIface": physIface,
+            @"physIfIndex": @(physIfIndex),
             @"dnsConfiguration": dnsConfiguration,
             @"networkIdentity": identity,
         };
@@ -973,9 +1055,12 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
 @property BOOL userReloading;
 @property NSUInteger reloadEpoch;
 @property NSUInteger postChallengeNavs;
+@property NSUInteger mainFrameChallengeCount;
 @property NSTimeInterval lastPostChallengeNavAt;
 @property NSProgressIndicator *progress;
 @property NSButton *browserAuthBtn;
+@property NSButton *forceDirectBtn;
+@property BOOL rescueBtnVisible;
 @property BOOL cancelled;
 @property BOOL processTerminated;
 @property BOOL pendingHiddenRecoveryNeutralize;
@@ -1086,6 +1171,7 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
         _userReloading = NO;
         _reloadEpoch = 0;
         _postChallengeNavs = 0;
+        _mainFrameChallengeCount = 0;
         _lastPostChallengeNavAt = 0.0;
         _pendingHiddenRecoveryNeutralize = NO;
     }
@@ -1171,10 +1257,12 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
     _reloadBtn.frame = NSMakeRect(cardW - 60, 8, 24, 24);
     _progress.frame = NSMakeRect(cardW - 82, 12, 16, 16);
 
-    _browserAuthBtn.hidden = !loginMode || self.showingForumConnection;
+    _browserAuthBtn.hidden = !loginMode || self.showingForumConnection || self.rescueBtnVisible;
     if (loginMode) {
         _browserAuthBtn.frame = NSMakeRect(cardW - 246, 6, 160, 28);
     }
+    _forceDirectBtn.hidden = !self.rescueBtnVisible;
+    _forceDirectBtn.frame = NSMakeRect(cardW - 216, 6, 130, 28);
 
     _webClipView.frame = NSMakeRect(0, 0, cardW, bodyH);
     _maskView.frame = NSMakeRect(0, 0, cardW, bodyH);
@@ -1270,6 +1358,16 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
     _browserAuthBtn.autoresizingMask = NSViewMinXMargin;
     [bar addSubview:_browserAuthBtn];
 
+    _forceDirectBtn = [NSButton buttonWithTitle:@"切换内置直连重试"
+                                         target:self
+                                         action:@selector(forceDirectRetry:)];
+    _forceDirectBtn.bordered = NO;
+    _forceDirectBtn.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightSemibold];
+    _forceDirectBtn.contentTintColor = [NSColor colorWithRed:0.988 green:0.827 blue:0.302 alpha:1.0];
+    _forceDirectBtn.hidden = YES;
+    _forceDirectBtn.autoresizingMask = NSViewMinXMargin;
+    [bar addSubview:_forceDirectBtn];
+
     _progress = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(398, 12, 16, 16)];
     _progress.style = NSProgressIndicatorStyleSpinning;
     _progress.controlSize = NSControlSizeSmall;
@@ -1335,6 +1433,23 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
         sendReply(gEventReply, 0, @{@"browserAuth": @YES}, nil);
     }
 }
+- (void)forceDirectRetry:(id)sender {
+    self.rescueBtnVisible = NO;
+    _forceDirectBtn.hidden = YES;
+    if (gEventReply != NULL) {
+        sendReply(gEventReply, 0, @{@"forceEchDirect": @YES}, nil);
+    }
+}
+- (void)setRescueButtonVisible:(BOOL)visible {
+    self.rescueBtnVisible = visible;
+    if (_forceDirectBtn) {
+        _forceDirectBtn.hidden = !visible;
+    }
+    if (_browserAuthBtn) {
+        BOOL showBrowser = self.loginModeState && !self.showingForumConnection && !visible;
+        _browserAuthBtn.hidden = !showBrowser;
+    }
+}
 - (void)closePanel:(id)sender { [self windowShouldClose:_panel]; }
 - (void)applyMaskVisuals {
     NSColor *bg = _maskDarkState
@@ -1391,6 +1506,8 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
     _maskVisibleState = NO;
     _loginModeState = NO;
     _showingForumConnection = NO;
+    _rescueBtnVisible = NO;
+    if (_forceDirectBtn) _forceDirectBtn.hidden = YES;
     _postChallengeNavs = 0;
     _lastPostChallengeNavAt = 0.0;
     _web.alphaValue = 1.0;
@@ -1451,6 +1568,8 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
     [self beginBridgeActivityForRequest:0];
     self.pendingHiddenRecoveryNeutralize = NO;
     self.cancelled = NO;
+    self.rescueBtnVisible = NO;
+    if (_forceDirectBtn) _forceDirectBtn.hidden = YES;
     // Keep `loginModeState` strictly for genuine login/OTP flows so showing the interactive
     // verification sheet (`showingForumConnection == YES`) never disables challenge response tracking!
     self.loginModeState = loginMode;
@@ -1690,6 +1809,9 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
         BOOL isCfChallenge = (cfRaw != nil && [cfRaw rangeOfString:@"challenge"].location != NSNotFound);
         self.lastMainFrameHttpStatus = http.statusCode;
         self.lastMainFrameWasCfChallenge = isCfChallenge;
+        if (isForumHost(host) && isCfChallenge && (http.statusCode == 403 || http.statusCode == 429)) {
+            self.mainFrameChallengeCount += 1;
+        }
         if (!self.loginModeState && isForumHost(host)) {
             if (isCfChallenge) {
                 self.observedMainFrameChallenge = YES;
@@ -2470,6 +2592,10 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
         } else if ([method isEqualToString:@"parkHiddenFrame"]) {
             [gHost parkHiddenFrame];
             sendReply(callback, request, @{}, nil);
+        } else if ([method isEqualToString:@"setRescueButton"]) {
+            BOOL visible = [p[@"visible"] boolValue];
+            [gHost setRescueButtonVisible:visible];
+            sendReply(callback, request, @{}, nil);
         } else if ([method isEqualToString:@"setVerifyMask"]) {
             BOOL visible = [p[@"visible"] boolValue];
             BOOL dark = p[@"dark"] ? [p[@"dark"] boolValue] : YES;
@@ -2485,6 +2611,7 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
                 @"interactiveRequired": @(gHost.challengeInteractiveRequired),
                 @"mainFrameStatus": @(gHost.lastMainFrameHttpStatus),
                 @"mainFrameChallenge": @(gHost.lastMainFrameWasCfChallenge),
+                @"mainFrameChallengeCount": @(gHost.mainFrameChallengeCount),
                 @"observedMainFrameChallenge": @(gHost.observedMainFrameChallenge),
                 @"subframeAllowed": @(gHost.subframeAllowed),
                 @"subframeBlocked": @(gHost.subframeBlocked),
@@ -2523,6 +2650,7 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
             gHost.lastMainFrameWasCfChallenge = NO;
             gHost.lastMainFrameOriginCommitted = NO;
             gHost.postChallengeNavs = 0;
+            gHost.mainFrameChallengeCount = 0;
             gHost.lastPostChallengeNavAt = 0.0;
             gHost.userReloading = [url.path hasPrefix:@"/challenge"];
             if ([url.path hasPrefix:@"/login"] || [url.path hasPrefix:@"/session/otp/"]) {
@@ -3071,4 +3199,40 @@ __attribute__((visibility("default"))) void lindo_macos_pick_save_path(
             [panel beginWithCompletionHandler:finish];
         }
     });
+}
+
+__attribute__((visibility("default"))) bool lindo_macos_set_application_icon_png(
+    const unsigned char *bytes,
+    size_t len
+) {
+    if (!bytes || len == 0 || len > 10 * 1024 * 1024) {
+        return false;
+    }
+    NSData *data = [NSData dataWithBytes:bytes length:len];
+    NSImage *img = data.length ? [[NSImage alloc] initWithData:data] : nil;
+    if (!img) {
+        return false;
+    }
+    dispatch_block_t applyBlock = ^{
+        [NSApp setApplicationIconImage:img];
+        [[NSApp dockTile] display];
+    };
+    if ([NSThread isMainThread]) {
+        applyBlock();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), applyBlock);
+    }
+    return true;
+}
+
+__attribute__((visibility("default"))) void lindo_macos_reset_application_icon(void) {
+    dispatch_block_t resetBlock = ^{
+        [NSApp setApplicationIconImage:nil];
+        [[NSApp dockTile] display];
+    };
+    if ([NSThread isMainThread]) {
+        resetBlock();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), resetBlock);
+    }
 }

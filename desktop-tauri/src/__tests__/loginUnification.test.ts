@@ -250,6 +250,47 @@ describe("GuestLoginGuideModal & WelcomeLoginScreen clean 3-method login UX", ()
 });
 
 describe("QrLoginModal & AuthModal parity and clean account management", () => {
+  it("provides a single QR and a copyable grant from the signed-in profile", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const uri = "lindo://qr-login?v=2&k=test_key&o=test_otp&u=lucas&exp=0";
+    vi.mocked(invoke).mockClear().mockResolvedValue({ uri, username: SAMPLE_USER.username, expiresAtEpochMs: 0 });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      const el = mountElement(React.createElement(React.StrictMode, null, React.createElement(QrLoginModal, {
+        isAuthorized: true, isDark: true, currentUser: SAMPLE_USER, onImported: vi.fn(), onClose: vi.fn(),
+      })));
+      await act(async () => { await Promise.resolve(); });
+      expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "generate_qr_login")).toHaveLength(1);
+      expect(el.querySelector('svg[aria-label="Lindo 跨设备登录二维码"]')).toBeTruthy();
+      expect(el.querySelector("textarea")).toBeNull();
+      expect(findButtonByText(el, "口令 / 识图")).toBeUndefined();
+      expect(findButtonByText(el, "确认登录")).toBeUndefined();
+      await act(async () => { findButtonByText(el, "复制登录口令")!.click(); });
+      expect(writeText).toHaveBeenCalledWith(uri);
+      expect(el.textContent).toContain("已复制登录口令");
+    } finally {
+      if (original) Object.defineProperty(navigator, "clipboard", original);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
+  it("only accepts credentials when adding an account while signed in", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    vi.mocked(invoke).mockClear();
+    const el = mountElement(React.createElement(QrLoginModal, {
+      isAuthorized: true, isDark: false, currentUser: SAMPLE_USER, initialMode: "redeem",
+      onImported: vi.fn(), onClose: vi.fn(),
+    }));
+    await act(async () => { await Promise.resolve(); });
+    expect(findButtonByText(el, "粘贴口令")).toBeTruthy();
+    expect(findButtonByText(el, "识图登录")).toBeTruthy();
+    expect(findButtonByText(el, "生成登录码")).toBeUndefined();
+    expect(findButtonByText(el, "复制登录口令")).toBeUndefined();
+    expect(invoke).not.toHaveBeenCalledWith("generate_qr_login");
+  });
+
   it("opens QrLoginModal redeem mode in locked-height 2-tab layout defaulting to 口令登录 with multi-line textarea and switching cleanly to 识图登录", async () => {
     const { invoke } = await import("@tauri-apps/api/core");
     const invokeMock = vi.mocked(invoke);
@@ -348,7 +389,7 @@ describe("QrLoginModal & AuthModal parity and clean account management", () => {
     });
     expect(invokeMock).toHaveBeenCalledWith(
       "import_manual_credential",
-      expect.objectContaining({ rawInput: validUri })
+      expect.objectContaining({ rawInput: validUri, isDark: true })
     );
     expect(onImported).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -559,9 +600,6 @@ describe("App.tsx login unification, narrow-screen guard & Phase 3 copy regressi
       expect(src).not.toContain("按 F12");
     }
     expect(secondarySrc).toContain("使用 Linuxdo 登录");
-
-    // QR login internal redemption MUST stay intact
-    expect(secondarySrc).toContain("importManualCredentialInRust(trimmed, isDark)");
 
     // Boost copy aligned 100% with Android (zero awkward 助力 UI copy)
     expect(readerSrc).toContain('placeholder="说点什么…"');

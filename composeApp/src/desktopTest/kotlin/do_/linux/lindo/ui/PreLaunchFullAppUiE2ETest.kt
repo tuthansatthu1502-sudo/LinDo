@@ -207,6 +207,11 @@ class PreLaunchFullAppUiE2ETest {
         onEdt { performScrollToIndex(index) }
     }
 
+    // Match the identity returned by the mock session, profile and post endpoints.
+    private fun mockLoginProfile() = do_.linux.lindo.core.network.AuthenticatedUserProfile(
+        userId = 888, username = "lucas", displayName = "Lucas", trustLevel = 3
+    )
+
     private fun ComposeUiTest.waitForText(
         text: String,
         substring: Boolean = false,
@@ -257,7 +262,7 @@ class PreLaunchFullAppUiE2ETest {
                 androidx.compose.material3.TextButton(onClick = dismiss) { androidx.compose.material3.Text("测试取消网页") }
                 androidx.compose.material3.TextButton(onClick = {
                     UserApiKeyAuthManager.onSessionAuthenticated(
-                        do_.linux.lindo.core.network.AuthenticatedUserProfile(userId = 1, username = "lucas", displayName = "Lucas", trustLevel = 3),
+                        mockLoginProfile(),
                         rawCookies = "_t=e2e_valid_session_token"
                     )
                     success()
@@ -298,7 +303,7 @@ class PreLaunchFullAppUiE2ETest {
         accounts.configure(null) {}
         accounts.replaceBrowserCookies = { kotlinx.coroutines.delay(80) }
         UserApiKeyAuthManager.onSessionAuthenticated(
-            do_.linux.lindo.core.network.AuthenticatedUserProfile(userId = 1, username = "lucas", displayName = "Lucas", trustLevel = 3),
+            mockLoginProfile(),
             rawCookies = "_t=e2e_valid_session_token"
         )
         PlatformWebLoginHost.webLoginRenderer = { _, dismiss, _, _ ->
@@ -335,7 +340,7 @@ class PreLaunchFullAppUiE2ETest {
             opened.incrementAndGet()
             finish.await()
             UserApiKeyAuthManager.onSessionAuthenticated(
-                do_.linux.lindo.core.network.AuthenticatedUserProfile(userId = 1, username = "lucas", displayName = "Lucas", trustLevel = 3),
+                mockLoginProfile(),
                 rawCookies = "_t=e2e_valid_session_token"
             )
             true
@@ -601,7 +606,7 @@ class PreLaunchFullAppUiE2ETest {
         waitForText("登录后发布话题")
         PlatformSessionRecovery.loginSession = {
             UserApiKeyAuthManager.onSessionAuthenticated(
-                do_.linux.lindo.core.network.AuthenticatedUserProfile(userId = 1, username = "lucas", displayName = "Lucas", trustLevel = 3),
+                mockLoginProfile(),
                 rawCookies = "_t=e2e_valid_session_token; cf_clearance=e2e_cf"
             )
             true

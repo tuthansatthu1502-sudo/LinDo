@@ -238,6 +238,8 @@ pub struct UserPreferences {
     /// "smart_auto" or "system_default". Legacy direct-only strings load as smart mode.
     #[serde(default = "default_ech_routing_mode")]
     pub ech_routing_mode: String,
+    #[serde(default = "default_app_icon")]
+    pub app_icon: String,
 }
 
 fn default_appearance() -> String {
@@ -254,6 +256,58 @@ pub fn normalize_theme_style(raw: &str) -> String {
         "lightweight".to_string()
     } else {
         "standard".to_string()
+    }
+}
+pub const VALID_APP_ICONS: [&str; 33] = [
+    "happy_system", "happy_white", "happy_black",
+    "classic_system", "classic_white", "classic_black", "classic_amber",
+    "wink_system", "wink_white", "wink_black",
+    "surprised_system", "surprised_white", "surprised_black",
+    "sleepy_system", "sleepy_white", "sleepy_black",
+    "official_system", "official_white", "official_black",
+    "code_system", "code_white", "code_black",
+    "feather_system", "feather_white", "feather_black",
+    "bolt_blue", "bolt_system", "bolt_white", "bolt_black",
+    "chat_green", "chat_system", "chat_white", "chat_black",
+];
+pub fn default_app_icon() -> String {
+    "classic_amber".to_string()
+}
+pub fn normalize_app_icon(raw: &str) -> String {
+    let clean = raw.trim().to_ascii_lowercase();
+    if let Some(found) = VALID_APP_ICONS.iter().find(|&&v| v == clean) {
+        (*found).to_string()
+    } else {
+        default_app_icon()
+    }
+}
+pub fn desktop_app_icon_cache_path(key: &str) -> PathBuf {
+    let normalized = normalize_app_icon(key);
+    lindo_home_dir()
+        .join("app-icons")
+        .join(format!("{normalized}.png"))
+}
+pub fn save_desktop_app_icon_cache(key: &str, png_bytes: &[u8]) -> Result<(), String> {
+    if png_bytes.len() < 8 || &png_bytes[..8] != b"\x89PNG\r\n\x1a\n" {
+        return Err("无效的 PNG 图标数据".to_string());
+    }
+    let path = desktop_app_icon_cache_path(key);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建图标缓存目录失败: {e}"))?;
+    }
+    let tmp = path.with_extension("png.tmp");
+    fs::write(&tmp, png_bytes).map_err(|e| format!("写入图标缓存失败: {e}"))?;
+    enforce_private_file_permissions(&tmp);
+    fs::rename(&tmp, &path).map_err(|e| format!("保存图标缓存失败: {e}"))?;
+    enforce_private_file_permissions(&path);
+    Ok(())
+}
+pub fn read_desktop_app_icon_cache(key: &str) -> Option<Vec<u8>> {
+    let bytes = fs::read(desktop_app_icon_cache_path(key)).ok()?;
+    if bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {
+        Some(bytes)
+    } else {
+        None
     }
 }
 fn default_font_scale() -> f32 {
@@ -358,6 +412,7 @@ impl Default for UserPreferences {
             nav_order: Vec::new(),
             discover_section_order: default_discover_section_order(),
             ech_routing_mode: default_ech_routing_mode(),
+            app_icon: default_app_icon(),
         }
     }
 }
@@ -606,6 +661,8 @@ pub fn load_or_migrate_state() -> PersistedState {
     }
     existing.preferences.theme_style =
         normalize_theme_style(&existing.preferences.theme_style);
+    existing.preferences.app_icon =
+        normalize_app_icon(&existing.preferences.app_icon);
     existing.preferences.discover_section_order =
         normalize_discover_section_order(&existing.preferences.discover_section_order);
     existing.pinned_topics = normalize_pinned_topics(existing.pinned_topics);
@@ -704,6 +761,9 @@ fn apply_legacy_props(target: &mut PersistedState, props: &HashMap<String, Strin
     }
     if let Some(compact) = props.get("is_compact_feed") {
         target.preferences.compact_feed = compact == "true";
+    }
+    if let Some(app_icon) = props.get("ui_app_icon") {
+        target.preferences.app_icon = normalize_app_icon(app_icon);
     }
     if let Some(reads) = props.get("read_topic_posts").filter(|s| !s.is_empty()) {
         for pair in reads.split(',') {
@@ -1356,5 +1416,28 @@ mod tests {
         assert_eq!(reloaded_mut.pinned_topics[1].topic_id, 2003);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn app_icon_defaults_to_classic_amber_and_normalizes_all_valid_keys() {
+        let parsed: UserPreferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(parsed.app_icon, "classic_amber");
+        for valid in VALID_APP_ICONS {
+            assert_eq!(normalize_app_icon(valid), valid);
+        }
+        assert_eq!(normalize_app_icon(" CODE_BLACK "), "code_black");
+        assert_eq!(normalize_app_icon("BOLT_BLUE"), "bolt_blue");
+        assert_eq!(normalize_app_icon("chat_green"), "chat_green");
+        assert_eq!(normalize_app_icon("invalid_key"), "classic_amber");
+        assert_eq!(normalize_app_icon("../classic_amber"), "classic_amber");
+
+        let mut prefs = UserPreferences::default();
+        prefs.app_icon = "feather_system".to_string();
+        let serialized = serde_json::to_value(&prefs).unwrap();
+        assert_eq!(serialized["appIcon"], "feather_system");
+        assert_eq!(
+            serde_json::from_value::<UserPreferences>(serialized).unwrap().app_icon,
+            "feather_system"
+        );
     }
 }

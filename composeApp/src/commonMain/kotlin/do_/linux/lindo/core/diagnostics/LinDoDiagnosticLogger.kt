@@ -12,6 +12,7 @@ import do_.linux.lindo.core.network.CookieSentinel
 import do_.linux.lindo.core.network.EchRuntimeSnapshot
 import do_.linux.lindo.core.network.NetworkPolicyEngine
 import do_.linux.lindo.core.network.LinuxDoRepository
+import do_.linux.lindo.core.network.QrLoginManager
 import do_.linux.lindo.core.network.UserApiKeyAuthManager
 import do_.linux.lindo.core.runUiSafeStateWrite
 import java.io.File
@@ -64,8 +65,8 @@ data class DiagnosticLogEntry(
  * 3. 本地双文件滚动持久化（上限约 1.5 MB），支持跨重启保留上次崩溃现场，并支持一键导出 `.log` 或在清理缓存时一并清空。
  */
 object LinDoDiagnosticLogger {
-    const val DEFAULT_APP_VERSION_NAME: String = "1.1.67"
-    const val DEFAULT_APP_BUILD: Int = 210
+    const val DEFAULT_APP_VERSION_NAME: String = "1.1.69"
+    const val DEFAULT_APP_BUILD: Int = 214
 
     @Volatile
     var APP_VERSION_NAME: String = DEFAULT_APP_VERSION_NAME
@@ -191,6 +192,11 @@ object LinDoDiagnosticLogger {
     private val sensitiveQueryParamRegex = Regex(
         """(?i)([?&](?:payload|oneTimePassword|one_time_password|public_key|nonce|api_key|user_api_key|token|csrf|password|secret|k|o|q|term|search|query|email|login|username)=)([^&#\s"']+)"""
     )
+    // Older logs may already have individual parameters masked, with the username still present.
+    private val qrPayloadRegex = Regex("""(?i)(lindo:[^\s"'<>?]*)\?(?:<REDACTED>|[^\s"'<>]++)+""")
+    private fun redactQrLinks(text: String) = qrPayloadRegex.replace(text) {
+        if (QrLoginManager.isQrLoginUri(it.groupValues[1])) "lindo://qr-login?<REDACTED>" else it.value
+    }
     private val otpPathRegex = Regex("""(?i)(/session/otp/)([^/?#\s"']+)""")
     private val sensitiveCookiePairRegex = Regex(
         """(?i)\b(_t|_rt|_forum_session|authentication_data|cf_clearance|__cf_bm|_cfuvid|cf_chl_rc_i|cf_chl_rc_ni|cf_chl_rc_m)\s*=\s*([^;\r\n"'\s&]+)"""
@@ -378,6 +384,16 @@ object LinDoDiagnosticLogger {
         return if (cleanPrefix.isEmpty()) hex6 else "$cleanPrefix#$hex6"
     }
 
+    // Use the same pseudonymous account label as Desktop diagnostics. The process
+    // marker separates session generations in a retained log spanning app updates.
+    internal val processTag = java.util.UUID.randomUUID().toString().take(8)
+    internal fun accountTag(username: String? = UserApiKeyAuthManager.currentUser?.username): String {
+        val name = username?.trim()?.lowercase()?.takeUnless { it.isEmpty() || it == "linuxdo_user" } ?: return "unknown"
+        var hash = 0x811c9dc5.toInt()
+        for (c in "lindo-diag:$name") hash = (hash xor c.code) * 0x01000193
+        return "user#" + hash.toUInt().toString(16).padStart(8, '0').take(6)
+    }
+
     fun secretTagList(prefix: String, rawSecrets: Collection<String>): String {
         val tags = rawSecrets
             .map { it.trim() }
@@ -389,7 +405,7 @@ object LinDoDiagnosticLogger {
 
     fun sanitizeUrl(rawUrl: String): String {
         if (rawUrl.isBlank()) return ""
-        return redactLegacyHost(rawUrl.trim())
+        return redactQrLinks(redactLegacyHost(rawUrl.trim()))
             .replace(otpPathRegex) { "${it.groupValues[1]}<REDACTED_OTP>" }
             .replace(sensitiveQueryParamRegex) { "${it.groupValues[1]}<REDACTED>" }
             .take(420)
@@ -398,6 +414,7 @@ object LinDoDiagnosticLogger {
     fun redactSecrets(raw: String): String {
         if (raw.isEmpty()) return ""
         return redactLegacyHost(raw)
+            .let(::redactQrLinks)
             .replace(otpPathRegex) { "${it.groupValues[1]}<REDACTED_OTP>" }
             .replace(sensitiveQueryParamRegex) { "${it.groupValues[1]}<REDACTED>" }
             .replace(sensitiveCookiePairRegex) { "${it.groupValues[1]}=<REDACTED>" }
@@ -1307,6 +1324,8 @@ object LinDoDiagnosticLogger {
             appendLine("Generated At : $nowIso")
             appendLine("Time range   : " + if (range == DiagnosticTimeRange.ALL) "all retained" else "last ${range.hours}h")
             appendLine("Platform     : $platformSummary")
+            appendLine("Session      : process=$processTag account=${accountTag()} generation=${UserApiKeyAuthManager.sessionGeneration} " +
+                "snapshotT=${secretTag("t", winningCookies["_t"]?.value)} snapshotRt=${secretTag("rt", winningCookies["_rt"]?.value)}")
             appendLine("Transport    : $transportMode (browserOnly=${UserApiKeyAuthManager.requireBrowserTransportOnly})")
             appendLine(
                 "Auth Flags   : authorized=${UserApiKeyAuthManager.isAuthorized()}, " +
@@ -1420,6 +1439,6 @@ object LinDoDiagnosticLogger {
                     idx += runCount
                 }
             }
-        }.let(::redactLegacyHost)
+        }.let(::redactLegacyHost).let(::redactQrLinks)
     }
 }

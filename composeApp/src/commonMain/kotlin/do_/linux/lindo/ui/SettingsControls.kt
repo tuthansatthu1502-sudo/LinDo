@@ -445,7 +445,7 @@ internal fun NetworkRoutingSetting(
     val controls: @Composable () -> Unit = {
         Column(Modifier.widthIn(max = 360.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             SettingsChoices(
-                options = listOf(EchRoutingMode.SMART_AUTO, EchRoutingMode.SYSTEM_DEFAULT),
+                options = listOf(EchRoutingMode.SMART_AUTO, EchRoutingMode.FORCE_DIRECT, EchRoutingMode.SYSTEM_DEFAULT),
                 selected = selected, label = { it.labelZh }, fillRow = true,
                 onSelect = { if (it != selected) EchRoutingPolicy.selectMode(it) }
             )

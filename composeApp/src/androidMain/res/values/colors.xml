@@ -4,4 +4,6 @@
     <color name="ic_launcher_white">#FFFFFF</color>
     <color name="ic_launcher_black">#121212</color>
     <color name="ic_launcher_system">#FFFFFF</color>
+    <color name="ic_launcher_blue">#1677FF</color>
+    <color name="ic_launcher_green">#07C160</color>
 </resources>

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 it("renders chat uploads without fetching untrusted URLs", () => {
   const [message] = messageRows({messages:[{id:5,message:"",uploads:[

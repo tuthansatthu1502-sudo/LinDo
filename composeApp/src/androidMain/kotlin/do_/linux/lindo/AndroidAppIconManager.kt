@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
 import do_.linux.lindo.ui.LinDoAppIcon
+import do_.linux.lindo.ui.launcherIconComponentClassName
 
 /**
  * Android 桌面图标无缝切换管理器（零跳首页、零前台强退）：
@@ -29,7 +30,7 @@ internal class AndroidAppIconManager(private val activity: Activity) {
     private val iconPrefs get() = activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun component(icon: LinDoAppIcon) =
-        ComponentName(activity.packageName, "${activity.packageName}.LauncherIcon_${icon.key}")
+        ComponentName(activity.packageName, launcherIconComponentClassName(icon))
 
     private fun loadPersistedPendingIcon(): LinDoAppIcon? {
         val raw = runCatching { iconPrefs.getString(KEY_PENDING_ICON, null) }.getOrNull() ?: return null

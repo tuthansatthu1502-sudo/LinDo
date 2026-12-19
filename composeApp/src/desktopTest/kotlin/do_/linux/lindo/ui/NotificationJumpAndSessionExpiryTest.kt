@@ -60,6 +60,30 @@ class NotificationJumpAndSessionExpiryTest {
         return res!!.getOrThrow()
     }
 
+    @Test fun pendingSessionOffersAccountManagementUntilConfirmed() {
+        val previous = NetworkRecoveryPolicy.androidEnabled
+        try {
+            NetworkRecoveryPolicy.androidEnabled = true
+            val auth = UserApiKeyAuthManager
+            auth.restorePersistedSession(AuthenticatedUserProfile(1, "reader", "Reader"), null, "_t=fixture")
+            val opened = AtomicBoolean(false)
+            runDesktopComposeUiTest(width = 390, height = 180) {
+                setContent { PendingBrowserSessionNotice { opened.set(true) } }
+                val notice = onNodeWithText("登录状态待确认 · 管理账号")
+                notice.assertDoesNotExist()
+                runOnIdle { LinuxDoRepository.noteBrowserSessionLoss("fixture", auth.sessionGeneration, false) }
+                notice.assertIsDisplayed().performClick()
+                runOnIdle {
+                    assertTrue(opened.get())
+                    LinuxDoRepository.sessionReseedGuard.noteConfirmed("fixture", auth.sessionGeneration)
+                }
+                notice.assertDoesNotExist()
+            }
+        } finally {
+            NetworkRecoveryPolicy.androidEnabled = previous
+        }
+    }
+
     @Test fun phoneShowsChatDotInNavigationAndMessagesEvenWithNoForumNotifications() {
         val originalPlatform = isAndroidRuntimeOverrideForTest
         try {

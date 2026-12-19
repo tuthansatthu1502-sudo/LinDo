@@ -13,6 +13,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import do_.linux.lindo.core.model.UserNotificationItem
 import kotlin.math.roundToInt
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -20,6 +21,20 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class ChatUnreadDotUiTest {
+    @Test
+    fun groupedNotificationShowsOneDotUntilTheRowIsRead() = runDesktopComposeUiTest(width = 640, height = 280) {
+        val row = mutableStateOf(UserNotificationItem(42, 2, false, "1m", title = "分组回复", count = 6))
+        val palette = buildLinDoPalette(isDark = true)
+        setContent {
+            CompositionLocalProvider(LocalPalette provides palette) {
+                LinDoNotificationRow(item = row.value, onClick = { row.value = row.value.copy(read = true) })
+            }
+        }
+        onNodeWithTag("message_unread_dot", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("分组回复").performClick()
+        onNodeWithTag("message_unread_dot", useUnmergedTree = true).assertDoesNotExist()
+    }
+
     @Test
     fun lastTabShowsEntireUnreadDot() =
         checkChatTab(LinDoVisualStyle.STANDARD, width = 616, fontScale = 1f, initialCount = 12, expectedState = "12 条未读")
@@ -44,13 +59,15 @@ class ChatUnreadDotUiTest {
                         LinDoSectionTabs(
                             labels = listOf("通知", "私信", "聊天"),
                             selectedIndex = 0,
-                            unreadTabIndex = 2,
-                            showUnreadDot = unreadCount.value > 0,
-                            unreadBadgeCount = unreadCount.value
+                            unreadCounts = listOf(2, 1, unreadCount.value)
                         ) { if (it == 2) unreadCount.value = 0 }
                     }
                 }
             }
+            onNodeWithContentDescription("有未读通知", useUnmergedTree = true)
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "2 条未读"))
+            onNodeWithContentDescription("有未读私信", useUnmergedTree = true)
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "1 条未读"))
             onNodeWithText("聊天").performScrollTo()
             captureVerificationScreenshot("chat-unread-${style.key}")
             val badge = onNodeWithContentDescription("有未读聊天", useUnmergedTree = true)

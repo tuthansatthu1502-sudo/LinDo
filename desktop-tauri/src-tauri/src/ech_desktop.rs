@@ -18,6 +18,7 @@ use tauri::{AppHandle, Emitter};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EchRoutingMode {
     SmartAuto,
+    ForceDirect,
     SystemDefault,
 }
 
@@ -25,12 +26,14 @@ impl EchRoutingMode {
     pub fn as_str(&self) -> &'static str {
         match self {
             EchRoutingMode::SmartAuto => "smart_auto",
+            EchRoutingMode::ForceDirect => "ech_force_direct",
             EchRoutingMode::SystemDefault => "system_default",
         }
     }
 
     pub fn from_pref(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "ech_force_direct" | "force_direct" => EchRoutingMode::ForceDirect,
             "system_default" => EchRoutingMode::SystemDefault,
             "smart_auto" | "smart_bypass" | "ech_priority" | "direct_only" => EchRoutingMode::SmartAuto,
             _ => EchRoutingMode::SmartAuto,
@@ -69,6 +72,8 @@ pub struct NetEnv {
     pub raw_proxy_server: String,
     pub tun_active: bool,
     pub route_iface: String,
+    pub phys_if_index: u32,
+    pub phys_iface: String,
     pub ipv4_unavailable: bool,
     pub upstream_fake_ip: bool,
     dns_configuration: String,
@@ -552,7 +557,7 @@ pub fn detect_net_env() -> NetEnv {
     let Ok(ip_c) = std::ffi::CString::new(local_ip.as_str()) else {
         return env;
     };
-    let mut buf = [0u8; 1024];
+    let mut buf = [0u8; 2048];
     unsafe {
         lindo_macos_detect_proxy_json(ip_c.as_ptr(), buf.as_mut_ptr(), buf.len());
     }
@@ -571,6 +576,16 @@ pub fn detect_net_env() -> NetEnv {
                 .and_then(|x| x.as_str())
                 .unwrap_or("")
                 .to_string();
+            env.phys_iface = v
+                .get("physIface")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            env.phys_if_index = v
+                .get("physIfIndex")
+                .and_then(|x| x.as_u64())
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(0);
             env.tun_active = v
                 .get("hasTunIface")
                 .and_then(|x| x.as_bool())
@@ -767,12 +782,82 @@ fn read_windows_dns_configuration(active_iface_guid: Option<&str>) -> String {
 }
 
 #[cfg(target_os = "windows")]
+fn probe_windows_physical_default_route() -> (u32, String) {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetIfEntry2, GetIpForwardTable, MIB_IF_ROW2, MIB_IPFORWARDTABLE,
+    };
+
+    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+    const IF_OPER_STATUS_UP: i32 = 1;
+
+    let mut size: u32 = 0;
+    let first_rc = unsafe { GetIpForwardTable(std::ptr::null_mut(), &mut size, 0) };
+    if first_rc != ERROR_INSUFFICIENT_BUFFER && first_rc != 0 {
+        return (0, String::new());
+    }
+    if size < std::mem::size_of::<MIB_IPFORWARDTABLE>() as u32 {
+        return (0, String::new());
+    }
+    let mut buf = vec![0u8; size as usize];
+    let rc = unsafe {
+        GetIpForwardTable(
+            buf.as_mut_ptr().cast::<MIB_IPFORWARDTABLE>(),
+            &mut size,
+            0,
+        )
+    };
+    if rc != 0 {
+        return (0, String::new());
+    }
+    let table_ptr = buf.as_ptr().cast::<MIB_IPFORWARDTABLE>();
+    let num_entries = unsafe { (*table_ptr).dwNumEntries as usize };
+    let rows_ptr = unsafe { (*table_ptr).table.as_ptr() };
+    let rows = unsafe { std::slice::from_raw_parts(rows_ptr, num_entries) };
+
+    let utf16_to_string = |slice: &[u16]| -> String {
+        let len = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+        String::from_utf16_lossy(&slice[..len]).trim().to_string()
+    };
+
+    let mut best: Option<(u32, u32, String)> = None; // (metric, if_index, alias)
+    for route in rows {
+        if route.dwForwardDest != 0
+            || route.dwForwardMask != 0
+            || route.dwForwardNextHop == 0
+            || route.dwForwardIfIndex == 0
+        {
+            continue;
+        }
+        let mut if_row: MIB_IF_ROW2 = unsafe { std::mem::zeroed() };
+        if_row.InterfaceIndex = route.dwForwardIfIndex;
+        if unsafe { GetIfEntry2(&mut if_row) } != 0 {
+            continue;
+        }
+        if if_row.OperStatus != IF_OPER_STATUS_UP {
+            continue;
+        }
+        let alias = utf16_to_string(&if_row.Alias);
+        let description = utf16_to_string(&if_row.Description);
+        if is_windows_tun_adapter_metadata(if_row.Type, &alias, &description) {
+            continue;
+        }
+        let metric = route.dwForwardMetric1;
+        if best.as_ref().is_none_or(|(best_m, _, _)| metric < *best_m) {
+            best = Some((metric, if_row.InterfaceIndex, alias));
+        }
+    }
+    best.map(|(_, idx, alias)| (idx, alias))
+        .unwrap_or_else(|| (0, String::new()))
+}
+
+#[cfg(target_os = "windows")]
 pub fn detect_net_env() -> NetEnv {
     use winreg::enums::HKEY_CURRENT_USER;
     use winreg::RegKey;
 
     let local_ip = probe_default_route_ipv4();
     let route_info = probe_windows_default_route_info();
+    let (phys_if_index, phys_iface) = probe_windows_physical_default_route();
     let mut sys_proxy = false;
     let mut http_proxy = None;
     let mut upstream_proxy = None;
@@ -827,6 +912,8 @@ pub fn detect_net_env() -> NetEnv {
         } else {
             String::new()
         },
+        phys_if_index,
+        phys_iface,
         dns_configuration,
         network_identity: crate::network_memory::gateway_identity().unwrap_or_default(),
         ..Default::default()
@@ -970,10 +1057,10 @@ pub fn decide_should_use_ech(mode: EchRoutingMode, env: &NetEnv) -> (bool, bool)
     decide_should_use_ech_with_fallback(mode, env, false)
 }
 
-pub fn decide_should_use_ech_with_fallback(
+pub fn decide_desktop_ech_route(
     mode: EchRoutingMode,
     env: &NetEnv,
-    _proxy_tunnel_unreachable: bool,
+    can_bind_phys: bool,
 ) -> (bool, bool) {
     match mode {
         EchRoutingMode::SystemDefault => (false, false),
@@ -986,7 +1073,34 @@ pub fn decide_should_use_ech_with_fallback(
                 (false, false)
             }
         }
+        EchRoutingMode::ForceDirect => {
+            if env.ipv4_unavailable {
+                (false, false)
+            } else if !env.tun_active {
+                // System proxy (without TUN) or router Fake-IP: bypass system proxy cleanly via EchDirect.
+                (true, false)
+            } else if can_bind_phys {
+                // Active TUN: run EchDirect ONLY when all outbound sockets can bind to the physical NIC
+                // (preserving single-egress parity across `linux.do` and `challenges.cloudflare.com`).
+                (true, false)
+            } else {
+                // Un-bypassable global TUN: yield cleanly rather than creating dual-egress IP split.
+                (false, true)
+            }
+        }
     }
+}
+
+pub fn decide_should_use_ech_with_fallback(
+    mode: EchRoutingMode,
+    env: &NetEnv,
+    _proxy_tunnel_unreachable: bool,
+) -> (bool, bool) {
+    let can_bind_phys = mode == EchRoutingMode::ForceDirect
+        && env.tun_active
+        && env.phys_if_index > 0
+        && lindo_ech::net_bind::can_bind_network(env.phys_if_index as u64);
+    decide_desktop_ech_route(mode, env, can_bind_phys)
 }
 
 /// Binary routing policy never overrides an active system proxy/VPN into direct ECH.
@@ -1001,6 +1115,17 @@ pub fn format_status_subtitle(
     env: &NetEnv,
     sticky_ip: &str,
 ) -> String {
+    format_status_subtitle_with_yield(supported, mode, active, env, sticky_ip, false)
+}
+
+pub fn format_status_subtitle_with_yield(
+    supported: bool,
+    mode: EchRoutingMode,
+    active: bool,
+    env: &NetEnv,
+    sticky_ip: &str,
+    vpn_yielded: bool,
+) -> String {
     if !supported {
         return if cfg!(target_os = "macos") {
             "当前系统低于 macOS 14 · 使用系统默认网络".to_string()
@@ -1010,6 +1135,9 @@ pub fn format_status_subtitle(
     }
     if mode == EchRoutingMode::SystemDefault {
         return "已关闭 · 使用系统默认网络".to_string();
+    }
+    if mode == EchRoutingMode::ForceDirect && vpn_yielded && !active {
+        return "当前全局 TUN 拦截了物理直连 · 已回退代理通道（可将代理切为全局模式或关闭 TUN）".to_string();
     }
     if mode == EchRoutingMode::SmartAuto && env.has_proxy_or_vpn() && !active {
         return "检测到代理/VPN · 已自动使用代理通道（关闭代理后自动启用直连）".to_string();
@@ -1023,10 +1151,16 @@ pub fn format_status_subtitle(
     if !active {
         return "正在初始化 ECH 通道…".to_string();
     }
-    let iface = if env.route_iface.is_empty() {
-        "直连"
+    let iface = if mode == EchRoutingMode::ForceDirect && env.has_proxy_or_vpn() {
+        if !env.phys_iface.is_empty() {
+            format!("强制直连 {}", env.phys_iface)
+        } else {
+            "强制直连 · 绕过代理".to_string()
+        }
+    } else if env.route_iface.is_empty() {
+        "直连".to_string()
     } else {
-        env.route_iface.as_str()
+        env.route_iface.clone()
     };
     if sticky_ip.is_empty() {
         format!("已开启直连 ({iface})")
@@ -1126,6 +1260,20 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
     } else {
         (false, false)
     };
+    let (target_handle, target_bypass) = if should_ech
+        && mode == EchRoutingMode::ForceDirect
+        && env.tun_active
+        && env.phys_if_index > 0
+    {
+        (env.phys_if_index as u64, true)
+    } else {
+        (0u64, false)
+    };
+    let prev_bind = (
+        lindo_ech::net_bind::physical_handle(),
+        lindo_ech::net_bind::bypass_vpn(),
+    );
+    let bind_changed = prev_bind != (target_handle, target_bypass);
 
     DESIRED_ECH.store(should_ech, Ordering::SeqCst);
     if should_ech || cfg!(target_os = "linux") {
@@ -1142,7 +1290,13 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
         };
         if lindo_ech::current_gateway_port() == 0 {
             if let Err(e) = ensure_ca_material().and_then(|(cert, key)| {
-                lindo_ech::start_gateway_with_mode(&cert, &key, 0, false, target_route.clone())
+                lindo_ech::start_gateway_with_mode(
+                    &cert,
+                    &key,
+                    target_handle,
+                    target_bypass,
+                    target_route.clone(),
+                )
             }) {
                 last_err = e;
                 should_ech = false;
@@ -1155,9 +1309,12 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
             } else {
                 build_system_route_for_env(&env)
             };
+            if bind_changed {
+                lindo_ech::update_network(target_handle, target_bypass);
+            }
             lindo_ech::set_gateway_route_mode(effective_route.clone());
             if had_running_gateway
-                && (mode_changed || env_changed || prev_gw_route.as_ref() != Some(&effective_route))
+                && (mode_changed || env_changed || bind_changed || prev_gw_route.as_ref() != Some(&effective_route))
             {
                 lindo_ech::notify_network_changed();
             }
@@ -1170,20 +1327,22 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
     } else if cfg!(target_os = "macos") {
         if supported && should_ech {
             if lindo_ech::current_gateway_port() == 0 {
-                match ensure_ca_material()
-                    .and_then(|(cert, key)| lindo_ech::start_gateway(&cert, &key, 0, false))
-                {
+                match ensure_ca_material().and_then(|(cert, key)| {
+                    lindo_ech::start_gateway(&cert, &key, target_handle, target_bypass)
+                }) {
                     Ok(_) => {}
                     Err(e) => {
                         last_err = e;
                         should_ech = false;
                     }
                 }
+            } else if bind_changed {
+                lindo_ech::update_network(target_handle, target_bypass);
             }
             if should_ech {
                 lindo_ech::set_gateway_route_mode(GatewayRouteMode::EchDirect);
                 if had_running_gateway
-                    && (mode_changed || prev_gw_route != Some(GatewayRouteMode::EchDirect))
+                    && (mode_changed || bind_changed || prev_gw_route != Some(GatewayRouteMode::EchDirect))
                 {
                     lindo_ech::notify_network_changed();
                 }
@@ -1194,6 +1353,9 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
             }
         } else if supported {
             if lindo_ech::current_gateway_port() > 0 {
+                if bind_changed {
+                    lindo_ech::update_network(0, false);
+                }
                 lindo_ech::set_gateway_route_mode(build_system_route_for_env(&env));
                 lindo_ech::notify_network_changed();
             }
@@ -1225,7 +1387,13 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
         };
         if lindo_ech::current_gateway_port() == 0 {
             if let Err(e) = ensure_ca_material().and_then(|(cert, key)| {
-                lindo_ech::start_gateway_with_mode(&cert, &key, 0, false, target_route.clone())
+                lindo_ech::start_gateway_with_mode(
+                    &cert,
+                    &key,
+                    target_handle,
+                    target_bypass,
+                    target_route.clone(),
+                )
             }) {
                 last_err = e;
                 should_ech = false;
@@ -1237,9 +1405,12 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
             } else {
                 build_system_route_for_env(&env)
             };
+            if bind_changed {
+                lindo_ech::update_network(target_handle, target_bypass);
+            }
             lindo_ech::set_gateway_route_mode(effective_route.clone());
             if had_running_gateway
-                && (mode_changed || env_changed || prev_gw_route.as_ref() != Some(&effective_route))
+                && (mode_changed || env_changed || bind_changed || prev_gw_route.as_ref() != Some(&effective_route))
             {
                 lindo_ech::notify_network_changed();
             }
@@ -1280,7 +1451,14 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
     let subtitle = if !last_err.is_empty() && !is_ech_active && should_ech {
         format!("网关异常：{last_err}")
     } else {
-        format_status_subtitle(supported, mode, is_ech_active, &env, &sticky_ip)
+        format_status_subtitle_with_yield(
+            supported,
+            mode,
+            is_ech_active,
+            &env,
+            &sticky_ip,
+            vpn_yielded,
+        )
     };
     let http_proxy_str = env.display_proxy();
     let diag_line = format_diag_line(
@@ -1405,8 +1583,14 @@ pub fn refresh_status_snapshot(mode_pref: &str) -> EchDesktopSnapshot {
                 lindo_ech::current_gateway_route_mode(),
                 Some(GatewayRouteMode::EchDirect)
             );
-        let subtitle =
-            format_status_subtitle(prev.supported, mode, is_ech_active, &env, &sticky_ip);
+        let subtitle = format_status_subtitle_with_yield(
+            prev.supported,
+            mode,
+            is_ech_active,
+            &env,
+            &sticky_ip,
+            prev.vpn_yielded,
+        );
         let http_proxy_str = env.display_proxy();
         let diag_line = format_diag_line(
             mode,
@@ -1591,6 +1775,83 @@ mod tests {
             decide_should_use_ech_with_fallback(EchRoutingMode::SmartAuto, &tun_env, true),
             (false, false)
         );
+    }
+
+    #[test]
+    fn test_force_direct_mode_routing_and_tun_physical_bind_contract() {
+        assert_eq!(
+            EchRoutingMode::from_pref("ech_force_direct"),
+            EchRoutingMode::ForceDirect
+        );
+        assert_eq!(EchRoutingMode::ForceDirect.as_str(), "ech_force_direct");
+        assert_eq!(EchRoutingMode::from_pref("ech_priority"), EchRoutingMode::SmartAuto);
+        assert_eq!(EchRoutingMode::from_pref("direct_only"), EchRoutingMode::SmartAuto);
+
+        let direct_env = NetEnv {
+            local_ip: "192.168.1.50".to_string(),
+            route_iface: "en0".to_string(),
+            phys_iface: "en0".to_string(),
+            phys_if_index: 4,
+            ..Default::default()
+        };
+        let sys_proxy_env = NetEnv {
+            sys_proxy: true,
+            http_proxy: parse_http_proxy_addr("127.0.0.1:7897"),
+            ..direct_env.clone()
+        };
+        let tun_env = NetEnv {
+            local_ip: "198.18.0.1".to_string(),
+            sys_proxy: true,
+            tun_active: true,
+            route_iface: "utun4".to_string(),
+            phys_iface: "en0".to_string(),
+            phys_if_index: 4,
+            ..direct_env.clone()
+        };
+        let no_ipv4_env = NetEnv {
+            ipv4_unavailable: true,
+            ..direct_env.clone()
+        };
+
+        assert_eq!(
+            decide_desktop_ech_route(EchRoutingMode::ForceDirect, &direct_env, false),
+            (true, false)
+        );
+        assert_eq!(
+            decide_desktop_ech_route(EchRoutingMode::ForceDirect, &sys_proxy_env, false),
+            (true, false)
+        );
+        assert_eq!(
+            decide_desktop_ech_route(EchRoutingMode::ForceDirect, &tun_env, true),
+            (true, false)
+        );
+        assert_eq!(
+            decide_desktop_ech_route(EchRoutingMode::ForceDirect, &tun_env, false),
+            (false, true)
+        );
+        assert_eq!(
+            decide_desktop_ech_route(EchRoutingMode::ForceDirect, &no_ipv4_env, true),
+            (false, false)
+        );
+
+        let yielded_sub = format_status_subtitle_with_yield(
+            true,
+            EchRoutingMode::ForceDirect,
+            false,
+            &tun_env,
+            "",
+            true,
+        );
+        assert!(yielded_sub.contains("全局模式"));
+        let active_sub = format_status_subtitle_with_yield(
+            true,
+            EchRoutingMode::ForceDirect,
+            true,
+            &tun_env,
+            "104.18.10.118",
+            false,
+        );
+        assert!(active_sub.contains("强制直连 en0"));
     }
 
     #[test]

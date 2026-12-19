@@ -3630,6 +3630,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         initialCategoryId: detail.categoryId ?? summary.categoryId,
         initialTitle: detail.title || summary.title,
         initialTags: detail.tags || summary.tags,
+        isPrivateMessage: detail.archetype === "private_message",
       });
       return;
     }
@@ -3659,6 +3660,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         initialCategoryId: fetched.categoryId ?? detail.categoryId ?? summary.categoryId,
         initialTitle: fetched.title || detail.title || summary.title,
         initialTags: fetched.tags || detail.tags || summary.tags,
+        isPrivateMessage: (fetched.archetype ?? detail.archetype) === "private_message",
       });
     } catch (e: any) {
       if (!(e instanceof SiteError && e.isVerification)) {
@@ -6223,6 +6225,8 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                           post.postNumber === 1
                                             ? detail?.tags || summary.tags
                                             : undefined,
+                                        isPrivateMessage:
+                                          detail?.archetype === "private_message",
                                       });
                                     }}
                                     className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.8px]"

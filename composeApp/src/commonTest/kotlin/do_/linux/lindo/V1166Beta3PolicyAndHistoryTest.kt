@@ -306,18 +306,23 @@ class V1166Beta3PolicyAndHistoryTest {
         assertFalse(det.shouldRotateEchStickyIpOnChallenge429(echActive = true, verifying = false, nowMs = t0 + 180_000L))
 
         // 3. 3 consecutive telemetry challenges (POST /topics/timings -> 403 challenge) with healthy cf_clearance
-        //    never poison cf_clearance or request prewarm, and request sticky-IP rotation on hit #3
+        //    never poison cf_clearance, never request prewarm, and NEVER penalize/rotate healthy ECH sticky IPs;
+        //    real non-telemetry background write challenges (e.g. PUT /notifications/mark-read.json) still rotate on hit #2.
         val bg = BackgroundChallengeTracker()
         val d1 = bg.onBackgroundChallenge(isWrite = true, hasHealthyClearance = true, nowMs = t0, isTelemetryPoll = true)
         val d2 = bg.onBackgroundChallenge(isWrite = true, hasHealthyClearance = true, nowMs = t0 + 90_000L, isTelemetryPoll = true)
-        // Intervening healthy GET does NOT wipe telemetry write challenge streak
         bg.noteHealthyResponse(isWrite = false)
         val d3 = bg.onBackgroundChallenge(isWrite = true, hasHealthyClearance = true, nowMs = t0 + 180_000L, isTelemetryPoll = true)
         assertFalse(d1.rotateEchStickyIp)
         assertFalse(d2.rotateEchStickyIp)
-        assertTrue(d3.rotateEchStickyIp)
+        assertFalse(d3.rotateEchStickyIp)
         assertFalse(d3.invalidateClearance)
         assertFalse(d3.requestPrewarm)
+
+        val realWrite1 = bg.onBackgroundChallenge(isWrite = true, hasHealthyClearance = true, nowMs = t0 + 200_000L, isTelemetryPoll = false)
+        val realWrite2 = bg.onBackgroundChallenge(isWrite = true, hasHealthyClearance = true, nowMs = t0 + 210_000L, isTelemetryPoll = false)
+        assertFalse(realWrite1.rotateEchStickyIp)
+        assertTrue(realWrite2.rotateEchStickyIp)
     }
 
     @Test
@@ -510,5 +515,95 @@ class V1166Beta3PolicyAndHistoryTest {
             NotificationReadCoordinator.clear()
             ChatReadCoordinator.clear()
         }
+    }
+
+    @Test
+    fun v1168_profileNullLiteralSelfHealingAndTimingsChallengeIsolation() = runBlocking {
+        // 1. URL & nullable JSON text hygiene rejects literal "null" / "undefined" without harming username "nulluser"
+        assertNull(do_.linux.lindo.core.site.LinuxDoSiteRules.sanitizeNullableJsonText("null"))
+        assertNull(do_.linux.lindo.core.site.LinuxDoSiteRules.sanitizeNullableJsonText(" NULL "))
+        assertEquals("", do_.linux.lindo.core.site.LinuxDoSiteRules.resolveUrl("null"))
+        assertEquals("", do_.linux.lindo.core.site.LinuxDoSiteRules.resolveStaticAvatarUrl("null"))
+        assertNull(do_.linux.lindo.core.site.LinuxDoSiteRules.resolveAnimatedAvatarUrl("null"))
+        assertNull(do_.linux.lindo.core.site.LinuxDoSiteRules.resolveAnimatedAvatarUrl("https://linux.do/null"))
+
+        val nullUser = AuthenticatedUserProfile(
+            userId = 99,
+            username = "nulluser",
+            displayName = "null",
+            userTitle = "null"
+        ).sanitized()
+        assertEquals("nulluser", nullUser.username)
+        assertEquals("nulluser", nullUser.displayName)
+        assertNull(nullUser.userTitle)
+
+        // 2. Historical poisoned persisted profile ("null" displayName, "null" userTitle, "https://linux.do/null" animatedAvatar)
+        //    heals immediately on restorePersistedSession AND does not resurface when /session/current.json returns JSON null
+        auth.restorePersistedSession(
+            AuthenticatedUserProfile(
+                userId = 777,
+                username = "idolater",
+                displayName = "null",
+                avatarTemplate = "https://linux.do/null",
+                animatedAvatar = "https://linux.do/null",
+                trustLevel = 2,
+                userTitle = "null"
+            ),
+            null,
+            "_t=idolater_tok; cf_clearance=cf_idolater"
+        )
+        CfClearanceAuthority.confirmHealthy("cf_idolater")
+        val healedOnBoot = assertNotNull(auth.currentUser)
+        assertEquals("idolater", healedOnBoot.displayName)
+        assertNull(healedOnBoot.userTitle)
+        assertEquals("", healedOnBoot.avatarTemplate)
+        assertNull(healedOnBoot.animatedAvatar)
+
+        // Server returns explicit JSON null for name & title -> clears any prior non-empty cached title/displayName too
+        auth.recordWebSessionLogin(
+            username = "idolater",
+            displayName = "Old Nick",
+            avatarUrl = "https://cdn.ldstatic.com/user_avatar/linux.do/idolater/144/1.png",
+            trustLevel = 2,
+            userId = 777,
+            userTitle = "Old Title"
+        )
+        auth.webViewHttpExecutor = { url, method, _, _ ->
+            when {
+                url.contains("/session/current.json") ->
+                    200 to """{"current_user":{"id":777,"username":"idolater","name":null,"title":null,"animated_avatar":null,"trust_level":2}}"""
+                url.contains("/u/idolater.json") ->
+                    200 to """{"user":{"id":777,"username":"idolater","name":null,"title":null,"animated_avatar":null,"trust_level":2}}"""
+                url.contains("/u/idolater/summary.json") ->
+                    200 to """{"user_summary":{"days_visited":10}}"""
+                url.contains("/notifications.json") ->
+                    200 to """{"notifications":[]}"""
+                method == "POST" && url.contains("/topics/timings") ->
+                    403 to "${CF_MITIGATED_CHALLENGE_PREFIX}<!DOCTYPE html><title>Just a moment...</title>"
+                else -> 200 to "{}"
+            }
+        }
+
+        val full = assertNotNull(repo.fetchCurrentUserProfile())
+        assertEquals("idolater", full.displayName)
+        assertEquals("", full.title)
+        assertNull(full.animatedAvatar)
+        assertEquals("idolater", auth.currentUser?.displayName)
+        assertNull(auth.currentUser?.userTitle)
+
+        // 3. POST /topics/timings -> 403 challenge suspends ScreenTrackEngine without pausing background GETs or rotating sticky IP
+        var stickyRotated = 0
+        EchRoutingPolicy.publishSnapshot(EchRuntimeSnapshot(supported = true, active = true, stickyIp = "172.66.166.61"))
+        EchRoutingPolicy.onRotateStickyIpForChallenge = { stickyRotated++ }
+        repeat(4) {
+            val res = repo.sendTopicTimings(
+                do_.linux.lindo.core.connect.ConsolidatedTimingBatch(3385561, 2000, mutableMapOf(1 to 2000))
+            )
+            assertEquals(do_.linux.lindo.core.connect.ScreenTrackEngine.STATUS_SITE_VERIFICATION_REQUIRED, res)
+        }
+        assertEquals(0, stickyRotated, "Path-specific /topics/timings 403 must never penalize healthy ECH sticky IP")
+        assertFalse(repo.isBackgroundChallengeCooldownActive(), "/topics/timings 403 must not arm global 30s background read pause")
+        assertNull(repo.backgroundDispatchPause("GET", "https://linux.do/notifications.json"))
+        assertNull(repo.backgroundDispatchPause("GET", "https://linux.do/t/3385561/posts.json"))
     }
 }

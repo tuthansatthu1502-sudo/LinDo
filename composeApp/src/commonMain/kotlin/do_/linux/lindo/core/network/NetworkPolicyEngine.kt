@@ -617,6 +617,59 @@ class EchDirectMicroPacer(
     }
 }
 
+/**
+ * Dedicated background-lane pacer (`Discourse-Background: true`):
+ * - Enforces minimum spacing (`1,500ms`) between passive background requests so burst chains
+ *   (timings + notifications + profile summary + top prefetch) never burn a shared proxy IP's
+ *   Cloudflare burst window;
+ * - Yields for `2,000ms` immediately after a foreground navigation so user topic/feed clicks
+ *   always get clean headroom;
+ * - Exempts interactive direct-link previews and active session invalidation probes.
+ */
+class BackgroundRequestPacer(
+    private val minSpacingMs: Long = 1_500L,
+    private val postForegroundHoldMs: Long = 2_000L,
+    private val maxWaitMs: Long = 4_500L
+) {
+    private var lastBgSlotMs: Long = Long.MIN_VALUE
+    private var foregroundQuietUntilMs: Long = Long.MIN_VALUE
+
+    @Synchronized
+    fun noteForegroundNavigation(nowMs: Long = System.currentTimeMillis()) {
+        val nextUntil = nowMs + postForegroundHoldMs
+        if (nextUntil > foregroundQuietUntilMs) {
+            foregroundQuietUntilMs = nextUntil
+        }
+    }
+
+    @Synchronized
+    fun reserveDelayMs(
+        nowMs: Long = System.currentTimeMillis(),
+        isExemptInteractiveBg: Boolean = false
+    ): Long {
+        if (isExemptInteractiveBg) return 0L
+        var nextAllowed = nowMs
+        if (foregroundQuietUntilMs > nextAllowed) {
+            nextAllowed = foregroundQuietUntilMs
+        }
+        if (lastBgSlotMs != Long.MIN_VALUE) {
+            val spaced = lastBgSlotMs + minSpacingMs
+            if (spaced > nextAllowed) {
+                nextAllowed = spaced
+            }
+        }
+        val capped = min(nowMs + maxWaitMs, nextAllowed)
+        lastBgSlotMs = capped
+        return (capped - nowMs).coerceAtLeast(0L)
+    }
+
+    @Synchronized
+    fun reset() {
+        lastBgSlotMs = Long.MIN_VALUE
+        foregroundQuietUntilMs = Long.MIN_VALUE
+    }
+}
+
 enum class RequestPriority(val weight: Int) {
     LOW(0),
     NORMAL(1),
@@ -818,7 +871,9 @@ class CallDeadline(
  */
 class ActiveCallDeadlineContext(
     val deadline: CallDeadline,
-    val manualRetryKey: String? = null
+    val manualRetryKey: String? = null,
+    // Kept local to the coroutine, including when the Android bridge has to rebuild the WebView.
+    val sessionCheck: String? = null
 ) : AbstractCoroutineContextElement(ActiveCallDeadlineContext) {
     companion object Key : CoroutineContext.Key<ActiveCallDeadlineContext>
 }
@@ -921,13 +976,10 @@ class BackgroundChallengeTracker(
         // Telemetry polling (MessageBus / topic timings) fires automatically on a timer without user intent:
         // 1) Never poison an incumbent cf_clearance or inflate readWaves / consecutiveWriteHits;
         // 2) When cf_clearance is absent, trigger at most ONE prewarm per window (prevents 90s prewarm storms -> 429);
-        // 3) When ECH direct hits >= 3 consecutive telemetry challenges, allow a quiet sticky-IP rotation without touching cf_clearance.
+        // 3) Never penalize/rotate healthy ECH Anycast sticky IPs solely due to path-specific `/topics/timings` challenges
+        //    on aged `cf_clearance` while normal reads/writes are succeeding with HTTP 200.
         if (isTelemetryPoll) {
             consecutiveTelemetryHits += 1
-            val rotateSticky = consecutiveTelemetryHits >= 3
-            if (rotateSticky) {
-                consecutiveTelemetryHits = 0
-            }
             if (!hasHealthyClearance) {
                 telemetryHitsWithoutCf += 1
             } else {
@@ -938,7 +990,7 @@ class BackgroundChallengeTracker(
                 requestPrewarm = !hasHealthyClearance && telemetryHitsWithoutCf == 1,
                 streak = readWaves + consecutiveWriteHits + telemetryHitsWithoutCf,
                 writeStreak = consecutiveWriteHits,
-                rotateEchStickyIp = rotateSticky
+                rotateEchStickyIp = false
             )
         }
         if (isWrite) {
@@ -969,16 +1021,16 @@ class BackgroundChallengeTracker(
     @Synchronized
     fun noteHealthyResponse(isWrite: Boolean) {
         telemetryHitsWithoutCf = 0
+        consecutiveTelemetryHits = 0
         if (isWrite) {
             readWaves = 0
             lastReadWaveAtMs = 0L
             consecutiveWriteHits = 0
-            consecutiveTelemetryHits = 0
             lastHitAtMs = 0L
         } else {
             readWaves = 0
             lastReadWaveAtMs = 0L
-            if (consecutiveWriteHits == 0 && consecutiveTelemetryHits == 0) {
+            if (consecutiveWriteHits == 0) {
                 lastHitAtMs = 0L
             }
         }
@@ -1187,7 +1239,8 @@ data class NetworkHealthSnapshot(
 class TimeoutBlackholeDetector(
     private val waveWindowMs: Long = 4_000L,
     private val requiredWaves: Int = 2,
-    private val rotateCooldownMs: Long = 300_000L
+    private val rotateCooldownMs: Long = 300_000L,
+    private val maxGapMs: Long = 60_000L
 ) {
     private var waves: Int = 0
     private var lastWaveAtMs: Long = 0L
@@ -1211,7 +1264,7 @@ class TimeoutBlackholeDetector(
 
     @Synchronized
     fun shouldRotateProfile(nowMs: Long = System.currentTimeMillis()): Boolean {
-        if (waves < requiredWaves) return false
+        if (waves < requiredWaves || nowMs - lastWaveAtMs !in 0..maxGapMs) return false
         return lastRotatedAtMs <= 0L || (nowMs - lastRotatedAtMs) >= rotateCooldownMs
     }
 
@@ -1222,7 +1275,8 @@ class TimeoutBlackholeDetector(
         if (cleanPhase.endsWith("_body")) {
             return false
         }
-        if (lastWaveAtMs <= 0L || (nowMs - lastWaveAtMs) >= waveWindowMs) {
+        if (nowMs - lastWaveAtMs !in 0..maxGapMs) noteHealthyResponse()
+        if (waves == 0 || nowMs - lastWaveAtMs >= waveWindowMs) {
             waves += 1
             lastWaveAtMs = nowMs
         }
@@ -1235,6 +1289,49 @@ class TimeoutBlackholeDetector(
         lastWaveAtMs = 0L
         lastRotatedAtMs = 0L
     }
+}
+
+/** Only a failed fetch before headers is evidence. Shared CSRF waiters, body timeouts
+ * and synthetic pauses must never turn into independent failures. */
+internal fun bridgeConnectionFailurePhase(diag: String): String? {
+    val phase = diag.substringAfter("] phase=", "").substringBefore(' ')
+    return when (diag.substringBefore("]")) {
+        "[BRIDGE_DIAG:js_timeout", "[BRIDGE_DIAG:js_fetch_err" -> phase.takeIf { it == "http_fetch" }
+        "[BRIDGE_DIAG:csrf_timeout", "[BRIDGE_DIAG:csrf_net_err" -> phase.takeIf { it == "csrf_fetch" }
+        else -> null
+    }
+}
+
+/** Per-session, timings-only pressure. A foreground success or verification can
+ * resume the UI immediately without restarting the poll that was just rejected. */
+internal class ReadingTimingBackoff {
+    private var owner = -1L
+    private var until = 0L
+    private var duration = 0L
+    private var last = 0L
+
+    @Synchronized
+    fun record(account: Long, now: Long): Long {
+        if (duration == 0L || owner != account || now - last !in 0L..600_000L) duration = 0L
+        else if (now - last < 4_000L) return remaining(account, now)
+        owner = account
+        last = now
+        duration = (duration * 2).coerceIn(120_000L, 300_000L)
+        until = now + duration
+        return duration
+    }
+
+    @Synchronized
+    fun reset() {
+        owner = -1L
+        last = 0L
+        until = 0L
+        duration = 0L
+    }
+
+    @Synchronized
+    fun remaining(account: Long, now: Long): Long =
+        if (owner == account && now >= last) (until - now).coerceAtLeast(0L) else 0L
 }
 
 /**
@@ -1598,6 +1695,7 @@ object NetworkPolicyEngine {
     val cf429Classifier = Cf429AdaptiveClassifier()
     val slidingWindowPacer = SlidingWindowPacer(maxPerWindow = 6, windowMs = 3_000L)
     val echDirectMicroPacer = EchDirectMicroPacer()
+    val backgroundPacer = BackgroundRequestPacer()
     val apiTokenBucket = AdaptiveTokenBucket(initialRate = 2.0, minRate = 0.5, maxRate = 2.0, maxBurst = 6.0)
     val mediaTokenBucket = AdaptiveTokenBucket(initialRate = 2.0, minRate = 0.8, maxRate = 2.5, maxBurst = 3.0)
     private val mediaCooldownUntilMs = AtomicLong(0L)
@@ -1913,9 +2011,42 @@ object NetworkPolicyEngine {
         cookieName.trim() in profileMigratedSessionCookies
 
     /**
-     * 规范化有效网络签名：当活跃 VPN 隧道接口（如 `tun0`）与 DNS 均未变化时，
-     * 将底层 `wifi,vpn|tun0|198.18.0.2` 与 `cell,vpn|tun0|198.18.0.2` 折叠为同一有效签名 `vpn|tun0|198.18.0.2`，
-     * 避免 Android/三星双通道在 VPN 下 77ms 内连发十余次无意义切网抖动风暴。
+     * 规范化 DNS 列表签名：
+     * - 剔除 IPv6 链路本地地址（RFC 4291 `fe80::/10`，如路由器 RA 定期刷新的 `fe80::face:...%wlan0`）；
+     * - 去除 `%zone` 后缀、去重并排序，避免 DNS 顺序抖动或链路本地刷新误触发 `Rebuild apiWebView`；
+     * - 若纯 IPv6 SLAAC 局域网仅含链路本地 DNS，保留 `"linklocal"` 占位以区分空 DNS。
+     */
+    fun normalizeDnsServerListSignature(rawDnsCsv: String): String {
+        val rawEntries = rawDnsCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        if (rawEntries.isEmpty()) return ""
+        var sawLinkLocal = false
+        val kept = mutableListOf<String>()
+        for (entry in rawEntries) {
+            val noZone = entry.substringBefore('%').trim()
+            if (noZone.isEmpty()) continue
+            val lower = noZone.lowercase()
+            val isIpv6LinkLocal = lower.length >= 5 &&
+                lower.startsWith("fe") &&
+                lower[2] in listOf('8', '9', 'a', 'b') &&
+                (lower[3] in '0'..'9' || lower[3] in 'a'..'f') &&
+                lower[4] == ':'
+            if (isIpv6LinkLocal) {
+                sawLinkLocal = true
+            } else {
+                kept += noZone
+            }
+        }
+        if (kept.isEmpty()) {
+            return if (sawLinkLocal) "linklocal" else ""
+        }
+        return kept.distinct().sorted().joinToString(",")
+    }
+
+    /**
+     * 规范化有效网络签名：
+     * 1) 对所有 3 段式 `transports|iface|dns` 签名统一清洗 DNS 列表（过滤 `fe80::` 链路本地抖动与顺序差异）；
+     * 2) 当活跃 VPN 隧道接口（如 `tun0`）与 DNS 均未变化时，将底层 `wifi,vpn|tun0|...` 与 `cell,vpn|tun0|...`
+     *    折叠为同一有效签名 `vpn|tun0|...`，避免 Android/三星双通道瞬态抖动风暴。
      */
     fun normalizeEffectiveNetworkSignature(rawSig: String): String {
         val clean = rawSig.trim()
@@ -1924,10 +2055,11 @@ object NetworkPolicyEngine {
         if (parts.size == 3) {
             val transports = parts[0].split(',').map { it.trim() }.filter { it.isNotEmpty() }
             val iface = parts[1].trim()
-            val dns = parts[2].trim()
-            if ("vpn" in transports && iface.isNotEmpty() && dns.isNotEmpty()) {
-                return "vpn|$iface|$dns"
+            val normalizedDns = normalizeDnsServerListSignature(parts[2])
+            if ("vpn" in transports && iface.isNotEmpty() && normalizedDns.isNotEmpty()) {
+                return "vpn|$iface|$normalizedDns"
             }
+            return "${transports.joinToString(",")}|$iface|$normalizedDns"
         }
         return clean
     }
@@ -2122,6 +2254,7 @@ object NetworkPolicyEngine {
         challengeLoopDetector.reset(clearDismiss = false)
         runUiSafeStateWrite { challengeLoopHintVisible = false }
         echDirectMicroPacer.reset()
+        backgroundPacer.reset()
         clearCsrfCooldown()
         clearMediaCooldown()
         // The existing snooze checks the effective network signature when next consulted.
@@ -2133,6 +2266,7 @@ object NetworkPolicyEngine {
         cf429Classifier.reset()
         slidingWindowPacer.reset()
         echDirectMicroPacer.reset()
+        backgroundPacer.reset()
         apiTokenBucket.reset()
         mediaTokenBucket.reset()
         priorityGate.resetForTesting()
@@ -2141,6 +2275,7 @@ object NetworkPolicyEngine {
         challengeLoopDetector.reset(clearDismiss = true)
         runUiSafeStateWrite { challengeLoopHintVisible = false }
         echDirectMicroPacer.reset()
+        backgroundPacer.reset()
         clearCsrfCooldown()
         clearMediaCooldown()
         clearVerifyAttentionAndSnooze()

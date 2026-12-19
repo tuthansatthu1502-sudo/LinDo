@@ -58,7 +58,7 @@ def build(source, launcher=False, legacy=False):
     return ET.tostring(vector, encoding="unicode") + "\n"
 
 
-def launcher_artwork(resources, name, layers):
+def launcher_artwork(resources, name, layers, backgrounds=("system", "white", "black")):
     items = "\n".join(f'    <item android:drawable="@drawable/{layer}"/>' for layer in layers)
     (resources / "drawable" / f"ic_lindo_art_{name}.xml").write_text(
         f'<layer-list xmlns:android="{ANDROID}">\n{items}\n</layer-list>\n'
@@ -66,7 +66,7 @@ def launcher_artwork(resources, name, layers):
     legacy = resources / "mipmap-anydpi"
     legacy.mkdir(exist_ok=True)
     legacy_items = "\n".join(f'    <item android:drawable="@drawable/{layer}_legacy"/>' for layer in layers)
-    for background in ("white", "black"):
+    for background in backgrounds:
         filename = f"ic_lindo_{name}_{background}.xml"
         color = f"@color/ic_launcher_{background}"
         artwork = f"@drawable/ic_lindo_art_{name}"
@@ -112,4 +112,24 @@ if __name__ == "__main__":
     (resources / "lindo_linuxdo_mark.xml").write_text(build(official))
     launcher_vectors(android, "ic_lindo_official", official)
     launcher_artwork(android, "official", ["ic_lindo_official"])
+    desktop_icons_dir = ROOT / "desktop-tauri/public/brand/icons"
+    desktop_icons_dir.mkdir(parents=True, exist_ok=True)
+    office_backgrounds = {
+        "code": ("system", "white", "black"),
+        "feather": ("system", "white", "black"),
+        "bolt": ("blue", "system", "white", "black"),
+        "chat": ("green", "system", "white", "black"),
+    }
+    for icon_svg in sorted((sources / "icons").glob("*.svg")):
+        name = icon_svg.stem
+        (resources / f"lindo_icon_{name}.xml").write_text(build(icon_svg))
+        fg_name = f"ic_lindo_{name}"
+        launcher_vectors(android, fg_name, icon_svg)
+        launcher_artwork(
+            android,
+            name,
+            [fg_name],
+            backgrounds=office_backgrounds.get(name, ("system", "white", "black")),
+        )
+        (desktop_icons_dir / icon_svg.name).write_text(icon_svg.read_text())
     print("Exported brand artwork and launcher icons. All vector paths are below the AAPT limit.")

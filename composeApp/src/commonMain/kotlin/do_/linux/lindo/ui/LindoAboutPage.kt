@@ -20,10 +20,6 @@ import androidx.compose.ui.unit.sp
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
 import do_.linux.lindo.core.site.AuthorFeedbackSpec
 import do_.linux.lindo.ui.components.LinDoIcons
-import lindo.composeapp.generated.resources.Res
-import lindo.composeapp.generated.resources.lindo_brand_mark
-import lindo.composeapp.generated.resources.lindo_linuxdo_mark
-import org.jetbrains.compose.resources.painterResource
 
 private const val LINDO_PROJECT_URL = "https://github.com/lucaslus/LinDo"
 
@@ -49,6 +45,8 @@ internal fun LindoAboutPage(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         val hideMascot = LocalLinDoHideMascot.current
+                        val currentIcon = LocalLinDoAppIcon.current ?: LinDoAppIcon.Classic
+                        val displayedArtwork = currentIcon.artwork.resolveDisplayedArtwork(hideMascot)
                         val monochromeFilter = remember(palette.isLightweight) {
                             if (palette.isLightweight) {
                                 ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })

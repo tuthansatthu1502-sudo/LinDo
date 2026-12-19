@@ -1,0 +1,9 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+  <group android:translateX="3" android:translateY="3" android:scaleX="0.04101562" android:scaleY="0.04101562">
+    <path android:fillColor="#07C160" android:pathData="M512 82A430 430 0 1 1 512 942A430 430 0 1 1 512 82Z" android:fillType="nonZero" />
+    <path android:fillColor="#FFFFFF" android:pathData="M 420 228 C 268 228 164 316 164 430 C 164 494 198 548 256 586 L 216 686 Q 210 702 228 694 L 336 626 C 364 632 392 634 420 634 C 572 634 676 546 676 430 C 676 316 572 228 420 228 Z" android:fillType="nonZero" />
+    <path android:fillColor="#07C160" android:pathData="M 628 430 C 484 430 390 510 390 612 C 390 714 484 794 628 794 C 658 794 686 790 712 782 L 806 838 Q 824 848 818 828 L 786 746 C 836 710 866 664 866 612 C 866 510 772 430 628 430 Z" android:fillType="nonZero" />
+    <path android:fillColor="#D4FCE2" android:pathData="M 628 456 C 502 456 416 526 416 612 C 416 698 502 768 628 768 C 656 768 682 764 706 758 L 780 802 L 756 732 C 806 700 838 658 838 612 C 838 526 752 456 628 456 Z" android:fillType="nonZero" />
+    <path android:fillColor="#07C160" android:pathData="M308 426A26 26 0 1 1 360 426A26 26 0 1 1 308 426Z M388 426A26 26 0 1 1 440 426A26 26 0 1 1 388 426Z M468 426A26 26 0 1 1 520 426A26 26 0 1 1 468 426Z" android:fillType="nonZero" />
+  </group>
+</vector>

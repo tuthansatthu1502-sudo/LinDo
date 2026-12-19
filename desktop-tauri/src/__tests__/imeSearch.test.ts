@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { createImeSearchState, SearchResultLruCache } from "../lib/imeSearch";
 

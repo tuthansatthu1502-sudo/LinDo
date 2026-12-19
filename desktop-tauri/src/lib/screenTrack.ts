@@ -25,7 +25,7 @@ export interface TimingBatchPayload {
   isPresent: boolean;
 }
 
-export type TimingSendOutcome = "ok" | "retryable" | "drop";
+export type TimingSendOutcome = "ok" | "retryable" | "drop" | { deferMs: number; local: boolean };
 
 export interface ScreenTrackDeps {
   now?: () => number;
@@ -68,6 +68,7 @@ export class ScreenTrackController {
 
   private queue: QueuedTimingBatch[] = [];
   private inFlight = false;
+  private queueGeneration = 0;
   private consecutiveFailures = 0;
   private blockSendingUntilMs = 0;
 
@@ -285,12 +286,12 @@ export class ScreenTrackController {
   }
 
   pauseAndDropPending(): void {
+    this.queueGeneration++;
     this.pausedForVerify = true;
     this.currentTimingsMs.clear();
     this.currentTopicTimeMs = 0;
     this.accumulatedSinceFlushMs = 0;
     this.queue = [];
-    this.blockSendingUntilMs = 0;
   }
 
   resumeAfterVerify(nowMs = this.nowFn()): void {
@@ -303,6 +304,7 @@ export class ScreenTrackController {
   }
 
   resetAll(): void {
+    this.queueGeneration++;
     this.lastFlushMs = null;
     this.lastSentAtMs = 0;
     this.currentTopicId = null;
@@ -345,9 +347,10 @@ export class ScreenTrackController {
     this.enqueueBatch(topicId, topicTimeMs, copied);
   }
 
-  private enqueueBatch(topicId: number, topicTimeMs: number, timings: Map<number, number>): void {
+  private enqueueBatch(topicId: number, topicTimeMs: number, timings: Map<number, number>, retries = 0): void {
     const existing = this.queue.find((q) => q.topicId === topicId);
     if (existing) {
+      existing.retries = Math.max(existing.retries, retries);
       existing.topicTimeMs = Math.min(
         MAX_TRACKING_TIME_PER_POST_MS,
         existing.topicTimeMs + topicTimeMs
@@ -367,7 +370,7 @@ export class ScreenTrackController {
       topicId,
       topicTimeMs,
       timings,
-      retries: 0,
+      retries,
     });
   }
 
@@ -427,6 +430,7 @@ export class ScreenTrackController {
           this.documentVisible &&
           curNow - this.lastActivityMs <= PAUSE_UNLESS_SCROLLED_MS;
 
+        const generation = this.queueGeneration;
         let outcome: TimingSendOutcome;
         try {
           outcome = await this.sendBatch({
@@ -439,6 +443,16 @@ export class ScreenTrackController {
           outcome = "retryable";
         }
 
+        if (generation !== this.queueGeneration) break;
+        if (typeof outcome === "object") {
+          this.blockSendingUntilMs = Math.max(this.blockSendingUntilMs, this.nowFn() + outcome.deferMs);
+          // Only an actual rejection consumes a retry. Local gates send no HTTP.
+          const retries = batch.retries + (outcome.local ? 0 : 1);
+          if (retries <= MAX_TOPIC_RETRIES) {
+            this.enqueueBatch(batch.topicId, batch.topicTimeMs, new Map(headEntries), retries);
+          }
+          break;
+        }
         if (outcome === "ok") {
           this.consecutiveFailures = 0;
           this.blockSendingUntilMs = 0;

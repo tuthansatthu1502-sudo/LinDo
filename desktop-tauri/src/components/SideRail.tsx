@@ -4,7 +4,9 @@ import { createPortal } from "react-dom";
 import type { CategoryMeta, MainTab, PinnedTopicRecord, TopicSummary } from "../lib/types";
 import { handleTitlebarMouseDown, MAX_PINNED_TOPICS } from "../lib/api";
 import { isImeComposingEvent } from "../lib/imeGuard";
-import { useUiVisualMode } from "../lib/uiVisualMode";
+import { parseDesktopAppIcon, resolveDisplayedDesktopArtwork } from "../lib/appIcons";
+import { useDesktopAppIcon, useUiVisualMode } from "../lib/uiVisualMode";
+import { AppIconArtworkImg } from "./AppIconControls";
 import { LinDoCategoryBadge, LinDoIcons, LinDoTopicTagChip } from "./LinDoIcons";
 import { AvatarWithFlair } from "./SecondaryScreens";
 
@@ -67,6 +69,11 @@ export const SideRail: React.FC<SideRailProps> = ({
   onTriggerVerify,
 }) => {
   const { hideMascot, lightweight } = useUiVisualMode();
+  const appIconKey = useDesktopAppIcon();
+  const effectiveHomeArtwork = useMemo(
+    () => resolveDisplayedDesktopArtwork(parseDesktopAppIcon(appIconKey).artwork, hideMascot),
+    [appIconKey, hideMascot]
+  );
   const [pinPopoverOpen, setPinPopoverOpen] = useState(false);
   const [drawerRect, setDrawerRect] = useState<PinnedDrawerAnchorRect>({
     left: isMacos ? 76 : 72,
@@ -263,13 +270,14 @@ export const SideRail: React.FC<SideRailProps> = ({
 
   const items: Record<NavItem, React.ReactNode> = {
     HOME: renderTab("HOME", "首页", (selected) =>
-      hideMascot ? (
+      hideMascot && effectiveHomeArtwork.id === "official" ? (
         selected ? <LinDoIcons.HomeSelected size={19.5} /> : <LinDoIcons.Home size={19.5} />
       ) : (
-        <img
-          src="/brand/lindo-mark.svg"
+        <AppIconArtworkImg
+          artwork={effectiveHomeArtwork}
+          respectHideMascot={false}
+          sizePx={29}
           alt="首页"
-          className="h-[29px] w-[29px] object-contain pointer-events-none"
           style={{ opacity: selected ? 1 : 0.85 }}
         />
       )

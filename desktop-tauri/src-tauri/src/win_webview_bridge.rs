@@ -1200,6 +1200,7 @@ pub async fn native_call(
                 "documentPending": pending,
                 "mainFrameStatus": main_status,
                 "mainFrameChallenge": CHALLENGE.protects_error(main_status),
+                "mainFrameChallengeCount": CHALLENGE.rounds(),
                 "origin404": origin_404,
                 "interactiveRequired": interactive_required,
                 "observedMainFrameChallenge": CHALLENGE.seen(),
@@ -1530,6 +1531,25 @@ pub async fn native_call(
                 Ok(Vec::new())
             })
             .await?;
+            Ok(json!({}))
+        }
+        "setRescueButton" => {
+            let visible = params.get("visible").and_then(|v| v.as_bool()).unwrap_or(false);
+            let login = params.get("login").and_then(|v| v.as_bool()).unwrap_or(false);
+            if let Some(wv) = app.get_webview_window(BRIDGE_WINDOW_LABEL) {
+                let title = if visible {
+                    if login {
+                        "登录 LINUX DO · 验证码加载受阻"
+                    } else {
+                        "安全确认 · 验证码加载受阻"
+                    }
+                } else if login {
+                    "登录 LINUX DO"
+                } else {
+                    "安全确认"
+                };
+                let _ = wv.set_title(title);
+            }
             Ok(json!({}))
         }
         "setVerifyMask" => {

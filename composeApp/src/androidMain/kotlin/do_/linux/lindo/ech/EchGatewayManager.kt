@@ -74,10 +74,12 @@ internal object NativeEchBridge {
     external fun nativeSetRouteMode(routeMode: Int, proxyHost: String, proxyPort: Int): Boolean
     external fun nativeStopGateway()
     external fun nativeUpdateNetwork(netHandle: Long, bypassVpn: Boolean)
+    external fun nativeCanBindNetwork(netHandle: Long): Boolean
     external fun nativeVerifyLeafDer(leafDer: ByteArray, host: String): Boolean
     external fun nativeRotateStickyIp()
     external fun nativeRotateStickyIpForChallenge()
     external fun nativeGetStatusJson(): String
+    external fun nativeTakeSessionEvidence(ray: String): String
 }
 
 object EchGatewayManager {
@@ -137,6 +139,7 @@ object EchGatewayManager {
     private var currentMode: EchRoutingMode = EchRoutingMode.SMART_AUTO
     private var lastAppliedMode: EchRoutingMode? = null
     private var vpnActive: Boolean = false
+    private var vpnLockdownYielded: Boolean = false
     private var upstreamFakeIpDetected: Boolean = false
     private var lastFakeIpProbeAtMs: Long = 0L
     private var dnsNetworkKey: String? = null
@@ -749,9 +752,16 @@ object EchGatewayManager {
             it.routes.any { route -> route.isDefaultRoute && route.destination.address is Inet4Address }
         }
         // The handle alone doesn't change if a router renews DNS or Android enables Private DNS.
+        // Strip IPv6 link-local DNS (`fe80::...%wlan0`) so routine router RA refreshes don't churn probes.
         val privateDnsServer = if (Build.VERSION.SDK_INT >= 28) links?.privateDnsServerName else null
+        val stableDnsServers = links?.dnsServers.orEmpty()
+            .filterNot { it.isLinkLocalAddress }
+            .mapNotNull { it.hostAddress?.substringBefore('%')?.trim()?.takeIf(String::isNotEmpty) }
+            .distinct()
+            .sorted()
+            .ifEmpty { if (links?.dnsServers.orEmpty().isNotEmpty()) listOf("linklocal") else emptyList() }
         val stable = links?.let { networkIdentity(cm, network, it, privateDns, privateDnsServer) }
-        val key = "${network.networkHandle}|${links?.interfaceName}|${links?.routes}|${links?.dnsServers}|$privateDns|$privateDnsServer|$stable"
+        val key = "${network.networkHandle}|${links?.interfaceName}|${links?.routes}|$stableDnsServers|$privateDns|$privateDnsServer|$stable"
         DnsNetwork(network, key, hasIpv4, privateDns, stable)
     }.getOrNull()
 
@@ -768,10 +778,16 @@ object EchGatewayManager {
         val boot = if (wifiId == null) android.provider.Settings.Global.getInt(
             appContext.contentResolver, android.provider.Settings.Global.BOOT_COUNT, -1
         ) else null
+        val stableDnsForId = links.dnsServers
+            .filterNot { it.isLinkLocalAddress }
+            .mapNotNull { it.hostAddress?.substringBefore('%')?.trim()?.takeIf(String::isNotEmpty) }
+            .distinct()
+            .sorted()
+            .ifEmpty { listOf("linklocal") }
         NetworkHistory.identity(
             wifiId, boot, network.networkHandle, links.interfaceName,
             links.routes.filter { it.isDefaultRoute }.mapNotNull { it.gateway?.hostAddress },
-            links.dnsServers.mapNotNull { it.hostAddress }, privateDns, privateServer
+            stableDnsForId, privateDns, privateServer
         )
     }.getOrNull()
 
@@ -898,13 +914,19 @@ object EchGatewayManager {
             }
         }
         val physHandle = bestPhys?.handle ?: 0L
+        val canBindPhys = vpnNow && physHandle != 0L && NativeEchBridge.loaded &&
+            runCatching { NativeEchBridge.nativeCanBindNetwork(physHandle) }.getOrDefault(false)
         val routeDecision = decideEchGatewayRoute(
             mode = mode,
             vpnNow = vpnNow,
             hasSysProxy = hasSysProxy,
             upstreamFakeIpDetected = fakeIpDetected,
-            hasIpv4Route = network?.hasIpv4Route != false
+            hasIpv4Route = network?.hasIpv4Route != false,
+            canBindPhys = canBindPhys
         )
+        synchronized(stateLock) {
+            vpnLockdownYielded = routeDecision.yielded
+        }
         val shouldRun = routeDecision.shouldRun
         val bypassVpn = routeDecision.bypassVpn
         val prevMode = synchronized(stateLock) {
@@ -1425,6 +1447,20 @@ object EchGatewayManager {
         }
     }
 
+    // Read only pre-filtered evidence. A missing native sample (including VPN
+    // pass-through or an older library) cannot establish that no cookie was set.
+    fun recordSessionEvidence(ray: String = ""): Boolean {
+        if (!NativeEchBridge.loaded) return false
+        val rows = runCatching { NativeEchBridge.nativeTakeSessionEvidence(ray) }.getOrNull() ?: return false
+        var matched = false
+        for (line in rows.lineSequence()) {
+            if (line.isBlank()) continue
+            if (ray.isNotBlank() && line.contains(" cfRay=$ray ")) matched = true
+            LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "GatewayCookie", line)
+        }
+        return matched
+    }
+
     fun proxyOverrideDiagnosticTag(): String {
         val port = lastAppliedPort
         return if (proxyOverrideActive && port > 0) "active:$port" else "cleared"
@@ -1437,6 +1473,7 @@ object EchGatewayManager {
             Triple(currentMode, vpnActive, bestPhysicalLocked())
         }
         val fakeIpNow = synchronized(stateLock) { upstreamFakeIpDetected }
+        val vpnYieldedNow = synchronized(stateLock) { vpnLockdownYielded }
         val (desiredActive, desiredBridgePort) = synchronized(stateLock) {
             (activeGatewayPort > 0) to activeOkHttpBridgePort
         }
@@ -1452,16 +1489,17 @@ object EchGatewayManager {
             listenPort = if (nativeActive) nativeListenPort else 0,
             okhttpBridgePort = if (bridgeOnlyActive) nativeListenPort else 0,
             tlsBridgeOnly = bridgeOnlyActive,
-            stickyIp = if (nativeActive) json.optString("stickyIp", "") else "",
+            stickyIp = if (nativeActive && !json.isNull("stickyIp")) json.optString("stickyIp", "") else "",
             bypassVpnRequested = nativeActive && json.optBoolean("bypassVpnRequested", false),
             bypassVpnBound = nativeActive && json.optBoolean("bypassVpnBound", false),
             physicalIface = phys?.ifaceName.orEmpty(),
             vpnActive = vpnNow || isSystemHttpProxySet() || fakeIpNow,
             upstreamFakeIpDetected = fakeIpNow,
+            vpnLockdownYielded = vpnYieldedNow && !nativeActive,
             lastBindErrno = json.optInt("lastBindErrno", 0),
             echHandshakeCount = json.optLong("echHandshakeCount", 0L),
             lastEchAccepted = json.optBoolean("lastEchAccepted", false),
-            lastError = json.optString("lastError", NativeEchBridge.loadError),
+            lastError = if (json.isNull("lastError")) NativeEchBridge.loadError else json.optString("lastError", NativeEchBridge.loadError),
             hasIpv4Route = dnsNet?.hasIpv4Route != false,
             privateDnsActive = dnsNet?.privateDnsActive == true
         )

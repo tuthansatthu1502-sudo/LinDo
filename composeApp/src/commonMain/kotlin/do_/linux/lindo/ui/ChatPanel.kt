@@ -1024,7 +1024,7 @@ private fun ChatQuoteBlock(quote: ChatQuote, modifier: Modifier = Modifier) {
         Column(Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
             Text(quote.author, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 18.sp,
                 color = p.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(quote.text, fontSize = 13.sp, lineHeight = 18.sp, color = p.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(remember(quote.text) { chatEmojiText(quote.text) }, fontSize = 13.sp, lineHeight = 18.sp, color = p.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

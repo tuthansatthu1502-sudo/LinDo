@@ -54,13 +54,24 @@ internal object DesktopAppIconManager {
             LinDoIconBackground.White -> -1
             LinDoIconBackground.Black -> 0xff121212.toInt()
             LinDoIconBackground.Amber -> 0xfff6b73c.toInt()
+            LinDoIconBackground.Blue -> 0xff1677ff.toInt()
+            LinDoIconBackground.Green -> 0xff07c160.toInt()
         }
         Paint().use { paint ->
             paint.color = background
             canvas.drawRRect(RRect.makeXYWH(32f, 32f, 448f, 448f, 100f), paint)
         }
         val layers = buildList {
-            add(if (icon.artwork == LinDoIconArtwork.Official) "lindo_linuxdo_mark" else "lindo_brand_mark")
+            add(
+                when (icon.artwork) {
+                    LinDoIconArtwork.Official -> "lindo_linuxdo_mark"
+                    LinDoIconArtwork.Code -> "lindo_icon_code"
+                    LinDoIconArtwork.Feather -> "lindo_icon_feather"
+                    LinDoIconArtwork.Bolt -> "lindo_icon_bolt"
+                    LinDoIconArtwork.Chat -> "lindo_icon_chat"
+                    else -> "lindo_brand_mark"
+                }
+            )
             if (icon.artwork.expression != null) add("lindo_expression_${icon.artwork.key}")
         }
         layers.forEach { name ->

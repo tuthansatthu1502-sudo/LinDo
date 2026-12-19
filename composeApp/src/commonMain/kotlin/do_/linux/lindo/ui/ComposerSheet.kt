@@ -222,6 +222,8 @@ private data class ComposerSheetLaunchConfig(
     val initialDraft: CloudDraftItem?,
     val initialTags: List<String>,
     val canEditTopicMeta: Boolean,
+    /** 私信没有版块/标签：编辑 1 楼只允许改标题和正文。 */
+    val isPrivateMessage: Boolean,
     val exitInterceptor: ComposerExitInterceptor?
 )
 
@@ -380,6 +382,10 @@ private class ComposerSheetState(
     val hasTopicMetaControls: Boolean
         get() = config.action == ComposerAction.NEW_TOPIC || isEditingTopicOp
 
+    /** 版块/标签选择：私信编辑时没有，只保留标题。 */
+    val hasTopicCategoryControls: Boolean
+        get() = config.action == ComposerAction.NEW_TOPIC || (isEditingTopicOp && !config.isPrivateMessage)
+
     val isUntouchedTemplateState: State<Boolean> = derivedStateOf {
         val tpl = appliedTemplate
         config.action == ComposerAction.NEW_TOPIC &&
@@ -400,8 +406,8 @@ private class ComposerSheetState(
             bodyRawState.value != originalRaw || (
                 editingOpNow && (
                     titleState.value.trim() != originalTitle.trim() ||
-                        draftMeta.categoryId != originalCategoryId ||
-                        draftMeta.tags != originalTags
+                        (!cfg.isPrivateMessage && draftMeta.categoryId != originalCategoryId) ||
+                        (!cfg.isPrivateMessage && draftMeta.tags != originalTags)
                     )
                 )
         } else {
@@ -448,8 +454,8 @@ private class ComposerSheetState(
                 value.raw != originalRaw || (
                     isEditingTopicOp && (
                         value.title.trim() != originalTitle.trim() ||
-                            value.categoryId != originalCategoryId ||
-                            value.tags != originalTags
+                            (!config.isPrivateMessage && value.categoryId != originalCategoryId) ||
+                            (!config.isPrivateMessage && value.tags != originalTags)
                         )
                     )
             } else {
@@ -576,17 +582,19 @@ private suspend fun publishComposerDraft(
             ComposerAction.EDIT -> {
                 val resolvedTopicId = snapshot.topicId ?: cfg.topicId
                 val editingOp = state.isEditingTopicOp && (resolvedTopicId ?: 0) > 0
+                val categorylessEdit = editingOp && cfg.isPrivateMessage
                 val metaChanged = editingOp && (
                     snapshot.title.trim() != state.originalTitle.trim() ||
-                        snapshot.categoryId != state.originalCategoryId ||
-                        snapshot.tags != state.originalTags
+                        (!categorylessEdit && snapshot.categoryId != state.originalCategoryId) ||
+                        (!categorylessEdit && snapshot.tags != state.originalTags)
                     )
                 if (metaChanged) {
                     val metaOk = LinuxDoRepository.updateTopicMetadata(
                         resolvedTopicId!!,
                         snapshot.title.trim(),
                         snapshot.categoryId,
-                        snapshot.tags
+                        snapshot.tags,
+                        includeCategoryAndTags = !categorylessEdit
                     )
                     if (!metaOk) {
                         throw ApiMutationException(LinDoComposerCopy.TOPIC_META_UPDATE_FAILED.text)
@@ -606,8 +614,8 @@ private suspend fun publishComposerDraft(
                             topicId = resolvedTopicId,
                             title = if (editingOp) snapshot.title.trim() else null,
                             post = updatedPost.copy(raw = snapshot.raw, topicId = resolvedTopicId ?: 0),
-                            updatedCategoryId = if (editingOp) snapshot.categoryId else null,
-                            updatedTags = if (editingOp) snapshot.tags else null
+                            updatedCategoryId = if (editingOp && !categorylessEdit) snapshot.categoryId else null,
+                            updatedTags = if (editingOp && !categorylessEdit) snapshot.tags else null
                         )
                     )
                 } else {
@@ -616,8 +624,8 @@ private suspend fun publishComposerDraft(
                             topicId = resolvedTopicId,
                             title = snapshot.title.trim(),
                             post = cfg.post,
-                            updatedCategoryId = snapshot.categoryId,
-                            updatedTags = snapshot.tags
+                            updatedCategoryId = if (categorylessEdit) null else snapshot.categoryId,
+                            updatedTags = if (categorylessEdit) null else snapshot.tags
                         )
                     )
                 }
@@ -656,6 +664,7 @@ internal fun ComposerSheet(
     initialDraft: CloudDraftItem? = null,
     initialTags: List<String> = emptyList(),
     canEditTopicMeta: Boolean = false,
+    isPrivateMessage: Boolean = topicDetail?.archetype == "private_message",
     exitInterceptor: ComposerExitInterceptor? = null,
     onDismiss: () -> Unit,
     onOpenPendingReview: (() -> Unit)? = null,
@@ -679,6 +688,7 @@ internal fun ComposerSheet(
         initialDraft = initialDraft,
         initialTags = initialTags,
         canEditTopicMeta = canEditTopicMeta,
+        isPrivateMessage = isPrivateMessage,
         exitInterceptor = exitInterceptor
     )
     ComposerSheetImpl(
@@ -741,7 +751,8 @@ private fun ComposerSheetImpl(
 
     val tagState = remember(stateKey, state.draftMeta.categoryId) {
         ComposerCategoryTagState(
-            initialLoading = config.action == ComposerAction.NEW_TOPIC || config.canEditTopicMeta
+            initialLoading = config.action == ComposerAction.NEW_TOPIC ||
+                (config.canEditTopicMeta && !config.isPrivateMessage)
         )
     }
     val imeVisible by rememberImeVisibleState()
@@ -808,7 +819,7 @@ private fun ComposerSheetImpl(
         onExitEditor = exitEditor
     )
 
-    val validateTags = config.action == ComposerAction.NEW_TOPIC || (state.isEditingTopicOp && (
+    val validateTags = config.action == ComposerAction.NEW_TOPIC || (state.hasTopicCategoryControls && (
         state.draftMeta.categoryId != state.originalCategoryId || state.draftMeta.tags != state.originalTags
         ))
     val tagValidationOk = !validateTags || (
@@ -882,9 +893,9 @@ private fun ComposerSheetImpl(
     }
 
     val handleSubmitClick: () -> Unit = {
-        if (canClickSubmit && !state.submitting && !(state.hasTopicMetaControls && tagState.tagsLoading)) {
+        if (canClickSubmit && !state.submitting && !(state.hasTopicCategoryControls && tagState.tagsLoading)) {
             val missingTitle = state.hasTopicMetaControls && state.computeTitleValidation() != null
-            val missingTag = state.hasTopicMetaControls && !tagValidationOk
+            val missingTag = state.hasTopicCategoryControls && !tagValidationOk
             val missingBody = state.computeBodyValidation() != null
             if (missingTitle || missingTag || missingBody) {
                 state.submitAttempted = true
@@ -1188,8 +1199,8 @@ private fun ComposerSheetEffects(
                 cfg.canEditTopicMeta &&
                 (currentOnOpen.topicId ?: cfg.topicId ?: 0) > 0 &&
                 (currentOnOpen.title.trim() != state.originalTitle.trim() ||
-                    currentOnOpen.categoryId != state.originalCategoryId ||
-                    currentOnOpen.tags != state.originalTags)
+                    (!cfg.isPrivateMessage && currentOnOpen.categoryId != state.originalCategoryId) ||
+                    (!cfg.isPrivateMessage && currentOnOpen.tags != state.originalTags))
             if (
                 state.conflictRemoteDraft == null &&
                 !isUntouchedOnOpen &&
@@ -1272,9 +1283,9 @@ private fun ComposerSheetEffects(
         tagState.tagQuery,
         tagState.tagRetry,
         state.prepared,
-        state.hasTopicMetaControls
+        state.hasTopicCategoryControls
     ) {
-        if (!state.prepared || !state.hasTopicMetaControls) return@LaunchedEffect
+        if (!state.prepared || !state.hasTopicCategoryControls) return@LaunchedEffect
         val hadExistingOptions = tagState.accumulatedTagOptions.isNotEmpty()
         if (!hadExistingOptions) tagState.tagsLoading = true
         tagState.tagsError = null
@@ -1354,6 +1365,7 @@ private fun ComposerSheetHeader(
     val action = state.config.action
     val headerTitle = when {
         action == ComposerAction.NEW_TOPIC -> LinDoComposerCopy.HEADER_NEW_TOPIC.text
+        state.isEditingTopicOp && state.config.isPrivateMessage -> LinDoComposerCopy.HEADER_EDIT_PM.text
         state.isEditingTopicOp -> LinDoComposerCopy.HEADER_EDIT_TOPIC.text
         action == ComposerAction.EDIT -> state.draftMeta.postNumber?.takeIf { it > 1 }
             ?.let { LinDoComposerCopy.HEADER_EDIT_REPLY_FLOOR.format(it) } ?: LinDoComposerCopy.HEADER_EDIT_POST.text
@@ -1575,176 +1587,178 @@ private fun ComposerTopicMetaSection(
         }
     }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
+    if (state.hasTopicCategoryControls) {
         Row(
             modifier = Modifier
-                .pointerHoverIcon(androidx.compose.ui.input.pointer.PointerIcon.Hand)
-                .clickable(enabled = !state.busy) {
-                    onHideKeyboard()
-                    state.activePicker = ActiveComposerPicker.CATEGORY
-                }
-                .padding(horizontal = 6.dp, vertical = 4.dp),
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Icon(imageVector = catIcon, contentDescription = null, modifier = Modifier.size(14.dp), tint = catColor)
-            if (isCatRestricted) {
-                Icon(
-                    imageVector = LinDoIcons.FaLock,
-                    contentDescription = LinDoFeedCopy.RESTRICTED_CATEGORY_DESC.text,
-                    modifier = Modifier.size(11.dp),
-                    tint = palette.inkSecondary
-                )
-            }
-            Text(
-                text = activeCat?.displayName ?: LinDoComposerCopy.SELECT_CATEGORY.text,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = palette.inkPrimary
-            )
-            Icon(
-                imageVector = LinDoIcons.ChevronDown,
-                contentDescription = LinDoComposerCopy.OPEN_CATEGORY_DRAWER_DESC.text,
-                modifier = Modifier.size(13.dp),
-                tint = palette.inkSecondary
-            )
-        }
-
-        Box(modifier = Modifier.width(0.5.dp).height(15.dp).background(palette.hairline))
-
-        state.draftMeta.tags.forEach { tag ->
-            val tagVisual = remember(tag) { resolveOfficialTagVisual(tag) }
             Row(
                 modifier = Modifier
                     .pointerHoverIcon(androidx.compose.ui.input.pointer.PointerIcon.Hand)
                     .clickable(enabled = !state.busy) {
-                        state.updateMeta { it.copy(tags = it.tags - tag) }
+                        onHideKeyboard()
+                        state.activePicker = ActiveComposerPicker.CATEGORY
                     }
                     .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(imageVector = catIcon, contentDescription = null, modifier = Modifier.size(14.dp), tint = catColor)
+                if (isCatRestricted) {
+                    Icon(
+                        imageVector = LinDoIcons.FaLock,
+                        contentDescription = LinDoFeedCopy.RESTRICTED_CATEGORY_DESC.text,
+                        modifier = Modifier.size(11.dp),
+                        tint = palette.inkSecondary
+                    )
+                }
+                Text(
+                    text = activeCat?.displayName ?: LinDoComposerCopy.SELECT_CATEGORY.text,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.inkPrimary
+                )
+                Icon(
+                    imageVector = LinDoIcons.ChevronDown,
+                    contentDescription = LinDoComposerCopy.OPEN_CATEGORY_DRAWER_DESC.text,
+                    modifier = Modifier.size(13.dp),
+                    tint = palette.inkSecondary
+                )
+            }
+
+            Box(modifier = Modifier.width(0.5.dp).height(15.dp).background(palette.hairline))
+
+            state.draftMeta.tags.forEach { tag ->
+                val tagVisual = remember(tag) { resolveOfficialTagVisual(tag) }
+                Row(
+                    modifier = Modifier
+                        .pointerHoverIcon(androidx.compose.ui.input.pointer.PointerIcon.Hand)
+                        .clickable(enabled = !state.busy) {
+                            state.updateMeta { it.copy(tags = it.tags - tag) }
+                        }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (tagVisual != null) {
+                        Icon(tagVisual.first, null, Modifier.size(12.dp), tint = tagVisual.second)
+                    } else {
+                        Icon(LinDoIcons.FaTag, null, Modifier.size(10.5.dp), tint = palette.brandGold)
+                    }
+                    Text(text = tag, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.inkPrimary)
+                    Icon(
+                        imageVector = LinDoIcons.Close,
+                        contentDescription = LinDoComposerCopy.REMOVE_TAG_DESC.text,
+                        modifier = Modifier.size(11.5.dp),
+                        tint = palette.inkTertiary
+                    )
+                }
+            }
+
+            val tagRequiredErrorMsg = if (state.submitAttempted && !tagState.tagsLoading) {
+                tagState.tagChoices.forbiddenMessage
+                    ?: tagState.tagChoices.requiredGroup?.let { LinDoComposerCopy.REQUIRED_TAG_GROUP_HINT.format(it) }
+            } else null
+            val tagHighlightActive = tagRequiredErrorMsg != null
+            val tagHighlightColor = MaterialTheme.colorScheme.error
+            val tagChipShape = RoundedCornerShape(7.dp)
+            Row(
+                modifier = Modifier
+                    .then(
+                        if (tagHighlightActive) {
+                            Modifier
+                                .background(tagHighlightColor.copy(alpha = 0.11f), tagChipShape)
+                                .border(0.8.dp, tagHighlightColor.copy(alpha = 0.68f), tagChipShape)
+                        } else Modifier
+                    )
+                    .pointerHoverIcon(androidx.compose.ui.input.pointer.PointerIcon.Hand)
+                    .clickable(enabled = !state.busy) {
+                        onHideKeyboard()
+                        if (tagState.tagsError != null) tagState.tagRetry++
+                        state.activePicker = ActiveComposerPicker.TAG
+                    }
+                    .padding(horizontal = if (tagHighlightActive) 8.dp else 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                if (tagVisual != null) {
-                    Icon(tagVisual.first, null, Modifier.size(12.dp), tint = tagVisual.second)
-                } else {
-                    Icon(LinDoIcons.FaTag, null, Modifier.size(10.5.dp), tint = palette.brandGold)
-                }
-                Text(text = tag, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.inkPrimary)
                 Icon(
-                    imageVector = LinDoIcons.Close,
-                    contentDescription = LinDoComposerCopy.REMOVE_TAG_DESC.text,
-                    modifier = Modifier.size(11.5.dp),
-                    tint = palette.inkTertiary
+                    imageVector = LinDoIcons.Plus,
+                    contentDescription = LinDoComposerCopy.OPEN_TAG_DRAWER_DESC.text,
+                    modifier = Modifier.size(13.dp),
+                    tint = if (tagHighlightActive) tagHighlightColor else palette.inkSecondary
+                )
+                Text(
+                    text = tagRequiredErrorMsg
+                        ?: if (state.draftMeta.tags.isEmpty()) LinDoComposerCopy.SELECT_TAGS.text
+                        else LinDoComposerCopy.MANAGE_TAGS_COUNT.format(state.draftMeta.tags.size, COMPOSER_TAG_LIMIT),
+                    fontSize = 13.sp,
+                    fontWeight = if (tagHighlightActive) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (tagHighlightActive) tagHighlightColor else palette.inkSecondary,
+                    maxLines = 1
                 )
             }
         }
 
-        val tagRequiredErrorMsg = if (state.submitAttempted && !tagState.tagsLoading) {
-            tagState.tagChoices.forbiddenMessage
-                ?: tagState.tagChoices.requiredGroup?.let { LinDoComposerCopy.REQUIRED_TAG_GROUP_HINT.format(it) }
-        } else null
-        val tagHighlightActive = tagRequiredErrorMsg != null
-        val tagHighlightColor = MaterialTheme.colorScheme.error
-        val tagChipShape = RoundedCornerShape(7.dp)
-        Row(
-            modifier = Modifier
-                .then(
-                    if (tagHighlightActive) {
-                        Modifier
-                            .background(tagHighlightColor.copy(alpha = 0.11f), tagChipShape)
-                            .border(0.8.dp, tagHighlightColor.copy(alpha = 0.68f), tagChipShape)
-                    } else Modifier
-                )
-                .pointerHoverIcon(androidx.compose.ui.input.pointer.PointerIcon.Hand)
-                .clickable(enabled = !state.busy) {
+        HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+
+        when (state.activePicker) {
+            ActiveComposerPicker.NONE -> Unit
+            ActiveComposerPicker.CATEGORY -> ComposerCategoryPicker(
+                categories = LinuxDoRepository.categories,
+                selectedId = activeCat?.id,
+                enabled = !state.busy,
+                onSelect = { category ->
+                    if (state.draftMeta.categoryId != category.id) {
+                        if (state.isUntouchedTemplateState.value) {
+                            state.draftMeta = state.draftMeta.copy(categoryId = category.id, tags = emptyList())
+                        } else {
+                            state.updateMeta { it.copy(categoryId = category.id, tags = emptyList()) }
+                        }
+                    }
+                    state.activePicker = ActiveComposerPicker.NONE
+                },
+                onFocusSelectParent = { category ->
+                    if (state.draftMeta.categoryId != category.id) {
+                        if (state.isUntouchedTemplateState.value) {
+                            state.draftMeta = state.draftMeta.copy(categoryId = category.id, tags = emptyList())
+                        } else {
+                            state.updateMeta { it.copy(categoryId = category.id, tags = emptyList()) }
+                        }
+                    }
+                },
+                onDismiss = { state.activePicker = ActiveComposerPicker.NONE }
+            )
+            ActiveComposerPicker.TAG -> ComposerTagPicker(
+                query = tagState.tagQuery,
+                onQueryChange = { tagState.tagQuery = it },
+                selected = state.draftMeta.tags,
+                choices = tagState.tagChoices,
+                limit = COMPOSER_TAG_LIMIT,
+                canCreateTag = LinuxDoRepository.canCreateTag,
+                loading = tagState.tagsLoading,
+                error = tagState.tagsError,
+                enabled = !state.busy,
+                imeVisible = imeVisible,
+                onToggle = { option ->
+                    if (option.name in state.draftMeta.tags) {
+                        state.updateMeta { it.copy(tags = it.tags - option.name) }
+                    } else if (state.draftMeta.tags.size < COMPOSER_TAG_LIMIT && !option.disabled) {
+                        option.id?.let { tagState.tagIds = tagState.tagIds + (option.name to it) }
+                        state.updateMeta { it.copy(tags = it.tags + option.name) }
+                    }
+                },
+                onRetry = { tagState.tagRetry++ },
+                onDismiss = {
                     onHideKeyboard()
-                    if (tagState.tagsError != null) tagState.tagRetry++
-                    state.activePicker = ActiveComposerPicker.TAG
+                    tagState.tagQuery = ""
+                    state.activePicker = ActiveComposerPicker.NONE
                 }
-                .padding(horizontal = if (tagHighlightActive) 8.dp else 6.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Icon(
-                imageVector = LinDoIcons.Plus,
-                contentDescription = LinDoComposerCopy.OPEN_TAG_DRAWER_DESC.text,
-                modifier = Modifier.size(13.dp),
-                tint = if (tagHighlightActive) tagHighlightColor else palette.inkSecondary
-            )
-            Text(
-                text = tagRequiredErrorMsg
-                    ?: if (state.draftMeta.tags.isEmpty()) LinDoComposerCopy.SELECT_TAGS.text
-                    else LinDoComposerCopy.MANAGE_TAGS_COUNT.format(state.draftMeta.tags.size, COMPOSER_TAG_LIMIT),
-                fontSize = 13.sp,
-                fontWeight = if (tagHighlightActive) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (tagHighlightActive) tagHighlightColor else palette.inkSecondary,
-                maxLines = 1
             )
         }
-    }
-
-    HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-
-    when (state.activePicker) {
-        ActiveComposerPicker.NONE -> Unit
-        ActiveComposerPicker.CATEGORY -> ComposerCategoryPicker(
-            categories = LinuxDoRepository.categories,
-            selectedId = activeCat?.id,
-            enabled = !state.busy,
-            onSelect = { category ->
-                if (state.draftMeta.categoryId != category.id) {
-                    if (state.isUntouchedTemplateState.value) {
-                        state.draftMeta = state.draftMeta.copy(categoryId = category.id, tags = emptyList())
-                    } else {
-                        state.updateMeta { it.copy(categoryId = category.id, tags = emptyList()) }
-                    }
-                }
-                state.activePicker = ActiveComposerPicker.NONE
-            },
-            onFocusSelectParent = { category ->
-                if (state.draftMeta.categoryId != category.id) {
-                    if (state.isUntouchedTemplateState.value) {
-                        state.draftMeta = state.draftMeta.copy(categoryId = category.id, tags = emptyList())
-                    } else {
-                        state.updateMeta { it.copy(categoryId = category.id, tags = emptyList()) }
-                    }
-                }
-            },
-            onDismiss = { state.activePicker = ActiveComposerPicker.NONE }
-        )
-        ActiveComposerPicker.TAG -> ComposerTagPicker(
-            query = tagState.tagQuery,
-            onQueryChange = { tagState.tagQuery = it },
-            selected = state.draftMeta.tags,
-            choices = tagState.tagChoices,
-            limit = COMPOSER_TAG_LIMIT,
-            canCreateTag = LinuxDoRepository.canCreateTag,
-            loading = tagState.tagsLoading,
-            error = tagState.tagsError,
-            enabled = !state.busy,
-            imeVisible = imeVisible,
-            onToggle = { option ->
-                if (option.name in state.draftMeta.tags) {
-                    state.updateMeta { it.copy(tags = it.tags - option.name) }
-                } else if (state.draftMeta.tags.size < COMPOSER_TAG_LIMIT && !option.disabled) {
-                    option.id?.let { tagState.tagIds = tagState.tagIds + (option.name to it) }
-                    state.updateMeta { it.copy(tags = it.tags + option.name) }
-                }
-            },
-            onRetry = { tagState.tagRetry++ },
-            onDismiss = {
-                onHideKeyboard()
-                tagState.tagQuery = ""
-                state.activePicker = ActiveComposerPicker.NONE
-            }
-        )
     }
 
     val focusBodyInitially = remember(state.stateKey, state.prepared) {
@@ -1754,7 +1768,11 @@ private fun ComposerTopicMetaSection(
         titleState = state.titleState,
         errorHintState = state.visibleTitleErrorState,
         onChange = state::updateTitle,
-        placeholder = LinDoComposerCopy.TOPIC_TITLE_PLACEHOLDER.text,
+        placeholder = if (state.config.isPrivateMessage) {
+            LinDoComposerCopy.PM_TITLE_PLACEHOLDER.text
+        } else {
+            LinDoComposerCopy.TOPIC_TITLE_PLACEHOLDER.text
+        },
         enabled = !state.busy,
         autofocus = !focusBodyInitially,
         focusRequester = titleFocusRequester

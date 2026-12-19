@@ -136,6 +136,7 @@ data class ConsolidatedTimingBatch(
 internal enum class TimingBatchOutcome {
     CONFIRMED,
     SITE_VERIFICATION_BLOCKED,
+    LOCALLY_DEFERRED,
     PERMANENT_DROP,
     RETRYABLE_FAILURE;
 
@@ -145,6 +146,7 @@ internal enum class TimingBatchOutcome {
 
         fun classify(statusCode: Int?): TimingBatchOutcome = when {
             statusCode != null && statusCode in 200..299 -> CONFIRMED
+            statusCode == ScreenTrackEngine.STATUS_LOCALLY_DEFERRED -> LOCALLY_DEFERRED
             statusCode == ScreenTrackEngine.STATUS_SITE_VERIFICATION_REQUIRED -> SITE_VERIFICATION_BLOCKED
             statusCode != null && statusCode in permanentDropStatusCodes -> PERMANENT_DROP
             statusCode == null || statusCode == 0 || statusCode in retryableStatusCodes -> RETRYABLE_FAILURE
@@ -176,6 +178,7 @@ internal enum class ConnectQualificationStatus {
 
 object ScreenTrackEngine {
     const val STATUS_SITE_VERIFICATION_REQUIRED = -403
+    const val STATUS_LOCALLY_DEFERRED = -429
     private const val PAUSE_UNLESS_SCROLLED_MS = 3 * 60 * 1000L
     private const val MAX_TRACKING_TIME_PER_POST_MS = 6 * 60 * 1000
     // 对齐官方 Discourse screen-track.js FLUSH_INTERVAL = 60000ms（新读楼层通过 hasUnreadRush 节流上报），降低后台写请求触发 CF 风控概率
@@ -682,6 +685,11 @@ object ScreenTrackEngine {
                         serverConfirmedReadVersion += 1L
                     }
                 }
+            }
+            TimingBatchOutcome.LOCALLY_DEFERRED -> {
+                // A gate closed between dequeue and dispatch. No packet left this client.
+                blockSendingUntilEpochMs = maxOf(blockSendingUntilEpochMs, nowMs + 1_000L)
+                consolidateBatchLocked(batch.topicId, batch.topicTimeMs, batch.timingsMs, moveToTail = true)
             }
             TimingBatchOutcome.SITE_VERIFICATION_BLOCKED -> {
                 // 遭遇 Cloudflare 站点验证挑战：挂起后台 timings 发送 90s（或直至用户完成验证手动恢复），

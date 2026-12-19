@@ -1,3 +1,4 @@
+import { chatEmojiText } from "../lib/emojiShortcodes";
 import { bareFeaturePattern, resolveFeature } from "../lib/featureRoutes";
 import { FeaturePicker } from "./FeatureControls";
 import { pastedFeature } from "../lib/guestAndLinks";
@@ -11,7 +12,7 @@ import { dateMarkup } from "../lib/forumComposerTools";
 import { expandForumTemplate, type ForumTemplate } from "../lib/composerTemplates";
 import { LinDoIcons as I } from "./LinDoIcons";
 
-const styleOrLink = /\*\*[^*\n]+\*\*|~~[^~\n]+~~|`[^`\n]+`|\*[^*\n]+\*|\[[^\]\n]+\]\((?:https?:\/\/|#lindo-go-|lindo:\/\/go\/)[^\s()]+\)/;
+const styleOrLink = /\*\*[^*\n]+\*\*|~~[^~\n]+~~|`[^`\n]+`|\*[^*\n]+\*|\[[^\]\n]+\]\((?:https?:\/\/|#lindo-go-|lindo:\/\/go\/)(?:[^\s()]|\([^\s()]*\))+\)/;
 const marks = new RegExp(styleOrLink.source + "|" + bareFeaturePattern.source, "g");
 function formatted(raw: string, onWeb?: (url: string) => void) {
   const parts = [];
@@ -52,7 +53,7 @@ export function ChatBody({text, onWeb}: {text: string; onWeb?: (url: string) => 
       const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
       return date.replaceAll("-", "/") + " " + time + (zone === localZone ? "" : " " + zone);
     });
-  return <>{formatted(local, onWeb)}</>;
+  return <>{formatted(chatEmojiText(local), onWeb)}</>;
 }
 
 export function FileLink({

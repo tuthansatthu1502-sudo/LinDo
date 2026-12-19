@@ -20,10 +20,11 @@ use bridge::{
 };
 use futures_util::StreamExt;
 use legacy::{
-    load_or_migrate_state, normalize_discover_section_order, normalize_pinned_topics,
-    normalize_theme_style, prune_read_floors_map, save_state, snapshot_active_account_state,
-    LocalDraftRecord, PersistedState, PinnedTopicRecord, UserPreferences, UserProfile,
-    MAX_PERSISTED_READ_FLOORS,
+    load_or_migrate_state, normalize_app_icon, normalize_discover_section_order,
+    normalize_pinned_topics, normalize_theme_style, prune_read_floors_map,
+    read_desktop_app_icon_cache, save_desktop_app_icon_cache, save_state,
+    snapshot_active_account_state, LocalDraftRecord, PersistedState, PinnedTopicRecord,
+    UserPreferences, UserProfile, MAX_PERSISTED_READ_FLOORS,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -40,6 +41,8 @@ use tauri_plugin_opener::OpenerExt;
 #[cfg(target_os = "macos")]
 extern "C" {
     fn lindo_macos_protect_main_webview(webview: *mut std::ffi::c_void);
+    fn lindo_macos_set_application_icon_png(bytes: *const u8, len: usize) -> bool;
+    fn lindo_macos_reset_application_icon();
 }
 
 pub(crate) static EXPLICIT_QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -438,12 +441,21 @@ async fn open_in_app_forum_panel(
 }
 
 #[tauri::command]
+async fn switch_to_force_direct_and_retry_site_window(
+    app: AppHandle,
+    engine: State<'_, Arc<BridgeEngine>>,
+) -> Result<ech_desktop::EchDesktopSnapshot, String> {
+    Ok(engine.switch_site_window_to_force_direct(&app).await)
+}
+
+#[tauri::command]
 async fn save_preferences(
     app: AppHandle,
     engine: State<'_, Arc<BridgeEngine>>,
     mut preferences: UserPreferences,
 ) -> Result<(), String> {
     preferences.theme_style = normalize_theme_style(&preferences.theme_style);
+    preferences.app_icon = normalize_app_icon(&preferences.app_icon);
     preferences.discover_section_order =
         normalize_discover_section_order(&preferences.discover_section_order);
     let appearance = preferences.appearance.clone();
@@ -470,6 +482,90 @@ async fn save_preferences(
         let _ = w.set_theme(theme_opt);
     }
     Ok(())
+}
+
+fn apply_native_desktop_icon(app: &AppHandle, key: &str, png_bytes: Option<&[u8]>) -> Result<(), String> {
+    let normalized = normalize_app_icon(key);
+    if normalized == "classic_amber" {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = png_bytes;
+            unsafe { lindo_macos_reset_application_icon(); }
+            return Ok(());
+        }
+        #[cfg(not(target_os = "macos"))]
+        if png_bytes.is_none() {
+            if let Some(default_icon) = app.default_window_icon().cloned() {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.set_icon(default_icon.clone());
+                }
+                if let Some(tray) = app.tray_by_id("main_tray") {
+                    let _ = tray.set_icon(Some(default_icon));
+                }
+            }
+            return Ok(());
+        }
+    }
+    let Some(bytes) = png_bytes else {
+        return Err("缺少图标 PNG 数据".to_string());
+    };
+    if bytes.is_empty() || bytes.len() > 8 * 1024 * 1024 {
+        return Err("图标 PNG 数据大小无效".to_string());
+    }
+    if bytes.len() < 8 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
+        return Err("无效的 PNG 文件头".to_string());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        let ok = unsafe { lindo_macos_set_application_icon_png(bytes.as_ptr(), bytes.len()) };
+        if !ok {
+            return Err("设置 macOS Dock 图标失败".to_string());
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let img = tauri::image::Image::from_bytes(bytes)
+            .map_err(|e| format!("解析桌面图标失败: {e}"))?;
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.set_icon(img.clone());
+        }
+        if let Some(tray) = app.tray_by_id("main_tray") {
+            let _ = tray.set_icon(Some(img));
+        }
+        Ok(())
+    }
+}
+
+#[tauri::command]
+async fn set_desktop_app_icon(
+    app: AppHandle,
+    engine: State<'_, Arc<BridgeEngine>>,
+    key: String,
+    png_base64: String,
+) -> Result<String, String> {
+    let normalized = normalize_app_icon(&key);
+    let trimmed = png_base64.trim();
+    let decoded = if trimmed.is_empty() {
+        None
+    } else {
+        let b64 = trimmed
+            .strip_prefix("data:image/png;base64,")
+            .unwrap_or(trimmed);
+        let bytes = BASE64_STD
+            .decode(b64)
+            .map_err(|e| format!("解码图标数据失败: {e}"))?;
+        save_desktop_app_icon_cache(&normalized, &bytes)?;
+        Some(bytes)
+    };
+    apply_native_desktop_icon(&app, &normalized, decoded.as_deref())?;
+    {
+        let mut st = engine.state.lock().unwrap();
+        st.preferences.app_icon = normalized.clone();
+        save_state(&st);
+    }
+    Ok(normalized)
 }
 
 static READ_FLOOR_SAVE_DIRTY: AtomicBool = AtomicBool::new(false);
@@ -4876,7 +4972,15 @@ pub fn run() {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 if let Some(eng) = handle.try_state::<Arc<BridgeEngine>>() {
-                    let unread = message_badge(&eng.state.lock().unwrap());
+                    let (unread, saved_icon) = {
+                        let st = eng.state.lock().unwrap();
+                        (message_badge(&st), normalize_app_icon(&st.preferences.app_icon))
+                    };
+                    if saved_icon != "classic_amber" {
+                        if let Some(cached_png) = read_desktop_app_icon_cache(&saved_icon) {
+                            let _ = apply_native_desktop_icon(&handle, &saved_icon, Some(&cached_png));
+                        }
+                    }
                     eng.set_dock_badge(unread).await;
                     for arg in startup_args {
                         let lower = arg.to_ascii_lowercase();
@@ -4956,6 +5060,8 @@ pub fn run() {
             save_binary_file,
             print_main_webview,
             save_preferences,
+            set_desktop_app_icon,
+            switch_to_force_direct_and_retry_site_window,
             record_read_floor,
             clear_read_history,
             clear_local_caches,

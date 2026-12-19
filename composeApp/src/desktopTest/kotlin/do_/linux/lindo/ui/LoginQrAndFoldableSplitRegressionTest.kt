@@ -331,7 +331,7 @@ class LoginQrAndFoldableSplitRegressionTest {
         }
 
     @Test
-    fun loggedInUserCanGenerateQrAndSwitchModesFromProfileAndAccountSettings() =
+    fun profileAndAccountSettingsProvideGrantsButAddingAnAccountOnlyRedeems() =
         runDesktopComposeUiTest(width = 390, height = 840) {
             SavedAccounts.configure(null) {}
             UserApiKeyAuthManager.onSessionAuthenticated(
@@ -350,21 +350,14 @@ class LoginQrAndFoldableSplitRegressionTest {
 
             waitForContentDescription("Lindo 跨设备登录二维码")
             edt {
-                onAllNodesWithText("生成登录码").onLast().assertIsDisplayed()
-                onNodeWithText("扫码 / 口令").assertIsDisplayed()
+                onAllNodesWithText("扫码 / 口令").assertCountEquals(0)
+                onAllNodesWithText("粘贴口令").assertCountEquals(0)
                 onNodeWithText("复制登录口令").assertIsDisplayed()
                 onNodeWithText("重新生成").assertIsDisplayed()
                 onNodeWithText("复制登录口令").performClick()
             }
             waitForText("已复制口令")
 
-            // Switch to Scan / Token mode inside unified sheet
-            edt { onNodeWithText("扫码 / 口令").performClick() }
-            waitForText("粘贴口令")
-            edt { onNodeWithText("确认登录").assertIsDisplayed() }
-            // Switch back to Generate mode cleanly
-            edt { onAllNodesWithText("生成登录码").onLast().performClick() }
-            waitForContentDescription("Lindo 跨设备登录二维码")
             edt { onNodeWithContentDescription("返回").performClick() }
             waitForTextGone("重新生成")
 
@@ -374,6 +367,23 @@ class LoginQrAndFoldableSplitRegressionTest {
             waitForText("扫码或复制口令登录其他设备")
             edt { onAllNodesWithText("登录二维码").onLast().performScrollTo().performClick() }
             waitForContentDescription("Lindo 跨设备登录二维码")
+            edt {
+                onNodeWithText("复制登录口令").assertIsDisplayed()
+                onAllNodesWithText("确认登录").assertCountEquals(0)
+                onNodeWithContentDescription("返回").performClick()
+            }
+            waitForTextGone("重新生成")
+
+            edt { onNodeWithText("账号管理").performScrollTo().performClick() }
+            waitForText("添加账号")
+            edt { onNodeWithText("添加账号").performScrollTo().performClick() }
+            waitForText("扫码 / 口令")
+            edt { onNodeWithText("扫码 / 口令").performClick() }
+            waitForText("粘贴口令")
+            edt {
+                onNodeWithText("确认登录").assertIsDisplayed()
+                onAllNodesWithText("复制登录口令").assertCountEquals(0)
+            }
         }
 
     @Test
@@ -1107,6 +1117,12 @@ class LoginQrAndFoldableSplitRegressionTest {
         fun position() = edt { onNodeWithText(anchor).assertIsDisplayed().fetchSemanticsNode().positionInRoot.y }
         val y = position()
         val unseen = SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription, "未读")
+        fun assertBadge(count: Int) = edt {
+            onNodeWithContentDescription("有未读$label", useUnmergedTree = true).assert(
+                SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription, "$count 条未读")
+            )
+        }
+        if (!allRead) assertBadge(if (unread) 40 else 38)
         if (privateMail) edt { onNodeWithTag("pm_open_901").assert(unseen) }
         val scenario = if (allRead) "全部已读" else if (unread) "未读" else label
         savePreview("deep-$scenario-before")
@@ -1125,6 +1141,8 @@ class LoginQrAndFoldableSplitRegressionTest {
         waitForIdle()
         savePreview("deep-$scenario-after")
         assertReturnY("deep-$scenario", y, position())
+        // The ordinary notification case also prepends one new reply while reading.
+        if (!allRead) assertBadge(if (privateMail) 37 else if (unread) 39 else 38)
         if (privateMail) edt {
             onNodeWithTag("pm_open_901").assert(!unseen)
             onNodeWithTag("pm_open_1027").assert(unseen)

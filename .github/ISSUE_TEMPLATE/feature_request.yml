@@ -10,6 +10,8 @@ body:
         - 全平台
         - 仅桌面端（macOS / Windows / Linux）
         - 仅 Android（手机 / 折叠屏 / 平板）
+        - 仅 HarmonyOS NEXT（鸿蒙端）
+        - 仅 iOS / iPadOS
         - 官网 / 文档
     validations:
       required: true

@@ -42,21 +42,23 @@ Always report exact fresh counts (JUnit XML / vitest / cargo) from the commands 
 ## 3. Git branching, PR integration & release workflow
 
 - **`main` is the single source of truth for formal releases:** `main` must always track the latest published formal release (plus merged `website/` or documentation updates). Never leave a published formal release stranded on a side branch.
-- **Branch naming:** strictly use conventional prefixes — `feature/...`, `fix/...`, `hotfix/...`, `perf/...`, `docs/...`, or `release/vX.Y.Z-beta.N` (or `release/vX.Y.Z`). **Never** name branches `codex/...` or after any AI tool.
-- **Topic & hotfix branches:** create `feature/...`, `fix/...`, `perf/...`, and `hotfix/...` branches from up-to-date `main` (or from the active `release/vX.Y.Z-beta.*` branch during an ongoing beta cycle).
-- **Pre-release / Beta flow (`vX.Y.Z-beta.N`, `vX.Y.Z-rc.N`):** iterate and tag pre-releases on `release/vX.Y.Z-beta.N` (branched from `main` or the prior beta tag in the same cycle) after passing `scripts/pre-release-check.sh`, keeping beta snapshots off `main` until stabilized.
+- **Use one branch per Beta version.** After a formal release, start the next development cycle directly on `release/vX.Y.Z-beta.1` from up-to-date `main`. Default to the next patch version unless the user specifies another target. For example, after `v1.1.67` use `release/v1.1.68-beta.1`.
+- **Keep all features, fixes and optimizations for that Beta together.** Reuse the active unpublished Beta branch. After Beta N is tagged, branch directly from that tag for Beta N+1. Check local and remote branches and tags first. Preserve uncommitted work when renaming an existing branch. Do not create per-feature branches or use AI tool names.
+- **Pre-release / Beta flow (`vX.Y.Z-beta.N`, `vX.Y.Z-rc.N`).** Branch creation alone does not change version manifests or authorize a release. Keep Beta snapshots off `main` until stabilized. When asked to publish, align the manifests and pass `scripts/pre-release-check.sh` before tagging the release branch.
 - **Formal release flow (`vX.Y.Z`, no `-beta` / `-rc` suffix) — merge to `main` FIRST, then tag on `main`:**
   1. Align all lockstep version manifests to `X.Y.Z` (and Android `versionCode`) and pass `scripts/pre-release-check.sh`.
-  2. **Merge into `main` first** (`git checkout main && git pull --ff-only && git merge --no-ff <release-or-fix-branch>`) and push `main` (`git push origin main`).
+  2. **Merge into `main` first** (`git checkout main && git pull --ff-only && git merge --no-ff <release-branch>`) and push `main` (`git push origin main`).
   3. **Cut the formal `vX.Y.Z` tag directly on `main`'s `HEAD`** (`git tag -a vX.Y.Z -m "..."`) and push the tag (`git push origin vX.Y.Z`). **Never** cut a formal `vX.Y.Z` tag on a side branch.
 - **External GitHub Pull Requests:** never copy-paste contributor diffs and manually close a PR. Preserve contributor authorship and immediate GitHub `MERGED` status — when integrating a PR into an active `release/...` branch, push the pre-merge `release/...` base to `origin` first, retarget the PR base via `gh api -X PATCH repos/lucaslus/LinDo/pulls/<N> -f base="release/..."`, resolve conflicts via `git merge --no-ff <pr-head-sha>`, and push `release/...` so GitHub immediately marks the PR `MERGED`.
 
-## 4. DL preview portal (SSH host `dmit-lucaslus:/var/www/dl/`)
+## 4. DL preview portal (SSH host `dmit:/var/www/dl/`, alias `dmit` / `dmit-lucaslus`)
 
-- **NEVER overwrite or edit `/var/www/dl/index.html`, `sw.js` or `manifest.webmanifest`.**
+- **Homepage & asset permissions (`index.html`, `categories.json`):**
+  - When *only* uploading preview packages (`Lindo-*`) or updating `assets/lindo-feedback/` / `assets/lindo-skill/`, leave `/var/www/dl/index.html`, `sw.js`, and `manifest.webmanifest` untouched and verify their SHA-256 stays unchanged.
+  - Editing `/var/www/dl/index.html` and `/var/www/dl/categories.json` **is explicitly authorized** whenever updating the DL homepage layout, announcements, invite cards, or featured entries: back up the existing file to `/tmp/` first, keep existing tabs (`#feedback`, `#skill`), `catalog.json` loading, and PWA setup intact, upload via temp file + `chmod 644` + atomic replace (`mv -f` / `os.replace`), then verify SHA-256 and HTTP 200. (Keep `sw.js` and `manifest.webmanifest` untouched unless PWA caching/manifest changes are specifically needed.)
 - Upload `Lindo-*` packages with `chmod 644`; verify size and SHA-256 locally before and remotely after upload.
-- Back up `/var/www/dl/categories.json` to `/tmp/` first, then update **only** `categories[id="lindo"].featured`, atomically (write a temp file, then `os.replace`). Keep `\n` in card `meta` as real newlines.
-- Run `/usr/local/sbin/dmit-dl-scan`, then verify with `curl`: portal HTTP 200 with `index.html` hash unchanged, `catalog.json` lists the new files with exact sizes and digests, and `curl -sSI` on every new download URL returns 200 with the exact `content-length`.
+- Back up `/var/www/dl/categories.json` to `/tmp/` first, update `categories[id="lindo"].featured` / `invites` / `stable_link` as needed atomically (write a temp file, then `os.replace`). Keep `\n` in card `meta` as real newlines.
+- Run `/usr/local/sbin/dmit-dl-scan`, then verify with `curl`: portal HTTP 200 (with `index.html` hash unchanged if untouched, or matching the uploaded file when intentionally updated), `catalog.json` lists the new entries/files with exact sizes and digests, and `curl -sSI` on every new download URL returns 200 with the exact `content-length`.
 - Remove a broken package from the portal as soon as it is known bad.
 
 ## 5. Hard-won architecture and UI guardrails

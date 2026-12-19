@@ -186,7 +186,13 @@ describe("HTTP 429 Cloudflare challenge escape hatch and serialized inline reply
     expect(invokeMock.mock.calls.filter(([s]) => s === "site_request")).toHaveLength(0);
     expect(host.textContent).not.toContain("旧的状态说明");
     expect(host.textContent).not.toContain("24 小时");
-    expect(host.querySelectorAll("[role=radio]")).toHaveLength(2);
+    expect(host.querySelectorAll("[role=radio]")).toHaveLength(3);
+    expect(host.textContent).toContain("强制直连");
+    const faqToggle = host.querySelector<HTMLButtonElement>('[data-testid="verification-faq-toggle"]')!;
+    expect(faqToggle).toBeTruthy();
+    expect(host.querySelector('[data-testid="verification-faq-content"]')).toBeNull();
+    act(() => faqToggle.click());
+    expect(host.querySelector('[data-testid="verification-faq-content"]')?.textContent).toContain("全局模式（Global）");
     const probe = host.querySelector<HTMLButtonElement>(".lindo-route-test")!;
     const clear = host.querySelector<HTMLButtonElement>(".lindo-route-clear")!;
     act(() => {probe.click(); probe.click();});

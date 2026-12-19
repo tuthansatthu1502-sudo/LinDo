@@ -52,3 +52,15 @@ export const UiVisualModeProvider: React.FC<{
   children?: React.ReactNode;
 }> = ({ value, children }) =>
   React.createElement(UiVisualModeContext.Provider, { value }, children);
+
+export const DesktopAppIconContext = createContext<string>("classic_amber");
+
+export function useDesktopAppIcon(): string {
+  return useContext(DesktopAppIconContext);
+}
+
+export const DesktopAppIconProvider: React.FC<{
+  value: string;
+  children?: React.ReactNode;
+}> = ({ value, children }) =>
+  React.createElement(DesktopAppIconContext.Provider, { value }, children);

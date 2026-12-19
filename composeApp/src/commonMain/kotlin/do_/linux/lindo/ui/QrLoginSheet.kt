@@ -96,11 +96,7 @@ internal enum class QrRedeemTab(val label: String) {
     SCAN(platformCopy("扫码登录", "Quét mã đăng nhập"))
 }
 
-/**
- * 统一跨设备登录二维码页（对齐桌面端 `QrLoginModal`）：
- * - 已登录时默认进入「生成登录码」模式，同时支持顶部切换「扫码 / 口令」模式以添加或切换其他账号；
- * - Redeem 模式采用 3-Tab 共用内容区（默认选中「口令登录」，绝不自动拉起相机；用户点选「扫码登录」时才请求权限并启动取景器，切走立即释放）。
- */
+// 入口决定设备角色。已登录设备提供口令，只有登录或添加账号时才接收口令。
 @Suppress("DEPRECATION")
 @Composable
 internal fun QrLoginSheet(
@@ -116,14 +112,7 @@ internal fun QrLoginSheet(
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
-    val effectiveInitialMode = when {
-        !isAuthorized -> QrLoginMode.REDEEM
-        initialMode != null -> initialMode
-        else -> QrLoginMode.GENERATE
-    }
-    var mode by remember(isAuthorized, effectiveInitialMode) {
-        mutableStateOf(effectiveInitialMode)
-    }
+    val mode = if (isAuthorized && initialMode != QrLoginMode.REDEEM) QrLoginMode.GENERATE else QrLoginMode.REDEEM
 
     // Generate state (当前已登录设备 -> 生成一次性登录二维码与口令供电脑或其他手机登录)
     var generating by remember { mutableStateOf(false) }
@@ -157,6 +146,9 @@ internal fun QrLoginSheet(
         if (!isAuthorized || generating) return
         val seq = ++genSeq
         generating = true
+        generatedUri = null
+        generatedPayload = null
+        matrix = null
         genFailure = null
         copiedHint = false
         scope.launch {
@@ -165,9 +157,13 @@ internal fun QrLoginSheet(
                 if (seq != genSeq) return@launch
                 if (res.isSuccess) {
                     val (uri, payload) = res.getOrThrow()
-                    matrix = QrLoginManager.encodeQrBooleanMatrix(uri)
                     generatedUri = uri
                     generatedPayload = payload
+                    try {
+                        matrix = QrLoginManager.encodeQrBooleanMatrix(uri)
+                    } catch (_: Exception) {
+                        genFailure = IllegalStateException("二维码显示失败，请复制登录口令")
+                    }
                 } else {
                     genFailure = res.exceptionOrNull()
                 }

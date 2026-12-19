@@ -19,7 +19,7 @@ object NotificationReadCoordinator {
     private const val MAX_PENDING_IDS = 500
     private const val PERSIST_TRACKED_CAP = 300
     private const val PERSIST_PENDING_CAP = 150
-    private val POST_FLOOR_READABLE_TYPES = setOf(1, 2, 3, 6, 9, 15, 17, 36, 37, 38, 801, 802)
+    private val POST_FLOOR_READABLE_TYPES = setOf(1, 2, 3, 6, 7, 9, 15, 17, 36, 37, 38, 801, 802)
 
     @Volatile
     var onPersist: ((String) -> Unit)? = null
@@ -43,6 +43,7 @@ object NotificationReadCoordinator {
         val clean = cleanOwner(username)
         if (clean.isEmpty()) return
         if (ownerUsername.isNotEmpty() && ownerUsername != clean) {
+            forumUnread.reset()
             locallyReadIds.clear()
             pendingMarkReadIds.clear()
             unconfirmedOverlaidIds.clear()
@@ -181,8 +182,8 @@ object NotificationReadCoordinator {
         previousCachedCount: Int,
         pageSizeLimit: Int = 60
     ): Int {
-        val pageUnread = pageZeroItems.count { !it.read }
-        return if (pageZeroItems.size < pageSizeLimit || pageUnread < pageZeroItems.size) {
+        val pageUnread = pageZeroItems.count { !it.read && !it.isPrivateMessage }
+        return if (pageZeroItems.size < pageSizeLimit || pageZeroItems.any { it.read }) {
             pageUnread
         } else {
             maxOf(previousCachedCount.coerceAtLeast(0), pageUnread)
@@ -209,6 +210,7 @@ object NotificationReadCoordinator {
 
     @Synchronized
     fun restore(encoded: String?) {
+        forumUnread.reset()
         locallyReadIds.clear()
         pendingMarkReadIds.clear()
         unconfirmedOverlaidIds.clear()
@@ -241,6 +243,7 @@ object NotificationReadCoordinator {
 
     @Synchronized
     fun clear(persist: Boolean = false) {
+        forumUnread.reset()
         ownerUsername = ""
         locallyReadIds.clear()
         pendingMarkReadIds.clear()

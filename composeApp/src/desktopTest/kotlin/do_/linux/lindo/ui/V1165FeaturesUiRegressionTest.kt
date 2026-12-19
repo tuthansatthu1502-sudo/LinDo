@@ -590,16 +590,10 @@ class V1165FeaturesUiRegressionTest {
                     streamIds = posts.map { it.id },
                     posts = posts
                 )
-                var vpnPresent by mutableStateOf(false)
                 setContent {
                     TestTheme {
                         androidx.compose.foundation.layout.Column {
-                            VerificationRecoveryFooter(
-                                onReload = {},
-                                echDirectActive = true,
-                                vpnActive = vpnPresent,
-                                onSwitchToSystemNetwork = {}
-                            )
+                            VerificationFaqCollapsibleCard()
                             androidx.compose.foundation.layout.Box(modifier = androidx.compose.ui.Modifier.weight(1f)) {
                                 CommunityTopicReaderPane(
                                     summary = summary,
@@ -622,11 +616,14 @@ class V1165FeaturesUiRegressionTest {
                 }
                 waitForIdle()
 
-                // 1. Without VPN/proxy, "切换系统网络" button is hidden so domestic direct users never blackhole themselves
-                onAllNodesWithTag(VerificationModalTestTags.RECOVERY_SWITCH_NETWORK_BUTTON).assertCountEquals(0)
-                edt { vpnPresent = true }
+                // 1. Built-in concise FAQ card expands on tap and hides cleanly on second tap
+                onAllNodesWithTag(VerificationFaqTestTags.CONTENT).assertCountEquals(0)
+                edt { onNodeWithTag(VerificationFaqTestTags.TOGGLE).performClick() }
                 waitForIdle()
-                onNodeWithTag(VerificationModalTestTags.RECOVERY_SWITCH_NETWORK_BUTTON).assertExists()
+                onNodeWithTag(VerificationFaqTestTags.CONTENT).assertExists()
+                edt { onNodeWithTag(VerificationFaqTestTags.TOGGLE).performClick() }
+                waitForIdle()
+                onAllNodesWithTag(VerificationFaqTestTags.CONTENT).assertCountEquals(0)
 
                 // 2. Integrated 3-segment mobile floor capsule renders without piling extra pills;
                 // tapping right wing `⤓` jumps straight to last floor (#12), then tapping left wing `⤒` jumps straight back to #1

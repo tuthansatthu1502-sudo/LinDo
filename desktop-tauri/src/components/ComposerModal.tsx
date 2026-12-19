@@ -1333,7 +1333,11 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   const submitShortcutLabel = isNonMac ? "Ctrl+Enter" : "⌘+Enter";
   const isNewTopic = request.action === "NEW_TOPIC";
   const isEditingOp = request.action === "EDIT" && request.postNumber === 1;
-  const hasMetaControls = isNewTopic || isEditingOp;
+  // 私信（或没有版块的话题）没有版块/标签：编辑 1 楼时只允许改标题和正文，
+  // 不能把缺失的版块默认成「开发调优」再当作改动去强制要求选标签。
+  const isCategorylessEdit =
+    isEditingOp && (request.isPrivateMessage === true || request.initialCategoryId == null);
+  const hasMetaControls = isNewTopic || (isEditingOp && !isCategorylessEdit);
 
   const draftKey = useMemo(() => {
     if (localDraftKey) return localDraftKey;
@@ -2263,7 +2267,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   const titleRemaining = remainingTrimmedCodePoints(title, MIN_TITLE_LEN);
   const titleHasNonWs = titleRemaining < MIN_TITLE_LEN;
   const validateTitle = isNewTopic || (isEditingOp && title.trim() !== originalMeta.current.title.trim());
-  const validateTags = isNewTopic || (isEditingOp && (
+  const validateTags = isNewTopic || (hasMetaControls && isEditingOp && (
     categoryId !== originalMeta.current.categoryId || tags.join(",") !== originalMeta.current.tags.join(",")
   ));
   const titleErrorMsg = !validateTitle
@@ -2300,8 +2304,8 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
       if (raw !== originalEditRaw) return true;
       if (isEditingOp) {
         if (title.trim() !== (request.initialTitle ?? "").trim()) return true;
-        if (request.initialCategoryId && categoryId !== request.initialCategoryId) return true;
-        if (tags.join(",") !== (request.initialTags ?? []).join(",")) return true;
+        if (!isCategorylessEdit && request.initialCategoryId && categoryId !== request.initialCategoryId) return true;
+        if (!isCategorylessEdit && tags.join(",") !== (request.initialTags ?? []).join(",")) return true;
       }
       return false;
     }
@@ -2317,6 +2321,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     raw,
     originalEditRaw,
     isEditingOp,
+    isCategorylessEdit,
     title,
     categoryId,
     tags,
@@ -2495,8 +2500,9 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
         cleaned !== originalEditRaw ||
         (isEditingOp &&
           (liveMeta.current.title.trim() !== (request.initialTitle ?? "").trim() ||
-            Boolean(request.initialCategoryId && liveMeta.current.categoryId !== request.initialCategoryId) ||
-            liveMeta.current.tags.join(",") !== (request.initialTags ?? []).join(",")));
+            (!isCategorylessEdit &&
+              (Boolean(request.initialCategoryId && liveMeta.current.categoryId !== request.initialCategoryId) ||
+                liveMeta.current.tags.join(",") !== (request.initialTags ?? []).join(",")))));
       if (editChanged) {
         void writeLocal({ ...nextSnap, sequence: cloudDraftSeqRef.current, updatedAt: Date.now() })
           .catch(() => {})
@@ -2527,6 +2533,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     request.initialTags,
     originalEditRaw,
     isEditingOp,
+    isCategorylessEdit,
     writeLocal,
     finishExit,
     loadingRawEdit,
@@ -3283,8 +3290,10 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
           const before = originalMeta.current;
           const changes: { title?: string; categoryId?: number; tags?: string[] } = {};
           if (title.trim() !== before.title.trim()) changes.title = title.trim();
-          if (categoryId !== before.categoryId && before.categoryId != null) changes.categoryId = categoryId;
-          if (tags.join(",") !== before.tags.join(",")) changes.tags = tags;
+          if (!isCategorylessEdit) {
+            if (categoryId !== before.categoryId && before.categoryId != null) changes.categoryId = categoryId;
+            if (tags.join(",") !== before.tags.join(",")) changes.tags = tags;
+          }
           if (Object.keys(changes).length) {
             const serverTitle = await updateTopicMetadata(request.topicId, changes);
             if (serverTitle && changes.title !== undefined) {
@@ -3448,7 +3457,9 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
     request.action === "NEW_TOPIC"
       ? "新话题"
       : isEditingOp
-        ? "编辑话题"
+        ? request.isPrivateMessage
+          ? "编辑私信"
+          : "编辑话题"
         : request.action === "EDIT"
           ? `编辑回复 · #${request.postNumber || 1} 楼`
           : request.replyToPostNumber
@@ -3704,21 +3715,23 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
       )}
 
       {/* 2. 新建/编辑话题元数据单行栏 */}
-      {hasMetaControls && (
+      {(hasMetaControls || isCategorylessEdit) && (
         <>
-          <ComposerMetaRow
-            activeCategory={activeCategory}
-            catDotColor={catVis.dotColor}
-            tags={tags}
-            showTagError={showTagError}
-            tagErrorMsg={tagErrorMsg}
-            onToggleCategoryPicker={handleToggleCategoryPicker}
-            onRemoveTag={handleRemoveTag}
-            onToggleTagPicker={handleToggleTagPicker}
-          />
+          {hasMetaControls && (
+            <ComposerMetaRow
+              activeCategory={activeCategory}
+              catDotColor={catVis.dotColor}
+              tags={tags}
+              showTagError={showTagError}
+              tagErrorMsg={tagErrorMsg}
+              onToggleCategoryPicker={handleToggleCategoryPicker}
+              onRemoveTag={handleRemoveTag}
+              onToggleTagPicker={handleToggleTagPicker}
+            />
+          )}
 
           {/* 展开版块 Bento 3 列选择面板（1:1 对齐 ComposerPickers.kt：官方矢量图标 + 中文正统名称 + 主版块/Lv1-Lv3 切换条） */}
-          {activePicker === "CATEGORY" && (
+          {hasMetaControls && activePicker === "CATEGORY" && (
             <div
               className="lindo-hairline-b shrink-0 px-5 py-3"
               style={{ backgroundColor: "var(--subtle-surface)" }}
@@ -3941,7 +3954,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
           )}
 
           {/* 展开标签 Bento 3 列选择面板（1:1 对齐 ComposerTagPicker） */}
-          {activePicker === "TAG" && (
+          {hasMetaControls && activePicker === "TAG" && (
             <div
               className="lindo-hairline-b shrink-0 px-5 py-3 flex flex-col"
               style={{ backgroundColor: "var(--subtle-surface)" }}
@@ -4177,7 +4190,7 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
                   bodyTextareaRef.current?.focus();
                 }
               }}
-              placeholder="话题标题"
+              placeholder={request.isPrivateMessage ? "私信标题" : "话题标题"}
               autoFocus={isNewTopic}
               className="flex-1 bg-transparent text-[19px] font-bold tracking-[-0.01em] outline-none"
               style={{ color: "var(--ink-primary)" }}

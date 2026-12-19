@@ -133,7 +133,7 @@ object QrLoginManager {
                 LinDoDiagnosticLogger.info(
                     DiagnosticCategory.AUTH,
                     "QrLogin",
-                    "QR login payload accepted (user=${parsed.payload.username.ifBlank { "unknown" }})"
+                    "QR login payload accepted (claimedAccount=${LinDoDiagnosticLogger.accountTag(parsed.payload.username)})"
                 )
                 UserApiKeyAuthManager.acceptExternalOtpLogin(parsed.payload.otp)
                 Result.success(parsed.payload)

@@ -84,6 +84,26 @@ describe("Desktop opt-in Beta update flow", () => {
       .toEqual(["#lindo-go-diagnostics", "#lindo-go-beta"]);
   });
 
+  it("renders chat emoji inside messages, preserving literal code and link targets", async () => {
+    activeContainer = document.createElement("div");
+    document.body.append(activeContainer);
+    activeRoot = createRoot(activeContainer);
+    const show = async (text: string) => {
+      await act(async () => activeRoot!.render(React.createElement(ChatBody, { text })));
+      return activeContainer!.textContent;
+    };
+    expect(await show(":laughing:")).toBe("😆");
+    expect(await show(":rofl: 笔芯 :kissing_face_with_closed_eyes:")).toBe("🤣 笔芯 😚");
+    expect(await show("**:laughing::rofl:** :unknown: :constructor:")).toBe("😆🤣 :unknown: :constructor:");
+    expect(await show("`:rofl:` [:laughing:](https://example.org/:rofl:) \\:rofl:")).toBe(":rofl: 😆 \\:rofl:");
+    expect(activeContainer.querySelector("a")?.getAttribute("href")).toBe("https://example.org/:rofl:");
+    expect(await show(":thumbsup:t3::+1:t2: :wave:t6:")).toBe("👍🏼👍🏻 👋🏿");
+    const raw = "12:100:09 https://example.org/x(y)/:rofl: :unknown:t3: :heart:t4: :wave:t7:";
+    expect(await show(raw)).toBe(raw);
+    expect(await show(":100: [:laughing:](https://example.org/x(y)/:rofl:):rofl:")).toBe("💯 😆🤣");
+    expect(activeContainer.querySelector("a")?.getAttribute("href")).toBe("https://example.org/x(y)/:rofl:");
+  });
+
   it.each([200,429,503])("boots a remembered guest once, HTTP %i never prompts for an account", async status => {
     vi.stubGlobal("IntersectionObserver", class { observe(){} unobserve(){} disconnect(){} });
     writeGuestChoice("browse");

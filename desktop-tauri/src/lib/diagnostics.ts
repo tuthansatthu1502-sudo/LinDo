@@ -1,9 +1,10 @@
 import { redactLegacyHost } from "./featureRoutes";
+import { isQrLoginUri } from "./qrLogin";
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion as getTauriAppVersion } from "@tauri-apps/api/app";
 import type { DiagRuntimeSnapshot } from "./types";
 
-export const DESKTOP_APP_VERSION = "1.1.67";
+export const DESKTOP_APP_VERSION = "1.1.69";
 
 export type DiagCategory = "NETWORK" | "AUTH" | "ERROR" | "SYSTEM";
 export type DiagLevel = "INFO" | "WARN" | "ERROR";
@@ -98,9 +99,9 @@ export function normalizeApiPathForDiag(rawUrl: string): string {
 export function redactDiagText(raw: string): string {
   if (!raw) return "";
   let out = redactLegacyHost(raw);
-  out = out.replace(/lindo:\/\/\/?qr-login\?[^\s"']+/gi, (match) =>
-    match.replace(/([?&](?:k|o)=)([^&#\s"']+)/gi, "$1<REDACTED>")
-  );
+  // Native bridges can also emit a single-slash or opaque scheme URI.
+  out = out.replace(/(lindo:[^\s"'<>?]*)\?(?:<REDACTED>|[^\s"'<>])+/gi, (uri, route: string) =>
+    isQrLoginUri(route.replace(/^lindo:\/*/i, "lindo://")) ? "lindo://qr-login?<REDACTED>" : uri);
   for (const [re, rep] of SENSITIVE_PATTERNS) {
     out = out.replace(re, rep);
   }
@@ -465,7 +466,14 @@ function ensureLoaded(): DiagEntry[] {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
-        memoryEntries = parsed.slice(0, MAX_ENTRIES);
+        // Older versions persisted some valid QR routes without masking their query.
+        memoryEntries = parsed.slice(0, MAX_ENTRIES).map((entry: DiagEntry) => ({
+          ...entry,
+          summary: redactDiagText(entry.summary),
+          detail: entry.detail && redactDiagText(entry.detail),
+          path: entry.path && redactDiagText(entry.path),
+          note: entry.note && redactDiagText(entry.note),
+        }));
         return memoryEntries;
       }
     }

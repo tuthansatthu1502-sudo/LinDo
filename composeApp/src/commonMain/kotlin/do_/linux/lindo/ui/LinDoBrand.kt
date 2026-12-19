@@ -53,7 +53,7 @@ internal fun LinDoGlassAppIcon(tileSize: Dp = 84.dp, isCircle: Boolean = false, 
         else -> RoundedCornerShape(tileSize * 0.25f)
     }
     LinDoIconArtworkImage(
-        artwork = if (hideMascot) LinDoIconArtwork.Official else icon.artwork,
+        artwork = icon.artwork.resolveDisplayedArtwork(hideMascot),
         modifier = modifier.size(tileSize).clip(tileShape)
             .background(if (palette.isLightweight) palette.subtleSurface else icon.background.color).padding(tileSize * 0.07f)
     )
@@ -122,11 +122,7 @@ fun LinDoBrandWordmark(
             contentAlignment = Alignment.Center
         ) {
             LinDoIconArtworkImage(
-                artwork = if (hideMascot) {
-                    LinDoIconArtwork.Official
-                } else {
-                    LocalLinDoAppIcon.current?.artwork ?: LinDoIconArtwork.Classic
-                },
+                artwork = (LocalLinDoAppIcon.current?.artwork ?: LinDoIconArtwork.Classic).resolveDisplayedArtwork(hideMascot),
                 modifier = Modifier.size(iconSize)
             )
         }
@@ -177,12 +173,14 @@ internal fun LinDoWelcomeScreen(
     BoxWithConstraints(Modifier.fillMaxSize().background(palette.canvas)
         .then(if (showHeader) Modifier.windowInsetsPadding(WindowInsets.statusBars).windowInsetsPadding(WindowInsets.navigationBars) else Modifier)) {
         val hideMascot = LocalLinDoHideMascot.current
-        val artwork = if (hideMascot) {
-            LinDoIconArtwork.Official
-        } else {
-            LocalLinDoAppIcon.current?.takeUnless { it == LinDoAppIcon.Default }?.artwork
+        val rawArtwork = LocalLinDoAppIcon.current?.takeUnless { it == LinDoAppIcon.Default }?.artwork
+        val artwork = when {
+            rawArtwork != null -> rawArtwork.resolveDisplayedArtwork(hideMascot)
+            hideMascot -> LinDoIconArtwork.Official
+            else -> null
         }
-        val heroSize = if (hideMascot) {
+        val effectiveHideMascot = hideMascot && artwork == LinDoIconArtwork.Official
+        val heroSize = if (effectiveHideMascot) {
             if (maxHeight < 680.dp) 80.dp else 96.dp
         } else if (artwork == null) {
             if (maxHeight < 680.dp) 128.dp else 160.dp
