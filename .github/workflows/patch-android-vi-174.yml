@@ -1,0 +1,41 @@
+name: Patch LinDo VI v1.1.74 candidate
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci/patch-android-vi-1.1.74]
+    paths: ['.github/vi-patches/**']
+permissions:
+  contents: write
+  actions: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ci/patch-android-vi-1.1.74
+          fetch-depth: 0
+      - name: Apply patches onto the candidate branch
+        run: |
+          set -euo pipefail
+          cp -r .github/vi-patches /tmp/vi-patches
+          git fetch origin refs/heads/ci/android-vi-1.1.74:refs/remotes/origin/ci/android-vi-1.1.74
+          git checkout -B patched origin/ci/android-vi-1.1.74
+          shopt -s nullglob
+          for p in /tmp/vi-patches/*.patch; do
+            echo "applying $p"
+            git apply --verbose "$p"
+          done
+          git add -A
+          if git diff --cached --quiet; then
+            echo 'no changes'; exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Localize remaining VI strings and apply reviewed fixes for v1.1.74'
+          git push origin HEAD:refs/heads/ci/android-vi-1.1.74
+      - name: Dispatch Android VI build
+        run: |
+          gh api -X POST repos/${{ github.repository }}/actions/workflows/android-vi.yml/dispatches -f ref=ci/android-vi-1.1.74
+        env:
+          GH_TOKEN: ${{ github.token }}
