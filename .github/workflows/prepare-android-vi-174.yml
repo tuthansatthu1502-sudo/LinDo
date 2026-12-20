@@ -31,10 +31,12 @@ jobs:
             echo '::error::conflict markers remain'; exit 1
           fi
           rm -rf .github/vi-fixes
-          # GITHUB_TOKEN lacks the workflows scope and may not touch workflow files.
-          rm -f .github/workflows/android-vi.yml
-          git checkout HEAD -- .github/workflows/regression.yml .github/workflows/release.yml
+          # GITHUB_TOKEN lacks the workflows scope: keep the VI branch's workflow
+          # files unchanged and parent the candidate commit on the android-vi tip,
+          # so the pushed commit touches no workflow file.
+          git checkout android-vi -- .github/workflows/
           git add -A
+          git reset --soft android-vi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git commit -m 'Vietnamese overlay and translate button on v1.1.74 (build 223)'
