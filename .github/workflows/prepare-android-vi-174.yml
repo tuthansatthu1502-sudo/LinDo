@@ -22,10 +22,11 @@ jobs:
         id: overlay
         run: |
           set -uo pipefail
+          cp .github/vi-fixes/fix-vi-1.1.74.patch /tmp/fix-vi.patch
           git diff --binary c62c878e android-vi > /tmp/vi-overlay.patch
           git checkout -B vi-candidate v1.1.74
           git apply --3way /tmp/vi-overlay.patch || true
-          git apply --verbose .github/vi-fixes/fix-vi-1.1.74.patch
+          git apply --verbose /tmp/fix-vi.patch
           if grep -rn '^<<<<<<<' composeApp/src --include='*.kt'; then
             echo '::error::conflict markers remain'; exit 1
           fi
