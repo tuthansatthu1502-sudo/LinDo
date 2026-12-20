@@ -1,0 +1,2141 @@
+--- a/composeApp/src/androidMain/kotlin/do_/linux/lindo/MainActivity.kt
++++ b/composeApp/src/androidMain/kotlin/do_/linux/lindo/MainActivity.kt
+@@ -7461,10 +7461,6 @@
+         isLoading = false
+         progress = 100
+         runCatching { view?.stopLoading() }
+-<<<<<<< ours
+-=======
+-        pageError = "Trang hiện tại không có bước xác minh bảo mật nào để hoàn tất. Hãy quay lại trang trước và tự thử lại thao tác vừa rồi."
+->>>>>>> theirs
+         LinDoDiagnosticLogger.warn(
+             DiagnosticCategory.NETWORK,
+             "SiteVerify",
+@@ -8023,12 +8019,8 @@
+         }
+     }
+ 
+-<<<<<<< ours
+     var showFaqSheet by remember(initialUrl) { mutableStateOf(false) }
+-    val toolbarTitle = if (verifying) "安全确认" else webPageToolbarLabel(initialUrl, currentUrl.ifBlank { startUrl }, pageTitle)
+-=======
+     val toolbarTitle = if (verifying) "Xác nhận bảo mật" else webPageToolbarLabel(initialUrl, currentUrl.ifBlank { startUrl }, pageTitle)
+->>>>>>> theirs
+     val echSnap = do_.linux.lindo.core.network.EchRoutingPolicy.snapshot
+     val hasSystemTunnel = echSnap.vpnActive || echSnap.upstreamFakeIpDetected
+     val proxyOrVpnPresent = hasSystemTunnel || do_.linux.lindo.ech.EchGatewayManager.isSystemHttpProxySet()
+@@ -8057,42 +8049,13 @@
+         }
+     }
+     val effectiveErrorPrimaryLabel = when {
+-<<<<<<< ours
+-        circuitBroken -> "重新加载"
+-=======
+-        noChallengePrompted -> "Quay lại trang trước"
+-        circuitBroken && canOfferSystemSwitch -> "Chuyển sang mạng hệ thống và thử lại"
+         circuitBroken -> "Tải lại"
+-        offerSmartEchOnError -> "Bật đề xuất thông minh và thử lại"
+->>>>>>> theirs
+         pageError == LinDoNetworkCopy.CONNECTION_FAILED.text -> LinDoCommonCopy.RETRY.text
+         else -> "Tải lại"
+     }
+-<<<<<<< ours
+     val effectiveErrorPrimaryAction: (() -> Unit)? = if (circuitBroken) ::triggerReload else null
+-    val effectiveErrorSecondaryLabel = if (circuitBroken) "关闭" else null
++    val effectiveErrorSecondaryLabel = if (circuitBroken) "Đóng" else null
+     val effectiveErrorSecondaryAction: (() -> Unit)? = if (circuitBroken) ::closePage else null
+-=======
+-    val effectiveErrorPrimaryAction: (() -> Unit)? = when {
+-        noChallengePrompted -> ::closePage
+-        circuitBroken && canOfferSystemSwitch -> ::switchToSystemNetworkAndReload
+-        circuitBroken -> ::triggerReload
+-        offerSmartEchOnError -> ::switchToSmartAutoAndReload
+-        else -> null
+-    }
+-    val effectiveErrorSecondaryLabel = when {
+-        circuitBroken -> "Đóng"
+-        offerSmartEchOnError -> LinDoCommonCopy.RETRY.text
+-        !noChallengePrompted && verifying && pageError != null && canOfferSystemSwitch -> "Chuyển sang mạng hệ thống"
+-        else -> null
+-    }
+-    val effectiveErrorSecondaryAction: (() -> Unit)? = when {
+-        circuitBroken -> ::closePage
+-        offerSmartEchOnError -> ::triggerReload
+-        !noChallengePrompted && verifying && pageError != null && canOfferSystemSwitch -> ::switchToSystemNetworkAndReload
+-        else -> null
+-    }
+->>>>>>> theirs
+ 
+     VerificationModalScaffold(
+         purpose = purpose,
+@@ -8179,17 +8142,9 @@
+                     )
+                 }
+             } else null
+-<<<<<<< ours
+             (widgetBlockedHint ?: loginHint)?.let { hint ->
+                 val useForceDirect = widgetBlockedHint != null && proxyOrVpnPresent && canOfferForceDirectSwitch
+                 val useReload = widgetBlockedHint != null && !useForceDirect
+-=======
+-            val loadingHint = if (loginPageSlow && isLoading && pageError == null && !imeVisible && !fitLoginPage)
+-                "Đang tải trang đăng nhập. Bạn cũng có thể quay lại để đăng nhập bằng mã QR." else null
+-            (widgetBlockedHint ?: loginHint ?: loadingHint)?.let { hint ->
+-                val useSmartSwitch = widgetBlockedHint != null && canOfferSmartEchSwitch
+-                val useReload = widgetBlockedHint != null && !canOfferSmartEchSwitch
+->>>>>>> theirs
+                 val bannerAction: (() -> Unit)? = when {
+                     useForceDirect -> ::switchToForceDirectAndReload
+                     useReload -> ::triggerReload
+@@ -8203,15 +8158,9 @@
+                 WebModalInlineBanner(
+                     message = hint,
+                     actionLabel = when {
+-<<<<<<< ours
+-                        useForceDirect -> "切换内置直连"
+-                        useReload -> "重新加载"
+-                        canRetryLookup -> "重新确认登录"
+-=======
+-                        useSmartSwitch -> "Bật đề xuất thông minh"
++                        useForceDirect -> "Chuyển sang kết nối trực tiếp tích hợp"
+                         useReload -> "Tải lại"
+                         canRetryLookup -> "Xác nhận lại đăng nhập"
+->>>>>>> theirs
+                         else -> null
+                     },
+                     onAction = bannerAction
+--- a/composeApp/src/commonMain/kotlin/do_/linux/lindo/core/copy/LinDoComposerCopy.kt
++++ b/composeApp/src/commonMain/kotlin/do_/linux/lindo/core/copy/LinDoComposerCopy.kt
+@@ -24,32 +24,9 @@
+     SUBMIT_FAILED_KEPT("提交失败，内容已保留", "Gửi thất bại, nội dung đã được giữ lại"),
+ 
+     // 编辑器顶栏与上下文条
+-<<<<<<< ours
+-    HEADER_NEW_TOPIC("新话题"),
+-    HEADER_EDIT_TOPIC("编辑话题"),
+-    HEADER_EDIT_PM("编辑私信"),
+-    HEADER_EDIT_REPLY_FLOOR("编辑回复 · {0} 楼"),
+-    HEADER_EDIT_POST("编辑帖子"),
+-    HEADER_REPLY_TOPIC("回复话题"),
+-    HEADER_REPLY("回复"),
+-    REPLY_OP("回复楼主"),
+-    REPLY_FLOOR_NUMBER("回复第 {0} 楼"),
+-    COLLAPSE_ORIGINAL_DESC("收起原文"),
+-    EXPAND_ORIGINAL_DESC("展开原文"),
+-
+-    // 版块、标签与标题输入栏
+-    SELECT_CATEGORY("选择版块"),
+-    OPEN_CATEGORY_DRAWER_DESC("打开版块抽屉"),
+-    REMOVE_TAG_DESC("移除标签"),
+-    OPEN_TAG_DRAWER_DESC("打开标签抽屉"),
+-    SELECT_TAGS("选择标签"),
+-    MANAGE_TAGS_COUNT("管理标签 ({0}/{1})"),
+-    REQUIRED_TAG_GROUP_HINT("需选标签：{0}"),
+-    TOPIC_TITLE_PLACEHOLDER("话题标题"),
+-    PM_TITLE_PLACEHOLDER("私信标题"),
+-=======
+     HEADER_NEW_TOPIC("新话题", "Chủ đề mới"),
+     HEADER_EDIT_TOPIC("编辑话题", "Chỉnh sửa chủ đề"),
++    HEADER_EDIT_PM("编辑私信", "Chỉnh sửa tin nhắn riêng"),
+     HEADER_EDIT_REPLY_FLOOR("编辑回复 · {0} 楼", "Sửa trả lời · #{0}"),
+     HEADER_EDIT_POST("编辑帖子", "Chỉnh sửa bài viết"),
+     HEADER_REPLY_TOPIC("回复话题", "Trả lời chủ đề"),
+@@ -68,7 +45,7 @@
+     MANAGE_TAGS_COUNT("管理标签 ({0}/{1})", "Quản lý thẻ ({0}/{1})"),
+     REQUIRED_TAG_GROUP_HINT("需选标签：{0}", "Cần chọn thẻ: {0}"),
+     TOPIC_TITLE_PLACEHOLDER("话题标题", "Tiêu đề chủ đề"),
+->>>>>>> theirs
++    PM_TITLE_PLACEHOLDER("私信标题", "Tiêu đề tin nhắn riêng"),
+ 
+     // 云端草稿冲突与正文占位符
+     CLOUD_CONFLICT_DETECTED("检测到其他设备上的云端草稿", "Phát hiện bản nháp đám mây từ thiết bị khác"),
+--- a/composeApp/src/commonMain/kotlin/do_/linux/lindo/core/copy/LinDoMessagesCopy.kt
++++ b/composeApp/src/commonMain/kotlin/do_/linux/lindo/core/copy/LinDoMessagesCopy.kt
+@@ -266,50 +266,30 @@
+     ABOUT_TAB_MODERATORS("版主团队 {0}", "Điều hành viên {0}"),
+ 
+     // 应用图标页
+-<<<<<<< ours
+-    ICON_BG_SYSTEM("跟随系统"),
+-    ICON_BG_LIGHT("白底"),
+-    ICON_BG_DARK("黑底"),
+-    ICON_BG_CLASSIC("经典金底"),
+-    ICON_BG_BLUE("经典蓝底"),
+-    ICON_BG_GREEN("经典绿底"),
+-    ICON_ART_HAPPY("开心"),
+-    ICON_ART_CLASSIC("经典"),
+-    ICON_ART_WINK("眨眼"),
+-    ICON_ART_SURPRISED("惊讶"),
+-    ICON_ART_SLEEPY("困困"),
+-    ICON_ART_CODE("代码"),
+-    ICON_ART_FEATHER("飞羽"),
+-    ICON_ART_BOLT("闪讯"),
+-    ICON_ART_CHAT("气泡"),
+-    ICON_DESC_LOGO("LINUX DO 标志"),
+-    ICON_DESC_MASCOT("零度娘（{0}）"),
+-    ICON_DESC_OFFICE("{0} 图标"),
+-    APPLY_ICON_AND_RESTART("应用图标"),
+-    ICON_SECTION_ARTWORK("图案"),
+-    ICON_SECTION_BACKGROUND("底色"),
+-    SWITCH_ICON_APPLIED("已应用新图标，返回桌面即可查看效果"),
+-    SWITCH_ICON_FAILED("切换图标失败"),
+-    SWITCH_ICON_FAILED_RETRY("切换图标失败，请重试"),
+-=======
+     ICON_BG_SYSTEM("跟随系统", "Theo hệ thống"),
+     ICON_BG_LIGHT("白底", "Nền trắng"),
+     ICON_BG_DARK("黑底", "Nền đen"),
+     ICON_BG_CLASSIC("经典金底", "Nền vàng cổ điển"),
++    ICON_BG_BLUE("经典蓝底", "Nền xanh dương cổ điển"),
++    ICON_BG_GREEN("经典绿底", "Nền xanh lá cổ điển"),
+     ICON_ART_HAPPY("开心", "Vui vẻ"),
+     ICON_ART_CLASSIC("经典", "Cổ điển"),
+     ICON_ART_WINK("眨眼", "Nháy mắt"),
+     ICON_ART_SURPRISED("惊讶", "Ngạc nhiên"),
+     ICON_ART_SLEEPY("困困", "Buồn ngủ"),
++    ICON_ART_CODE("代码", "Mã"),
++    ICON_ART_FEATHER("飞羽", "Lông vũ"),
++    ICON_ART_BOLT("闪讯", "Tia chớp"),
++    ICON_ART_CHAT("气泡", "Bong bóng chat"),
+     ICON_DESC_LOGO("LINUX DO 标志", "Logo LINUX DO"),
+-    ICON_DESC_MASCOT("零度娘（{0}）", "Lingdu Niang ({0})"),
++    ICON_DESC_MASCOT("零度娘（{0}）", "Linh vật ({0})"),
++    ICON_DESC_OFFICE("{0} 图标", "Biểu tượng {0}"),
+     APPLY_ICON_AND_RESTART("应用图标", "Áp dụng biểu tượng"),
+     ICON_SECTION_ARTWORK("图案", "Họa tiết"),
+     ICON_SECTION_BACKGROUND("底色", "Màu nền"),
+     SWITCH_ICON_APPLIED("已应用新图标，返回桌面即可查看效果", "Đã áp dụng biểu tượng mới, quay về màn hình chính để xem"),
+     SWITCH_ICON_FAILED("切换图标失败", "Đổi biểu tượng thất bại"),
+     SWITCH_ICON_FAILED_RETRY("切换图标失败，请重试", "Đổi biểu tượng thất bại, vui lòng thử lại"),
+->>>>>>> theirs
+ 
+     // 诊断日志与缓存清理
+     TAP_UNLOCK_DIAGNOSTICS_HINT("再点击 {0} 次开启诊断日志", "Nhấn thêm {0} lần để bật nhật ký chẩn đoán"),
+--- a/composeApp/src/commonMain/kotlin/do_/linux/lindo/core/network/EchRoutingPolicy.kt
++++ b/composeApp/src/commonMain/kotlin/do_/linux/lindo/core/network/EchRoutingPolicy.kt
+@@ -29,18 +29,13 @@
+ ) {
+     SMART_AUTO(
+         prefValue = "smart_auto",
+-<<<<<<< ours
+-        labelZh = "代理优先",
+-        descZh = "开启代理或 VPN 时优先使用代理通道，无代理时自动启用内置 ECH 直连；切换实时生效，无需重启"
++        labelZh = platformCopy("代理优先", "Ưu tiên proxy"),
++        descZh = platformCopy("开启代理或 VPN 时优先使用代理通道，无代理时自动启用内置 ECH 直连；切换实时生效，无需重启", "Khi bật proxy hoặc VPN sẽ ưu tiên dùng kênh proxy, khi không có proxy sẽ tự bật kết nối trực tiếp ECH tích hợp; áp dụng ngay, không cần khởi động lại")
+     ),
+     FORCE_DIRECT(
+         prefValue = "ech_force_direct",
+-        labelZh = "内部默认",
+-        descZh = "默认启用内置 DoH + ECH 物理直连（开启代理或 VPN 时仍自动绕过异常代理分流）；切换实时生效，无需重启"
+-=======
+-        labelZh = platformCopy("智能推荐", "Đề xuất thông minh"),
+-        descZh = platformCopy("无代理时自动启用 ECH 免代理直连，开启代理或 VPN 时自动让行；切换实时生效，无需重启", "Tự bật kết nối trực tiếp ECH khi không có proxy, tự nhường khi bật proxy hoặc VPN; áp dụng ngay, không cần khởi động lại")
+->>>>>>> theirs
++        labelZh = platformCopy("内部默认", "Mặc định tích hợp"),
++        descZh = platformCopy("默认启用内置 DoH + ECH 物理直连（开启代理或 VPN 时仍自动绕过异常代理分流）；切换实时生效，无需重启", "Mặc định bật kết nối vật lý trực tiếp DoH + ECH tích hợp (khi bật proxy hoặc VPN vẫn tự động bỏ qua định tuyến proxy bất thường); áp dụng ngay, không cần khởi động lại")
+     ),
+     SYSTEM_DEFAULT(
+         prefValue = "system_default",
+@@ -310,15 +305,10 @@
+         ) {
+             return platformCopy("检测到代理/VPN · 已自动使用代理通道（关闭代理后自动启用直连）", "Phát hiện proxy/VPN · Đã tự dùng kênh proxy (tắt proxy sẽ tự bật kết nối trực tiếp)")
+         }
+-<<<<<<< ours
+         if ((snap.mode == EchRoutingMode.SMART_AUTO || snap.mode == EchRoutingMode.FORCE_DIRECT) &&
+             !snap.hasIpv4Route && !snap.active
+         ) {
+-            return "当前没有 IPv4 出站路由 · 跟随系统网络"
+-=======
+-        if (snap.mode == EchRoutingMode.SMART_AUTO && !snap.hasIpv4Route && !snap.active) {
+             return platformCopy("当前没有 IPv4 出站路由 · 跟随系统网络", "Hiện không có tuyến IPv4 ra ngoài · Theo mạng hệ thống")
+->>>>>>> theirs
+         }
+         if (!snap.active) {
+             return platformCopy("正在初始化 ECH 通道…", "Đang khởi tạo kênh ECH…")
+--- a/composeApp/src/commonMain/kotlin/do_/linux/lindo/core/network/LinDoNetworkStack.kt
++++ b/composeApp/src/commonMain/kotlin/do_/linux/lindo/core/network/LinDoNetworkStack.kt
+@@ -1367,19 +1367,8 @@
+         val observedClearanceTag: String?
+     )
+ 
+-<<<<<<< ours
+     fun describeCircuitBreakerRecovery(echActive: Boolean = false, vpnActive: Boolean = false): String =
+-        "验证未生效，请重试"
+-=======
+-    fun describeCircuitBreakerRecovery(echActive: Boolean, vpnActive: Boolean): String = when {
+-        echActive ->
+-            platformCopy("验证结果连续未生效，可切换为跟随系统网络后重试，或稍后再试。", "Kết quả xác minh liên tục chưa có hiệu lực, hãy chuyển sang mạng hệ thống rồi thử lại, hoặc thử lại sau.")
+-        vpnActive ->
+-            platformCopy("验证结果连续未生效，当前网络出口可能不稳定，建议切换网络节点后点击重新加载。", "Kết quả xác minh liên tục chưa có hiệu lực, cổng mạng hiện tại có thể không ổn định, nên đổi nút mạng rồi bấm Tải lại.")
+-        else ->
+-            platformCopy("验证结果连续未生效，请切换网络环境后点击重新加载，或稍后再试。", "Kết quả xác minh liên tục chưa có hiệu lực, hãy đổi môi trường mạng rồi bấm Tải lại, hoặc thử lại sau.")
+-    }
+->>>>>>> theirs
++        platformCopy("验证未生效，请重试", "Xác minh chưa có hiệu lực, vui lòng thử lại")
+ 
+     fun isCriticalChallengeWidgetSubresourceFailure(
+         host: String?,
+@@ -1533,25 +1522,10 @@
+         canSwitchForceDirect: Boolean = false,
+         vpnLockdownYielded: Boolean = false
+     ): String = when {
+-<<<<<<< ours
+-        vpnLockdownYielded -> "验证反复跳转，可切换代理为全局模式重试"
+-        canSwitchForceDirect -> "验证反复跳转，可切换内置直连重试"
+-        else -> "验证反复跳转"
+-    }
+-
+-=======
+-        canEnableSmartEch ->
+-            platformCopy("验证组件加载受阻，当前内置智能直连已关闭，可开启「智能推荐」后重试。", "Thành phần xác minh bị chặn tải, kết nối trực tiếp thông minh tích hợp đang tắt, hãy bật \"Đề xuất thông minh\" rồi thử lại.")
+-        vpnOrProxyActive ->
+-            platformCopy("验证组件连接异常，请点击重新加载，或切换网络节点后重试。", "Kết nối thành phần xác minh gặp lỗi, hãy bấm Tải lại hoặc đổi nút mạng rồi thử lại.")
+-        else ->
+-            platformCopy("验证组件连接中断，请检查网络或点击重新加载。", "Kết nối thành phần xác minh bị ngắt, hãy kiểm tra mạng hoặc bấm Tải lại.")
+-    }
+-
+-    fun describeDirectFailedWithEchDisabled(): String =
+-        platformCopy("无法连接到站点。当前未检测到 VPN/代理，且内置智能直连已关闭（跟随系统网络），可开启「智能推荐」直连后重试。", "Không thể kết nối với trang. Không phát hiện VPN/proxy. Hãy bật đề xuất thông minh rồi thử lại.")
+-
+->>>>>>> theirs
++        vpnLockdownYielded -> platformCopy("验证反复跳转，可切换代理为全局模式重试", "Xác minh lặp lại liên tục, có thể chuyển proxy sang chế độ toàn cục rồi thử lại")
++        canSwitchForceDirect -> platformCopy("验证反复跳转，可切换内置直连重试", "Xác minh lặp lại liên tục, có thể chuyển sang kết nối trực tiếp tích hợp rồi thử lại")
++        else -> platformCopy("验证反复跳转", "Xác minh lặp lại liên tục")
++    }
+     /**
+      * Tracks newly minted `cf_clearance` cookies that are immediately rejected by subsequent challenged
+      * main-frame responses inside the visible verification modal:
+--- a/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/ChatPanel.kt
++++ b/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/ChatPanel.kt
+@@ -284,21 +284,12 @@
+     val unread = remaining > 0
+     val draft = state.drafts[row.id].orEmpty().trim().ifEmpty { state.attachments[row.id]?.name.orEmpty() }
+     val preview = when {
+-<<<<<<< ours
+-        draft.isNotBlank() -> "草稿 · $draft"
+-        remaining > 0 && remaining == row.threadUnread -> "子讨论有新消息 · 网页版查看"
+-        row.preview.isNotBlank() -> remember(row.preview) { chatEmojiText(row.preview) }
+-        row.muted -> "消息已静音"
+-        !row.direct -> "公开频道"
+-        else -> "私聊"
+-=======
+         draft.isNotBlank() -> platformCopy("草稿 · $draft", "Bản nháp · $draft")
+         remaining > 0 && remaining == row.threadUnread -> platformCopy("子讨论有新消息 · 网页版查看", "Chủ đề con có tin mới · Xem trên bản web")
+-        row.preview.isNotBlank() -> row.preview
++        row.preview.isNotBlank() -> remember(row.preview) { chatEmojiText(row.preview) }
+         row.muted -> platformCopy("消息已静音", "Đã tắt tiếng tin nhắn")
+         !row.direct -> platformCopy("公开频道", "Kênh công khai")
+         else -> platformCopy("私聊", "Trò chuyện riêng")
+->>>>>>> theirs
+     }
+     Row(Modifier.fillMaxWidth().background(notificationRowTint(p.isDark, unread))
+         .clickable { state.channel = row.id }
+--- a/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/LinDoApp.kt
++++ b/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/LinDoApp.kt
+@@ -2769,11 +2769,7 @@
+                     LinuxDoRepository.clearLocalChallengeRateLimitCooldown()
+                     LinuxDoRepository.armPostVerifyBackgroundQuietWindow()
+                     PlatformSessionRecovery.verifyPillVisible = false
+-<<<<<<< ours
+-                    overlays.verificationFeedbackNotice = "论坛连接已恢复"
+-=======
+-                    verificationFeedbackNotice = platformCopy("论坛连接已恢复", "Đã khôi phục kết nối diễn đàn")
+->>>>>>> theirs
++                    overlays.verificationFeedbackNotice = platformCopy("论坛连接已恢复", "Đã khôi phục kết nối diễn đàn")
+                     siteVerificationRestoreVersion++
+                 }
+             } finally {
+@@ -2890,25 +2886,15 @@
+         // An accepted Custom Tabs intent says nothing about connectivity in the browser.
+         // Keep the current login choices mounted until a verified callback takes over.
+         val retainOptions = hasEmbeddedWebLogin && UserApiKeyAuthManager.openAuthTabLauncher != null
+-<<<<<<< ours
+         overlays.showAuthSheet = retainOptions && (overlays.showAuthSheet || isGuestMode)
+-        overlays.authStatusHint = if (retainOptions) "系统浏览器使用自己的网络。授权页打不开时，可在这里登录或扫码。" else null
+-=======
+-        showAuthSheet = retainOptions && (showAuthSheet || isGuestMode)
+-        authStatusHint = if (retainOptions) platformCopy("系统浏览器使用自己的网络。授权页打不开时，可在这里登录或扫码。", "Trình duyệt hệ thống dùng mạng riêng. Nếu không mở được trang ủy quyền, hãy đăng nhập hoặc quét mã tại đây.") else null
+->>>>>>> theirs
++        overlays.authStatusHint = if (retainOptions) platformCopy("系统浏览器使用自己的网络。授权页打不开时，可在这里登录或扫码。", "Trình duyệt hệ thống dùng mạng riêng. Nếu không mở được trang ủy quyền, hãy đăng nhập hoặc quét mã tại đây.") else null
+         try {
+             val url = UserApiKeyAuthManager.startBrowserOneClickAuth()
+             if (UserApiKeyAuthManager.openAuthTabLauncher == null &&
+                 UserApiKeyAuthManager.openExternalUrlLauncher == null && hasEmbeddedWebLogin) openWebPage(url)
+         } catch (_: Exception) {
+-<<<<<<< ours
+-            overlays.authStatusHint = "无法打开系统浏览器，请检查默认浏览器设置或使用站内登录。"
++            overlays.authStatusHint = platformCopy("无法打开系统浏览器，请检查默认浏览器设置或使用站内登录。", "Không mở được trình duyệt hệ thống. Hãy kiểm tra trình duyệt mặc định hoặc đăng nhập trong ứng dụng.")
+             overlays.showAuthSheet = true
+-=======
+-            authStatusHint = platformCopy("无法打开系统浏览器，请检查默认浏览器设置或使用站内登录。", "Không mở được trình duyệt hệ thống. Hãy kiểm tra trình duyệt mặc định hoặc đăng nhập trong ứng dụng.")
+-            showAuthSheet = true
+->>>>>>> theirs
+         }
+     }
+ 
+@@ -2939,27 +2925,16 @@
+                             networkRestoreVersion++
+                         } else {
+                             if (SavedAccounts.adding) SavedAccounts.cancelAdd()
+-<<<<<<< ours
+                             overlays.authStatusHint = PlatformSessionRecovery.verificationMessage
+-                                ?: "登录尚未完成，请重试。"
++                                ?: platformCopy("登录尚未完成，请重试。", "Chưa đăng nhập xong, vui lòng thử lại.")
+                             overlays.showAuthSheet = true
+-=======
+-                            authStatusHint = PlatformSessionRecovery.verificationMessage
+-                                ?: platformCopy("登录尚未完成，请重试。", "Chưa đăng nhập xong, vui lòng thử lại.")
+-                            showAuthSheet = true
+->>>>>>> theirs
+                         }
+                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                         throw cancelled
+                     } catch (_: Exception) {
+                         if (SavedAccounts.adding) runCatching { SavedAccounts.cancelAdd() }
+-<<<<<<< ours
+-                        overlays.authStatusHint = "暂时无法打开登录，请重试或使用系统浏览器授权。"
++                        overlays.authStatusHint = platformCopy("暂时无法打开登录，请重试或使用系统浏览器授权。", "Tạm thời không mở được trang đăng nhập. Hãy thử lại hoặc ủy quyền qua trình duyệt hệ thống.")
+                         overlays.showAuthSheet = true
+-=======
+-                        authStatusHint = platformCopy("暂时无法打开登录，请重试或使用系统浏览器授权。", "Tạm thời không mở được trang đăng nhập. Hãy thử lại hoặc ủy quyền qua trình duyệt hệ thống.")
+-                        showAuthSheet = true
+->>>>>>> theirs
+                     } finally {
+                         primaryLoginRunning = false
+                     }
+@@ -2975,11 +2950,7 @@
+                 if (!browser && !SavedAccounts.adding) SavedAccounts.beginAdd()
+                 if (browser) triggerBrowserOneClickLogin() else triggerPrimaryLogin()
+             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+-<<<<<<< ours
+-            catch (_: Exception) { overlays.authStatusHint = "暂时无法添加账号，请重试"; overlays.showAuthSheet = true }
+-=======
+-            catch (_: Exception) { authStatusHint = platformCopy("暂时无法添加账号，请重试", "Tạm thời không thêm được tài khoản, vui lòng thử lại"); showAuthSheet = true }
+->>>>>>> theirs
++            catch (_: Exception) { overlays.authStatusHint = platformCopy("暂时无法添加账号，请重试", "Tạm thời không thêm được tài khoản, vui lòng thử lại"); overlays.showAuthSheet = true }
+         }
+     }
+ 
+@@ -2995,11 +2966,7 @@
+                     requestGuestLogin(platformCopy("重新登录 LINUX DO", "Đăng nhập lại LINUX DO"), platformCopy("该账号需要重新登录，请选择登录方式。", "Tài khoản này cần đăng nhập lại, hãy chọn cách đăng nhập."))
+                 }
+             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+-<<<<<<< ours
+-            catch (_: Exception) { overlays.authStatusHint = "切换未完成，账号仍保存在列表中，请重试"; overlays.showAuthSheet = true }
+-=======
+-            catch (_: Exception) { authStatusHint = platformCopy("切换未完成，账号仍保存在列表中，请重试", "Chưa chuyển xong, tài khoản vẫn được lưu trong danh sách, vui lòng thử lại"); showAuthSheet = true }
+->>>>>>> theirs
++            catch (_: Exception) { overlays.authStatusHint = platformCopy("切换未完成，账号仍保存在列表中，请重试", "Chưa chuyển xong, tài khoản vẫn được lưu trong danh sách, vui lòng thử lại"); overlays.showAuthSheet = true }
+         }
+     }
+ 
+@@ -4248,39 +4215,22 @@
+                     networkRestoreVersion++
+                 } else if (otpRejected) {
+                     if (SavedAccounts.adding) runCatching { SavedAccounts.cancelAdd() }
+-<<<<<<< ours
+-                    overlays.authStatusHint = "授权令牌无效或已过期，请重新点击浏览器授权。"
++                    overlays.authStatusHint = platformCopy("授权令牌无效或已过期，请重新点击浏览器授权。", "Mã ủy quyền không hợp lệ hoặc đã hết hạn, hãy bấm ủy quyền qua trình duyệt lại.")
+                     overlays.showAuthSheet = true
+                 } else if (sessionAccepted) {
+                     // OTP 已被服务端接受，但会话同步未完成：绝不回放一次性 /session/otp
+                     if (SavedAccounts.adding) runCatching { SavedAccounts.cancelAdd() }
+-                    overlays.authStatusHint = "授权已完成，但登录状态同步未完成，请再点一次登录。"
++                    overlays.authStatusHint = platformCopy("授权已完成，但登录状态同步未完成，请再点一次登录。", "Đã ủy quyền nhưng chưa đồng bộ trạng thái đăng nhập, hãy bấm đăng nhập lần nữa.")
+                     overlays.showAuthSheet = true
+-=======
+-                    authStatusHint = platformCopy("授权令牌无效或已过期，请重新点击浏览器授权。", "Mã ủy quyền không hợp lệ hoặc đã hết hạn, hãy bấm ủy quyền qua trình duyệt lại.")
+-                    showAuthSheet = true
+-                } else if (sessionAccepted) {
+-                    // OTP 已被服务端接受，但会话同步未完成：绝不回放一次性 /session/otp
+-                    if (SavedAccounts.adding) runCatching { SavedAccounts.cancelAdd() }
+-                    authStatusHint = platformCopy("授权已完成，但登录状态同步未完成，请再点一次登录。", "Đã ủy quyền nhưng chưa đồng bộ trạng thái đăng nhập, hãy bấm đăng nhập lần nữa.")
+-                    showAuthSheet = true
+->>>>>>> theirs
+                 } else if (needsLoginVerification && hasEmbeddedWebLogin && !verifyAttemptedAndFailed && verifyHandler == null && !LinuxDoRepository.isRateLimitedNow()) {
+                     openWebPage("https://linux.do/session/otp/$otp")
+                     overlays.windowOtp = otp
+                 } else {
+                     if (SavedAccounts.adding) runCatching { SavedAccounts.cancelAdd() }
+-<<<<<<< ours
+                     overlays.authStatusHint = when {
+-                        LinuxDoRepository.isRateLimitedNow() -> "站点暂时限流，请稍后重新授权。"
+-                        challenged -> PlatformSessionRecovery.verificationMessage ?: "站点仍需安全确认，请稍后重新授权。"
+-                        else -> "未能确认登录结果，请检查连接后重新授权。"
+-=======
+-                    authStatusHint = when {
+                         LinuxDoRepository.isRateLimitedNow() -> platformCopy("站点暂时限流，请稍后重新授权。", "Trang đang tạm giới hạn truy cập, vui lòng ủy quyền lại sau.")
+                         challenged -> PlatformSessionRecovery.verificationMessage ?: platformCopy("站点仍需安全确认，请稍后重新授权。", "Trang vẫn cần xác minh bảo mật, vui lòng ủy quyền lại sau.")
+                         else -> platformCopy("未能确认登录结果，请检查连接后重新授权。", "Không xác nhận được kết quả đăng nhập, hãy kiểm tra kết nối rồi ủy quyền lại.")
+->>>>>>> theirs
+                     }
+                     overlays.showAuthSheet = true
+                 }
+@@ -4288,13 +4238,8 @@
+                 throw cancelled
+             } catch (_: Exception) {
+                 if (SavedAccounts.adding) runCatching { SavedAccounts.cancelAdd() }
+-<<<<<<< ours
+-                overlays.authStatusHint = "无法准备登录会话，请重新授权。"
++                overlays.authStatusHint = platformCopy("无法准备登录会话，请重新授权。", "Không chuẩn bị được phiên đăng nhập, vui lòng ủy quyền lại.")
+                 overlays.showAuthSheet = true
+-=======
+-                authStatusHint = platformCopy("无法准备登录会话，请重新授权。", "Không chuẩn bị được phiên đăng nhập, vui lòng ủy quyền lại.")
+-                showAuthSheet = true
+->>>>>>> theirs
+             } finally {
+                 if (overlays.windowOtp != otp) QrLoginManager.dismiss(otp)
+                 otpExchangeInProgress = false
+@@ -4592,13 +4537,8 @@
+         if (SavedAccounts.adding) {
+             scope.launch {
+                 runCatching { SavedAccounts.cancelAdd() }.onFailure {
+-<<<<<<< ours
+-                    overlays.authStatusHint = "暂时无法返回原账号，可从已登录账号列表重试"
++                    overlays.authStatusHint = platformCopy("暂时无法返回原账号，可从已登录账号列表重试", "Tạm thời không quay lại được tài khoản cũ, hãy thử lại từ danh sách tài khoản đã đăng nhập")
+                     overlays.showAuthSheet = true
+-=======
+-                    authStatusHint = platformCopy("暂时无法返回原账号，可从已登录账号列表重试", "Tạm thời không quay lại được tài khoản cũ, hãy thử lại từ danh sách tài khoản đã đăng nhập")
+-                    showAuthSheet = true
+->>>>>>> theirs
+                 }
+             }
+             return
+@@ -5455,7 +5395,6 @@
+                     useWide: Boolean,
+                     viewportWidth: Dp,
+                     dockHeight: Dp
+-<<<<<<< ours
+                 ) -> Unit = { useWide, _, dockHeight ->
+                     LinDoSessionNoticesOverlay(
+                         useWide = useWide,
+@@ -5481,306 +5420,23 @@
+                         onClearExpiredBanner = {
+                             sessionExpiredBannerUser = null
+                             UserApiKeyAuthManager.clearExpiredSessionNotice()
+-=======
+-                ) -> Unit = { useWide, viewportWidth, dockHeight ->
+-                    val sysNavBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+-                    val dockClearanceBottom = maxOf(dockHeight + 8.dp, sysNavBottom + FloatingNavClearance)
+-                    val horizontalCutoutMod = Modifier.windowInsetsPadding(
+-                        WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
+-                    )
+-                    if (showVerificationStatus) {
+-                        val placeBottomStartOnAndroid = isAndroidRuntime && (useWide || mobileShowingDetail)
+-                        val verifyPillAlign = if (placeBottomStartOnAndroid) Alignment.BottomStart else Alignment.BottomEnd
+-                        val verifyPillMod = when {
+-                            placeBottomStartOnAndroid -> {
+-                                val bottomPad = if (useWide) {
+-                                    dockClearanceBottom
+-                                } else {
+-                                    sysNavBottom + 14.dp
+-                                }
+-                                Modifier
+-                                    .align(verifyPillAlign)
+-                                    .then(horizontalCutoutMod)
+-                                    .imePadding()
+-                                    .padding(start = 14.dp, bottom = bottomPad)
+-                            }
+-                            isAndroidRuntime -> Modifier
+-                                .align(verifyPillAlign)
+-                                .then(horizontalCutoutMod)
+-                                .imePadding()
+-                                .padding(end = 16.dp, bottom = dockClearanceBottom)
+-                            else -> Modifier
+-                                .align(verifyPillAlign)
+-                                .then(if (useWide) Modifier else Modifier.windowInsetsPadding(WindowInsets.navigationBars))
+-                                .imePadding()
+-                                .padding(bottom = if (useWide) 24.dp else FloatingNavClearance, end = 16.dp)
+-                        }
+-                        Row(
+-                            modifier = verifyPillMod,
+-                            verticalAlignment = Alignment.CenterVertically,
+-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+-                        ) {
+-                            Row(
+-                                modifier = Modifier
+-                                    .testTag("verify_attention")
+-                                    .shadow(
+-                                        elevation = 8.dp,
+-                                        shape = CircleShape,
+-                                        clip = false,
+-                                        ambientColor = Color.Black.copy(alpha = 0.28f),
+-                                        spotColor = Color.Black.copy(alpha = 0.38f)
+-                                    )
+-                                    .clip(CircleShape)
+-                                    .background(palette.cardSurface.copy(alpha = 0.94f), CircleShape)
+-                                    .border(0.5.dp, palette.hairline, CircleShape)
+-                                    .clickable {
+-                                        if (isVerificationModalOpen() || openingVerifyModal) return@clickable
+-                                        if (handleConnectionAction()) return@clickable
+-                                        do_.linux.lindo.core.network.NetworkPolicyEngine.verifyCoordinator.clearCooldownForManualVerify()
+-                                        LinuxDoRepository.clearChallengeCooldown()
+-                                        PlatformWebLoginHost.armOneShotForceRefresh(false)
+-                                        do_.linux.lindo.core.network.NetworkPolicyEngine.clearUserDismissedVerify()
+-                                        do_.linux.lindo.core.network.NetworkPolicyEngine.updateVerifyAttentionNeeded(false)
+-                                        PlatformSessionRecovery.verifyPillVisible = false
+-                                        delayedVerifyPill = false
+-                                        val customExpand = PlatformSessionRecovery.onExpandVerifyPill
+-                                        if (customExpand != null) {
+-                                            openingVerifyModal = true
+-                                            scope.launch {
+-                                                kotlinx.coroutines.delay(1_200L)
+-                                                openingVerifyModal = false
+-                                            }
+-                                            customExpand()
+-                                        } else if (hasEmbeddedWebLogin) {
+-                                            openEmbeddedPage("https://linux.do/challenge#lindo-verify")
+-                                        } else {
+-                                            showSiteVerifySheet = true
+-                                        }
+-                                    }
+-                                    .padding(horizontal = 13.dp, vertical = 7.dp),
+-                                verticalAlignment = Alignment.CenterVertically,
+-                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+-                            ) {
+-                                Box(
+-                                    modifier = Modifier
+-                                        .size(7.dp)
+-                                        .clip(CircleShape)
+-                                        .background(palette.brandGold)
+-                                )
+-                                Text(
+-                                    text = forumStage.label.ifEmpty { if (showVerifyAttentionPill) platformCopy("需安全确认", "Cần xác nhận bảo mật") else platformCopy("安全校验中…", "Đang kiểm tra bảo mật…") },
+-                                    fontSize = 12.sp,
+-                                    fontWeight = FontWeight.Medium,
+-                                    color = palette.inkPrimary,
+-                                    maxLines = 1,
+-                                    softWrap = false
+-                                )
+-                                Icon(
+-                                    imageVector = LinDoIcons.ChevronRight,
+-                                    contentDescription = if (showVerifyAttentionPill) platformCopy("打开安全确认", "Mở xác nhận bảo mật") else platformCopy("展开安全校验", "Mở phần kiểm tra bảo mật"),
+-                                    modifier = Modifier.size(13.dp),
+-                                    tint = palette.inkTertiary
+-                                )
+-                            }
+-                            if (showVerifyAttentionPill && !PlatformSessionRecovery.verifying && forumStage == ForumConnectionStage.Idle) {
+-                                Box(
+-                                    modifier = Modifier
+-                                        .testTag("verify_pill_refresh_btn")
+-                                        .size(31.dp)
+-                                        .shadow(
+-                                            elevation = 8.dp,
+-                                            shape = CircleShape,
+-                                            clip = false,
+-                                            ambientColor = Color.Black.copy(alpha = 0.28f),
+-                                            spotColor = Color.Black.copy(alpha = 0.38f)
+-                                        )
+-                                        .clip(CircleShape)
+-                                        .background(palette.cardSurface.copy(alpha = 0.94f), CircleShape)
+-                                        .border(0.5.dp, palette.hairline, CircleShape)
+-                                        .clickable {
+-                                            LinuxDoRepository.clearChallengeCooldown()
+-                                            do_.linux.lindo.core.network.NetworkPolicyEngine.updateVerifyAttentionNeeded(false)
+-                                            PlatformSessionRecovery.verifyPillVisible = false
+-                                            delayedVerifyPill = false
+-                                            val curTopic = activeTopicSummary
+-                                            if (curTopic != null && (useWide || mobileShowingDetail)) {
+-                                                openTopic(curTopic, isManualRetry = true, bypassCache = true)
+-                                            }
+-                                            if (useWide || !mobileShowingDetail) {
+-                                                loadTopics(isManualRefresh = true)
+-                                            }
+-                                        },
+-                                    contentAlignment = Alignment.Center
+-                                ) {
+-                                    Icon(
+-                                        imageVector = LinDoIcons.Refresh,
+-                                        contentDescription = platformCopy("直接刷新重试", "Làm mới và thử lại"),
+-                                        modifier = Modifier.size(14.dp),
+-                                        tint = palette.inkSecondary
+-                                    )
+-                                }
+-                            }
+->>>>>>> theirs
+                         }
+                     )
+                 }
+ 
+-<<<<<<< ours
+-=======
+-                    verificationFeedbackNotice?.let { noticeText ->
+-                        val toastBottom = if (!isAndroidRuntime && useWide) 28.dp else dockClearanceBottom
+-                        Row(
+-                            modifier = Modifier
+-                                .align(Alignment.BottomCenter)
+-                                .then(horizontalCutoutMod)
+-                                .imePadding()
+-                                .padding(bottom = toastBottom, start = 20.dp, end = 20.dp)
+-                                .shadow(
+-                                    elevation = 8.dp,
+-                                    shape = CircleShape,
+-                                    clip = false,
+-                                    ambientColor = Color.Black.copy(alpha = 0.30f),
+-                                    spotColor = Color.Black.copy(alpha = 0.42f)
+-                                )
+-                                .background(palette.cardSurface, CircleShape)
+-                                .border(0.6.dp, palette.hairline, CircleShape)
+-                                .padding(horizontal = 16.dp, vertical = 9.dp),
+-                            verticalAlignment = Alignment.CenterVertically
+-                        ) {
+-                            Text(
+-                                text = noticeText,
+-                                color = palette.inkPrimary,
+-                                fontSize = 13.sp
+-                            )
+-                        }
+-                    }
+-
+-                    if (activeExpiredUser != null) {
+-                        // 轻量提示：中性底 + 细描边，主题色只用于「重新登录」文字操作；纯悬浮不占布局高度
+-                        val expiredBottom = if (!isAndroidRuntime && useWide) 24.dp else dockClearanceBottom
+-                        Row(
+-                            modifier = Modifier
+-                                .align(Alignment.BottomCenter)
+-                                .then(horizontalCutoutMod)
+-                                .imePadding()
+-                                .padding(bottom = expiredBottom, start = 20.dp, end = 20.dp)
+-                                .shadow(
+-                                    elevation = if (palette.isDark) 8.dp else 6.dp,
+-                                    shape = CircleShape,
+-                                    clip = false,
+-                                    ambientColor = Color.Black.copy(alpha = if (palette.isDark) 0.40f else 0.10f),
+-                                    spotColor = Color.Black.copy(alpha = if (palette.isDark) 0.50f else 0.14f)
+-                                )
+-                                .background(if (palette.isDark) palette.subtleSurface else palette.cardSurface, CircleShape)
+-                                .border(0.5.dp, palette.hairline, CircleShape)
+-                                .height(44.dp)
+-                                .padding(start = 16.dp, end = 4.dp),
+-                            verticalAlignment = Alignment.CenterVertically
+-                        ) {
+-                            Text(
+-                                text = platformCopy("登录已过期", "Phiên đăng nhập đã hết hạn"),
+-                                color = palette.inkSecondary,
+-                                fontSize = 13.sp,
+-                                maxLines = 1
+-                            )
+-                            val reloginInteraction = remember { MutableInteractionSource() }
+-                            val reloginHovered by reloginInteraction.collectIsHoveredAsState()
+-                            val reloginPressed by reloginInteraction.collectIsPressedAsState()
+-                            Box(
+-                                modifier = Modifier
+-                                    .padding(start = 6.dp)
+-                                    .height(36.dp)
+-                                    .background(
+-                                        when {
+-                                            reloginPressed -> palette.brandGold.copy(alpha = 0.16f)
+-                                            reloginHovered -> palette.brandGold.copy(alpha = 0.10f)
+-                                            else -> Color.Transparent
+-                                        },
+-                                        CircleShape
+-                                    )
+-                                    .pointerHoverIcon(PointerIcon.Hand)
+-                                    .clickable(
+-                                        interactionSource = reloginInteraction,
+-                                        indication = null
+-                                    ) {
+-                                        requestGuestLogin(platformCopy("重新登录 LINUX DO", "Đăng nhập lại LINUX DO"), platformCopy("登录已过期，请选择登录方式。", "Phiên đăng nhập đã hết hạn, hãy chọn cách đăng nhập."))
+-                                    }
+-                                    .padding(horizontal = 10.dp),
+-                                contentAlignment = Alignment.Center
+-                            ) {
+-                                Text(
+-                                    text = platformCopy("重新登录", "Đăng nhập lại"),
+-                                    color = palette.brandGold,
+-                                    fontSize = 13.sp,
+-                                    fontWeight = FontWeight.SemiBold,
+-                                    maxLines = 1
+-                                )
+-                            }
+-                            Box(
+-                                modifier = Modifier
+-                                    .padding(start = 2.dp)
+-                                    .width(0.5.dp)
+-                                    .height(16.dp)
+-                                    .background(palette.hairline)
+-                            )
+-                            val closeInteraction = remember { MutableInteractionSource() }
+-                            val closeHovered by closeInteraction.collectIsHoveredAsState()
+-                            val closePressed by closeInteraction.collectIsPressedAsState()
+-                            Box(
+-                                modifier = Modifier
+-                                    .size(36.dp)
+-                                    .background(
+-                                        when {
+-                                            closePressed -> palette.inkTertiary.copy(alpha = 0.18f)
+-                                            closeHovered -> palette.inkTertiary.copy(alpha = 0.10f)
+-                                            else -> Color.Transparent
+-                                        },
+-                                        CircleShape
+-                                    )
+-                                    .pointerHoverIcon(PointerIcon.Hand)
+-                                    .clickable(
+-                                        interactionSource = closeInteraction,
+-                                        indication = null
+-                                    ) {
+-                                        sessionExpiredBannerUser = null
+-                                        UserApiKeyAuthManager.clearExpiredSessionNotice()
+-                                    },
+-                                contentAlignment = Alignment.Center
+-                            ) {
+-                                Icon(
+-                                    imageVector = LinDoIcons.Close,
+-                                    contentDescription = platformCopy("关闭提示", "Đóng lời nhắc"),
+-                                    modifier = Modifier.size(14.dp),
+-                                    tint = palette.inkTertiary
+-                                )
+-                            }
+-                        }
+-                    }
+-                }
+-
+->>>>>>> theirs
+                 val renderNonHomeTabContent: @Composable (MainTab, Boolean) -> Unit = { tab, switchHomeBeforeOpen ->
+                     when (tab) {
+                         MainTab.DISCOVER -> {
+                             CommunityDiscoverScreen(
+                                 browse = discoverList,
+-<<<<<<< ours
+                                 hotTopics = feed.discoverHotTopics.ifEmpty { topics.filterNot { it.pinned }.take(5) },
+                                 isLoadingHot = feed.isLoadingDiscoverHot,
+-=======
+-                                hotTopics = discoverHotTopics.ifEmpty { topics.filterNot { it.pinned }.take(5) },
+-                                isLoadingHot = isLoadingDiscoverHot,
+->>>>>>> theirs
+                                 isAuthorized = isAuthorized,
+                                 onRefreshHot = ::refreshDiscoverHotTopics,
+                                 onSelectCategory = { catId -> selectCategoryExternally(catId) },
+                                 onSelectTag = { tag -> selectTagExternally(tag) },
+                                 onSelectTopic = { topic ->
+-<<<<<<< ours
+                                     if (switchHomeBeforeOpen) feed.currentTab = MainTab.HOME
+-=======
+-                                    if (switchHomeBeforeOpen) currentTab = MainTab.HOME
+->>>>>>> theirs
+                                     openTopic(topic)
+                                 },
+                                 onOpenGlobalSearch = ::openGlobalSearch,
+@@ -6793,7 +6449,6 @@
+                             focusPostFooter = focusFooter,
+                             categoryName = categoryName.orEmpty()
+                         )
+-<<<<<<< ours
+                     },
+                     onOpenTopic = { topic, returnSheet -> openTopic(topic, returnSheet = returnSheet) },
+                     onSelectTagExternally = ::selectTagExternally,
+@@ -6863,379 +6518,6 @@
+                     onFinishVerifyWaiters = ::finishVerifyWaiters,
+                     onCheckPassedConnection = { explicitRetry -> checkPassedConnection(explicitRetry = explicitRetry) },
+                     onLogoutConfirmed = {
+-=======
+-                    }
+-                }
+-
+-
+-                if (showAccountPreferencesSheet) {
+-                    val uname = currentUser?.username.orEmpty()
+-                    UserAccountPreferencesSheet(
+-                        username = uname,
+-                        onDismiss = { showAccountPreferencesSheet = false },
+-                        onOpenEditProfile = {
+-                            showAccountPreferencesSheet = false
+-                            editProfileRequest = EditProfileRequest(it)
+-                        },
+-                        onOpenWeb = ::openWebPage
+-                    )
+-                }
+-
+-                if (showAboutSheet) {
+-                    LindoAboutPage(
+-                        onDismiss = { showAboutSheet = false },
+-                        onOpenLink = { url ->
+-                            val ext = UserApiKeyAuthManager.openExternalUrlLauncher
+-                            if (ext != null) ext(url) else openWebPage(url)
+-                        },
+-                        onOpenDebugDiagnostics = { showDebugDiagnosticsSheet = true }
+-                    )
+-                }
+-
+-                pendingExternalLink?.let { assessment ->
+-                    ExternalLinkSafetyDialog(
+-                        assessment = assessment,
+-                        onDismiss = { pendingExternalLink = null },
+-                        onConfirm = { rememberHost ->
+-                            pendingExternalLink = null
+-                            if (rememberHost && assessment.canRememberHost && assessment.hostname.isNotEmpty()) {
+-                                LinuxDoSiteRules.rememberTrustedExternalHost(assessment.hostname)
+-                            }
+-                            val ext = UserApiKeyAuthManager.openExternalUrlLauncher
+-                            if (ext != null) ext(assessment.normalizedUrl)
+-                            else openWebPage(assessment.normalizedUrl)
+-                        }
+-                    )
+-                }
+-
+-                blockedExternalLinkNotice?.let { reason ->
+-                    LinDoConfirmDialog(
+-                        title = LinDoReaderCopy.EXTERNAL_LINK_RISKY_TITLE.text,
+-                        detail = reason,
+-                        confirmLabel = platformCopy("知道了", "Đã hiểu"),
+-                        onDismiss = { blockedExternalLinkNotice = null },
+-                        onConfirm = { blockedExternalLinkNotice = null }
+-                    )
+-                }
+-
+-                FeatureOverlay(feature, themeStyle, ::updateThemeStyle, ::openDiagnosticChat) { feature = null }
+-
+-                val pendingMobileUpdate = if (AppUpdateManager.betaDialogVisible) {
+-                    AppUpdateManager.betaUpdateInfo
+-                } else {
+-                    AppUpdateManager.latestInfo
+-                }
+-                if ((AppUpdateManager.dialogVisible || AppUpdateManager.betaDialogVisible) && pendingMobileUpdate != null) {
+-                    LindoAppUpdateDialog(
+-                        info = pendingMobileUpdate,
+-                        onOpenExternalUrl = { targetUrl ->
+-                            UserApiKeyAuthManager.openExternalUrlLauncher?.invoke(targetUrl)
+-                                ?: openSmartUrl(targetUrl)
+-                        }
+-                    )
+-                }
+-
+-                if (showDebugDiagnosticsSheet) {
+-                    DebugDiagnosticsSheet(
+-                        onChat = ::openDiagnosticChat,
+-                        onDismiss = { showDebugDiagnosticsSheet = false }
+-                    )
+-                }
+-
+-                if (isAuthorized && (showPrivateMessagesSheet || mobileDetailReturnSheet is MobileDetailReturnSheet.PrivateMessages)) {
+-                    val uname = fullUserProfile?.username ?: currentUser?.username.orEmpty()
+-                    val browse = remember(listSession, searchOwner, uname) { MailboxList(pmStart?.takeIf { it.owner == uname }) }
+-                    if (showPrivateMessagesSheet) UserPrivateMessagesSheet(
+-                        browse = browse,
+-                        username = uname,
+-                        initialRecipient = pmInitialRecipient,
+-                        start = pmStart?.takeIf { it.owner == uname },
+-                        initialDraft = pmInitialDraft,
+-                        onDismiss = {
+-                            showPrivateMessagesSheet = false
+-                            pmStart = null
+-                            pmInitialRecipient = null
+-                            pmInitialDraft = null
+-                        },
+-                        onSelectMessageTopic = { topic, box ->
+-                            showPrivateMessagesSheet = false
+-                            pmStart = null
+-                            pmInitialRecipient = null
+-                            pmInitialDraft = null
+-                            inspectedUsername = null
+-                            openTopic(topic, returnSheet = MobileDetailReturnSheet.PrivateMessages(uname, box))
+-                        }
+-                    )
+-                }
+-
+-                if (showBadgesCenterSheet) {
+-                    val selfUsername = fullUserProfile?.username ?: currentUser?.username
+-                    val isSelfBadges = badgesCenterUsername == null ||
+-                        (!selfUsername.isNullOrBlank() && badgesCenterUsername.equals(selfUsername, ignoreCase = true))
+-                    CommunityBadgesSheet(
+-                        targetUsername = badgesCenterUsername ?: fullUserProfile?.username ?: currentUser?.username.orEmpty(),
+-                        currentUserTitle = if (isSelfBadges) fullUserProfile?.title ?: currentUser?.userTitle.orEmpty() else "",
+-                        initialEarnedBadges = if (isSelfBadges) fullUserProfile?.badges.orEmpty() else emptyList(),
+-                        initialEarnedCount = if (isSelfBadges) {
+-                            fullUserProfile?.badgeCount?.coerceAtLeast(fullUserProfile?.badges?.distinctBy { it.id }?.size ?: 0) ?: 0
+-                        } else 0,
+-                        onEarnedCountResolved = { distinctCount ->
+-                            if (isSelfBadges && distinctCount > 0) {
+-                                fullUserProfile = fullUserProfile?.let { p ->
+-                                    if (p.badgeCount != distinctCount) p.copy(badgeCount = distinctCount) else p
+-                                }
+-                            }
+-                        },
+-                        onDismiss = { showBadgesCenterSheet = false },
+-                        onInspectBadge = { badge ->
+-                            inspectedBadge = badge
+-                        }
+-                    )
+-                }
+-
+-                if (showCreateTopicSheet) {
+-                    CreateTopicModalSheet(
+-                        initialCategoryId = pendingNewTopicDraft?.categoryId ?: selectedCategoryId ?: 4,
+-                        initialDraft = pendingNewTopicDraft,
+-                        onDismiss = {
+-                            showCreateTopicSheet = false
+-                            pendingNewTopicDraft = null
+-                        },
+-                        onOpenPendingReview = {
+-                            showCreateTopicSheet = false
+-                            pendingNewTopicDraft = null
+-                            activitiesInitialTab = UserActionFilterTab.PENDING
+-                            showActivitiesSheet = true
+-                        },
+-                        onTopicCreated = { newTopicId, title ->
+-                            showCreateTopicSheet = false
+-                            pendingNewTopicDraft = null
+-                            loadTopics(currentSort, selectedCategoryId)
+-                            openTopicById(newTopicId, title)
+-                        }
+-                    )
+-                }
+-
+-                pendingEditDraft?.let { draft ->
+-                    LinDoPendingEditDraftOverlay(
+-                        draft = draft,
+-                        topics = topics,
+-                        activeTopicSummary = activeTopicSummary,
+-                        activeTopicDetail = activeTopicDetail,
+-                        scope = scope,
+-                        onDismiss = { pendingEditDraft = null },
+-                        onUpdateTopics = { topics = it },
+-                        onUpdateActiveSummary = { activeTopicSummary = it },
+-                        onUpdateActiveDetail = { activeTopicDetail = it },
+-                        onOpenTopicById = { tid, fallbackTitle, targetFloor ->
+-                            openTopicById(
+-                                topicId = tid,
+-                                fallbackTitle = fallbackTitle,
+-                                targetPostNumber = targetFloor
+-                            )
+-                        }
+-                    )
+-                }
+-
+-                val cardOwner = inspectedUsername ?: (mobileDetailReturnSheet as? MobileDetailReturnSheet.UserProfile)?.username
+-                cardOwner?.let { uname ->
+-                    val browse = remember(listSession, searchOwner, uname) { ProfileActivityList() }
+-                    if (inspectedUsername != null) PublicUserCardSheet(
+-                        browse = browse,
+-                        username = uname,
+-                        currentUsername = fullUserProfile?.username ?: currentUser?.username.orEmpty(),
+-                        onDismiss = {
+-                            inspectedUsername = null
+-                            if (returnToGlobalSearchAfterInspect) {
+-                                returnToGlobalSearchAfterInspect = false
+-                                showGlobalSearchSheet = true
+-                            }
+-                        },
+-                        onSendPrivateMessage = { targetUser ->
+-                            if (isAuthorized) {
+-                                inspectedUsername = null
+-                                returnToGlobalSearchAfterInspect = false
+-                                pmInitialDraft = null
+-                                pmInitialRecipient = targetUser
+-                                showPrivateMessagesSheet = true
+-                            } else {
+-                                guestReturn.privateRecipient = targetUser
+-                                requestGuestLogin(
+-                                    title = LinDoAuthCopy.GUEST_PRIVATE_MESSAGE_TITLE.text,
+-                                    subtitle = LinDoAuthCopy.GUEST_PRIVATE_MESSAGE_SUBTITLE.format(targetUser)
+-                                )
+-                            }
+-                        },
+-                        onStartDirectChat = { targetUser ->
+-                            if (!isAuthorized) {
+-                                guestReturn.directChatRecipient = targetUser
+-                                requestGuestLogin(
+-                                    title = platformCopy("登录后发起一对一聊天", "Đăng nhập để trò chuyện riêng"),
+-                                    subtitle = platformCopy("登录 LINUX DO 账号，与 @$targetUser 实时聊天", "Đăng nhập tài khoản LINUX DO để trò chuyện trực tiếp với @$targetUser")
+-                                )
+-                                Result.success(Unit)
+-                            } else {
+-                                val cached = community.channels.orEmpty().firstOrNull {
+-                                    it.direct && it.peer.equals(targetUser, ignoreCase = true)
+-                                }
+-                                if (cached != null) {
+-                                    inspectedUsername = null
+-                                    returnToGlobalSearchAfterInspect = false
+-                                    community.openDirectChannel(cached)
+-                                    Result.success(Unit)
+-                                } else {
+-                                    runCatching { LinuxDoRepository.openOrCreateDirectChatChannel(targetUser) }
+-                                        .map { created ->
+-                                            inspectedUsername = null
+-                                            returnToGlobalSearchAfterInspect = false
+-                                            community.openDirectChannel(created)
+-                                        }
+-                                }
+-                            }
+-                        },
+-                        onSelectTopicId = { tid, title, postNum ->
+-                            inspectedUsername = null
+-                            returnToGlobalSearchAfterInspect = false
+-                            openTopicById(tid, title, postNum, returnSheet = MobileDetailReturnSheet.UserProfile(uname))
+-                        },
+-                        onInspectBadge = { badge ->
+-                            inspectedBadge = badge
+-                        },
+-                        onOpenUserBadges = { targetUser ->
+-                            inspectedUsername = null
+-                            returnToGlobalSearchAfterInspect = false
+-                            badgesCenterUsername = targetUser
+-                            showBadgesCenterSheet = true
+-                        },
+-                        onOpenWebUrl = { url -> openSmartUrl(url, returnSheet = MobileDetailReturnSheet.UserProfile(uname)) }
+-                    )
+-                }
+-
+-                inspectedBadge?.let { badge ->
+-                    BadgeDetailBottomSheet(
+-                        badge = badge,
+-                        currentUsername = fullUserProfile?.username ?: currentUser?.username.orEmpty(),
+-                        currentUserTitle = fullUserProfile?.title ?: currentUser?.userTitle.orEmpty(),
+-                        isAuthorized = isAuthorized,
+-                        onDismiss = { inspectedBadge = null },
+-                        onTitleUpdated = { syncUserProfile(force = true) }
+-                    )
+-                }
+-
+-                guestLoginPrompt?.let { prompt ->
+-                    GuestLoginGuideSheet(
+-                        prompt = prompt,
+-                        onPrimaryWebLogin = ::triggerPrimaryLogin,
+-                        onBrowserOneClickAuth = {
+-                            triggerBrowserOneClickLogin()
+-                        },
+-                        onScanQrLogin = {
+-                            guestLoginPrompt = null
+-                            openQrLoginInstead()
+-                        },
+-                        onOpenSavedAccounts = (::openAccountManagement).takeIf { SavedAccounts.accounts.isNotEmpty() },
+-                        onDismiss = { guestReturn.clear(); guestLoginPrompt = null }
+-                    )
+-                }
+-
+-                if (showCloseAllTabsConfirm) {
+-                    val tabCount = openTabs?.topics?.size ?: 0
+-                    LinDoConfirmDialog(
+-                        title = platformCopy("关闭全部已打开帖子？", "Đóng tất cả bài viết đang mở?"),
+-                        detail = platformCopy("部分已打开帖子存在未提交草稿（关闭标签不会删除草稿箱记录），确认关闭全部 $tabCount 篇帖子吗？", "Một số bài đang mở có bản nháp chưa gửi (đóng thẻ không xóa bản nháp đã lưu). Đóng cả $tabCount bài?"),
+-                        confirmLabel = platformCopy("关闭全部", "Đóng tất cả"),
+-                        onDismiss = { showCloseAllTabsConfirm = false },
+-                        onConfirm = {
+-                            showCloseAllTabsConfirm = false
+-                            performCloseAllTopics()
+-                        }
+-                    )
+-                }
+-
+-                if (showAuthSheet && !authCompleting && !SavedAccounts.busy) {
+-                    UserApiKeyAuthSheet(
+-                        isAuthorized = isAuthorized,
+-                        currentUser = currentUser,
+-                        authStatusHint = authStatusHint,
+-                        onRequestGuestLogin = ::showLoginOptions,
+-                        onPrimaryWebLogin = {
+-                            triggerPrimaryLogin()
+-                        },
+-                        onBrowserOneClickAuth = {
+-                            if (isAuthorized) addAccount(browser = true) else triggerBrowserOneClickLogin()
+-                        },
+-                        onAddAccount = { addAccount() },
+-                        onSelectAccount = ::selectSavedAccount,
+-                        onScanQrLogin = {
+-                            showAuthSheet = false
+-                            openQrLoginInstead()
+-                        },
+-                        onGenerateQrLogin = {
+-                            showAuthSheet = false
+-                            qrLoginSheetMode = QrLoginMode.GENERATE
+-                        },
+-                        onLogout = {
+-                            showLogoutConfirm = true
+-                            showAuthSheet = false
+-                        },
+-                        onDismiss = { guestReturn.clear(); showAuthSheet = false }
+-                    )
+-                }
+-
+-                if (showSiteVerifySheet && !authCompleting) {
+-                    SiteVerificationSheet(
+-                        restoreVersionProvider = { siteVerificationRestoreVersion },
+-                        onOpenBrowserVerify = {
+-                            showSiteVerifySheet = false
+-
+-                            PlatformWebLoginHost.armOneShotForceRefresh(false)
+-                            if (hasEmbeddedWebLogin) {
+-                                openEmbeddedPage(pendingVerifyTargetUrl)
+-                            } else {
+-                                UserApiKeyAuthManager.startBrowserOneClickAuth()
+-                            }
+-                        },
+-                        onRetryVerified = { versionBeforeVerify ->
+-                            showSiteVerifySheet = false
+-                            PlatformSessionRecovery.preferredVerifyPageUrl = null
+-
+-                            PlatformWebLoginHost.armOneShotForceRefresh(false)
+-                            PlatformSessionRecovery.verifying = false
+-                            PlatformSessionRecovery.verifyPillVisible = false
+-                            do_.linux.lindo.core.network.NetworkPolicyEngine.clearVerifyAttentionAndSnooze()
+-                            do_.linux.lindo.core.network.NetworkPolicyEngine.cf429Classifier.reset()
+-                            if (verifyWaiters.isEmpty()) {
+-                                do_.linux.lindo.core.network.NetworkPolicyEngine.noteVerifyPassedForLoop()
+-                            }
+-                            LinuxDoRepository.clearChallengeCooldown()
+-                            LinuxDoRepository.clearLocalChallengeRateLimitCooldown()
+-                            LinuxDoRepository.armPostVerifyBackgroundQuietWindow()
+-                            lastSiteVerifiedAtMs = System.currentTimeMillis()
+-                            verificationFeedbackNotice = platformCopy("安全验证已刷新", "Đã làm mới xác minh bảo mật")
+-                            if (!hasEmbeddedWebLogin || siteVerificationRestoreVersion == versionBeforeVerify) {
+-                                finishVerifyWaiters(VerificationDialogResult.Passed)
+-                                siteVerificationRestoreVersion++
+-                            }
+-                        },
+-                        onDismiss = {
+-                            showSiteVerifySheet = false
+-                            PlatformSessionRecovery.preferredVerifyPageUrl = null
+-                            if (!hasEmbeddedWebLogin) finishVerifyWaiters(VerificationDialogResult.Dismissed)
+-                            PlatformSessionRecovery.verifying = false
+-                            do_.linux.lindo.core.network.NetworkPolicyEngine.recordUserDismissedVerify()
+-                            PlatformSessionRecovery.verifyPillVisible = true
+-                            verificationFeedbackNotice = PlatformSessionRecovery.verificationMessage?.takeIf { it.isNotBlank() }
+-                        }
+-                    )
+-                }
+-
+-                if (showLogoutConfirm) LinDoConfirmDialog(
+-                    title = LinDoAuthCopy.CONFIRM_LOGOUT_TITLE.text,
+-                    confirmLabel = LinDoAuthCopy.CONFIRM_LOGOUT_ACTION.text,
+-                    destructive = true,
+-                    onDismiss = { showLogoutConfirm = false }, onConfirm = {
+-                        showLogoutConfirm = false
+->>>>>>> theirs
+                         wasAuthorized = false
+                         lastAuthenticatedUsername = null
+                         sessionExpiredBannerUser = null
+@@ -7282,141 +6564,6 @@
+                         if ((isWideLayout || feed.mobileShowingDetail) && feed.activeTopicDetail?.loadError != null && feed.activeTopicSummary != null) {
+                             openTopic(feed.activeTopicSummary!!, feed.activeTargetPostNumber, isManualRetry = true)
+                         }
+-<<<<<<< ours
+-=======
+-                    )
+-                }
+-
+-                // 内置全屏安全 WebView 弹层置于所有全屏 Sheet 最顶层，并注册 LIFO 返回键拦截 (C6)
+-                activeWebLoginUrl?.let { loginUrl ->
+-                    val generation = embeddedPageGeneration
+-                    androidx.compose.runtime.key(generation) {
+-                        DisposableEffect(loginUrl) {
+-                            val remove = BackNavigationBridge.pushInterceptor { closeWebPage() }
+-                            onDispose { remove() }
+-                        }
+-                        val renderer = PlatformWebLoginHost.webLoginRenderer
+-                        if (renderer != null) {
+-                            renderer(
+-                                loginUrl,
+-                                { if (activeWebLoginUrl == loginUrl && generation == embeddedPageGeneration) closeWebPage() },
+-                                success@{
+-                                    if (activeWebLoginUrl != loginUrl || generation != embeddedPageGeneration) return@success
+-                                    val wasAlreadyAuth = wasAuthorized
+-                                    val pagePurpose = do_.linux.lindo.core.network.webPagePurpose(loginUrl)
+-                                    val completingLogin = pagePurpose == do_.linux.lindo.core.network.WebPagePurpose.LOGIN
+-                                    val completingVerify = pagePurpose == do_.linux.lindo.core.network.WebPagePurpose.VERIFICATION
+-                                    activeWebLoginUrl = null
+-
+-                                    PlatformWebLoginHost.armOneShotForceRefresh(false)
+-                                    do_.linux.lindo.core.network.NetworkPolicyEngine.clearVerifyAttentionAndSnooze()
+-                                    PlatformSessionRecovery.verifying = false
+-                                    PlatformSessionRecovery.verifyPillVisible = false
+-                                    if (completingVerify) {
+-                                        lastSiteVerifiedAtMs = System.currentTimeMillis()
+-                                        val hadVerifyWaiters = verifyWaiters.isNotEmpty()
+-                                        if (!hadVerifyWaiters) {
+-                                            do_.linux.lindo.core.network.NetworkPolicyEngine.noteVerifyPassedForLoop()
+-                                        }
+-                                        if (PlatformSessionRecovery.checkForumConnection != null) {
+-                                            showSiteVerifySheet = false
+-                                            PlatformSessionRecovery.forumConnection.clearIfNotChecking()
+-                                            verificationFeedbackNotice = null
+-                                            checkPassedConnection(explicitRetry = false)
+-                                        } else {
+-                                            do_.linux.lindo.core.network.NetworkPolicyEngine.cf429Classifier.reset()
+-                                            do_.linux.lindo.core.network.NetworkPolicyEngine.backgroundChallengeTracker.reset()
+-                                            LinuxDoRepository.clearChallengeCooldown()
+-                                            LinuxDoRepository.clearLocalChallengeRateLimitCooldown()
+-                                            LinuxDoRepository.armPostVerifyBackgroundQuietWindow()
+-                                            verificationFeedbackNotice = platformCopy("安全验证已刷新", "Đã làm mới xác minh bảo mật")
+-                                            // Complete awaiting verifyInteractiveChallengeSession() waiters BEFORE unmounting
+-                                            // the sheet so awaitEmbeddedVerificationModal() receives Passed instead of CancellationException.
+-                                            finishVerifyWaiters(VerificationDialogResult.Passed)
+-                                            showSiteVerifySheet = false
+-                                            if (hadVerifyWaiters) {
+-                                                // Wait for verifyInteractiveChallengeSession()'s NonCancellable cookie sync and
+-                                                // VerifyCoordinator.finishFlight() before broadcasting restore version to readers.
+-                                                scope.launch {
+-                                                    kotlinx.coroutines.withTimeoutOrNull(3_000L) {
+-                                                        while (do_.linux.lindo.core.network.NetworkPolicyEngine.verifyCoordinator.isActive()) {
+-                                                            delay(25L)
+-                                                        }
+-                                                    }
+-                                                    community.syncFromCoordinatorIfBound()
+-                                                    LinuxDoRepository.drainPendingNotificationReadsAsync()
+-                                                    LinuxDoRepository.drainPendingChatReadsAsync(community.owner)
+-                                                    siteVerificationRestoreVersion++
+-                                                }
+-                                            } else {
+-                                                community.syncFromCoordinatorIfBound()
+-                                                LinuxDoRepository.drainPendingNotificationReadsAsync()
+-                                                LinuxDoRepository.drainPendingChatReadsAsync(community.owner)
+-                                                siteVerificationRestoreVersion++
+-                                            }
+-                                        }
+-                                        return@success
+-                                    }
+-                                    finishVerifyWaiters(VerificationDialogResult.Passed)
+-                                    if (completingLogin && UserApiKeyAuthManager.isAuthorized()) {
+-                                        LinuxDoRepository.armPostVerifyBackgroundQuietWindow()
+-                                        windowOtp?.let(LinuxDoRepository::completeQrLogin)
+-                                        windowOtp = null
+-                                        if (wasAlreadyAuth || (activeTopicSummary == null && !isGuestMode)) {
+-                                            currentTab = MainTab.HOME
+-                                            LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "WebLogin", "已关闭登录页并返回首页")
+-                                            mobileShowingDetail = false
+-                                            mobileDetailReturnSheet = null
+-                                            activeTopicSummary = null
+-                                            activeTopicDetail = null
+-                                            activeTargetPostNumber = null
+-                                            collapseEmptyReaderPane()
+-                                        } else {
+-                                            LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "WebLogin", "已关闭登录页并保留当前阅读话题")
+-                                        }
+-                                    }
+-                                    if (UserApiKeyAuthManager.isAuthorized()) {
+-                                        showAuthSheet = false
+-                                        showSiteVerifySheet = false
+-                                        guestLoginPrompt = null
+-                                        authStatusHint = null
+-                                        isGuestMode = false
+-                                    }
+-                                    authVersion++
+-                                    scope.launch {
+-                                        LinuxDoRepository.prepareForManualRecovery()
+-                                        siteVerificationRestoreVersion++
+-                                        networkRestoreVersion++
+-                                        if (wasAlreadyAuth) {
+-                                            loadTopics(currentSort, selectedCategoryId, selectedTag, currentTopPeriod, isManualRefresh = true)
+-                                            if (currentTab == MainTab.PROFILE) syncUserProfile(force = true)
+-                                        }
+-                                        if ((isWideLayout || mobileShowingDetail) && activeTopicDetail?.loadError != null && activeTopicSummary != null) {
+-                                            openTopic(activeTopicSummary!!, activeTargetPostNumber, isManualRetry = true)
+-                                        }
+-                                    }
+-                                },
+-                                noChallenge@{
+-                                    if (activeWebLoginUrl != loginUrl || generation != embeddedPageGeneration) return@noChallenge
+-                                    activeWebLoginUrl = null
+-                                    showSiteVerifySheet = false
+-                                    verificationFeedbackNotice = null
+-                                    PlatformWebLoginHost.armOneShotForceRefresh(false)
+-                                    PlatformSessionRecovery.returnFromUnchallengedPage()
+-                                    finishVerifyWaiters(VerificationDialogResult.OriginReachedWithoutChallenge)
+-                                }
+-                            )
+-                        }
+-                    }
+-                }
+-                if ((authCompleting || SavedAccounts.busy) && activeWebLoginUrl == null) {
+-                    Box(Modifier.fillMaxSize().background(palette.canvas)
+-                        .testTag("auth_completion_loading")
+-                        .pointerInput(Unit) {
+-                            awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
+-                        }, contentAlignment = Alignment.Center) {
+-                        LinDoLoadingIndicator(label = if (SavedAccounts.busy) platformCopy("切换中", "Chuyển đổi") else platformCopy("登录中", "Đang đăng nhập"))
+->>>>>>> theirs
+                     }
+                 )
+             }
+@@ -9349,17 +8496,12 @@
+     val palette = LocalPalette.current
+     val density = LocalDensity.current
+     val isCompact = isCompactFeed
+-<<<<<<< ours
++    val translatedTopicTitles = remember { mutableStateMapOf<Int, String>() }
++    val translatedTopicExcerpts = remember { mutableStateMapOf<Int, String>() }
+     val pinnedTopics = remember(topics, selectedCategoryId, selectedTag, searchQuery, currentSort, latestSubFilter) {
+         if (selectedCategoryId == null && selectedTag == null && searchQuery.isBlank() &&
+             currentSort == FeedSortFilter.LATEST && latestSubFilter == LatestFeedSubFilter.ACTIVITY
+         ) {
+-=======
+-    val translatedTopicTitles = remember { mutableStateMapOf<Int, String>() }
+-    val translatedTopicExcerpts = remember { mutableStateMapOf<Int, String>() }
+-    val pinnedTopics = remember(topics, selectedCategoryId, selectedTag, searchQuery, currentSort) {
+-        if (selectedCategoryId == null && selectedTag == null && searchQuery.isBlank() && currentSort == FeedSortFilter.LATEST) {
+->>>>>>> theirs
+             topics.filter { it.pinned }
+         } else {
+             emptyList()
+@@ -24674,77 +23816,6 @@
+                             openedResults = openedResults + resultKey
+                             onSelectResult(item.topicId, item.title, item.postNumber)
+                         }
+-<<<<<<< ours
+-=======
+-                        Spacer(modifier = Modifier.height(7.dp))
+-                        Text(
+-                            text = item.title,
+-                            modifier = Modifier.fillMaxWidth().semantics { if (opened) stateDescription = platformCopy("已浏览", "Đã xem") },
+-                            fontSize = 15.2.sp,
+-                            fontWeight = FontWeight.SemiBold,
+-                            color = if (opened) palette.inkSecondary else palette.inkPrimary,
+-                            maxLines = 2,
+-                            overflow = TextOverflow.Ellipsis
+-                        )
+-                        if (item.blurb.isNotBlank()) {
+-                            Spacer(modifier = Modifier.height(4.dp))
+-                            Text(
+-                                text = item.blurb,
+-                                fontSize = 12.6.sp,
+-                                color = palette.inkSecondary,
+-                                lineHeight = 18.sp,
+-                                maxLines = 2,
+-                                overflow = TextOverflow.Ellipsis
+-                            )
+-                        }
+-                        if (item.likeCount > 0 || item.postsCount > 1) {
+-                            Spacer(modifier = Modifier.height(7.dp))
+-                            Row(
+-                                verticalAlignment = Alignment.CenterVertically,
+-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+-                            ) {
+-                                if (item.likeCount > 0) {
+-                                    Row(
+-                                        verticalAlignment = Alignment.CenterVertically,
+-                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+-                                    ) {
+-                                        Icon(
+-                                            imageVector = LinDoIcons.Heart,
+-                                            contentDescription = null,
+-                                            modifier = Modifier.size(12.dp),
+-                                            tint = palette.inkTertiary
+-                                        )
+-                                        Text(
+-                                            text = "${item.likeCount}",
+-                                            fontSize = 11.2.sp,
+-                                            color = palette.inkTertiary
+-                                        )
+-                                    }
+-                                }
+-                                Row(
+-                                    verticalAlignment = Alignment.CenterVertically,
+-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+-                                ) {
+-                                    Icon(
+-                                        imageVector = LinDoIcons.MessageCircle,
+-                                        contentDescription = null,
+-                                        modifier = Modifier.size(12.dp),
+-                                        tint = palette.inkTertiary
+-                                    )
+-                                    Text(
+-                                        text = LinDoFeedCopy.SEARCH_DISCUSSIONS_COUNT.format(item.postsCount),
+-                                        fontSize = 11.2.sp,
+-                                        color = palette.inkTertiary
+-                                    )
+-                                }
+-                            }
+-                        }
+-                    }
+-                    HorizontalDivider(
+-                        modifier = Modifier.padding(horizontal = 16.dp),
+-                        thickness = 0.5.dp,
+-                        color = palette.hairline
+->>>>>>> theirs
+                     )
+                 }
+ 
+--- a/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/LinDoMascot.kt
++++ b/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/LinDoMascot.kt
+@@ -574,30 +574,7 @@
+         else -> null
+     }
+     val offerRefreshAlongsideVerify = (offerDualVerifyAndRetry || isSiteVerify) && onRetry != null
+-<<<<<<< ours
+     val effectiveSecondaryLabel = if (offerRefreshAlongsideVerify && secondaryActionLabel == null) actionLabel else secondaryActionLabel
+-=======
+-    val isConnectionOrTimeoutFailure = errorKind == UiErrorKind.TRANSIENT_RECOVERABLE &&
+-        !hasActiveCountdown &&
+-        !displayMessage.contains("频繁") &&
+-        !displayMessage.contains(platformCopy("限流", "Giới hạn tần suất"))
+-    val offerSmartEchRecovery = state == LinDoMascotState.NetworkError &&
+-        isConnectionOrTimeoutFailure &&
+-        !isPermissionOrAuth &&
+-        !isSiteVerify &&
+-        !offerDualVerifyAndRetry &&
+-        onRetry != null &&
+-        secondaryActionLabel == null &&
+-        do_.linux.lindo.core.network.AndroidVerificationEnginePolicy.canOfferSmartAutoRecovery(
+-            do_.linux.lindo.core.network.EchRoutingPolicy.snapshot,
+-            do_.linux.lindo.core.network.EchRoutingPolicy.mode
+-        )
+-    val effectiveSecondaryLabel = when {
+-        offerRefreshAlongsideVerify && secondaryActionLabel == null -> actionLabel
+-        offerSmartEchRecovery -> platformCopy("开启智能推荐并重试", "Bật đề xuất thông minh và thử lại")
+-        else -> secondaryActionLabel
+-    }
+->>>>>>> theirs
+     val effectiveSecondaryIcon = if (offerRefreshAlongsideVerify && secondaryActionLabel == null && showActionIcon) LinDoIcons.Refresh else null
+     val effectiveSecondaryAction: (() -> Unit)? = if (offerRefreshAlongsideVerify && secondaryActionLabel == null) onRetry else onSecondaryAction
+     Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+@@ -614,89 +591,6 @@
+             emphasizeSecondaryAction = false,
+             onSecondaryAction = effectiveSecondaryAction
+         )
+-<<<<<<< ours
+-=======
+-        if (showLoopGuidance) {
+-            Spacer(Modifier.height(10.dp))
+-            ChallengeLoopGuidanceNotice(compact = false)
+-        }
+-    }
+-}
+-
+-private const val VERIFY_LOOP_GUIDE_URL = "https://lucaslus.github.io/LinDo/docs/verification/#proxy-verify-loop"
+-
+-@Composable
+-internal fun ChallengeLoopGuidanceNotice(
+-    compact: Boolean = false,
+-    modifier: Modifier = Modifier
+-) {
+-    val palette = LocalPalette.current
+-    val openWeb = LocalOpenInAppWebUrl.current
+-    val env = NetworkPolicyEngine.currentChallengeLoopNetworkEnv()
+-    val hintText = when (env) {
+-        ChallengeLoopNetworkEnv.SIDE_ROUTER_FAKE_IP,
+-        ChallengeLoopNetworkEnv.LOCAL_VPN,
+-        ChallengeLoopNetworkEnv.SYSTEM_PROXY ->
+-            platformCopy("近期多次触发安全验证，当前网络出口可能波动，建议切换更稳定的网络节点或稍后再试。", "Gần đây liên tục kích hoạt xác minh bảo mật, cổng mạng hiện tại có thể chập chờn, nên đổi nút mạng ổn định hơn hoặc thử lại sau.")
+-        ChallengeLoopNetworkEnv.DIRECT ->
+-            if (do_.linux.lindo.core.network.EchRoutingPolicy.snapshot.active) {
+-                platformCopy("近期多次触发安全验证。已自动为您切换直连边缘节点，建议稍缓连续刷新；若仍反复出现，可导出诊断日志以便排查。", "Gần đây liên tục kích hoạt xác minh bảo mật. Đã tự chuyển sang nút biên kết nối trực tiếp, nên hãm việc làm mới liên tục; nếu vẫn tái diễn, có thể xuất nhật ký chẩn đoán để kiểm tra.")
+-            } else {
+-                platformCopy("近期多次触发安全验证，建议稍缓连续刷新或切换网络；若仍反复出现，可导出诊断日志以便排查。", "Gần đây liên tục kích hoạt xác minh bảo mật, nên hãm làm mới liên tục hoặc đổi mạng; nếu vẫn tái diễn, có thể xuất nhật ký chẩn đoán để kiểm tra.")
+-            }
+-    }
+-    Column(
+-        modifier = modifier
+-            .fillMaxWidth()
+-            .padding(horizontal = if (compact) 12.dp else 16.dp, vertical = if (compact) 6.dp else 0.dp)
+-            .clip(RoundedCornerShape(12.dp))
+-            .background(palette.subtleSurface)
+-            .border(0.6.dp, palette.hairline, RoundedCornerShape(12.dp))
+-            .padding(horizontal = 12.dp, vertical = 10.dp),
+-        verticalArrangement = Arrangement.spacedBy(6.dp)
+-    ) {
+-        Text(
+-            text = hintText,
+-            fontSize = 12.sp,
+-            lineHeight = 17.sp,
+-            color = palette.inkSecondary
+-        )
+-        Row(
+-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+-            verticalAlignment = Alignment.CenterVertically
+-        ) {
+-            TextButton(
+-                onClick = {
+-                    val external = UserApiKeyAuthManager.openExternalUrlLauncher
+-                    if (external != null) {
+-                        external(VERIFY_LOOP_GUIDE_URL)
+-                    } else {
+-                        openWeb?.invoke(VERIFY_LOOP_GUIDE_URL)
+-                    }
+-                },
+-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+-                modifier = Modifier.heightIn(min = 28.dp)
+-            ) {
+-                Text(
+-                    text = platformCopy("查看排查方法", "Xem cách khắc phục"),
+-                    fontSize = 12.sp,
+-                    fontWeight = FontWeight.SemiBold,
+-                    color = palette.activeChipText
+-                )
+-            }
+-            TextButton(
+-                onClick = { NetworkPolicyEngine.dismissChallengeLoopHint() },
+-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+-                modifier = Modifier.heightIn(min = 28.dp)
+-            ) {
+-                Text(
+-                    text = platformCopy("不再提示", "Không nhắc lại"),
+-                    fontSize = 12.sp,
+-                    color = palette.inkTertiary
+-                )
+-            }
+-        }
+->>>>>>> theirs
+     }
+ }
+ 
+--- a/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/LindoAboutPage.kt
++++ b/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/LindoAboutPage.kt
+@@ -52,18 +52,11 @@
+                                 ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+                             } else null
+                         }
+-<<<<<<< ours
+                         LinDoIconArtworkImage(
+                             artwork = displayedArtwork,
+                             modifier = Modifier.size(if (!displayedArtwork.isMascot) 64.dp else 76.dp),
+                             contentDescription = displayedArtwork.description,
+                             respectHideMascot = false,
+-=======
+-                        Image(
+-                            painterResource(if (hideMascot) Res.drawable.lindo_linuxdo_mark else Res.drawable.lindo_brand_mark),
+-                            if (hideMascot) "Lindo LOGO" else platformCopy("Lindo 零度娘 LOGO", "Logo Lindo và linh vật"),
+-                            Modifier.size(if (hideMascot) 64.dp else 76.dp),
+->>>>>>> theirs
+                             colorFilter = monochromeFilter
+                         )
+                         Spacer(Modifier.height(14.dp))
+--- a/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/MessagesCenterControls.kt
++++ b/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/MessagesCenterControls.kt
+@@ -62,13 +62,8 @@
+             .background(badgeColor, shape)
+             .padding(horizontal = if (count < 10) 4.dp else 4.5.dp)
+             .semantics {
+-<<<<<<< ours
+-                contentDescription = "有未读$label"
+-                stateDescription = "$valueText 条未读"
+-=======
+-                contentDescription = platformCopy("有未读聊天", "Có trò chuyện chưa đọc")
+-                stateDescription = platformCopy("$label 条未读", "$label chưa đọc")
+->>>>>>> theirs
++                contentDescription = platformCopy("有未读$label", "Có $label chưa đọc")
++                stateDescription = platformCopy("$valueText 条未读", "$valueText chưa đọc")
+             },
+         contentAlignment = Alignment.Center
+     ) {
+--- a/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/QrLoginSheet.kt
++++ b/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/QrLoginSheet.kt
+@@ -221,11 +221,7 @@
+ 
+     LinDoFullScreenPage(onBack = onDismiss, containerColor = palette.cardSurface) {
+         LinDoPageTopBar(
+-<<<<<<< ours
+-            title = if (mode == QrLoginMode.GENERATE) "登录二维码" else "扫码 / 口令登录",
+-=======
+-            title = if (isAuthorized) platformCopy("登录二维码", "Mã QR đăng nhập") else platformCopy("扫码 / 口令登录", "Đăng nhập bằng mã QR hoặc mã đăng nhập"),
+->>>>>>> theirs
++            title = if (mode == QrLoginMode.GENERATE) platformCopy("登录二维码", "Mã QR đăng nhập") else platformCopy("扫码 / 口令登录", "Đăng nhập bằng mã QR hoặc mã đăng nhập"),
+             onBack = onDismiss
+         )
+         HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+@@ -237,55 +233,6 @@
+                 .padding(horizontal = 24.dp, vertical = 18.dp),
+             horizontalAlignment = Alignment.CenterHorizontally
+         ) {
+-<<<<<<< ours
+-=======
+-            if (isAuthorized) {
+-                Row(
+-                    modifier = Modifier
+-                        .widthIn(max = 360.dp)
+-                        .fillMaxWidth()
+-                        .clip(RoundedCornerShape(12.dp))
+-                        .background(palette.subtleSurface)
+-                        .border(0.5.dp, palette.hairline, RoundedCornerShape(12.dp))
+-                        .padding(3.dp),
+-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+-                ) {
+-                    val tabs = listOf(
+-                        QrLoginMode.GENERATE to platformCopy("生成登录码", "Tạo mã đăng nhập"),
+-                        QrLoginMode.REDEEM to platformCopy("扫码 / 口令", "Quét mã / Nhập mã")
+-                    )
+-                    tabs.forEach { (tabMode, label) ->
+-                        val selected = mode == tabMode
+-                        Box(
+-                            modifier = Modifier
+-                                .weight(1f)
+-                                .height(36.dp)
+-                                .clip(RoundedCornerShape(9.dp))
+-                                .background(if (selected) palette.cardSurface else Color.Transparent)
+-                                .semantics { role = Role.Tab }
+-                                .clickable {
+-                                    redeemError = null
+-                                    if (tabMode == QrLoginMode.REDEEM) {
+-                                        redeemTab = QrRedeemTab.TOKEN
+-                                    }
+-                                    mode = tabMode
+-                                },
+-                            contentAlignment = Alignment.Center
+-                        ) {
+-                            Text(
+-                                text = label,
+-                                fontSize = 13.5.sp,
+-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+-                                color = if (selected) palette.inkPrimary else palette.inkTertiary,
+-                                maxLines = 1
+-                            )
+-                        }
+-                    }
+-                }
+-                Spacer(Modifier.height(18.dp))
+-            }
+-
+->>>>>>> theirs
+             if (mode == QrLoginMode.GENERATE && isAuthorized) {
+                 val resolvedUsername = generatedPayload?.username?.takeIf { it.isNotBlank() } ?: username
+                 if (resolvedUsername.isNotBlank()) {
+@@ -388,11 +335,7 @@
+                                 )
+                                 if (!offerVerification) {
+                                     Text(
+-<<<<<<< ours
+-                                        text = if (generatedUri != null) "请复制下方登录口令" else "点击下方按钮生成登录码",
+-=======
+-                                        text = platformCopy("点击下方按钮生成登录码", "Nhấn nút bên dưới để tạo mã đăng nhập"),
+->>>>>>> theirs
++                                        text = if (generatedUri != null) platformCopy("请复制下方登录口令", "Hãy sao chép mã đăng nhập bên dưới") else platformCopy("点击下方按钮生成登录码", "Nhấn nút bên dưới để tạo mã đăng nhập"),
+                                         color = Color(0xFF6B7280),
+                                         fontSize = 12.sp,
+                                         textAlign = TextAlign.Center
+@@ -458,15 +401,9 @@
+ 
+                 LinDoPrimaryButton(
+                     label = when {
+-<<<<<<< ours
+-                        offerVerification -> "去验证"
+-                        generatedUri == null -> "生成登录码"
+-                        else -> "重新生成"
+-=======
+                         offerVerification -> platformCopy("去验证", "Đi xác minh")
+-                        matrix == null -> platformCopy("生成登录码", "Tạo mã đăng nhập")
++                        generatedUri == null -> platformCopy("生成登录码", "Tạo mã đăng nhập")
+                         else -> platformCopy("重新生成", "Tạo lại")
+->>>>>>> theirs
+                     },
+                     onClick = {
+                         if (offerVerification) openWebPage?.invoke("https://linux.do/challenge#lindo-verify")
+--- a/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/SearchDirectLinkControls.kt
++++ b/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/SearchDirectLinkControls.kt
+@@ -37,14 +37,13 @@
+ internal fun formatSearchDirectTopicLinkTitle(target: PastedLinuxDoLinkTarget): String = when (target) {
+     is PastedLinuxDoLinkTarget.Topic -> {
+         val floorSuffix = when {
+-<<<<<<< ours
+-            target.postNumber == LAST_FLOOR_SENTINEL -> " · 末楼"
+-            target.postNumber != null && target.postNumber > 1 -> " · 第 ${target.postNumber} 楼"
++            target.postNumber == LAST_FLOOR_SENTINEL -> platformCopy(" · 末楼", " · tầng cuối")
++            target.postNumber != null && target.postNumber > 1 -> platformCopy(" · 第 ${target.postNumber} 楼", " · tầng ${target.postNumber}")
+             else -> ""
+         }
+-        "帖子 #${target.topicId}$floorSuffix"
+-    }
+-    is PastedLinuxDoLinkTarget.Post -> "楼层链接 #${target.postId}"
++        platformCopy("帖子 #${target.topicId}$floorSuffix", "Bài #${target.topicId}$floorSuffix")
++    }
++    is PastedLinuxDoLinkTarget.Post -> platformCopy("楼层链接 #${target.postId}", "Liên kết tầng #${target.postId}")
+ }
+ 
+ private fun PastedLinuxDoLinkTarget.previewKey(ownerScope: String): String = when (this) {
+@@ -73,15 +72,6 @@
+ 
+     @Synchronized
+     fun clear() = entries.clear()
+-=======
+-            target.postNumber == 999_999 -> platformCopy(" · 末楼", " · tầng cuối")
+-            target.postNumber != null && target.postNumber > 1 -> platformCopy(" · 第 ${target.postNumber} 楼", " · tầng ${target.postNumber}")
+-            else -> ""
+-        }
+-        platformCopy("直达帖子 #${target.topicId}$floorSuffix", "Truy cập thẳng bài #${target.topicId}$floorSuffix")
+-    }
+-    is PastedLinuxDoLinkTarget.Post -> platformCopy("直达楼层短链 #${target.postId}", "Truy cập thẳng link ngắn tầng #${target.postId}")
+->>>>>>> theirs
+ }
+ 
+ private fun cookedToSearchBlurb(cooked: String): String =
+@@ -140,7 +130,6 @@
+     modifier: Modifier = Modifier
+ ) {
+     val palette = LocalPalette.current
+-<<<<<<< ours
+     val ownerScope = "${UserApiKeyAuthManager.sessionGeneration}:${UserApiKeyAuthManager.currentUser?.username?.trim()?.lowercase().orEmpty()}"
+     val key = target.previewKey(ownerScope)
+     var preview by remember(key) { mutableStateOf(SearchDirectLinkPreviewCache.get(key)) }
+@@ -158,75 +147,6 @@
+                 preview = loaded
+             }
+             loading = false
+-=======
+-    val shape = RoundedCornerShape(12.dp)
+-    Row(
+-        modifier = modifier
+-            .fillMaxWidth()
+-            .testTag("search_direct_topic_link")
+-            .clip(shape)
+-            .background(palette.subtleSurface)
+-            .border(0.6.dp, palette.hairline, shape)
+-            .pointerHoverIcon(PointerIcon.Hand)
+-            .clickable(enabled = !resolving, onClick = onClick)
+-            .padding(horizontal = 12.dp, vertical = 10.dp),
+-        verticalAlignment = Alignment.CenterVertically,
+-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+-    ) {
+-        Box(
+-            modifier = Modifier
+-                .size(32.dp)
+-                .clip(RoundedCornerShape(8.dp))
+-                .background(palette.activeChipBg),
+-            contentAlignment = Alignment.Center
+-        ) {
+-            Icon(
+-                imageVector = LinDoIcons.Link,
+-                contentDescription = null,
+-                modifier = Modifier.size(15.dp),
+-                tint = palette.activeChipText
+-            )
+-        }
+-        Column(modifier = Modifier.weight(1f)) {
+-            Text(
+-                text = formatSearchDirectTopicLinkTitle(target),
+-                fontSize = 13.8.sp,
+-                fontWeight = FontWeight.SemiBold,
+-                color = palette.inkPrimary,
+-                maxLines = 1,
+-                overflow = TextOverflow.Ellipsis
+-            )
+-            Text(
+-                text = target.matchedUrl,
+-                fontSize = 11.5.sp,
+-                color = palette.inkTertiary,
+-                maxLines = 1,
+-                overflow = TextOverflow.Ellipsis
+-            )
+-        }
+-        Row(
+-            modifier = Modifier
+-                .clip(CircleShape)
+-                .background(palette.cardSurface)
+-                .border(0.5.dp, palette.hairline, CircleShape)
+-                .padding(horizontal = 9.dp, vertical = 4.dp),
+-            verticalAlignment = Alignment.CenterVertically,
+-            horizontalArrangement = Arrangement.spacedBy(3.dp)
+-        ) {
+-            Text(
+-                text = if (resolving) platformCopy("解析中…", "Đang phân tích…") else platformCopy("回车直达", "Enter để truy cập"),
+-                fontSize = 11.5.sp,
+-                fontWeight = FontWeight.Medium,
+-                color = palette.activeChipText,
+-                maxLines = 1
+-            )
+-            Icon(
+-                imageVector = LinDoIcons.ChevronRight,
+-                contentDescription = null,
+-                modifier = Modifier.size(12.dp),
+-                tint = palette.activeChipText
+-            )
+->>>>>>> theirs
+         }
+     }
+ 
+@@ -313,19 +233,11 @@
+                 loc.second
+             )
+         } else {
+-<<<<<<< ours
+-            onFailed("未能解析楼层链接 #$postId，请检查链接是否有效")
+-=======
+-            onFailed(platformCopy("未能解析楼层短链 #$postId，请检查链接是否有效", "Không phân tích được link ngắn tầng #$postId, hãy kiểm tra liên kết có hợp lệ không"))
+->>>>>>> theirs
++            onFailed(platformCopy("未能解析楼层链接 #$postId，请检查链接是否有效", "Không phân tích được liên kết tầng #$postId, hãy kiểm tra liên kết có hợp lệ không"))
+         }
+     } catch (cancelled: CancellationException) {
+         throw cancelled
+     } catch (err: Exception) {
+-<<<<<<< ours
+-        onFailed(err.message ?: "解析楼层链接 #$postId 失败，请稍后重试")
+-=======
+-        onFailed(err.message ?: platformCopy("解析楼层短链 #$postId 失败，请稍后重试", "Phân tích link ngắn tầng #$postId thất bại, vui lòng thử lại sau"))
+->>>>>>> theirs
+-    }
+-}
++        onFailed(err.message ?: platformCopy("解析楼层链接 #$postId 失败，请稍后重试", "Phân tích liên kết tầng #$postId thất bại, vui lòng thử lại sau"))
++    }
++}
+--- a/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/SettingsControls.kt
++++ b/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/SettingsControls.kt
+@@ -455,42 +455,7 @@
+                 test = { if (state == RouteAction.CONFIRM) state = RouteAction.IDLE else runAction(false) },
+                 erase = { if (state == RouteAction.CONFIRM) runAction(true) else state = RouteAction.CONFIRM }
+             )
+-<<<<<<< ours
+             VerificationFaqCollapsibleCard()
+-=======
+-            val snap = EchRoutingPolicy.snapshot
+-            if (selected == EchRoutingMode.SYSTEM_DEFAULT &&
+-                state == RouteAction.FAILED &&
+-                snap.supported &&
+-                !snap.vpnActive &&
+-                !snap.upstreamFakeIpDetected
+-            ) {
+-                val p = LocalPalette.current
+-                Row(
+-                    modifier = Modifier
+-                        .fillMaxWidth()
+-                        .padding(horizontal = 2.dp, vertical = 2.dp),
+-                    horizontalArrangement = Arrangement.SpaceBetween,
+-                    verticalAlignment = Alignment.CenterVertically
+-                ) {
+-                    Text(
+-                        text = platformCopy("未检测到代理或 VPN，直连建议开启智能推荐", "Không phát hiện proxy hoặc VPN; khi kết nối trực tiếp nên bật Đề xuất thông minh"),
+-                        fontSize = 11.5.sp,
+-                        color = p.inkSecondary,
+-                        modifier = Modifier.weight(1f)
+-                    )
+-                    Text(
+-                        text = platformCopy("切回智能推荐", "Quay lại Đề xuất thông minh"),
+-                        fontSize = 11.8.sp,
+-                        fontWeight = FontWeight.SemiBold,
+-                        color = p.accent,
+-                        modifier = Modifier
+-                            .clickable(role = Role.Button) { EchRoutingPolicy.selectMode(EchRoutingMode.SMART_AUTO) }
+-                            .padding(horizontal = 6.dp, vertical = 2.dp)
+-                    )
+-                }
+-            }
+->>>>>>> theirs
+         }
+     }
+     if (initialExpanded) controls() else {
+--- a/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/TopicExportSheet.kt
++++ b/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/TopicExportSheet.kt
+@@ -264,18 +264,17 @@
+ 
+             HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+ 
+-<<<<<<< ours
+             val onCopyMarkdown: () -> Unit = {
+                 busy = true
+                 scope.launch {
+                     try {
+                         val postsToExport = resolvePostsForCurrentScope()
+                         if (postsToExport.isEmpty()) {
+-                            statusText = "当前所选范围暂无可导出的楼层"
++                            statusText = platformCopy("当前所选范围暂无可导出的楼层", "Phạm vi đã chọn chưa có tầng nào để xuất")
+                         } else {
+                             val md = TopicExportEngine.buildTopicMarkdown(detail, selectedScope, postsToExport)
+                             clipboard.setText(AnnotatedString(md))
+-                            onExportFeedback("已复制 Markdown 到剪贴板")
++                            onExportFeedback(platformCopy("已复制 Markdown 到剪贴板", "Đã sao chép Markdown vào bộ nhớ tạm"))
+                             onDismiss()
+                         }
+                     } finally {
+@@ -290,7 +289,7 @@
+                     val postsToExport = resolvePostsForCurrentScope()
+                     if (postsToExport.isEmpty()) {
+                         busy = false
+-                        statusText = "当前所选范围暂无可导出的楼层"
++                        statusText = platformCopy("当前所选范围暂无可导出的楼层", "Phạm vi đã chọn chưa có tầng nào để xuất")
+                         return@launch
+                     }
+                     if (selectedFormat == TopicExportFormat.MARKDOWN) {
+@@ -305,32 +304,6 @@
+                                     onDismiss()
+                                 } else {
+                                     statusText = msg
+-=======
+-            Row(
+-                modifier = Modifier.fillMaxWidth(),
+-                verticalAlignment = Alignment.CenterVertically,
+-                horizontalArrangement = Arrangement.End
+-            ) {
+-                if (selectedFormat == TopicExportFormat.MARKDOWN) {
+-                    TextButton(
+-                        enabled = !busy,
+-                        modifier = Modifier.testTag("topic_export_copy_md_btn"),
+-                        onClick = {
+-                            busy = true
+-                            scope.launch {
+-                                try {
+-                                    val postsToExport = resolvePostsForCurrentScope()
+-                                    if (postsToExport.isEmpty()) {
+-                                        statusText = platformCopy("当前所选范围暂无可导出的楼层", "Phạm vi đã chọn chưa có tầng nào để xuất")
+-                                    } else {
+-                                        val md = TopicExportEngine.buildTopicMarkdown(detail, selectedScope, postsToExport)
+-                                        clipboard.setText(AnnotatedString(md))
+-                                        onExportFeedback(platformCopy("已复制 Markdown 到剪贴板", "Đã sao chép Markdown vào bộ nhớ tạm"))
+-                                        onDismiss()
+-                                    }
+-                                } finally {
+-                                    busy = false
+->>>>>>> theirs
+                                 }
+                             }
+                         } else {
+@@ -358,11 +331,6 @@
+                             busy = false
+                             statusText = "当前环境未配置系统打印导出器"
+                         }
+-<<<<<<< ours
+-=======
+-                    ) {
+-                        Text(platformCopy("复制 Markdown", "Sao chép Markdown"), fontSize = 12.8.sp, color = palette.inkSecondary)
+->>>>>>> theirs
+                     }
+                 }
+             }
+@@ -388,17 +356,13 @@
+                     modifier = Modifier.testTag("topic_export_cancel_btn"),
+                     onClick = onDismiss
+                 ) {
+-<<<<<<< ours
+                     Text(
+-                        text = "取消",
++                        text = platformCopy("取消", "Hủy"),
+                         fontSize = 12.8.sp,
+                         color = palette.inkTertiary,
+                         maxLines = 1,
+                         softWrap = false
+                     )
+-=======
+-                    Text(platformCopy("取消", "Hủy"), fontSize = 12.8.sp, color = palette.inkTertiary)
+->>>>>>> theirs
+                 }
+             }
+             val confirmButton: @Composable () -> Unit = {
+@@ -410,62 +374,7 @@
+                         .clip(CircleShape)
+                         .background(palette.publishBtnBg)
+                         .pointerHoverIcon(PointerIcon.Hand)
+-<<<<<<< ours
+                         .clickable(enabled = !busy, onClick = onConfirmExport)
+-=======
+-                        .clickable(enabled = !busy) {
+-                            busy = true
+-                            statusText = null
+-                            scope.launch {
+-                                val postsToExport = resolvePostsForCurrentScope()
+-                                if (postsToExport.isEmpty()) {
+-                                    busy = false
+-                                    statusText = platformCopy("当前所选范围暂无可导出的楼层", "Phạm vi đã chọn chưa có tầng nào để xuất")
+-                                    return@launch
+-                                }
+-                                if (selectedFormat == TopicExportFormat.MARKDOWN) {
+-                                    val fileName = TopicExportEngine.buildSafeExportFilename(detail.title, detail.id, "md")
+-                                    val md = TopicExportEngine.buildTopicMarkdown(detail, selectedScope, postsToExport)
+-                                    val saver = PlatformTopicExporter.saveMarkdown
+-                                    if (saver != null) {
+-                                        saver(fileName, md) { ok, msg ->
+-                                            busy = false
+-                                            if (ok) {
+-                                                onExportFeedback(msg)
+-                                                onDismiss()
+-                                            } else {
+-                                                statusText = msg
+-                                            }
+-                                        }
+-                                    } else {
+-                                        clipboard.setText(AnnotatedString(md))
+-                                        busy = false
+-                                        onExportFeedback(platformCopy("已生成并复制 Markdown ($fileName)", "Đã tạo và sao chép Markdown ($fileName)"))
+-                                        onDismiss()
+-                                    }
+-                                } else {
+-                                    val jobTitle = TopicExportEngine.buildSafeExportFilename(detail.title, detail.id, "pdf")
+-                                        .removeSuffix(".pdf")
+-                                    val html = TopicExportEngine.buildStandalonePrintHtml(detail, selectedScope, postsToExport)
+-                                    val printer = PlatformTopicExporter.exportPdfViaSystemPrint
+-                                    if (printer != null) {
+-                                        printer(jobTitle, html) { ok, msg ->
+-                                            busy = false
+-                                            if (ok) {
+-                                                onExportFeedback(msg)
+-                                                onDismiss()
+-                                            } else {
+-                                                statusText = msg
+-                                            }
+-                                        }
+-                                    } else {
+-                                        busy = false
+-                                        statusText = platformCopy("当前环境未配置系统打印导出器", "Môi trường hiện tại chưa cấu hình trình xuất in hệ thống")
+-                                    }
+-                                }
+-                            }
+-                        }
+->>>>>>> theirs
+                         .padding(horizontal = 16.dp),
+                     contentAlignment = Alignment.Center
+                 ) {
+--- a/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/VerificationPageSurface.kt
++++ b/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/VerificationPageSurface.kt
+@@ -610,81 +610,6 @@
+     }
+ }
+ 
+-<<<<<<< ours
+-=======
+-@Composable
+-internal fun VerificationRecoveryFooter(
+-    onReload: () -> Unit,
+-    modifier: Modifier = Modifier,
+-    echDirectActive: Boolean = false,
+-    vpnActive: Boolean = false,
+-    onSwitchToSystemNetwork: (() -> Unit)? = null
+-) {
+-    val palette = LocalPalette.current
+-    val footerBg = if (palette.isDark) palette.tonalPill.copy(alpha = 0.55f) else palette.subtleSurface
+-    // Only expose "切换系统网络" when a VPN or upstream Fake-IP/proxy tunnel is actually present;
+-    // without a tunnel, switching to system_default shuts down ECH+DoH and blackholes domestic users.
+-    val canSwitchSystem = echDirectActive && vpnActive && onSwitchToSystemNetwork != null
+-    val hintText = when {
+-        canSwitchSystem -> platformCopy("加载较慢？可切换系统网络或重试", "Tải chậm? Có thể chuyển sang mạng hệ thống hoặc thử lại")
+-        else -> platformCopy("加载较慢？可重试验证", "Tải chậm? Thử xác minh lại")
+-    }
+-    Column(modifier = modifier.fillMaxWidth()) {
+-        HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+-        Row(
+-            modifier = Modifier
+-                .fillMaxWidth()
+-                .heightIn(min = 42.dp)
+-                .testTag(VerificationModalTestTags.RECOVERY_FOOTER)
+-                .background(footerBg)
+-                .padding(start = 16.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+-            verticalAlignment = Alignment.CenterVertically
+-        ) {
+-            Text(
+-                text = hintText,
+-                fontSize = 12.sp,
+-                color = palette.inkSecondary,
+-                maxLines = 2,
+-                overflow = TextOverflow.Ellipsis,
+-                modifier = Modifier.weight(1f)
+-            )
+-            if (canSwitchSystem) {
+-                TextButton(
+-                    onClick = onSwitchToSystemNetwork!!,
+-                    modifier = Modifier
+-                        .heightIn(min = 38.dp)
+-                        .testTag(VerificationModalTestTags.RECOVERY_SWITCH_NETWORK_BUTTON),
+-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+-                ) {
+-                    Text(
+-                        text = platformCopy("切换系统网络", "Chuyển mạng hệ thống"),
+-                        fontSize = 12.5.sp,
+-                        fontWeight = FontWeight.Medium,
+-                        color = palette.brandGold,
+-                        maxLines = 1
+-                    )
+-                }
+-            }
+-            TextButton(
+-                onClick = onReload,
+-                modifier = Modifier
+-                    .heightIn(min = 38.dp)
+-                    .testTag(VerificationModalTestTags.RECOVERY_RELOAD_BUTTON),
+-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+-            ) {
+-                Text(
+-                    text = platformCopy("重新加载", "Tải lại"),
+-                    fontSize = 12.5.sp,
+-                    fontWeight = FontWeight.Medium,
+-                    color = palette.brandGold,
+-                    maxLines = 1
+-                )
+-            }
+-        }
+-    }
+-}
+-
+->>>>>>> theirs
+ /** Styled inline status strip for non-verification modals (e.g. login session retry hints). */
+ @Composable
+ internal fun WebModalInlineBanner(
