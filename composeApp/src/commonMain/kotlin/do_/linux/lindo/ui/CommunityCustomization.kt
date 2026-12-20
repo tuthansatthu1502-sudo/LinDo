@@ -8,11 +8,13 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -32,6 +34,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
@@ -157,6 +160,32 @@ internal fun normalizeReaderPaperMode(raw: String?): String = when (raw?.trim()?
     else -> "theme"
 }
 
+internal enum class DefaultFeedSortOption(
+    val prefKey: String,
+    val label: String,
+    val requiresAuth: Boolean = false
+) {
+    LATEST("latest", "动态"),
+    HOT("hot", "热门"),
+    NEW("new", "新帖", requiresAuth = true),
+    UNREAD("unread", "未读", requiresAuth = true),
+    FOLLOW("follow", "关注", requiresAuth = true);
+
+    companion object {
+        fun fromKey(raw: String?): DefaultFeedSortOption {
+            val clean = raw?.trim()?.lowercase().orEmpty()
+            return entries.firstOrNull { it.prefKey == clean } ?: LATEST
+        }
+
+        fun normalizeKey(raw: String?): String = fromKey(raw).prefKey
+    }
+}
+
+internal fun resolveInitialFeedSortKey(prefKey: String?, isAuthorized: Boolean): String {
+    val opt = DefaultFeedSortOption.fromKey(prefKey)
+    return if (opt.requiresAuth && !isAuthorized) DefaultFeedSortOption.LATEST.prefKey else opt.prefKey
+}
+
 internal data class CustomizationPreferences(
     val showHomeMotto: Boolean = false,
     val keepOpenTopics: Boolean = false,
@@ -182,7 +211,8 @@ internal data class CustomizationPreferences(
     val openExternalLinksInAppTab: Boolean = true,
     val lockPhonePortrait: Boolean = false,
     val pendingFeedNewTopicsOnly: Boolean = false,
-    val colorSchemePreset: LinDoColorSchemePreset = LinDoColorSchemePreset.LINDO_DEFAULT
+    val colorSchemePreset: LinDoColorSchemePreset = LinDoColorSchemePreset.LINDO_DEFAULT,
+    val defaultFeedSort: String = DefaultFeedSortOption.LATEST.prefKey
 )
 
 internal object CommunityCustomization {
@@ -215,7 +245,8 @@ internal object CommunityCustomization {
         openExternalLinksInAppTab: Boolean = true,
         lockPhonePortrait: Boolean = false,
         pendingFeedNewTopicsOnly: Boolean = false,
-        colorSchemePreset: String? = null
+        colorSchemePreset: String? = null,
+        defaultFeedSort: String? = null
     ) {
         preferences = CustomizationPreferences(
             showHomeMotto = showMotto,
@@ -242,7 +273,8 @@ internal object CommunityCustomization {
             openExternalLinksInAppTab = openExternalLinksInAppTab,
             lockPhonePortrait = lockPhonePortrait,
             pendingFeedNewTopicsOnly = pendingFeedNewTopicsOnly,
-            colorSchemePreset = LinDoColorSchemePreset.fromKey(colorSchemePreset)
+            colorSchemePreset = LinDoColorSchemePreset.fromKey(colorSchemePreset),
+            defaultFeedSort = DefaultFeedSortOption.normalizeKey(defaultFeedSort)
         )
     }
 
@@ -252,7 +284,8 @@ internal object CommunityCustomization {
             readerFontFamily = normalizeReaderFontFamily(next.readerFontFamily),
             readerFontStep = normalizeReaderFontStep(next.readerFontStep),
             readerWidthMode = normalizeReaderWidthMode(next.readerWidthMode),
-            readerPaperMode = normalizeReaderPaperMode(next.readerPaperMode)
+            readerPaperMode = normalizeReaderPaperMode(next.readerPaperMode),
+            defaultFeedSort = DefaultFeedSortOption.normalizeKey(next.defaultFeedSort)
         )
         preferences = sanitized
         onPersist?.invoke(sanitized)
@@ -499,6 +532,91 @@ internal fun NavigationInteractionSettingsSection() {
             }
         }
     }
+
+    var editingDefaultFeedSort by remember { mutableStateOf(false) }
+    val activeDefaultFeedSort = DefaultFeedSortOption.fromKey(prefs.defaultFeedSort)
+    Row(
+        Modifier.fillMaxWidth()
+            .testTag("customization_default_feed_sort_toggle")
+            .semantics { stateDescription = if (editingDefaultFeedSort) "已展开" else "已收起" }
+            .clickable(role = Role.Button) { editingDefaultFeedSort = !editingDefaultFeedSort }
+            .heightIn(min = LinDoTokens.SettingRowHeight)
+            .padding(horizontal = LinDoTokens.PageHorizontalPadding),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(LinDoIcons.Flame, null, Modifier.size(20.dp), tint = palette.inkSecondary)
+        Spacer(Modifier.width(6.dp))
+        Text("启动默认首页页签", fontSize = 15.sp, color = palette.inkPrimary)
+        Text(
+            activeDefaultFeedSort.label,
+            Modifier.weight(1f), fontSize = 13.sp, maxLines = 1, textAlign = TextAlign.End,
+            overflow = TextOverflow.Ellipsis, color = palette.inkTertiary
+        )
+        Icon(if (editingDefaultFeedSort) LinDoIcons.ChevronUp else LinDoIcons.ChevronDown,
+            null, Modifier.size(14.dp), tint = palette.inkTertiary)
+    }
+    if (editingDefaultFeedSort) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 50.dp, end = LinDoTokens.PageHorizontalPadding, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                DefaultFeedSortOption.entries.forEach { option ->
+                    val active = option == activeDefaultFeedSort
+                    val segShape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(7.dp)
+                    Box(
+                        Modifier
+                            .testTag("default_feed_sort_choice_${option.prefKey}")
+                            .heightIn(min = 34.dp)
+                            .clip(segShape)
+                            .background(if (active) palette.activeChipBg else palette.subtleSurface.copy(alpha = 0.7f))
+                            .then(
+                                if (palette.isLightweight) {
+                                    Modifier.border(
+                                        0.75.dp,
+                                        if (active) palette.accent.copy(alpha = 0.35f) else palette.hairline,
+                                        segShape
+                                    )
+                                } else Modifier
+                            )
+                            .semantics { selected = active }
+                            .clickable(role = Role.RadioButton) {
+                                CommunityCustomization.update(prefs.copy(defaultFeedSort = option.prefKey))
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = option.label,
+                            fontSize = 13.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (active) palette.activeChipText else palette.inkSecondary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+            Text(
+                text = "未登录时选择「新帖 / 未读 / 关注」会自动回退到「动态」。",
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = palette.inkTertiary
+            )
+        }
+    }
+    androidx.compose.material3.HorizontalDivider(
+        modifier = Modifier.padding(start = 50.dp, end = LinDoTokens.PageHorizontalPadding),
+        thickness = 0.5.dp,
+        color = palette.hairline
+    )
 
     var editingOrder by remember { mutableStateOf(false) }
     Row(

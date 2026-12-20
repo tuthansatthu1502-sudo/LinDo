@@ -211,6 +211,8 @@ pub struct UserPreferences {
     pub multi_tab_browser_click_mode: bool,
     #[serde(default)]
     pub pending_feed_new_topics_only: bool,
+    #[serde(default = "default_feed_sort")]
+    pub default_feed_sort: String,
     #[serde(default)]
     pub enhance_reading: bool,
     #[serde(default = "default_reader_font_family")]
@@ -235,9 +237,13 @@ pub struct UserPreferences {
     pub nav_order: Vec<String>,
     #[serde(default = "default_discover_section_order")]
     pub discover_section_order: Vec<String>,
-    /// "smart_auto" or "system_default". Legacy direct-only strings load as smart mode.
+    /// "ech_force_direct", "smart_auto", or "system_default". Legacy direct-only strings load as smart mode.
     #[serde(default = "default_ech_routing_mode")]
     pub ech_routing_mode: String,
+    #[serde(default)]
+    pub ech_default_direct_v71_migrated: bool,
+    #[serde(default = "default_app_icon")]
+    pub app_icon: String,
 }
 
 fn default_appearance() -> String {
@@ -254,6 +260,70 @@ pub fn normalize_theme_style(raw: &str) -> String {
         "lightweight".to_string()
     } else {
         "standard".to_string()
+    }
+}
+pub fn default_feed_sort() -> String {
+    "latest".to_string()
+}
+pub fn normalize_default_feed_sort(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "hot" => "hot".to_string(),
+        "new" => "new".to_string(),
+        "unread" => "unread".to_string(),
+        "follow" => "follow".to_string(),
+        _ => "latest".to_string(),
+    }
+}
+pub const VALID_APP_ICONS: [&str; 33] = [
+    "happy_system", "happy_white", "happy_black",
+    "classic_system", "classic_white", "classic_black", "classic_amber",
+    "wink_system", "wink_white", "wink_black",
+    "surprised_system", "surprised_white", "surprised_black",
+    "sleepy_system", "sleepy_white", "sleepy_black",
+    "official_system", "official_white", "official_black",
+    "code_system", "code_white", "code_black",
+    "feather_system", "feather_white", "feather_black",
+    "bolt_blue", "bolt_system", "bolt_white", "bolt_black",
+    "chat_green", "chat_system", "chat_white", "chat_black",
+];
+pub fn default_app_icon() -> String {
+    "classic_amber".to_string()
+}
+pub fn normalize_app_icon(raw: &str) -> String {
+    let clean = raw.trim().to_ascii_lowercase();
+    if let Some(found) = VALID_APP_ICONS.iter().find(|&&v| v == clean) {
+        (*found).to_string()
+    } else {
+        default_app_icon()
+    }
+}
+pub fn desktop_app_icon_cache_path(key: &str) -> PathBuf {
+    let normalized = normalize_app_icon(key);
+    lindo_home_dir()
+        .join("app-icons")
+        .join(format!("{normalized}.png"))
+}
+pub fn save_desktop_app_icon_cache(key: &str, png_bytes: &[u8]) -> Result<(), String> {
+    if png_bytes.len() < 8 || &png_bytes[..8] != b"\x89PNG\r\n\x1a\n" {
+        return Err("无效的 PNG 图标数据".to_string());
+    }
+    let path = desktop_app_icon_cache_path(key);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建图标缓存目录失败: {e}"))?;
+    }
+    let tmp = path.with_extension("png.tmp");
+    fs::write(&tmp, png_bytes).map_err(|e| format!("写入图标缓存失败: {e}"))?;
+    enforce_private_file_permissions(&tmp);
+    fs::rename(&tmp, &path).map_err(|e| format!("保存图标缓存失败: {e}"))?;
+    enforce_private_file_permissions(&path);
+    Ok(())
+}
+pub fn read_desktop_app_icon_cache(key: &str) -> Option<Vec<u8>> {
+    let bytes = fs::read(desktop_app_icon_cache_path(key)).ok()?;
+    if bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {
+        Some(bytes)
+    } else {
+        None
     }
 }
 fn default_font_scale() -> f32 {
@@ -303,7 +373,16 @@ fn default_floating_refresh_y_ratio() -> f32 {
     0.82
 }
 fn default_ech_routing_mode() -> String {
-    "smart_auto".to_string()
+    "ech_force_direct".to_string()
+}
+
+pub fn migrate_default_direct_preference(prefs: &mut UserPreferences) -> bool {
+    if !prefs.ech_default_direct_v71_migrated {
+        prefs.ech_routing_mode = default_ech_routing_mode();
+        prefs.ech_default_direct_v71_migrated = true;
+        return true;
+    }
+    false
 }
 fn default_reader_font_family() -> String {
     "sans".to_string()
@@ -345,6 +424,7 @@ impl Default for UserPreferences {
             mouse_side_button_toggle_feed: false,
             multi_tab_browser_click_mode: false,
             pending_feed_new_topics_only: false,
+            default_feed_sort: default_feed_sort(),
             enhance_reading: false,
             reader_font_family: default_reader_font_family(),
             reader_font_step: 0,
@@ -358,6 +438,8 @@ impl Default for UserPreferences {
             nav_order: Vec::new(),
             discover_section_order: default_discover_section_order(),
             ech_routing_mode: default_ech_routing_mode(),
+            ech_default_direct_v71_migrated: true,
+            app_icon: default_app_icon(),
         }
     }
 }
@@ -606,14 +688,23 @@ pub fn load_or_migrate_state() -> PersistedState {
     }
     existing.preferences.theme_style =
         normalize_theme_style(&existing.preferences.theme_style);
+    existing.preferences.app_icon =
+        normalize_app_icon(&existing.preferences.app_icon);
     existing.preferences.discover_section_order =
         normalize_discover_section_order(&existing.preferences.discover_section_order);
+    existing.preferences.default_feed_sort =
+        normalize_default_feed_sort(&existing.preferences.default_feed_sort);
     existing.pinned_topics = normalize_pinned_topics(existing.pinned_topics);
     for acct in &mut existing.saved_accounts {
         acct.pinned_topics = normalize_pinned_topics(std::mem::take(&mut acct.pinned_topics));
     }
+    let migrated_default_direct = migrate_default_direct_preference(&mut existing.preferences);
     prune_read_floors_map(&mut existing.read_floors, MAX_PERSISTED_READ_FLOORS);
-    enforce_private_file_permissions(&state_file);
+    if migrated_default_direct {
+        save_state(&existing);
+    } else {
+        enforce_private_file_permissions(&state_file);
+    }
     existing
 }
 
@@ -704,6 +795,9 @@ fn apply_legacy_props(target: &mut PersistedState, props: &HashMap<String, Strin
     }
     if let Some(compact) = props.get("is_compact_feed") {
         target.preferences.compact_feed = compact == "true";
+    }
+    if let Some(app_icon) = props.get("ui_app_icon") {
+        target.preferences.app_icon = normalize_app_icon(app_icon);
     }
     if let Some(reads) = props.get("read_topic_posts").filter(|s| !s.is_empty()) {
         for pair in reads.split(',') {
@@ -1174,6 +1268,7 @@ mod tests {
         assert_eq!(legacy_prefs.color_scheme_preset, "lindo_default");
         assert!(!legacy_prefs.show_exact_post_time);
         assert!(!legacy_prefs.expand_floor_replies_by_default);
+        assert_eq!(legacy_prefs.default_feed_sort, "latest");
         assert!(legacy_prefs.compact_adjacent_reply_quote);
         assert_eq!(legacy_prefs.floating_refresh_edge, "right");
         assert!((legacy_prefs.floating_refresh_y_ratio - 0.82).abs() < 0.001);
@@ -1209,6 +1304,30 @@ mod tests {
         assert!(!reloaded.preferences.compact_adjacent_reply_quote);
         assert_eq!(reloaded.preferences.floating_refresh_edge, "left");
         assert!((reloaded.preferences.floating_refresh_y_ratio - 0.35).abs() < 0.001);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_feed_sort_defaults_normalizes_and_roundtrips() {
+        let legacy_prefs: UserPreferences = serde_json::from_str(r#"{"appearance":"dark"}"#).unwrap();
+        assert_eq!(legacy_prefs.default_feed_sort, "latest");
+        assert_eq!(normalize_default_feed_sort(" HOT "), "hot");
+        assert_eq!(normalize_default_feed_sort("unread"), "unread");
+        assert_eq!(normalize_default_feed_sort("invalid"), "latest");
+
+        let dir = std::env::temp_dir().join(format!(
+            "lindo_default_feed_sort_test_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let path = dir.join("tauri_state.json");
+        let mut st = PersistedState::default();
+        st.preferences.default_feed_sort = "hot".into();
+        save_state_to_path(&st, &path);
+
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"defaultFeedSort\""));
+        let reloaded: PersistedState = serde_json::from_str(&raw).unwrap();
+        assert_eq!(reloaded.preferences.default_feed_sort, "hot");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1356,5 +1475,65 @@ mod tests {
         assert_eq!(reloaded_mut.pinned_topics[1].topic_id, 2003);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn app_icon_defaults_to_classic_amber_and_normalizes_all_valid_keys() {
+        let parsed: UserPreferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(parsed.app_icon, "classic_amber");
+        for valid in VALID_APP_ICONS {
+            assert_eq!(normalize_app_icon(valid), valid);
+        }
+        assert_eq!(normalize_app_icon(" CODE_BLACK "), "code_black");
+        assert_eq!(normalize_app_icon("BOLT_BLUE"), "bolt_blue");
+        assert_eq!(normalize_app_icon("chat_green"), "chat_green");
+        assert_eq!(normalize_app_icon("invalid_key"), "classic_amber");
+        assert_eq!(normalize_app_icon("../classic_amber"), "classic_amber");
+
+        let mut prefs = UserPreferences::default();
+        prefs.app_icon = "feather_system".to_string();
+        let serialized = serde_json::to_value(&prefs).unwrap();
+        assert_eq!(serialized["appIcon"], "feather_system");
+        assert_eq!(
+            serde_json::from_value::<UserPreferences>(serialized).unwrap().app_icon,
+            "feather_system"
+        );
+    }
+
+    #[test]
+    fn default_direct_v71_migration_switches_upgraded_users_once_and_remembers_manual_choice() {
+        // 1. Fresh defaults use ech_force_direct and mark migration complete.
+        let fresh_deserialized: UserPreferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(fresh_deserialized.ech_routing_mode, "ech_force_direct");
+        let default_state = PersistedState::default();
+        assert_eq!(default_state.preferences.ech_routing_mode, "ech_force_direct");
+        assert!(default_state.preferences.ech_default_direct_v71_migrated);
+
+        // 2. Upgrading from persisted smart_auto without migration flag switches once to ech_force_direct.
+        let mut legacy_smart: UserPreferences =
+            serde_json::from_str(r#"{"echRoutingMode": "smart_auto"}"#).unwrap();
+        assert!(!legacy_smart.ech_default_direct_v71_migrated);
+        assert!(migrate_default_direct_preference(&mut legacy_smart));
+        assert_eq!(legacy_smart.ech_routing_mode, "ech_force_direct");
+        assert!(legacy_smart.ech_default_direct_v71_migrated);
+
+        // 3. Upgrading from persisted system_default without migration flag also switches once to ech_force_direct.
+        let mut legacy_system: UserPreferences =
+            serde_json::from_str(r#"{"echRoutingMode": "system_default"}"#).unwrap();
+        assert!(!legacy_system.ech_default_direct_v71_migrated);
+        assert!(migrate_default_direct_preference(&mut legacy_system));
+        assert_eq!(legacy_system.ech_routing_mode, "ech_force_direct");
+        assert!(legacy_system.ech_default_direct_v71_migrated);
+
+        // 4. Subsequent manual choices after migration persist across reload without being overwritten.
+        for manual in ["smart_auto", "system_default"] {
+            let mut chosen = legacy_smart.clone();
+            chosen.ech_routing_mode = manual.to_string();
+            let serialized = serde_json::to_string(&chosen).unwrap();
+            let mut reloaded: UserPreferences = serde_json::from_str(&serialized).unwrap();
+            assert!(reloaded.ech_default_direct_v71_migrated);
+            assert!(!migrate_default_direct_preference(&mut reloaded));
+            assert_eq!(reloaded.ech_routing_mode, manual);
+        }
     }
 }

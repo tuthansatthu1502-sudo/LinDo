@@ -6,7 +6,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -30,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
@@ -48,6 +52,10 @@ import lindo.composeapp.generated.resources.lindo_expression_happy
 import lindo.composeapp.generated.resources.lindo_expression_sleepy
 import lindo.composeapp.generated.resources.lindo_expression_surprised
 import lindo.composeapp.generated.resources.lindo_expression_wink
+import lindo.composeapp.generated.resources.lindo_icon_bolt
+import lindo.composeapp.generated.resources.lindo_icon_chat
+import lindo.composeapp.generated.resources.lindo_icon_code
+import lindo.composeapp.generated.resources.lindo_icon_feather
 import lindo.composeapp.generated.resources.lindo_linuxdo_mark
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.painterResource
@@ -60,10 +68,19 @@ internal enum class LinDoIconBackground(
     System("system", LinDoMessagesCopy.ICON_BG_SYSTEM, Color.White),
     White("white", LinDoMessagesCopy.ICON_BG_LIGHT, Color.White),
     Black("black", LinDoMessagesCopy.ICON_BG_DARK, Color(0xFF121212)),
-    Amber("amber", LinDoMessagesCopy.ICON_BG_CLASSIC, Color(0xFFF6B73C));
+    Amber("amber", LinDoMessagesCopy.ICON_BG_CLASSIC, Color(0xFFF6B73C)),
+    Blue("blue", LinDoMessagesCopy.ICON_BG_BLUE, Color(0xFF1677FF)),
+    Green("green", LinDoMessagesCopy.ICON_BG_GREEN, Color(0xFF07C160));
 
     val label: String get() = labelCopy.text
-    val appearanceMode: String get() = when (this) { System -> "system"; Black -> "dark"; White -> "light"; Amber -> "amber" }
+    val appearanceMode: String get() = when (this) {
+        System -> "system"
+        Black -> "dark"
+        White -> "light"
+        Amber -> "amber"
+        Blue -> "blue"
+        Green -> "green"
+    }
     val resolvedColor: Color get() = if (this == System && AppAppearance.systemDark) Black.color else color
     companion object {
         fun fromAppearance(mode: String) = when (mode) { "dark" -> Black; "light" -> White; else -> System }
@@ -73,27 +90,56 @@ internal enum class LinDoIconBackground(
 internal enum class LinDoIconArtwork(
     val key: String,
     val labelCopy: LinDoCopyEntry,
-    val expression: DrawableResource? = null
+    val expression: DrawableResource? = null,
+    val baseDrawable: DrawableResource? = null,
+    val isMascot: Boolean = true,
+    val preferredBackground: LinDoIconBackground = LinDoIconBackground.White
 ) {
     Happy("happy", LinDoMessagesCopy.ICON_ART_HAPPY, Res.drawable.lindo_expression_happy),
     Classic("classic", LinDoMessagesCopy.ICON_ART_CLASSIC),
     Wink("wink", LinDoMessagesCopy.ICON_ART_WINK, Res.drawable.lindo_expression_wink),
     Surprised("surprised", LinDoMessagesCopy.ICON_ART_SURPRISED, Res.drawable.lindo_expression_surprised),
     Sleepy("sleepy", LinDoMessagesCopy.ICON_ART_SLEEPY, Res.drawable.lindo_expression_sleepy),
-    Official("official", LinDoCommonCopy.LINUX_DO);
+    Official("official", LinDoCommonCopy.LINUX_DO, baseDrawable = Res.drawable.lindo_linuxdo_mark, isMascot = false),
+    Code("code", LinDoMessagesCopy.ICON_ART_CODE, baseDrawable = Res.drawable.lindo_icon_code, isMascot = false),
+    Feather("feather", LinDoMessagesCopy.ICON_ART_FEATHER, baseDrawable = Res.drawable.lindo_icon_feather, isMascot = false),
+    Bolt("bolt", LinDoMessagesCopy.ICON_ART_BOLT, baseDrawable = Res.drawable.lindo_icon_bolt, isMascot = false, preferredBackground = LinDoIconBackground.Blue),
+    Chat("chat", LinDoMessagesCopy.ICON_ART_CHAT, baseDrawable = Res.drawable.lindo_icon_chat, isMascot = false, preferredBackground = LinDoIconBackground.Green);
 
     val label: String get() = labelCopy.text
 
     val description: String
-        get() = if (this == Official) {
-            LinDoMessagesCopy.ICON_DESC_LOGO.text
-        } else {
-            LinDoMessagesCopy.ICON_DESC_MASCOT.format(label)
+        get() = when {
+            this == Official -> LinDoMessagesCopy.ICON_DESC_LOGO.text
+            isMascot -> LinDoMessagesCopy.ICON_DESC_MASCOT.format(label)
+            else -> LinDoMessagesCopy.ICON_DESC_OFFICE.format(label)
         }
 
     val backgrounds: List<LinDoIconBackground>
-        get() = if (this == Classic) LinDoIconBackground.entries
-        else listOf(LinDoIconBackground.System, LinDoIconBackground.White, LinDoIconBackground.Black)
+        get() = when (this) {
+            Classic -> listOf(
+                LinDoIconBackground.System,
+                LinDoIconBackground.White,
+                LinDoIconBackground.Black,
+                LinDoIconBackground.Amber
+            )
+            Bolt -> listOf(
+                LinDoIconBackground.Blue,
+                LinDoIconBackground.System,
+                LinDoIconBackground.White,
+                LinDoIconBackground.Black
+            )
+            Chat -> listOf(
+                LinDoIconBackground.Green,
+                LinDoIconBackground.System,
+                LinDoIconBackground.White,
+                LinDoIconBackground.Black
+            )
+            else -> listOf(LinDoIconBackground.System, LinDoIconBackground.White, LinDoIconBackground.Black)
+        }
+
+    fun resolveDisplayedArtwork(hideMascot: Boolean): LinDoIconArtwork =
+        if (hideMascot && isMascot) Official else this
 }
 
 internal data class LinDoAppIcon(val artwork: LinDoIconArtwork, val background: LinDoIconBackground) {
@@ -110,37 +156,50 @@ internal data class LinDoAppIcon(val artwork: LinDoIconArtwork, val background: 
     }
 }
 
+internal const val LINDO_ANDROID_MANIFEST_NAMESPACE = "do_.linux.lindo"
+
+internal fun launcherIconComponentClassName(icon: LinDoAppIcon): String =
+    "$LINDO_ANDROID_MANIFEST_NAMESPACE.LauncherIcon_${icon.key}"
+
 internal val LocalLinDoAppIcon = staticCompositionLocalOf<LinDoAppIcon?> { null }
 
 @Composable
 internal fun LinDoIconArtworkImage(
     artwork: LinDoIconArtwork,
     modifier: Modifier,
-    contentDescription: String? = artwork.description
+    contentDescription: String? = artwork.description,
+    respectHideMascot: Boolean = true,
+    colorFilter: ColorFilter? = null
 ) {
     val hideMascot = LocalLinDoHideMascot.current
-    val effectiveArtwork = if (hideMascot) LinDoIconArtwork.Official else artwork
+    val effectiveArtwork = if (respectHideMascot) artwork.resolveDisplayedArtwork(hideMascot) else artwork
     Box(modifier) {
-        val base = if (effectiveArtwork == LinDoIconArtwork.Official) Res.drawable.lindo_linuxdo_mark else Res.drawable.lindo_brand_mark
+        val base = effectiveArtwork.baseDrawable ?: Res.drawable.lindo_brand_mark
         Image(
             painterResource(base),
             contentDescription,
             Modifier.matchParentSize(),
-            contentScale = ContentScale.Fit
+            contentScale = ContentScale.Fit,
+            colorFilter = colorFilter
         )
         effectiveArtwork.expression?.let { overlay ->
             Image(
                 painterResource(overlay),
                 null,
                 Modifier.matchParentSize(),
-                contentScale = ContentScale.Fit
+                contentScale = ContentScale.Fit,
+                colorFilter = colorFilter
             )
         }
     }
 }
 
 @Composable
-internal fun LinDoLauncherIconTile(icon: LinDoAppIcon, modifier: Modifier) {
+internal fun LinDoLauncherIconTile(
+    icon: LinDoAppIcon,
+    modifier: Modifier,
+    respectHideMascot: Boolean = true
+) {
     val palette = LocalPalette.current
     val shape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(25)
     LinDoIconArtworkImage(
@@ -149,7 +208,8 @@ internal fun LinDoLauncherIconTile(icon: LinDoAppIcon, modifier: Modifier) {
             .background(if (palette.isLightweight) palette.subtleSurface else icon.background.resolvedColor)
             .border(0.5.dp, if (palette.isLightweight) palette.hairline else Color.Black.copy(alpha = 0.12f), shape)
             .padding(4.dp),
-        contentDescription = null
+        contentDescription = null,
+        respectHideMascot = respectHideMascot
     )
 }
 
@@ -205,8 +265,11 @@ internal fun LinDoAppIconPage(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         row.forEach { artwork ->
                             val selected = pending.artwork == artwork
-                            val background = pending.background.takeIf { it in artwork.backgrounds }
-                                ?: LinDoIconBackground.White
+                            val background = when {
+                                selected -> pending.background
+                                artwork == LinDoIconArtwork.Bolt || artwork == LinDoIconArtwork.Chat -> artwork.preferredBackground
+                                else -> pending.background.takeIf { it in artwork.backgrounds } ?: artwork.preferredBackground
+                            }
                             val choice = LinDoAppIcon(artwork, background)
                             Column(
                                 modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
@@ -224,7 +287,8 @@ internal fun LinDoAppIconPage(
                                     choice,
                                     Modifier.size(66.dp)
                                         .border(1.5.dp, if (selected) palette.accent else Color.Transparent, ring)
-                                        .padding(4.dp)
+                                        .padding(4.dp),
+                                    respectHideMascot = false
                                 )
                                 Text(
                                     artwork.label, fontSize = 13.sp, textAlign = TextAlign.Center,
@@ -233,18 +297,23 @@ internal fun LinDoAppIconPage(
                                 )
                             }
                         }
+                        repeat(3 - row.size) {
+                            Spacer(Modifier.weight(1f))
+                        }
                     }
                 }
             }
             Text(LinDoMessagesCopy.ICON_SECTION_BACKGROUND.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.inkPrimary)
-            Row(
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
                 Modifier.fillMaxWidth().selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 pending.artwork.backgrounds.forEach { background ->
                     val selected = pending.background == background
                     Row(
-                        modifier = Modifier.weight(1f, fill = false).heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
+                        modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
                             .pointerHoverIcon(PointerIcon.Hand)
                             .selectable(selected, role = Role.RadioButton, onClick = {
                                 pending = pending.copy(background = background)

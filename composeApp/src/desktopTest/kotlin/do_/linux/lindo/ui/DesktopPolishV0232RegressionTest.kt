@@ -551,6 +551,18 @@ class DesktopPolishV0232RegressionTest {
             assertTrue(exportedText!!.contains("test-ray-999"))
 
             waitUntil(timeoutMillis = 3_000L) {
+                onEdt { onAllNodesWithTag("debug_diagnostics_sheet").fetchSemanticsNodes().isEmpty() }
+            }
+            onEdt { onNodeWithText("已导出测试日志").assertIsDisplayed() }
+
+            repeat(7) {
+                onEdt { onNodeWithTag("about_version_debug_trigger").performClick() }
+            }
+            waitUntil(timeoutMillis = 3_000L) {
+                onEdt { onAllNodesWithTag("debug_diagnostics_sheet").fetchSemanticsNodes().isNotEmpty() }
+            }
+
+            waitUntil(timeoutMillis = 3_000L) {
                 onEdt { onAllNodes(hasTestTag("debug_clear_logs_btn") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
             }
             // Clear diagnostic logs from DebugDiagnosticsSheet confirm dialog

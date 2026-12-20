@@ -96,11 +96,7 @@ internal enum class QrRedeemTab(val label: String) {
     SCAN(platformCopy("扫码登录", "Quét mã đăng nhập"))
 }
 
-/**
- * 统一跨设备登录二维码页（对齐桌面端 `QrLoginModal`）：
- * - 已登录时默认进入「生成登录码」模式，同时支持顶部切换「扫码 / 口令」模式以添加或切换其他账号；
- * - Redeem 模式采用 3-Tab 共用内容区（默认选中「口令登录」，绝不自动拉起相机；用户点选「扫码登录」时才请求权限并启动取景器，切走立即释放）。
- */
+// 入口决定设备角色。已登录设备提供口令，只有登录或添加账号时才接收口令。
 @Suppress("DEPRECATION")
 @Composable
 internal fun QrLoginSheet(
@@ -116,14 +112,7 @@ internal fun QrLoginSheet(
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
-    val effectiveInitialMode = when {
-        !isAuthorized -> QrLoginMode.REDEEM
-        initialMode != null -> initialMode
-        else -> QrLoginMode.GENERATE
-    }
-    var mode by remember(isAuthorized, effectiveInitialMode) {
-        mutableStateOf(effectiveInitialMode)
-    }
+    val mode = if (isAuthorized && initialMode != QrLoginMode.REDEEM) QrLoginMode.GENERATE else QrLoginMode.REDEEM
 
     // Generate state (当前已登录设备 -> 生成一次性登录二维码与口令供电脑或其他手机登录)
     var generating by remember { mutableStateOf(false) }
@@ -157,6 +146,9 @@ internal fun QrLoginSheet(
         if (!isAuthorized || generating) return
         val seq = ++genSeq
         generating = true
+        generatedUri = null
+        generatedPayload = null
+        matrix = null
         genFailure = null
         copiedHint = false
         scope.launch {
@@ -165,9 +157,13 @@ internal fun QrLoginSheet(
                 if (seq != genSeq) return@launch
                 if (res.isSuccess) {
                     val (uri, payload) = res.getOrThrow()
-                    matrix = QrLoginManager.encodeQrBooleanMatrix(uri)
                     generatedUri = uri
                     generatedPayload = payload
+                    try {
+                        matrix = QrLoginManager.encodeQrBooleanMatrix(uri)
+                    } catch (_: Exception) {
+                        genFailure = IllegalStateException("二维码显示失败，请复制登录口令")
+                    }
                 } else {
                     genFailure = res.exceptionOrNull()
                 }
@@ -225,7 +221,7 @@ internal fun QrLoginSheet(
 
     LinDoFullScreenPage(onBack = onDismiss, containerColor = palette.cardSurface) {
         LinDoPageTopBar(
-            title = if (isAuthorized) platformCopy("登录二维码", "Mã QR đăng nhập") else platformCopy("扫码 / 口令登录", "Đăng nhập bằng mã QR hoặc mã đăng nhập"),
+            title = if (mode == QrLoginMode.GENERATE) platformCopy("登录二维码", "Mã QR đăng nhập") else platformCopy("扫码 / 口令登录", "Đăng nhập bằng mã QR hoặc mã đăng nhập"),
             onBack = onDismiss
         )
         HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
@@ -237,52 +233,6 @@ internal fun QrLoginSheet(
                 .padding(horizontal = 24.dp, vertical = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            if (isAuthorized) {
-                Row(
-                    modifier = Modifier
-                        .widthIn(max = 360.dp)
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(palette.subtleSurface)
-                        .border(0.5.dp, palette.hairline, RoundedCornerShape(12.dp))
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    val tabs = listOf(
-                        QrLoginMode.GENERATE to platformCopy("生成登录码", "Tạo mã đăng nhập"),
-                        QrLoginMode.REDEEM to platformCopy("扫码 / 口令", "Quét mã / Nhập mã")
-                    )
-                    tabs.forEach { (tabMode, label) ->
-                        val selected = mode == tabMode
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(36.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(if (selected) palette.cardSurface else Color.Transparent)
-                                .semantics { role = Role.Tab }
-                                .clickable {
-                                    redeemError = null
-                                    if (tabMode == QrLoginMode.REDEEM) {
-                                        redeemTab = QrRedeemTab.TOKEN
-                                    }
-                                    mode = tabMode
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                fontSize = 13.5.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (selected) palette.inkPrimary else palette.inkTertiary,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(18.dp))
-            }
-
             if (mode == QrLoginMode.GENERATE && isAuthorized) {
                 val resolvedUsername = generatedPayload?.username?.takeIf { it.isNotBlank() } ?: username
                 if (resolvedUsername.isNotBlank()) {
@@ -385,7 +335,7 @@ internal fun QrLoginSheet(
                                 )
                                 if (!offerVerification) {
                                     Text(
-                                        text = platformCopy("点击下方按钮生成登录码", "Nhấn nút bên dưới để tạo mã đăng nhập"),
+                                        text = if (generatedUri != null) platformCopy("请复制下方登录口令", "Hãy sao chép mã đăng nhập bên dưới") else platformCopy("点击下方按钮生成登录码", "Nhấn nút bên dưới để tạo mã đăng nhập"),
                                         color = Color(0xFF6B7280),
                                         fontSize = 12.sp,
                                         textAlign = TextAlign.Center
@@ -452,7 +402,7 @@ internal fun QrLoginSheet(
                 LinDoPrimaryButton(
                     label = when {
                         offerVerification -> platformCopy("去验证", "Đi xác minh")
-                        matrix == null -> platformCopy("生成登录码", "Tạo mã đăng nhập")
+                        generatedUri == null -> platformCopy("生成登录码", "Tạo mã đăng nhập")
                         else -> platformCopy("重新生成", "Tạo lại")
                     },
                     onClick = {

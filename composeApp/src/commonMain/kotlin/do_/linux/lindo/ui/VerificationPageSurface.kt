@@ -56,11 +56,9 @@ internal object VerificationModalTestTags {
     const val BACK_BUTTON = "verify_modal_back_button"
     const val EXTERNAL_BUTTON = "verify_modal_external_button"
     const val REFRESH_BUTTON = "verify_modal_refresh_button"
+    const val FAQ_BUTTON = "verify_modal_faq_button"
     const val CLOSE_BUTTON = "verify_modal_close_button"
     const val HIDE_KEYBOARD_BUTTON = "verify_modal_hide_keyboard_button"
-    const val RECOVERY_FOOTER = "verify_modal_recovery_footer"
-    const val RECOVERY_RELOAD_BUTTON = "verify_modal_recovery_reload_button"
-    const val RECOVERY_SWITCH_NETWORK_BUTTON = "verify_modal_recovery_switch_network_button"
     const val ERROR_OVERLAY = "verify_modal_error_overlay"
     const val CIRCUIT_BREAKER_DEEP_RESET_DIALOG = "verify_modal_deep_reset_dialog"
 }
@@ -280,8 +278,7 @@ internal fun VerificationPageSurface(
 
 /**
  * Cohesive modal chrome for embedded verification, login, and in-app web pages.
- * Keeps header height stable, reserves a 2dp hairline progress slot (never shifting or obscuring Turnstile),
- * and places any stalled-verification recovery action in a subtle bottom footer.
+ * Keeps header height stable and reserves a 2dp hairline progress slot (never shifting or obscuring Turnstile).
  */
 @Composable
 internal fun VerificationModalScaffold(
@@ -296,10 +293,7 @@ internal fun VerificationModalScaffold(
     onGoBack: (() -> Unit)? = null,
     onOpenExternal: (() -> Unit)? = null,
     expandPending: (() -> Unit)? = null,
-    showRecoveryHint: Boolean = false,
-    echDirectActive: Boolean = false,
-    vpnActive: Boolean = false,
-    onSwitchToSystemNetwork: (() -> Unit)? = null,
+    onOpenFaq: (() -> Unit)? = null,
     errorMessage: String? = null,
     errorPrimaryLabel: String = platformCopy("重新加载", "Tải lại"),
     onErrorPrimaryAction: (() -> Unit)? = null,
@@ -315,7 +309,6 @@ internal fun VerificationModalScaffold(
     val palette = LocalPalette.current
     val verifying = purpose == WebPagePurpose.VERIFICATION
     val surfaceBg = verificationModalSurfaceColor(palette, verifying)
-    val animations = LocalLinDoAnimations.current
 
     VerificationPageSurface(
         verification = verifying,
@@ -337,6 +330,7 @@ internal fun VerificationModalScaffold(
                 canGoBack = canGoBack,
                 onGoBack = onGoBack,
                 onOpenExternal = onOpenExternal,
+                onOpenFaq = onOpenFaq,
                 onReload = onReload,
                 onDismiss = onDismiss,
                 reloadEnabled = reloadEnabled,
@@ -411,19 +405,6 @@ internal fun VerificationModalScaffold(
                     }
                 }
             }
-
-            AnimatedVisibility(
-                visible = verifying && showRecoveryHint && errorMessage.isNullOrBlank(),
-                enter = if (animations) expandVertically(expandFrom = Alignment.Bottom) + fadeIn() else EnterTransition.None,
-                exit = if (animations) shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut() else ExitTransition.None
-            ) {
-                VerificationRecoveryFooter(
-                    onReload = onReload,
-                    echDirectActive = echDirectActive,
-                    vpnActive = vpnActive,
-                    onSwitchToSystemNetwork = onSwitchToSystemNetwork
-                )
-            }
         }
     }
 }
@@ -437,6 +418,7 @@ internal fun WebModalTopBar(
     canGoBack: Boolean = false,
     onGoBack: (() -> Unit)? = null,
     onOpenExternal: (() -> Unit)? = null,
+    onOpenFaq: (() -> Unit)? = null,
     onReload: () -> Unit,
     onDismiss: () -> Unit,
     reloadEnabled: Boolean = true,
@@ -485,6 +467,21 @@ internal fun WebModalTopBar(
                         modifier = Modifier
                             .padding(start = 6.dp)
                             .weight(1f, fill = false)
+                    )
+                }
+            }
+            if (onOpenFaq != null) {
+                IconButton(
+                    onClick = onOpenFaq,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag(VerificationModalTestTags.FAQ_BUTTON)
+                ) {
+                    Icon(
+                        imageVector = LinDoIcons.InfoCircle,
+                        contentDescription = "常见问题",
+                        modifier = Modifier.size(16.5.dp),
+                        tint = palette.inkSecondary
                     )
                 }
             }
@@ -566,6 +563,21 @@ internal fun WebModalTopBar(
                     .padding(horizontal = 4.dp)
             )
             extraAction?.invoke(this)
+            if (onOpenFaq != null) {
+                IconButton(
+                    onClick = onOpenFaq,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag(VerificationModalTestTags.FAQ_BUTTON)
+                ) {
+                    Icon(
+                        imageVector = LinDoIcons.InfoCircle,
+                        contentDescription = "常见问题",
+                        modifier = Modifier.size(16.5.dp),
+                        tint = palette.inkSecondary
+                    )
+                }
+            }
             IconButton(
                 onClick = onReload,
                 modifier = Modifier
@@ -593,78 +605,6 @@ internal fun WebModalTopBar(
                         tint = palette.inkSecondary
                     )
                 }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun VerificationRecoveryFooter(
-    onReload: () -> Unit,
-    modifier: Modifier = Modifier,
-    echDirectActive: Boolean = false,
-    vpnActive: Boolean = false,
-    onSwitchToSystemNetwork: (() -> Unit)? = null
-) {
-    val palette = LocalPalette.current
-    val footerBg = if (palette.isDark) palette.tonalPill.copy(alpha = 0.55f) else palette.subtleSurface
-    // Only expose "切换系统网络" when a VPN or upstream Fake-IP/proxy tunnel is actually present;
-    // without a tunnel, switching to system_default shuts down ECH+DoH and blackholes domestic users.
-    val canSwitchSystem = echDirectActive && vpnActive && onSwitchToSystemNetwork != null
-    val hintText = when {
-        canSwitchSystem -> platformCopy("加载较慢？可切换系统网络或重试", "Tải chậm? Có thể chuyển sang mạng hệ thống hoặc thử lại")
-        else -> platformCopy("加载较慢？可重试验证", "Tải chậm? Thử xác minh lại")
-    }
-    Column(modifier = modifier.fillMaxWidth()) {
-        HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 42.dp)
-                .testTag(VerificationModalTestTags.RECOVERY_FOOTER)
-                .background(footerBg)
-                .padding(start = 16.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = hintText,
-                fontSize = 12.sp,
-                color = palette.inkSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            if (canSwitchSystem) {
-                TextButton(
-                    onClick = onSwitchToSystemNetwork!!,
-                    modifier = Modifier
-                        .heightIn(min = 38.dp)
-                        .testTag(VerificationModalTestTags.RECOVERY_SWITCH_NETWORK_BUTTON),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = platformCopy("切换系统网络", "Chuyển mạng hệ thống"),
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.brandGold,
-                        maxLines = 1
-                    )
-                }
-            }
-            TextButton(
-                onClick = onReload,
-                modifier = Modifier
-                    .heightIn(min = 38.dp)
-                    .testTag(VerificationModalTestTags.RECOVERY_RELOAD_BUTTON),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    text = platformCopy("重新加载", "Tải lại"),
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = palette.brandGold,
-                    maxLines = 1
-                )
             }
         }
     }

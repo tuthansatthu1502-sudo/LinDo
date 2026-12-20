@@ -80,7 +80,8 @@ internal object MacDesktopSettings {
             openExternalLinksInAppTab = props.getProperty("ui_open_external_links_in_app_tab")?.toBooleanStrictOrNull() ?: true,
             lockPhonePortrait = props.getProperty("ui_lock_phone_portrait")?.toBooleanStrictOrNull() ?: false,
             pendingFeedNewTopicsOnly = props.getProperty("ui_pending_feed_new_topics_only")?.toBooleanStrictOrNull() ?: false,
-            colorSchemePreset = props.getProperty("ui_color_scheme_preset")
+            colorSchemePreset = props.getProperty("ui_color_scheme_preset"),
+            defaultFeedSort = props.getProperty("ui_default_feed_sort")
         )
     }
 
@@ -110,5 +111,6 @@ internal object MacDesktopSettings {
         props.setProperty("ui_lock_phone_portrait", custom.lockPhonePortrait.toString())
         props.setProperty("ui_pending_feed_new_topics_only", custom.pendingFeedNewTopicsOnly.toString())
         props.setProperty("ui_color_scheme_preset", custom.colorSchemePreset.key)
+        props.setProperty("ui_default_feed_sort", custom.defaultFeedSort)
     }
 }

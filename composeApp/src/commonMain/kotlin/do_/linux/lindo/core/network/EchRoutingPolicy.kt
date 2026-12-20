@@ -8,6 +8,20 @@ import androidx.compose.runtime.setValue
 import do_.linux.lindo.core.runUiSafeStateWrite
 import java.net.InetAddress
 
+const val ECH_ROUTING_MODE_PREF_KEY_V3 = "ech_routing_mode_v3"
+
+fun resolveOrMigrateAndroidRoutingMode(
+    storedV3Pref: String?,
+    persistV3Pref: (String) -> Unit
+): EchRoutingMode {
+    val clean = storedV3Pref?.trim()
+    if (clean.isNullOrEmpty()) {
+        persistV3Pref(EchRoutingMode.FORCE_DIRECT.prefValue)
+        return EchRoutingMode.FORCE_DIRECT
+    }
+    return EchRoutingMode.fromPref(clean)
+}
+
 enum class EchRoutingMode(
     val prefValue: String,
     val labelZh: String,
@@ -15,8 +29,13 @@ enum class EchRoutingMode(
 ) {
     SMART_AUTO(
         prefValue = "smart_auto",
-        labelZh = platformCopy("智能推荐", "Đề xuất thông minh"),
-        descZh = platformCopy("无代理时自动启用 ECH 免代理直连，开启代理或 VPN 时自动让行；切换实时生效，无需重启", "Tự bật kết nối trực tiếp ECH khi không có proxy, tự nhường khi bật proxy hoặc VPN; áp dụng ngay, không cần khởi động lại")
+        labelZh = platformCopy("代理优先", "Ưu tiên proxy"),
+        descZh = platformCopy("开启代理或 VPN 时优先使用代理通道，无代理时自动启用内置 ECH 直连；切换实时生效，无需重启", "Khi bật proxy hoặc VPN sẽ ưu tiên dùng kênh proxy, khi không có proxy sẽ tự bật kết nối trực tiếp ECH tích hợp; áp dụng ngay, không cần khởi động lại")
+    ),
+    FORCE_DIRECT(
+        prefValue = "ech_force_direct",
+        labelZh = platformCopy("内部默认", "Mặc định tích hợp"),
+        descZh = platformCopy("默认启用内置 DoH + ECH 物理直连（开启代理或 VPN 时仍自动绕过异常代理分流）；切换实时生效，无需重启", "Mặc định bật kết nối vật lý trực tiếp DoH + ECH tích hợp (khi bật proxy hoặc VPN vẫn tự động bỏ qua định tuyến proxy bất thường); áp dụng ngay, không cần khởi động lại")
     ),
     SYSTEM_DEFAULT(
         prefValue = "system_default",
@@ -27,9 +46,10 @@ enum class EchRoutingMode(
     companion object {
         // Old direct-only preferences inherit the same proxy/VPN safeguards as smart mode.
         fun fromPref(raw: String?): EchRoutingMode = when (raw?.trim()?.lowercase()) {
+            "ech_force_direct", "force_direct" -> FORCE_DIRECT
             "system_default" -> SYSTEM_DEFAULT
             "ech_priority", "direct_only", "smart_bypass", "smart_auto" -> SMART_AUTO
-            else -> SMART_AUTO
+            else -> FORCE_DIRECT
         }
     }
 }
@@ -98,7 +118,7 @@ internal class FakeIpProbeHistory(private var provisional: Boolean = false) {
 data class EchRuntimeSnapshot(
     val supported: Boolean = false,
     val active: Boolean = false,
-    val mode: EchRoutingMode = EchRoutingMode.SMART_AUTO,
+    val mode: EchRoutingMode = EchRoutingMode.FORCE_DIRECT,
     val listenPort: Int = 0,
     val okhttpBridgePort: Int = 0,
     val tlsBridgeOnly: Boolean = false,
@@ -147,22 +167,47 @@ fun isFakeOrTunIpv4String(ip: String?): Boolean {
     return (o0 == 198 && (o1 == 18 || o1 == 19)) || (o0 == 172 && o1 == 19)
 }
 
-/** Only smart mode on an unproxied IPv4 route may start the direct ECH gateway. */
+fun parseChromiumMajorVersion(versionName: String?): Int {
+    val majorToken = versionName?.trim()?.substringBefore('.')?.takeWhile { it.isDigit() }.orEmpty()
+    return majorToken.toIntOrNull()?.takeIf { it > 0 } ?: 0
+}
+
+/**
+ * Pure routing decision for the native BoringSSL ECH gateway:
+ * - `SYSTEM_DEFAULT`: always off.
+ * - `SMART_AUTO`: starts direct ECH on an unproxied IPv4 route, yielding cleanly to any proxy/VPN/Fake-IP.
+ * - `FORCE_DIRECT`: forces direct ECH + DoH over IPv4 even with proxy/Fake-IP; when an active VPN is
+ *   present, binds all sockets (`linux.do` + `challenges.cloudflare.com`) to the physical NIC only when
+ *   `canBindPhys == true`, yielding cleanly (`yielded = true`) on system VPN lockdown instead of splitting exits.
+ */
 fun decideEchGatewayRoute(
     mode: EchRoutingMode,
     vpnNow: Boolean,
     hasSysProxy: Boolean,
     upstreamFakeIpDetected: Boolean = false,
-    hasIpv4Route: Boolean = true
-): EchRouteDecision = EchRouteDecision(
-    shouldRun = mode == EchRoutingMode.SMART_AUTO && hasIpv4Route &&
-        !vpnNow && !hasSysProxy && !upstreamFakeIpDetected,
-    bypassVpn = false,
-    yielded = false
-)
+    hasIpv4Route: Boolean = true,
+    canBindPhys: Boolean = false
+): EchRouteDecision = when (mode) {
+    EchRoutingMode.SYSTEM_DEFAULT -> EchRouteDecision(
+        shouldRun = false,
+        bypassVpn = false,
+        yielded = false
+    )
+    EchRoutingMode.SMART_AUTO -> EchRouteDecision(
+        shouldRun = hasIpv4Route && !vpnNow && !hasSysProxy && !upstreamFakeIpDetected,
+        bypassVpn = false,
+        yielded = false
+    )
+    EchRoutingMode.FORCE_DIRECT -> when {
+        !hasIpv4Route -> EchRouteDecision(shouldRun = false, bypassVpn = false, yielded = false)
+        !vpnNow -> EchRouteDecision(shouldRun = true, bypassVpn = false, yielded = false)
+        canBindPhys -> EchRouteDecision(shouldRun = true, bypassVpn = true, yielded = false)
+        else -> EchRouteDecision(shouldRun = false, bypassVpn = false, yielded = true)
+    }
+}
 
 object EchRoutingPolicy {
-    var mode by mutableStateOf(EchRoutingMode.SMART_AUTO)
+    var mode by mutableStateOf(EchRoutingMode.FORCE_DIRECT)
         private set
 
     var snapshot by mutableStateOf(EchRuntimeSnapshot())
@@ -199,7 +244,7 @@ object EchRoutingPolicy {
         clearNetworkMemory = null
         leafVerifier = null
         runUiSafeStateWrite {
-            mode = EchRoutingMode.SMART_AUTO
+            mode = EchRoutingMode.FORCE_DIRECT
             snapshot = EchRuntimeSnapshot()
         }
     }
@@ -251,13 +296,18 @@ object EchRoutingPolicy {
         if (snap.mode == EchRoutingMode.SYSTEM_DEFAULT) {
             return platformCopy("已关闭 · 使用系统默认网络", "Đã tắt · Dùng mạng mặc định của hệ thống")
         }
+        if (snap.mode == EchRoutingMode.FORCE_DIRECT && snap.vpnLockdownYielded && !snap.active) {
+            return "当前 VPN 禁止绕过 · 已回退代理通道（可将代理切为全局模式或对 Lindo 分应用放行）"
+        }
         if (snap.mode == EchRoutingMode.SMART_AUTO &&
             (snap.vpnActive || snap.upstreamFakeIpDetected || snap.vpnLockdownYielded) &&
             !snap.active
         ) {
             return platformCopy("检测到代理/VPN · 已自动使用代理通道（关闭代理后自动启用直连）", "Phát hiện proxy/VPN · Đã tự dùng kênh proxy (tắt proxy sẽ tự bật kết nối trực tiếp)")
         }
-        if (snap.mode == EchRoutingMode.SMART_AUTO && !snap.hasIpv4Route && !snap.active) {
+        if ((snap.mode == EchRoutingMode.SMART_AUTO || snap.mode == EchRoutingMode.FORCE_DIRECT) &&
+            !snap.hasIpv4Route && !snap.active
+        ) {
             return platformCopy("当前没有 IPv4 出站路由 · 跟随系统网络", "Hiện không có tuyến IPv4 ra ngoài · Theo mạng hệ thống")
         }
         if (!snap.active) {

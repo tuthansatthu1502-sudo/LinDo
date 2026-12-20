@@ -28,6 +28,11 @@ enum class UiErrorKind {
             ) {
                 return SITE_VERIFICATION
             }
+            if (clean.contains(LinDoNetworkCopy.CSRF_OR_CHANNEL_UNAVAILABLE.text) ||
+                clean.contains(LinDoNetworkCopy.JS_BRIDGE_VERIFY_SESSION_FAILED.text)
+            ) {
+                return TRANSIENT_RECOVERABLE
+            }
             val explicitLoginRequired = clean.contains(LinDoNetworkCopy.AUTH_EXPIRED_SHORT.text) ||
                 clean.contains(LinDoNetworkCopy.GUEST_TOPIC_LOGIN_REQUIRED.text) ||
                 clean.contains("需要登录") ||

@@ -1,10 +1,12 @@
 import { BrandMarkIcon, MascotIllustration } from "./MascotIllustration";
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type {
   CategoryMeta,
   CustomTopDateRange,
   CustomTopOrder,
   FeedSort,
+  LatestFeedSubFilter,
   TopPeriod,
   TopicSummary,
   UserProfile,
@@ -43,6 +45,8 @@ interface HomeFeedPaneProps {
   topics: TopicSummary[];
   categories: CategoryMeta[];
   currentSort: FeedSort;
+  latestSubFilter?: LatestFeedSubFilter;
+  onSelectLatestSubFilter?: (sub: LatestFeedSubFilter) => void;
   topPeriod: TopPeriod;
   selectedCategoryId: number | null;
   selectedTag: string | null;
@@ -420,6 +424,8 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
   topics,
   categories,
   currentSort,
+  latestSubFilter = "activity",
+  onSelectLatestSubFilter,
   topPeriod,
   selectedCategoryId,
   selectedTag,
@@ -486,6 +492,41 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
   }, [customTopAppliedRange]);
   const [catDrawerOpen, setCatDrawerOpen] = useState(false);
   const [tagDrawerOpen, setTagDrawerOpen] = useState(false);
+  const [subFilterMenuState, setSubFilterMenuState] = useState<{
+    sort: "latest" | "new";
+    left: number;
+    top: number;
+  } | null>(null);
+  useEffect(() => {
+    setSubFilterMenuState(null);
+  }, [currentSort]);
+  useEffect(() => {
+    if (!subFilterMenuState) return;
+    const onDocDown = (ev: MouseEvent) => {
+      const target = ev.target instanceof Element ? ev.target : null;
+      if (target?.closest("[data-feed-subfilter-menu]") || target?.closest("[data-feed-subfilter-trigger]")) {
+        return;
+      }
+      setSubFilterMenuState(null);
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setSubFilterMenuState(null);
+    };
+    const closeMenu = () => setSubFilterMenuState(null);
+    const scroller = scrollRef.current;
+    document.addEventListener("mousedown", onDocDown);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", closeMenu);
+    window.addEventListener("blur", closeMenu);
+    scroller?.addEventListener("scroll", closeMenu, { passive: true });
+    return () => {
+      document.removeEventListener("mousedown", onDocDown);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", closeMenu);
+      window.removeEventListener("blur", closeMenu);
+      scroller?.removeEventListener("scroll", closeMenu);
+    };
+  }, [subFilterMenuState]);
   const [tagDraftEditedSinceOpen, setTagDraftEditedSinceOpen] = useState(false);
   const tagSearchInput = useImeSearchInput("");
   const tagDraft = tagSearchInput.inputValue;
@@ -748,15 +789,27 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
   const { pinnedTopics, regularTopics } = useMemo(() => {
     const pinned: TopicSummary[] = [];
     const regular: TopicSummary[] = [];
+    const effSub = latestSubFilter ?? "activity";
+    const unansweredOnly =
+      (currentSort === "latest" || currentSort === "new") && effSub === "unanswered";
     for (const t of topics) {
-      if (t.pinned && !selectedCategoryId && !selectedTag && currentSort === "latest") {
+      if (unansweredOnly && (t.pinned || t.postsCount > 1)) {
+        continue;
+      }
+      if (
+        t.pinned &&
+        !selectedCategoryId &&
+        !selectedTag &&
+        currentSort === "latest" &&
+        effSub === "activity"
+      ) {
         pinned.push(t);
       } else {
         regular.push(t);
       }
     }
     return { pinnedTopics: pinned, regularTopics: regular };
-  }, [topics, selectedCategoryId, selectedTag, currentSort]);
+  }, [topics, selectedCategoryId, selectedTag, currentSort, latestSubFilter]);
 
   const selectedInList = useMemo(
     () => selectedTopicId !== null && topics.some((t) => t.id === selectedTopicId),
@@ -981,13 +1034,49 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
             )}
             {visibleSorts.map((tab) => {
               const selected = currentSort === tab.key;
+              const hasSubFilterMenu = tab.key === "latest" || tab.key === "new";
+              const menuOpen = selected && hasSubFilterMenu && subFilterMenuState?.sort === tab.key;
+              const effSub = latestSubFilter ?? "activity";
+              const subBadgeSuffix =
+                selected && hasSubFilterMenu
+                  ? tab.key === "latest"
+                    ? effSub === "created"
+                      ? "·发帖"
+                      : effSub === "unanswered"
+                        ? "·零回复"
+                        : null
+                    : effSub === "unanswered"
+                      ? "·零回复"
+                      : null
+                  : null;
               return (
                 <button
                   key={tab.key}
                   type="button"
+                  data-testid={`feed-sort-tab-${tab.key}`}
+                  data-feed-subfilter-trigger={hasSubFilterMenu ? tab.key : undefined}
                   title={tab.title}
                   aria-current={selected ? "page" : undefined}
-                  onClick={() => {
+                  aria-haspopup={selected && hasSubFilterMenu ? "menu" : undefined}
+                  aria-expanded={selected && hasSubFilterMenu ? menuOpen : undefined}
+                  onClick={(ev) => {
+                    if (selected && (tab.key === "latest" || tab.key === "new")) {
+                      if (menuOpen) {
+                        setSubFilterMenuState(null);
+                      } else {
+                        setCatDrawerOpen(false);
+                        setTagDrawerOpen(false);
+                        const rect = ev.currentTarget.getBoundingClientRect();
+                        const vw = typeof window !== "undefined" ? window.innerWidth : 1024;
+                        setSubFilterMenuState({
+                          sort: tab.key,
+                          left: Math.max(8, Math.min(Math.round(rect.left), Math.max(8, vw - 168))),
+                          top: Math.round(rect.bottom + 6),
+                        });
+                      }
+                      return;
+                    }
+                    setSubFilterMenuState(null);
                     scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
                     onSelectSort(tab.key);
                   }}
@@ -997,8 +1086,33 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                     fontWeight: selected ? 600 : 400,
                   }}
                 >
-                  <span className="lindo-tab-label hover:opacity-90" data-label={tab.label}>
+                  <span className="lindo-tab-label inline-flex items-center gap-0.5 hover:opacity-90" data-label={tab.label}>
                     <span>{tab.label}</span>
+                    {subBadgeSuffix && (
+                      <span
+                        className="text-[11px] font-medium"
+                        style={{ color: "var(--active-chip-text)" }}
+                      >
+                        {subBadgeSuffix}
+                      </span>
+                    )}
+                    {selected && hasSubFilterMenu && (
+                      menuOpen ? (
+                        <LinDoIcons.ChevronUp
+                          size={12}
+                          className="shrink-0"
+                          style={{ color: "var(--active-chip-text)" }}
+                        />
+                      ) : (
+                        <LinDoIcons.ChevronDown
+                          size={12}
+                          className="shrink-0"
+                          style={{
+                            color: subBadgeSuffix ? "var(--active-chip-text)" : "var(--ink-secondary)",
+                          }}
+                        />
+                      )
+                    )}
                   </span>
                   {selected && (
                     <span
@@ -2136,6 +2250,78 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
           </svg>
         </button>
       )}
+      {subFilterMenuState &&
+        (() => {
+          const menuSort = subFilterMenuState.sort;
+          const options =
+            menuSort === "latest"
+              ? ([
+                  { key: "activity", label: "按回复" },
+                  { key: "created", label: "按发帖时间" },
+                  { key: "unanswered", label: "零回复新帖" },
+                ] as Array<{ key: LatestFeedSubFilter; label: string }>)
+              : ([
+                  { key: "activity", label: "全部新帖" },
+                  { key: "unanswered", label: "零回复新帖" },
+                ] as Array<{ key: LatestFeedSubFilter; label: string }>);
+          const effSub = latestSubFilter ?? "activity";
+          const menu = (
+            <div
+              role="menu"
+              data-testid="latest-subfilter-dropdown-menu"
+              data-feed-subfilter-menu="true"
+              className="fixed z-50 min-w-[152px] rounded-xl p-1.5 shadow-2xl"
+              style={{
+                left: subFilterMenuState.left,
+                top: subFilterMenuState.top,
+                height: "auto",
+                backgroundColor: "var(--card-surface)",
+                border: "0.5px solid var(--hairline)",
+              }}
+            >
+              {options.map((opt) => {
+                const active =
+                  menuSort === "new" && opt.key === "activity"
+                    ? effSub !== "unanswered"
+                    : effSub === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    role="menuitem"
+                    data-testid={`latest-subfilter-${opt.key}`}
+                    aria-pressed={active}
+                    onClick={() => {
+                      setSubFilterMenuState(null);
+                      if (active) {
+                        scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+                        onSelectSort(currentSort);
+                      } else {
+                        onSelectLatestSubFilter?.(opt.key);
+                      }
+                    }}
+                    className="lindo-interactive flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-[12.8px] whitespace-nowrap cursor-pointer"
+                    style={{
+                      color: active ? "var(--active-chip-text)" : "var(--ink-primary)",
+                      fontWeight: active ? 600 : 400,
+                      backgroundColor: active ? "var(--active-chip-bg)" : "transparent",
+                    }}
+                  >
+                    <span>{opt.label}</span>
+                    {active && (
+                      <LinDoIcons.Check
+                        size={14}
+                        className="shrink-0"
+                        style={{ color: "var(--active-chip-text)" }}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          );
+          return typeof document !== "undefined" ? createPortal(menu, document.body) : menu;
+        })()}
     </section>
   );
 };

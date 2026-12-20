@@ -76,7 +76,7 @@ internal class NotificationList(
         if (!canResumeMessages(crossTabStale)) return false
         if (!fromCrossTab && !list.isAtStart()) return true
         if (globalUnreadCount <= 0) return true
-        return items.value.count { !it.read } >= globalUnreadCount
+        return items.value.count { !it.read && !it.isPrivateMessage } >= globalUnreadCount
     }
 }
 

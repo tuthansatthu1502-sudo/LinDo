@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -1129,8 +1129,39 @@ struct EstablishedTls {
     network_gen: u64,
 }
 
+static CHROMIUM_MAJOR_VERSION: AtomicU32 = AtomicU32::new(0);
+
+pub fn set_chromium_major_version(major: u32) {
+    CHROMIUM_MAJOR_VERSION.store(major, Ordering::Release);
+}
+
+pub fn chromium_major_version() -> u32 {
+    CHROMIUM_MAJOR_VERSION.load(Ordering::Acquire)
+}
+
+/// Selects `(permute_extensions, curves_list)` matching the host Chromium WebView major version.
+/// `0` means unspecified (modern default). Chrome enabled TLS extension permutation in M110 and
+/// shipped final `X25519MLKEM768` (`0x11EC`) in M131; older WebViews (e.g. Chrome 116) must use
+/// classic curves so JA4 matches the reported `Chrome/<major>` UA and native Turnstile TLS.
+pub fn chromium_tls_profile(major: u32) -> (bool, &'static str) {
+    let permute = major == 0 || major >= 110;
+    let curves = if major == 0 || major >= 131 {
+        "X25519MLKEM768:X25519:P-256:P-384"
+    } else {
+        "X25519:P-256:P-384"
+    };
+    (permute, curves)
+}
+
 fn build_chromium_connector_builder(
     extra_ca: Option<&X509>,
+) -> Result<SslConnectorBuilder, String> {
+    build_chromium_connector_builder_for_major(extra_ca, chromium_major_version())
+}
+
+fn build_chromium_connector_builder_for_major(
+    extra_ca: Option<&X509>,
+    chromium_major: u32,
 ) -> Result<SslConnectorBuilder, String> {
     let mut builder = SslConnector::builder(SslMethod::tls_client())
         .map_err(|e| format!("ssl connector builder: {e}"))?;
@@ -1183,12 +1214,10 @@ fn build_chromium_connector_builder(
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         // Chromium (Android System WebView / Windows WebView2) TLS profile:
-        // extension permutation + PQ X25519MLKEM768 + full 15-cipher suite (`t13d1516h2`).
-        builder.set_permute_extensions(true);
-        if builder
-            .set_curves_list("X25519MLKEM768:X25519:P-256:P-384")
-            .is_err()
-        {
+        // adapt extension permutation & post-quantum curves to the reported Chromium major version.
+        let (permute, curves) = chromium_tls_profile(chromium_major);
+        builder.set_permute_extensions(permute);
+        if builder.set_curves_list(curves).is_err() {
             let _ = builder.set_curves_list("X25519:P-256:P-384");
         }
         let _ = builder.set_cipher_list(
@@ -1280,5 +1309,25 @@ fn normalize_for_h1(host: &str, req: &mut Request<BoxReqBody>) {
     strip_hop_by_hop_headers(headers, false);
     if let Ok(host_val) = http::HeaderValue::from_str(strip_default_https_port(host)) {
         headers.insert(http::header::HOST, host_val);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chromium_tls_profile_adapts_legacy_webview_versions() {
+        assert_eq!(chromium_tls_profile(0), (true, "X25519MLKEM768:X25519:P-256:P-384"));
+        assert_eq!(chromium_tls_profile(159), (true, "X25519MLKEM768:X25519:P-256:P-384"));
+        assert_eq!(chromium_tls_profile(131), (true, "X25519MLKEM768:X25519:P-256:P-384"));
+        assert_eq!(chromium_tls_profile(124), (true, "X25519:P-256:P-384"));
+        assert_eq!(chromium_tls_profile(116), (true, "X25519:P-256:P-384"));
+        assert_eq!(chromium_tls_profile(103), (false, "X25519:P-256:P-384"));
+
+        for major in [0u32, 159, 131, 124, 116, 103] {
+            let builder = build_chromium_connector_builder_for_major(None, major);
+            assert!(builder.is_ok(), "connector builder failed for major={major}");
+        }
     }
 }

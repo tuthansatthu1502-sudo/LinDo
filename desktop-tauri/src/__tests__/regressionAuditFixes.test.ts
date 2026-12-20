@@ -333,6 +333,81 @@ describe("Regression Audit Fixes (#153/#154)", () => {
     expect(req.replyToUsername).toBe("inline_alice");
     expect(req.replyToPostNumber).toBe(81);
     expect(req.replyQuote).toContain('inline_alice, post:81, topic:9001');
+    expect(document.body.querySelector("[data-selection-quote-popover]")).toBeNull();
+  });
+
+  it("LD-129: selectionQuote dismisses on outside blank click (without re-popping), scroll, blur, and Escape", () => {
+    vi.useFakeTimers();
+    const post1 = makePost(1011, 1, {
+      username: "op_author",
+      cookedHtml: "<p>Selectable paragraph for dismiss test</p>",
+    });
+    const props = baseReaderProps();
+    const container = mountEl(
+      React.createElement(TopicReaderPane, {
+        ...props,
+        detail: makeDetail([post1]),
+      })
+    );
+    const pText = container.querySelector('[data-floor="1"] .lindo-cooked[data-quote-post-id="1011"] p')!.firstChild!;
+    const removeAllRanges = vi.fn();
+    const showQuote = () => {
+      const range = {
+        commonAncestorContainer: pText.parentElement!,
+        getBoundingClientRect: () => ({
+          left: 220, top: 200, right: 380, bottom: 220, width: 160, height: 20, x: 220, y: 200, toJSON: () => ({}),
+        }),
+      } as unknown as Range;
+      vi.spyOn(window, "getSelection").mockReturnValue({
+        isCollapsed: false,
+        rangeCount: 1,
+        anchorNode: pText,
+        focusNode: pText,
+        toString: () => "Selectable paragraph",
+        getRangeAt: () => range,
+        removeAllRanges,
+      } as unknown as Selection);
+      act(() => {
+        window.dispatchEvent(new Event("pointerup"));
+        vi.advanceTimersByTime(100);
+      });
+    };
+
+    // 1. Outside blank click (on document.body) dismisses immediately and does NOT re-pop after pointerup
+    showQuote();
+    expect(document.body.querySelector("[data-selection-quote-popover]")).not.toBeNull();
+    act(() => {
+      document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+      window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+      vi.advanceTimersByTime(100);
+    });
+    expect(document.body.querySelector("[data-selection-quote-popover]")).toBeNull();
+    expect(removeAllRanges).toHaveBeenCalled();
+
+    // 2. Scroll on scroll container dismisses pill immediately
+    showQuote();
+    expect(document.body.querySelector("[data-selection-quote-popover]")).not.toBeNull();
+    const scroller = container.querySelector(".lindo-reader-scroll")!;
+    act(() => {
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    expect(document.body.querySelector("[data-selection-quote-popover]")).toBeNull();
+
+    // 3. Escape key dismisses pill immediately
+    showQuote();
+    expect(document.body.querySelector("[data-selection-quote-popover]")).not.toBeNull();
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(document.body.querySelector("[data-selection-quote-popover]")).toBeNull();
+
+    // 4. Window blur dismisses pill immediately
+    showQuote();
+    expect(document.body.querySelector("[data-selection-quote-popover]")).not.toBeNull();
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    expect(document.body.querySelector("[data-selection-quote-popover]")).toBeNull();
   });
 
   it("Finding #3: 末楼 works when streamIds.length < postCount (whispers/deleted), cancels active ResizeObserver from stale targetFloor, and updates visible floor badge", async () => {

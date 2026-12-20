@@ -28,6 +28,7 @@ import {
   getUnloadedAfterTailIds,
   mergePublishedTailPosts,
   planPostReplyUpdate,
+  resolveContiguousJumpWindowPosts,
   resolveFallbackReplyTailFloor,
   shouldAnchorMiddleGapFromBelow,
   type InlineReplyJumpTarget,
@@ -455,6 +456,216 @@ describe("Post-reply jump & middle-gap anchor fixes (#147)", () => {
       expect(activeContainer.textContent).toContain("/ 16 楼");
     } finally {
       Element.prototype.scrollIntoView = origScrollIntoView;
+    }
+  });
+
+  it("resolveContiguousJumpWindowPosts isolates disjoint tail jump, stitches overlaps, and restores cached head on reach", () => {
+    const streamIds = Array.from({ length: 100 }, (_, i) => 1001 + i);
+    const head = Array.from({ length: 20 }, (_, i) => makePost(1001 + i, i + 1));
+    const tail = Array.from({ length: 20 }, (_, i) => makePost(1081 + i, 81 + i));
+    const cached = new Map(head.map((p) => [p.id, p]));
+
+    const tailJump = resolveContiguousJumpWindowPosts({
+      existingPosts: head,
+      anchorPosts: tail,
+      streamIds,
+      cachedPostsById: cached,
+    });
+    expect(tailJump.replace).toBe(true);
+    expect(tailJump.posts.map((p) => p.postNumber)).toEqual(tail.map((p) => p.postNumber));
+
+    const overlap = Array.from({ length: 20 }, (_, i) => makePost(1016 + i, 16 + i));
+    const overlapJump = resolveContiguousJumpWindowPosts({
+      existingPosts: head,
+      anchorPosts: overlap,
+      streamIds,
+      cachedPostsById: cached,
+    });
+    expect(overlapJump.replace).toBe(false);
+    expect(overlapJump.posts.map((p) => p.postNumber)).toEqual(
+      Array.from({ length: 35 }, (_, i) => i + 1)
+    );
+
+    const mid21to40 = Array.from({ length: 20 }, (_, i) => makePost(1021 + i, 21 + i));
+    const stitched = resolveContiguousJumpWindowPosts({
+      existingPosts: Array.from({ length: 20 }, (_, i) => makePost(1041 + i, 41 + i)),
+      anchorPosts: mid21to40,
+      streamIds,
+      cachedPostsById: cached,
+    });
+    expect(stitched.posts.map((p) => p.postNumber)).toEqual(
+      Array.from({ length: 60 }, (_, i) => i + 1)
+    );
+
+    expect(
+      shouldAnchorMiddleGapFromBelow({
+        markerTop: 360,
+        rootTop: 0,
+        headerHeight: 56,
+        lowerFloorNumber: 81,
+        activeAnchorFloor: 20,
+        scrollingUp: true,
+      })
+    ).toBe(true);
+  });
+
+  it("TopicReaderPane replaces disjoint window on 末楼, prefetches #61..#80 on upward wheel, and restores #1..#20 from cache on 首楼", async () => {
+    const streamIds = Array.from({ length: 100 }, (_, i) => 5001 + i);
+    const makeRange = (start: number, end: number) =>
+      Array.from({ length: end - start + 1 }, (_, i) => makePost(5000 + start + i, start + i));
+    const initialPosts = makeRange(1, 20);
+    const summary: TopicSummary = {
+      ...SAMPLE_SUMMARY,
+      id: 9920,
+      postsCount: 100,
+      replyCount: 99,
+      highestPostNumber: 100,
+    };
+    const baseDetail: TopicDetailModel = {
+      id: 9920,
+      title: summary.title,
+      tags: [],
+      views: 100,
+      postsCount: 100,
+      highestPostNumber: 100,
+      likeCount: 5,
+      bookmarked: false,
+      closed: false,
+      archived: false,
+      notificationLevel: 1,
+      opUsername: "author",
+      hasSummary: false,
+      streamIds,
+      posts: initialPosts,
+    };
+
+    const fetchedPostBatches: number[][] = [];
+    invokeMock.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === "site_request") {
+        const u = new URL(String(args?.url));
+        if (u.pathname === "/t/9920/posts.json") {
+          const ids = u.searchParams.getAll("post_ids[]").map(Number);
+          fetchedPostBatches.push(ids);
+          return {
+            status: 200,
+            body: JSON.stringify({
+              post_stream: {
+                posts: ids.map((id) => ({
+                  id,
+                  post_number: id - 5000,
+                  username: "user",
+                  cooked: `<p>楼层 #${id - 5000}</p>`,
+                  created_at: "2026-12-20T01:00:00Z",
+                })),
+              },
+            }),
+          };
+        }
+      }
+      return { status: 200, body: "{}" };
+    });
+
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    const origClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+    const origScrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
+    const origGetBCR = Element.prototype.getBoundingClientRect;
+    Element.prototype.scrollIntoView = () => {};
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 600 });
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", { configurable: true, get: () => 5000 });
+    Element.prototype.getBoundingClientRect = function () {
+      return { top: 0, bottom: 600, left: 0, right: 800, width: 800, height: 600, x: 0, y: 0, toJSON() {} } as DOMRect;
+    };
+
+    activeContainer = document.createElement("div");
+    document.body.appendChild(activeContainer);
+    activeRoot = createRoot(activeContainer);
+
+    function Harness() {
+      const [detail, setDetail] = React.useState<TopicDetailModel>(baseDetail);
+      const handleAppend = React.useCallback(
+        (incoming: PostItemModel[], position: "before" | "after" | "replace") => {
+          setDetail((prev) => {
+            if (position === "replace") return { ...prev, posts: incoming };
+            const map = new Map(prev.posts.map((p) => [p.id, p]));
+            for (const item of incoming) map.set(item.id, item);
+            return { ...prev, posts: Array.from(map.values()).sort((a, b) => a.postNumber - b.postNumber) };
+          });
+        },
+        []
+      );
+      return React.createElement(TopicReaderPane, {
+        summary,
+        detail,
+        isLoading: false,
+        errorMessage: null,
+        targetFloor: null,
+        targetJumpNonce: 0,
+        onlyOpFilter: false,
+        isAuthorized: true,
+        currentUser: null,
+        showBackButton: false,
+        onBack: () => {},
+        onRefresh: () => {},
+        onToggleOnlyOp: () => {},
+        onAppendPosts: handleAppend,
+        onOpenComposer: () => {},
+        onInspectUser: () => {},
+        onOpenImageLightbox: () => {},
+        onNavigateTopicLink: () => {},
+        onRequestGuestLogin: () => {},
+        onTriggerVerify: () => {},
+        onFloorSeen: () => {},
+      });
+    }
+
+    try {
+      await act(async () => {
+        activeRoot!.render(React.createElement(Harness));
+      });
+
+      // Jump to 末楼 (#81..#100)
+      act(() => {
+        activeContainer!.querySelector<HTMLButtonElement>('[title="楼层导航"]')!.click();
+      });
+      await act(async () => {
+        Array.from(activeContainer!.querySelectorAll("button")).find((b) => b.textContent === "末楼")!.click();
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(activeContainer.querySelector('[data-floor="100"]')).not.toBeNull();
+      expect(activeContainer.querySelector('[data-floor="81"]')).not.toBeNull();
+      expect(activeContainer.querySelector('[data-floor="20"]')).toBeNull();
+      expect(fetchedPostBatches).toHaveLength(1);
+      expect(fetchedPostBatches[0]).toEqual(Array.from({ length: 20 }, (_, i) => 5081 + i));
+
+      // User scrolls up -> cancels jumpSettling immediately via wheel listener and fetches #61..#80!
+      const scroller = activeContainer.querySelector<HTMLElement>(".lindo-reader-scroll")!;
+      await act(async () => {
+        scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -80, bubbles: true }));
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      expect(fetchedPostBatches).toHaveLength(2);
+      expect(fetchedPostBatches[1]).toEqual(Array.from({ length: 20 }, (_, i) => 5061 + i));
+      expect(activeContainer.querySelector('[data-floor="61"]')).not.toBeNull();
+      expect(activeContainer.querySelector('[data-floor="81"]')).not.toBeNull();
+
+      // Jump back to 首楼 -> restores cached #1..#20 synchronously with ZERO extra network fetches!
+      act(() => {
+        activeContainer!.querySelector<HTMLButtonElement>('[title="楼层导航"]')!.click();
+      });
+      await act(async () => {
+        Array.from(activeContainer!.querySelectorAll("button")).find((b) => b.textContent === "首楼")!.click();
+      });
+      expect(activeContainer.querySelector('[data-floor="1"]')).not.toBeNull();
+      expect(activeContainer.querySelector('[data-floor="20"]')).not.toBeNull();
+      expect(fetchedPostBatches).toHaveLength(2);
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+      if (origClientHeight) Object.defineProperty(HTMLElement.prototype, "clientHeight", origClientHeight);
+      if (origScrollHeight) Object.defineProperty(HTMLElement.prototype, "scrollHeight", origScrollHeight);
+      Element.prototype.getBoundingClientRect = origGetBCR;
     }
   });
 });

@@ -46,6 +46,7 @@ import do_.linux.lindo.core.model.mergeJumpWindowDetail
 import do_.linux.lindo.core.model.mergeTopicPosts
 import do_.linux.lindo.core.model.planPostReplyPublish
 import do_.linux.lindo.core.model.readerPostsStartItemIndex
+import do_.linux.lindo.core.model.resolveContiguousJumpWindowPosts
 import do_.linux.lindo.core.model.resolveJumpPostIndex
 import do_.linux.lindo.core.model.resolveOptimisticInlineCacheCount
 import do_.linux.lindo.core.model.resolveReaderPostLazyIndex
@@ -118,6 +119,15 @@ internal class TopicFloorJumpState {
     var replyReturnFloor by mutableStateOf<Int?>(null)
     var highlightedFloor by mutableStateOf<Int?>(null)
     var pendingJumpRequiresExact by mutableStateOf(false)
+    val cachedPostsById: MutableMap<Int, PostItemModel> = LinkedHashMap()
+
+    fun recordPosts(items: List<PostItemModel>) {
+        for (p in items) cachedPostsById[p.id] = p
+    }
+
+    fun clearCache() {
+        cachedPostsById.clear()
+    }
 
     val isJumpBusy: Boolean
         get() = pendingJumpFloor != null || fetchingJumpWindow || jumpSettling
@@ -166,6 +176,11 @@ internal fun launchTopicFloorJump(
     floorJumpState.navigationError = null
     floorJumpState.jumpSettling = false
 
+    val isFilteredMode = onlyOpFilter || summaryFilter
+    if (!isFilteredMode) {
+        floorJumpState.recordPosts(posts)
+    }
+
     val useTail = shouldUseTailJumpWindow(
         targetNumber = number,
         totalFloorCount = totalFloorCount,
@@ -182,6 +197,48 @@ internal fun launchTopicFloorJump(
         floorJumpState.pendingJumpFloor = loadedTarget.postNumber
         floorJumpState.bumpJumpNonce()
         return
+    }
+
+    if (!isFilteredMode && !retryingAfterNavError && floorJumpState.cachedPostsById.isNotEmpty()) {
+        val current = latestDetailProvider()?.takeIf { it.id == summary.id }
+        if (current != null) {
+            if (useTail) {
+                val tailIds = streamIds.takeLast(minOf(20, streamIds.size))
+                if (tailIds.isNotEmpty() && tailIds.all { it in floorJumpState.cachedPostsById }) {
+                    val cachedTail = tailIds.mapNotNull { floorJumpState.cachedPostsById[it] }
+                    val nextPosts = resolveContiguousJumpWindowPosts(
+                        existingPosts = current.posts,
+                        anchorPosts = cachedTail,
+                        streamIds = current.streamIds,
+                        cachedPostsById = floorJumpState.cachedPostsById,
+                        isFiltered = false
+                    )
+                    onDetailUpdated(current.copy(posts = nextPosts))
+                    floorJumpState.pendingJumpFloor = cachedTail.last().postNumber
+                    floorJumpState.bumpJumpNonce()
+                    return
+                }
+            } else {
+                val cachedHit = floorJumpState.cachedPostsById.values.firstOrNull { it.postNumber == number }
+                if (cachedHit != null) {
+                    val nextPosts = resolveContiguousJumpWindowPosts(
+                        existingPosts = current.posts,
+                        anchorPosts = listOf(cachedHit),
+                        streamIds = current.streamIds,
+                        cachedPostsById = floorJumpState.cachedPostsById,
+                        isFiltered = false
+                    )
+                    val headIds = current.streamIds.take(minOf(20, current.streamIds.size))
+                    val hasCachedHead = number == 1 && headIds.all { it in floorJumpState.cachedPostsById }
+                    if (hasCachedHead || nextPosts.size >= minOf(10, current.streamIds.size)) {
+                        onDetailUpdated(current.copy(posts = nextPosts))
+                        floorJumpState.pendingJumpFloor = cachedHit.postNumber
+                        floorJumpState.bumpJumpNonce()
+                        return
+                    }
+                }
+            }
+        }
     }
 
     floorJumpState.fetchingJumpWindow = true
@@ -245,11 +302,14 @@ internal fun launchTopicFloorJump(
                     else -> LinDoReaderCopy.FLOOR_TEMPORARILY_HIDDEN.text
                 }
             } else {
+                if (!isFiltered) floorJumpState.recordPosts(candidates)
                 val mergedDetail = mergeJumpWindowDetail(
                     current = current,
                     window = fetchedWindow,
                     candidates = candidates,
-                    isFiltered = isFiltered
+                    isFiltered = isFiltered,
+                    replaceDisjointWindow = true,
+                    cachedPostsById = if (isFiltered) emptyMap() else floorJumpState.cachedPostsById
                 )
                 onDetailUpdated(mergedDetail)
                 floorJumpState.pendingJumpFloor = candidates[index].postNumber
@@ -357,6 +417,57 @@ internal fun TopicFloorJumpEffect(
     }
 }
 
+@Composable
+internal fun TopicEarlierFloorPrefetchEffect(
+    readerWindow: Any,
+    filterMode: TopicRepliesFilterMode,
+    changingReaderFilter: Boolean,
+    posts: List<PostItemModel>,
+    previousPostIds: List<Int>,
+    floorJumpState: TopicFloorJumpState,
+    hasActiveReplyJump: Boolean,
+    isLoading: Boolean,
+    isInPlaceRefreshing: Boolean,
+    isLoadingMorePosts: Boolean,
+    isLoadingGapPosts: Boolean,
+    hasFloorError: Boolean,
+    readerListState: LazyListState,
+    onPrefetchEarlier: () -> Unit
+) {
+    val latestOnPrefetch by rememberUpdatedState(onPrefetchEarlier)
+    LaunchedEffect(posts, filterMode, changingReaderFilter) {
+        if (filterMode == TopicRepliesFilterMode.ALL && !changingReaderFilter && posts.isNotEmpty()) {
+            floorJumpState.recordPosts(posts)
+        }
+    }
+    val canPrefetch = previousPostIds.isNotEmpty() &&
+        filterMode == TopicRepliesFilterMode.ALL &&
+        !changingReaderFilter &&
+        !isLoading &&
+        !isInPlaceRefreshing &&
+        !floorJumpState.isJumpBusy &&
+        !hasActiveReplyJump &&
+        !isLoadingMorePosts &&
+        !isLoadingGapPosts &&
+        !hasFloorError
+    LaunchedEffect(readerWindow, readerListState, previousPostIds, canPrefetch) {
+        if (!canPrefetch) return@LaunchedEffect
+        var prevPos: Pair<Int, Int>? = null
+        snapshotFlow {
+            readerListState.firstVisibleItemIndex to readerListState.firstVisibleItemScrollOffset
+        }.collect { cur ->
+            val prev = prevPos
+            prevPos = cur
+            if (prev != null) {
+                val movedUp = cur.first < prev.first || (cur.first == prev.first && cur.second < prev.second)
+                if (movedUp && cur.first <= 3) {
+                    latestOnPrefetch()
+                }
+            }
+        }
+    }
+}
+
 /**
  * Extracted middle-gap row & auto-loader from `CommunityTopicReaderPane`.
  * Suppresses auto-fetch during any manual floor jump or post-reply jump, and derives `fromBelow`
@@ -372,16 +483,19 @@ internal fun TopicMiddleGapSlot(
     isLoadingMorePosts: Boolean,
     isLoadingGapPosts: Boolean,
     isJumpSuppressed: Boolean,
-    onRequestGap: (gapIds: List<Int>, fromBelow: Boolean, retry: Boolean) -> Unit
+    onRequestGap: (gapIds: List<Int>, fromBelow: Boolean, retry: Boolean) -> Unit,
+    lowerPostId: Int? = null
 ) {
     val palette = LocalPalette.current
     val margin = with(LocalDensity.current) { 160.dp.roundToPx() }
-    val nearGap by remember(readerListState, upperPost.id, margin) {
+    val nearGap by remember(readerListState, upperPost.id, lowerPostId, margin) {
         derivedStateOf {
             val layout = readerListState.layoutInfo
-            val item = layout.visibleItemsInfo.firstOrNull { it.key == upperPost.id }
-            item != null && item.offset + item.size in
-                (layout.viewportStartOffset - margin)..(layout.viewportEndOffset + margin)
+            val range = (layout.viewportStartOffset - margin)..(layout.viewportEndOffset + margin)
+            val upperItem = layout.visibleItemsInfo.firstOrNull { it.key == upperPost.id }
+            val lowerItem = if (lowerPostId != null) layout.visibleItemsInfo.firstOrNull { it.key == lowerPostId } else null
+            (upperItem != null && upperItem.offset + upperItem.size in range) ||
+                (lowerItem != null && lowerItem.offset in range)
         }
     }
     fun dispatchGap(retry: Boolean = false) {
@@ -396,7 +510,8 @@ internal fun TopicMiddleGapSlot(
             viewportStartOffset = layout.viewportStartOffset,
             viewportEndOffset = layout.viewportEndOffset,
             topmostVisibleFloor = topmostFloor,
-            upperPostNumber = upperPost.postNumber
+            upperPostNumber = upperPost.postNumber,
+            scrolledBackward = readerListState.lastScrolledBackward
         )
         onRequestGap(gapIds, fromBelow, retry)
     }

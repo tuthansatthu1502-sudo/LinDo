@@ -323,16 +323,9 @@ class TurnstileAndQrLoginTest {
         val sanitizedUrl = LinDoDiagnosticLogger.sanitizeUrl(rawQr)
         val redacted = LinDoDiagnosticLogger.redactSecrets(rawQr)
 
-        assertFalse(sanitizedUrl.contains("secret_api_key_value"))
-        assertFalse(sanitizedUrl.contains("secret_otp_value"))
-        assertTrue(sanitizedUrl.contains("k=<REDACTED>"))
-        assertTrue(sanitizedUrl.contains("o=<REDACTED>"))
-        assertTrue(sanitizedUrl.contains("u=lucas"))
-
-        assertFalse(redacted.contains("secret_api_key_value"))
-        assertFalse(redacted.contains("secret_otp_value"))
-        assertTrue(redacted.contains("k=<REDACTED>"))
-        assertTrue(redacted.contains("o=<REDACTED>"))
+        assertEquals("lindo://qr-login?<REDACTED>", sanitizedUrl)
+        assertEquals(sanitizedUrl, redacted)
+        assertEquals(redacted, LinDoDiagnosticLogger.redactSecrets(rawQr.replace("://", ":///")))
     }
 
 

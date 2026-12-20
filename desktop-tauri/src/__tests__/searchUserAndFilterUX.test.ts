@@ -10,6 +10,7 @@ import {
 import { GlobalSearchModal } from "../components/SecondaryScreens";
 import { extractPastedLinuxDoTopicLink } from "../lib/cooked";
 import { readRecentSearches } from "../lib/recentSearches";
+import { clearSearchDirectLinkPreviewCacheForTest } from "../lib/searchDirectLinkPreview";
 
 describe("P0-02 Global Search & User Search UX", () => {
   let root: Root | null = null;
@@ -340,7 +341,8 @@ describe("P0-02 Global Search & User Search UX", () => {
     });
     const directCard = container.querySelector<HTMLButtonElement>('[data-testid="search-direct-topic-link"]');
     expect(directCard).toBeTruthy();
-    expect(directCard!.textContent).toContain("直达帖子 #3328943 · 第 28 楼");
+    expect(directCard!.textContent).toContain("帖子 #3328943 · 第 28 楼");
+    expect(directCard!.textContent).not.toContain("回车直达");
 
     // Press Enter -> opens topic #3328943 floor 28, closes modal, 0 /search.json, 0 RecentSearches pollution
     await act(async () => {
@@ -356,7 +358,7 @@ describe("P0-02 Global Search & User Search UX", () => {
       setInputValue(mainInput, "linux.do/p/987654");
     });
     const postCard = container.querySelector<HTMLButtonElement>('[data-testid="search-direct-topic-link"]')!;
-    expect(postCard.textContent).toContain("直达楼层短链 #987654");
+    expect(postCard.textContent).toContain("楼层链接 #987654");
     await act(async () => {
       postCard.click();
     });
@@ -372,5 +374,68 @@ describe("P0-02 Global Search & User Search UX", () => {
     expect(searchCalls).toEqual([]);
     expect(closedCount).toBe(2);
     expect(readRecentSearches(owner)).toEqual([]);
+  });
+
+  it("GlobalSearchModal renders a pasted topic link exactly like a normal search hit (avatar, author, title, excerpt) via a silent background lookup", async () => {
+    mockWindows("main");
+    clearSearchDirectLinkPreviewCacheForTest();
+    const topicLookups: Array<{ url: string; background: boolean }> = [];
+    mockIPC(async (cmd, args: any) => {
+      if (cmd !== "site_request") return {};
+      const url = new URL(args.url);
+      if (url.pathname === "/t/3379845.json") {
+        topicLookups.push({ url: url.href, background: args.headers?.["Discourse-Background"] === "true" });
+        return {
+          status: 200,
+          body: JSON.stringify({
+            id: 3379845,
+            title: "Lindo 鸿蒙端内测招募",
+            posts_count: 42,
+            details: { created_by: { username: "lucas", avatar_template: "/user_avatar/linux.do/lucas/{size}/1.png" } },
+            post_stream: {
+              posts: [
+                {
+                  id: 1,
+                  post_number: 1,
+                  username: "lucas",
+                  avatar_template: "/user_avatar/linux.do/lucas/{size}/1.png",
+                  cooked: "<p>欢迎大家参与<strong>内测</strong></p>",
+                  created_at: new Date().toISOString(),
+                  like_count: 7,
+                },
+              ],
+            },
+          }),
+        };
+      }
+      return { status: 200, body: "{}" };
+    });
+
+    const container = mount(
+      React.createElement(GlobalSearchModal, {
+        historyOwner: "test:direct-link-preview",
+        onSelectHit: () => {},
+        onClose: () => {},
+      })
+    );
+    const mainInput = container.querySelector<HTMLInputElement>('input[type="text"]')!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(mainInput, "https://linux.do/t/topic/3379845");
+      mainInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    // 260ms 去抖 + 后台读取完成后，React 在 act 结束时提交预览
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 600));
+    });
+    const card = container.querySelector('[data-testid="search-direct-topic-link"]')!;
+    expect(card.textContent).toContain("Lindo 鸿蒙端内测招募");
+    expect(card.textContent).toContain("欢迎大家参与 内测");
+    expect(card.textContent).toContain("@lucas");
+    expect(card.textContent).toContain("42 帖");
+    expect(card.textContent).toContain("7 赞");
+    expect(card.textContent).not.toContain("回车直达");
+    expect(topicLookups).toHaveLength(1);
+    expect(topicLookups[0].background).toBe(true);
   });
 });

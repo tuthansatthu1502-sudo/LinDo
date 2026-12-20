@@ -229,6 +229,9 @@ internal fun requiresExternalStickyRotateForLocal502(status: Int, rawBody: Strin
 }
 
 internal fun checkedApiBody(response: Pair<Int, String>?, retryAfterHeader: String? = null): String {
+    if (response == LinuxDoRepository.localSessionCheck) {
+        throw ApiReadException(ApiFailureKind.Authentication, customMessage = "登录状态待确认，请稍后重试")
+    }
     if (response == null || response.first == 0) throw ApiReadException(ApiFailureKind.Connection)
     val (status, rawBody) = response
     // The in-app gateway wraps local DNS/TLS/ECH transport failures in HTTP 502 before reaching the site.

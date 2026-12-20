@@ -478,6 +478,84 @@ class V1165FeaturesUnitTest {
     }
 
     @Test
+    fun androidDeepLinkPolicyExtractsFirstSharedInAppRouteFromPlainText() {
+        assertEquals(
+            "https://linux.do/t/topic/3328943/12",
+            AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl("https://linux.do/t/topic/3328943/12")
+        )
+        assertEquals(
+            "https://linux.do/t/topic/3328943/12",
+            AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl("【好帖分享】来看看这篇 https://linux.do/t/topic/3328943/12，挺有启发！")
+        )
+        assertEquals(
+            "https://linux.do/t/topic/3328943",
+            AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl("（推荐）https://linux.do/t/topic/3328943。")
+        )
+        assertEquals(
+            "https://linux.do/c/develop/4",
+            AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl("看看开发调优 https://www.linux.do/c/develop/4")
+        )
+        assertEquals(
+            "https://linux.do/u/alice",
+            AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl("作者主页：https://linux.do/u/alice；")
+        )
+        assertEquals(
+            "https://linux.do/t/5566",
+            AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl("外链 https://example.com/a 和站内 https://linux.do/t/5566")
+        )
+        assertNull(AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl("https://linux.do/login"))
+        assertNull(AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl("https://linux.do/user-api-key/new?client_id=abc"))
+        assertNull(AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl("https://linux.do/t/topic/12345?web=1"))
+        assertNull(AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl("https://bit.ly/abc https://evil-linux.do/t/1"))
+        assertNull(AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl("   "))
+        assertNull(AndroidDeepLinkPolicy.extractFirstSharedInAppRouteUrl(null))
+    }
+
+    @Test
+    fun appAppearanceResolvePersistedDarkPrefersExplicitLightOverStaleLegacyDarkPref() {
+        assertFalse(
+            do_.linux.lindo.ui.AppAppearance.resolvePersistedDark(
+                savedAppearance = "light",
+                legacyUiDarkPref = true,
+                hasLegacyUiDarkPref = true,
+                systemNight = true
+            )
+        )
+        assertTrue(
+            do_.linux.lindo.ui.AppAppearance.resolvePersistedDark(
+                savedAppearance = "dark",
+                legacyUiDarkPref = false,
+                hasLegacyUiDarkPref = true,
+                systemNight = false
+            )
+        )
+        assertFalse(
+            do_.linux.lindo.ui.AppAppearance.resolvePersistedDark(
+                savedAppearance = "system",
+                legacyUiDarkPref = true,
+                hasLegacyUiDarkPref = true,
+                systemNight = false
+            )
+        )
+        assertTrue(
+            do_.linux.lindo.ui.AppAppearance.resolvePersistedDark(
+                savedAppearance = null,
+                legacyUiDarkPref = true,
+                hasLegacyUiDarkPref = true,
+                systemNight = false
+            )
+        )
+        assertFalse(
+            do_.linux.lindo.ui.AppAppearance.resolvePersistedDark(
+                savedAppearance = null,
+                legacyUiDarkPref = false,
+                hasLegacyUiDarkPref = false,
+                systemNight = false
+            )
+        )
+    }
+
+    @Test
     fun androidOrientationPolicyLocksPhonesAndExemptsTabletsAndUnfoldedFoldables() {
         assertFalse(AndroidOrientationPolicy.shouldLockPortrait(lockPhonePortrait = false, smallestScreenWidthDp = 360))
         assertFalse(AndroidOrientationPolicy.shouldLockPortrait(lockPhonePortrait = false, smallestScreenWidthDp = 720))
@@ -676,5 +754,103 @@ class V1165FeaturesUnitTest {
         assertFalse(LinuxDoRepository.voteInPoll(postId = 77, pollName = "poll", options = listOf("a")))
         assertNull(LinuxDoRepository.removePollVote(postId = 77, pollName = "poll"))
         LinuxDoRepository.recordForumTemplateUse(12)
+    }
+
+    @Test
+    fun defaultFeedSortGuestDowngradeCreatedOrderAndZeroReplyFilter() = runTest {
+        assertEquals("latest", do_.linux.lindo.ui.DefaultFeedSortOption.normalizeKey(null))
+        assertEquals("latest", do_.linux.lindo.ui.DefaultFeedSortOption.normalizeKey("unknown"))
+        assertEquals("hot", do_.linux.lindo.ui.DefaultFeedSortOption.normalizeKey(" HOT "))
+        assertEquals("unread", do_.linux.lindo.ui.DefaultFeedSortOption.normalizeKey("unread"))
+
+        assertEquals("hot", do_.linux.lindo.ui.resolveInitialFeedSortKey("hot", isAuthorized = false))
+        assertEquals("latest", do_.linux.lindo.ui.resolveInitialFeedSortKey("new", isAuthorized = false))
+        assertEquals("latest", do_.linux.lindo.ui.resolveInitialFeedSortKey("unread", isAuthorized = false))
+        assertEquals("latest", do_.linux.lindo.ui.resolveInitialFeedSortKey("follow", isAuthorized = false))
+        assertEquals("unread", do_.linux.lindo.ui.resolveInitialFeedSortKey("unread", isAuthorized = true))
+        assertEquals("follow", do_.linux.lindo.ui.resolveInitialFeedSortKey("follow", isAuthorized = true))
+        assertEquals(FeedSortFilter.HOT, do_.linux.lindo.ui.feedSortFilterFromPrefKey("hot", isAuthorized = false))
+        assertEquals(FeedSortFilter.LATEST, do_.linux.lindo.ui.feedSortFilterFromPrefKey("unread", isAuthorized = false))
+        assertEquals(FeedSortFilter.UNREAD, do_.linux.lindo.ui.feedSortFilterFromPrefKey("unread", isAuthorized = true))
+
+        assertNull(
+            do_.linux.lindo.ui.resolveFeedRequestOrderParam(
+                FeedSortFilter.LATEST,
+                do_.linux.lindo.ui.LatestFeedSubFilter.ACTIVITY
+            )
+        )
+        assertEquals(
+            "created",
+            do_.linux.lindo.ui.resolveFeedRequestOrderParam(
+                FeedSortFilter.LATEST,
+                do_.linux.lindo.ui.LatestFeedSubFilter.CREATED
+            )
+        )
+        assertEquals(
+            "created",
+            do_.linux.lindo.ui.resolveFeedRequestOrderParam(
+                FeedSortFilter.LATEST,
+                do_.linux.lindo.ui.LatestFeedSubFilter.UNANSWERED
+            )
+        )
+        assertNull(
+            do_.linux.lindo.ui.resolveFeedRequestOrderParam(
+                FeedSortFilter.NEW,
+                do_.linux.lindo.ui.LatestFeedSubFilter.UNANSWERED
+            )
+        )
+
+        assertFalse(
+            do_.linux.lindo.ui.requiresNetworkReloadOnSubFilterChange(
+                sort = FeedSortFilter.LATEST,
+                prevOrder = "created",
+                nextSubFilter = do_.linux.lindo.ui.LatestFeedSubFilter.UNANSWERED,
+                hasLoadedTopics = true
+            )
+        )
+        assertTrue(
+            do_.linux.lindo.ui.requiresNetworkReloadOnSubFilterChange(
+                sort = FeedSortFilter.LATEST,
+                prevOrder = null,
+                nextSubFilter = do_.linux.lindo.ui.LatestFeedSubFilter.CREATED,
+                hasLoadedTopics = true
+            )
+        )
+        assertFalse(
+            do_.linux.lindo.ui.requiresNetworkReloadOnSubFilterChange(
+                sort = FeedSortFilter.NEW,
+                prevOrder = null,
+                nextSubFilter = do_.linux.lindo.ui.LatestFeedSubFilter.UNANSWERED,
+                hasLoadedTopics = true
+            )
+        )
+
+        val sample = listOf(
+            TopicSummary(id = 1, title = "Pinned zero", postsCount = 1, pinned = true, originalPoster = TopicUser(1, "a")),
+            TopicSummary(id = 2, title = "Fresh zero", postsCount = 1, pinned = false, originalPoster = TopicUser(2, "b")),
+            TopicSummary(id = 3, title = "Replied", postsCount = 2, pinned = false, originalPoster = TopicUser(3, "c"))
+        )
+        assertEquals(listOf(2), do_.linux.lindo.ui.filterZeroReplyTopics(sample, unansweredOnly = true).map { it.id })
+        assertEquals(listOf(1, 2, 3), do_.linux.lindo.ui.filterZeroReplyTopics(sample, unansweredOnly = false).map { it.id })
+
+        authorizeTestSession()
+        val prevBrowserOnly = UserApiKeyAuthManager.requireBrowserTransportOnly
+        val prevExecutor = UserApiKeyAuthManager.webViewHttpExecutor
+        val requestedUrls = mutableListOf<String>()
+        try {
+            UserApiKeyAuthManager.requireBrowserTransportOnly = true
+            UserApiKeyAuthManager.webViewHttpExecutor = { url, _, _, _ ->
+                requestedUrls.add(url)
+                200 to """{"topic_list":{"topics":[]},"users":[]}"""
+            }
+            LinuxDoRepository.fetchTopics(path = "latest.json", order = "created")
+            assertTrue(
+                requestedUrls.any { it.contains("/latest.json") && it.contains("order=created") },
+                "Expected latest.json request with order=created, got: $requestedUrls"
+            )
+        } finally {
+            UserApiKeyAuthManager.requireBrowserTransportOnly = prevBrowserOnly
+            UserApiKeyAuthManager.webViewHttpExecutor = prevExecutor
+        }
     }
 }

@@ -14,6 +14,7 @@ import android.webkit.WebSettings
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -24,6 +25,7 @@ import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
@@ -442,16 +444,17 @@ class CloudflareShieldSimulationInstrumentedTest {
         try {
             composeRule.waitUntil(4_000) { loads.get() > 0 }
             composeRule.mainClock.advanceTimeBy(4_500)
-            composeRule.waitUntil(5_000) {
-                composeRule.onAllNodesWithText("正在加载登录页", substring = true).fetchSemanticsNodes().isNotEmpty()
-            }
+            composeRule.waitForIdle()
+            assertTrue(
+                composeRule.onAllNodesWithText("正在加载登录页", substring = true).fetchSemanticsNodes().isEmpty()
+            )
         } finally {
             release.countDown()
         }
         composeRule.waitUntil(7_000) { loginViewMetric("!!document.getElementById('panel')") == "true" }
-        composeRule.waitUntil(3_000) {
+        assertTrue(
             composeRule.onAllNodesWithText("正在加载登录页", substring = true).fetchSemanticsNodes().isEmpty()
-        }
+        )
         assertEquals(1, loads.get())
     }
 
@@ -572,11 +575,15 @@ class CloudflareShieldSimulationInstrumentedTest {
         seedLoggedInPrefsAndCookies()
         launchAndWaitReady()
         val url = "https://connect.linux.do/"
-        val entries = listOf("发现" to "Connect 中心", "我的" to "Connect 保级与成长")
+        val entries = listOf("发现" to "Connect 中心", "我的" to "Connect")
         for ((index, entry) in entries.withIndex()) {
             val (tab, label) = entry
             composeRule.onAllNodesWithText(tab).onLast().performTouchInput { click() }
-            composeRule.onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(hasText(label))
+            if (tab == "我的") {
+                composeRule.onAllNodes(hasScrollToIndexAction()).onLast().performScrollToIndex(0)
+            } else {
+                composeRule.onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(hasText(label))
+            }
             composeRule.onNodeWithText(label).performClick()
             composeRule.waitUntil(15_000) {
                 var pageReady = false
@@ -1272,15 +1279,9 @@ class CloudflareShieldSimulationInstrumentedTest {
         assertFalse(NetworkRecoveryPolicy.androidVerifying)
         composeRule.onNodeWithTag("verify_attention").performTouchInput { click() }
         composeRule.waitUntil(15_000) {
-            composeRule.onAllNodesWithText("返回原页面").fetchSemanticsNodes().isNotEmpty()
+            !NetworkRecoveryPolicy.androidVerifying && !NetworkPolicyEngine.verifyAttentionNeeded
         }
-        composeRule.onNodeWithTag(VerificationModalTestTags.REFRESH_BUTTON).assertIsNotEnabled()
-        repeat(3) {
-            composeRule.onNodeWithTag(VerificationModalTestTags.REFRESH_BUTTON).performTouchInput { click() }
-        }
-        assertEquals(1, fallbackLoads.get())
-        composeRule.onNodeWithText("返回原页面").performTouchInput { click() }
-        composeRule.waitUntil(10_000) { !NetworkRecoveryPolicy.androidVerifying }
+        composeRule.onNodeWithText("返回原页面").assertDoesNotExist()
         composeRule.onNodeWithText("安全验证已刷新").assertDoesNotExist()
         assertEquals(1, fallbackLoads.get())
         assertFalse(PlatformSessionRecovery.verifyPillVisible)
@@ -1319,13 +1320,9 @@ class CloudflareShieldSimulationInstrumentedTest {
             page.set((activity.window.decorView as android.view.ViewGroup).descendants
                 .filterIsInstance<WebView>().single { it.url == "https://linux.do/" })
         }
-        composeRule.waitUntil(18_000) {
-            composeRule.onAllNodesWithTag(VerificationModalTestTags.RECOVERY_RELOAD_BUTTON).fetchSemanticsNodes().isNotEmpty()
-        }
         assertNull(result.get())
         assertEquals(1, loads.get())
-        composeRule.onNodeWithTag(VerificationModalTestTags.RECOVERY_FOOTER).assertExists()
-        composeRule.onNodeWithTag(VerificationModalTestTags.RECOVERY_RELOAD_BUTTON).performClick()
+        composeRule.onNodeWithTag(VerificationModalTestTags.REFRESH_BUTTON).performClick()
         composeRule.waitUntil(6_000) {
             loads.get() == 2 && LinDoDiagnosticLogger.snapshotEntries().any { "Visible page state (state=challenge," in it.summary }
         }
@@ -1388,11 +1385,9 @@ class CloudflareShieldSimulationInstrumentedTest {
             scenario!!.onActivity { PlatformSessionRecovery.openEmbeddedVerifyModal!!.invoke(result::set) }
             val view = readPage(start)
             repeat(2) { offset ->
-                composeRule.onNodeWithTag(VerificationModalTestTags.RECOVERY_FOOTER).assertDoesNotExist()
                 scenario!!.onActivity { view.evaluateJavascript("document.getElementById('next').click()", null) }
                 assertTrue(readPage(start + offset + 1) === view)
             }
-            composeRule.onNodeWithTag(VerificationModalTestTags.RECOVERY_FOOTER).assertExists()
             assertNull(result.get())
             assertTrue(NetworkRecoveryPolicy.androidVerifying)
             return view

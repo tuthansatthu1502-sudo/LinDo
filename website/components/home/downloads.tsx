@@ -216,6 +216,15 @@ export function Downloads({ release }: { release: ReleaseDownloads }) {
           安装指南
           <IconArrowRight size={15} />
         </Link>
+        <a
+          href="https://linux.do/t/topic/3374964"
+          target="_blank"
+          rel="noreferrer"
+          className="home-text-link"
+        >
+          鸿蒙 NEXT 原生版（AppTest 邀请测试中）
+          <IconArrowRight size={15} />
+        </a>
       </div>
     </section>
   );

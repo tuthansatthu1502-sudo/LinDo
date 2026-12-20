@@ -416,4 +416,37 @@ class CommunityCustomizationTest {
             CommunityCustomization.onPersist = previousPersist
         }
     }
+
+    @Test fun defaultFeedSortPreferenceExpandsUpdatesAndNormalizesLegacyValue() {
+        val original = CommunityCustomization.preferences
+        val previousPersist = CommunityCustomization.onPersist
+        val writes = mutableListOf<CustomizationPreferences>()
+        try {
+            CommunityCustomization.restore(showMotto = false, keepTopics = false, order = null)
+            assertEquals("latest", CommunityCustomization.preferences.defaultFeedSort)
+            CommunityCustomization.restore(
+                showMotto = false,
+                keepTopics = false,
+                order = null,
+                defaultFeedSort = "invalid"
+            )
+            assertEquals("latest", CommunityCustomization.preferences.defaultFeedSort)
+            CommunityCustomization.onPersist = { writes.add(it) }
+
+            runDesktopComposeUiTest(width = 420, height = 900) {
+                setContent { Column { NavigationInteractionSettingsSection() } }
+                waitForIdle()
+                edt { onNodeWithTag("customization_default_feed_sort_toggle").performClick() }
+                waitForIdle()
+                edt { onNodeWithTag("default_feed_sort_choice_hot").performClick() }
+                waitForIdle()
+                assertEquals("hot", CommunityCustomization.preferences.defaultFeedSort)
+                assertEquals("hot", writes.last().defaultFeedSort)
+            }
+        } finally {
+            CommunityCustomization.onPersist = null
+            CommunityCustomization.update(original)
+            CommunityCustomization.onPersist = previousPersist
+        }
+    }
 }

@@ -496,16 +496,44 @@ class UiPolishAndSplitCollapseRegressionTest {
                 onAllNodesWithText("最新").assertCountEquals(0)
             }
 
-            // Re-tapping active `动态` tab triggers a live refresh
+            // Secondary sub-filter pills stay collapsed off the feed row until the active tab is tapped
+            edt {
+                onAllNodesWithTag("latest_subfilter_created").assertCountEquals(0)
+                onAllNodesWithTag("latest_subfilter_dropdown_menu").assertCountEquals(0)
+            }
+
+            // Tapping active `动态` opens dropdown; tapping active `按回复` triggers a live refresh
             val latestBefore = latestRequests.get()
             edt { onNodeWithText("动态").performClick() }
+            waitForIdle()
+            edt {
+                onNodeWithTag("latest_subfilter_dropdown_menu").assertIsDisplayed()
+                onNodeWithTag("latest_subfilter_activity").performClick()
+            }
             waitUntil(timeoutMillis = 5_000L) { latestRequests.get() > latestBefore }
+            edt { onAllNodesWithTag("latest_subfilter_dropdown_menu").assertCountEquals(0) }
 
-            // Switching to `新帖` loads `/new.json`, and re-tapping active `新帖` refreshes `/new.json`
+            // Selecting `按发帖时间` shows compact `·发帖` badge on the active tab without a permanent second row
+            edt { onNodeWithTag("feed_sort_tab_latest").performClick() }
+            waitForIdle()
+            edt { onNodeWithTag("latest_subfilter_created").performClick() }
+            waitForIdle()
+            edt {
+                onNodeWithText("·发帖").assertIsDisplayed()
+                onAllNodesWithTag("latest_subfilter_dropdown_menu").assertCountEquals(0)
+                onAllNodesWithTag("latest_subfilter_unanswered").assertCountEquals(0)
+            }
+
+            // Switching to `新帖` loads `/new.json`, and tapping active `新帖` -> `全部新帖` refreshes `/new.json`
             edt { onNodeWithText("新帖").performClick() }
             waitForText("全新未看新帖 B")
             val newBefore = newRequests.get()
             edt { onNodeWithText("新帖").performClick() }
+            waitForIdle()
+            edt {
+                onNodeWithTag("latest_subfilter_dropdown_menu").assertIsDisplayed()
+                onNodeWithTag("latest_subfilter_activity").performClick()
+            }
             waitUntil(timeoutMillis = 5_000L) { newRequests.get() > newBefore }
         }
 

@@ -404,7 +404,7 @@ internal val ANDROID_HTTP_BRIDGE_TEMPLATE_JS: String = """
                     const csrfTag = csrfLastErr === 'CsrfCooldownActive'
                         ? 'csrf_cooldown'
                         : (csrfTimedOut ? 'csrf_timeout' : (csrfLastErr ? 'csrf_net_err' : 'csrf_failed'));
-                    reportHttp(0, '[BRIDGE_DIAG:' + csrfTag + '] phase=csrf_fetch jsMs=' + (Date.now() - jsStartMs) + (csrfLastErr ? (' err=' + csrfLastErr) : ''), csrfLastMitigated, csrfLastRetryAfter, '', csrfLastCfRay, csrfLastServer, csrfSource);
+                    reportHttp(0, '[BRIDGE_DIAG:' + csrfTag + '] phase=' + bridgePhase + ' jsMs=' + (Date.now() - jsStartMs) + (csrfLastErr ? (' err=' + csrfLastErr) : ''), csrfLastMitigated, csrfLastRetryAfter, '', csrfLastCfRay, csrfLastServer, csrfSource);
                 }
                 return;
             }

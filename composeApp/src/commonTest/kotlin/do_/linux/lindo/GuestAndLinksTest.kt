@@ -9,6 +9,18 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 
 class GuestAndLinksTest {
+    @Test fun chatEmojiInMessagesAndPreviewsPreservesCodeAndUrls() {
+        assertEquals("😆", chatDisplay(":laughing:").text)
+        assertEquals("🤣 笔芯 😚", chatDisplay(":rofl: 笔芯 :kissing_face_with_closed_eyes:").text)
+        assertEquals("😆🤣 :unknown:", chatEmojiText(":laughing::rofl: :unknown:"))
+        val literal = "`:rofl:` https://example.org/:laughing: \\:rofl: ```\n:rofl:\n```"
+        assertEquals(literal, chatEmojiText(literal))
+        assertEquals("👍🏼👍🏻 👋🏿", chatDisplay(":thumbsup:t3::+1:t2: :wave:t6:").text)
+        val raw = "12:100:09 https://example.org/x(y)/:rofl: :unknown:t3: :heart:t4: :wave:t7:"
+        assertEquals(raw, chatEmojiText(raw))
+        assertEquals("💯 😆🤣", chatDisplay(":100: [:laughing:](https://example.org/x(y)/:rofl:):rofl:").text)
+    }
+
     @Test fun explicitGuestCannotOverrideSessionOrPendingAuth() {
         assertFalse(guestBoot(GuestChoice.WELCOME, false, false))
         assertTrue(guestBoot(GuestChoice.BROWSE, false, false))

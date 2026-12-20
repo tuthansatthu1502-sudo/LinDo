@@ -674,14 +674,14 @@ mod challenge_tunnel {
         }
     }
 
-    pub(super) fn recent() -> Option<&'static str> {
+    pub(super) fn recent() -> Option<(Instant, &'static str)> {
         LAST.lock()
             .as_ref()
             .filter(|last| {
                 last.generation == net_bind::network_gen()
                     && last.started.elapsed() < Duration::from_secs(45)
             })
-            .map(|last| last.stage)
+            .map(|last| (last.started, last.stage))
     }
 
     #[cfg(test)]
@@ -691,7 +691,14 @@ mod challenge_tunnel {
 }
 
 pub fn recent_challenge_tunnel_stage() -> Option<&'static str> {
-    challenge_tunnel::recent()
+    challenge_tunnel::recent().map(|(_, stage)| stage)
+}
+
+/// A previous window may have finished less than 45 seconds ago. Keep its
+/// sockets out of both diagnostics and recovery decisions for this window.
+pub fn challenge_tunnel_since(opened: std::time::Instant) -> Option<(Duration, &'static str)> {
+    let (started, stage) = challenge_tunnel::recent()?;
+    Some((started.checked_duration_since(opened)?, stage))
 }
 
 pub struct GatewayServer {
@@ -1049,6 +1056,8 @@ async fn handle_proxy_client(
             let up_inner = Arc::clone(&upstream);
             let req_mode = route_mode_for_service.read().clone();
             async move {
+                #[cfg(any(target_os = "android", test))]
+                let sent = crate::session_evidence::sent(&host_inner, &req);
                 let send_res = match req_mode {
                     GatewayRouteMode::SystemTlsBridge { http_proxy }
                     | GatewayRouteMode::SystemPassThrough { http_proxy } => {
@@ -1063,6 +1072,10 @@ async fn handle_proxy_client(
                     }
                     GatewayRouteMode::EchDirect => up_inner.send_request(&host_inner, req).await,
                 };
+                #[cfg(any(target_os = "android", test))]
+                if let (Some(sent), Ok(response)) = (sent, &send_res) {
+                    crate::session_evidence::observe(sent, response.status().as_u16(), response.headers());
+                }
                 let res = match send_res {
                     Ok(resp) => resp,
                     Err(err_msg) => {
@@ -2522,7 +2535,11 @@ mod tests {
         assert_eq!(recent_challenge_tunnel_stage(), Some("established"));
         challenge_tunnel::update(Some(a2), "closed_before_reply");
         assert_eq!(recent_challenge_tunnel_stage(), Some("closed_before_reply"));
+        let next_window = a2 + Duration::from_millis(1);
+        assert_eq!(challenge_tunnel_since(next_window), None);
+        assert_eq!(challenge_tunnel_since(a2), Some((Duration::ZERO, "closed_before_reply")));
         challenge_tunnel::update(Some(a2), "exchanged");
+        assert_eq!(challenge_tunnel_since(a2), Some((Duration::ZERO, "exchanged")));
         assert_eq!(recent_challenge_tunnel_stage(), Some("exchanged"));
 
         challenge_tunnel::clear_for_test();

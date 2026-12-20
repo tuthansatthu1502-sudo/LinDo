@@ -334,6 +334,11 @@ for f in substantive:
         stem = pathlib.Path(f).stem.split(".")[0]
         if len(stem) >= 4 and stem not in ("Main", "MainActivity", "LinDoApp", "LinDoNetworkStack", "LinDoDiagnosticLogger"):
             prod_stems.add(stem.lower())
+            try:
+                for tm in re.finditer(r'testTag\(\s*"([^"]+)"\s*\)', (root / f).read_text(errors="ignore")):
+                    touched_tags.add(tm.group(1))
+            except OSError:
+                pass
         collect_kt_diff_signals(f)
 
 # Resolve indirect testTags defined inside touched custom Composable functions (e.g. LindoReaderMiniTimelinePill -> reader_mini_timeline)
@@ -376,6 +381,11 @@ if prod_stems or touched_tags or touched_composables:
                     continue
                 if any(lit in test_txt for lit in tag_literals) or any(sym in test_txt for sym in comp_tokens):
                     changed_ui.add(rel_fqn)
+
+if any(f.startswith("composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/") for f in substantive):
+    ui_invariant_fqn = "do_.linux.lindo.ui.UiLayoutInvariantsRegressionTest"
+    if (root / "composeApp/src/desktopTest/kotlin/do_/linux/lindo/ui/UiLayoutInvariantsRegressionTest.kt").is_file():
+        changed_ui.add(ui_invariant_fqn)
 
 print(f"DESKTOP_TS_CHANGED={'true' if desktop_ts else 'false'}")
 print(f"DESKTOP_RUST_CHANGED={'true' if desktop_rust else 'false'}")
@@ -456,12 +466,17 @@ check_linux_webkit_scripts() {
   python3 -m py_compile scripts/fixtures/linux-webkit/run.py || return 1
   node --check scripts/fixtures/linux-webkit/journey.js || return 1
   node --check scripts/capture-desktop-ui-screenshots.mjs || return 1
+  node --check scripts/verify-desktop-ui-layout.mjs || return 1
 }
 
 check_desktop_frontend() {
   cd "$ROOT_DIR/desktop-tauri" || return 1
   ./node_modules/.bin/vite build || return 1
-  ./node_modules/.bin/vitest run --maxWorkers 2 --testTimeout 15000 || return 1
+  if [[ "$FULL_MODE" == "true" || -z "${DETECTED_BASE_REF:-}" ]]; then
+    ./node_modules/.bin/vitest run --maxWorkers 2 --testTimeout 15000 || return 1
+  else
+    ./node_modules/.bin/vitest run --changed "$DETECTED_BASE_REF" --passWithNoTests --maxWorkers 2 --testTimeout 15000 || return 1
+  fi
 }
 
 check_desktop_rust() {
@@ -501,20 +516,23 @@ check_android_unit() {
   if [[ "$FULL_MODE" == "true" ]]; then
     ./gradlew ${GRADLE_JVM_ARGS[@]+"${GRADLE_JVM_ARGS[@]}"} :composeApp:testDebugUnitTest --console=plain || rc=$?
   else
-    unit_classes=(
-      "do_.linux.lindo.core.update.AppUpdateManagerTest"
-      "do_.linux.lindo.TopicLastViewedFloorStoreTest"
-      "do_.linux.lindo.EchRecoveryAndWebViewPolicyTest"
-      "do_.linux.lindo.V1165FeaturesUnitTest"
-    )
+    unit_classes=("do_.linux.lindo.core.update.AppUpdateManagerTest")
     local extra
-    for extra in $CHANGED_UNIT_TESTS; do
-      local seen=false existing
-      for existing in "${unit_classes[@]}"; do
-        if [[ "$existing" == "$extra" ]]; then seen=true; break; fi
+    if [[ -n "${CHANGED_UNIT_TESTS:-}" ]]; then
+      for extra in $CHANGED_UNIT_TESTS; do
+        local seen=false existing
+        for existing in "${unit_classes[@]}"; do
+          if [[ "$existing" == "$extra" ]]; then seen=true; break; fi
+        done
+        if [[ "$seen" == "false" ]]; then unit_classes+=("$extra"); fi
       done
-      if [[ "$seen" == "false" ]]; then unit_classes+=("$extra"); fi
-    done
+    else
+      unit_classes+=(
+        "do_.linux.lindo.TopicLastViewedFloorStoreTest"
+        "do_.linux.lindo.EchRecoveryAndWebViewPolicyTest"
+        "do_.linux.lindo.V1165FeaturesUnitTest"
+      )
+    fi
     local args=()
     for extra in "${unit_classes[@]}"; do
       args+=(--tests "$extra")
@@ -538,10 +556,6 @@ check_compose_ui_e2e() {
   local run_all_desktop_ui=false
   if [[ "$FULL_MODE" == "true" ]]; then
     run_all_desktop_ui=true
-  elif git -C "$ROOT_DIR" diff --name-only ${DETECTED_BASE_REF:+"$DETECTED_BASE_REF"} -- composeApp/src/commonMain composeApp/src/desktopMain | grep -q '\.kt$'; then
-    run_all_desktop_ui=true
-  elif git -C "$ROOT_DIR" status --porcelain -- composeApp/src/commonMain composeApp/src/desktopMain | grep -q '\.kt$'; then
-    run_all_desktop_ui=true
   fi
   if [[ "$run_all_desktop_ui" == "true" ]]; then
     # Run ONLY desktopTest-defined suites so commonTest is NEVER duplicated after testDebugUnitTest!
@@ -556,24 +570,25 @@ for p in sorted(base.rglob("*Test.kt")):
     print(rel)
 PYUITESTS
     )
-    echo "Running all ${#ui_classes[@]} desktopTest-only UI suites (commonTest deduplicated; shared Compose sources changed)..."
+    echo "Running all ${#ui_classes[@]} desktopTest-only UI suites (commonTest deduplicated; full mode)..."
   else
-    ui_classes=(
-      "do_.linux.lindo.ui.TopicResumeFloorUiRegressionTest"
-      "do_.linux.lindo.ui.VerificationModalLoginLayoutTest"
-      "do_.linux.lindo.ui.NotificationJumpAndSessionExpiryTest"
-      "do_.linux.lindo.ui.CommunityCustomizationTest"
-      "do_.linux.lindo.ui.ComposerFormValidationTest"
-      "do_.linux.lindo.ui.AccountSettingsRegressionTest"
-    )
-    local extra
-    for extra in $CHANGED_DESKTOP_UI_TESTS; do
-      local seen=false existing
-      for existing in "${ui_classes[@]}"; do
-        if [[ "$existing" == "$extra" ]]; then seen=true; break; fi
+    if [[ -n "${CHANGED_DESKTOP_UI_TESTS:-}" ]]; then
+      local extra
+      for extra in $CHANGED_DESKTOP_UI_TESTS; do
+        local seen=false existing
+        for existing in "${ui_classes[@]+"${ui_classes[@]}"}"; do
+          if [[ "$existing" == "$extra" ]]; then seen=true; break; fi
+        done
+        if [[ "$seen" == "false" ]]; then ui_classes+=("$extra"); fi
       done
-      if [[ "$seen" == "false" ]]; then ui_classes+=("$extra"); fi
-    done
+    else
+      ui_classes=(
+        "do_.linux.lindo.ui.UiLayoutInvariantsRegressionTest"
+        "do_.linux.lindo.ui.VerificationModalLoginLayoutTest"
+        "do_.linux.lindo.ui.NotificationJumpAndSessionExpiryTest"
+        "do_.linux.lindo.ui.AccountSettingsRegressionTest"
+      )
+    fi
     echo "Running targeted Compose UI suites (${#ui_classes[@]}): ${ui_classes[*]}"
   fi
   local args=()
@@ -596,6 +611,7 @@ run_gate "WebView bridge & verification probe JS contract tests" check_linux_web
 # ---- Phase 2: Diff-Scoped Test Suites (CI release.yml runs full 4-OS regression before publish) -
 if [[ "$DESKTOP_TS_CHANGED" == "true" ]]; then
   run_gate "Desktop Vite production build + Vitest suite" check_desktop_frontend
+  run_gate "Desktop UI real-browser layout & overflow invariants (Chrome CDP)" node "$ROOT_DIR/scripts/verify-desktop-ui-layout.mjs"
 else
   skip_gate "Desktop Vite production build + Vitest suite" "no non-version changes since $DETECTED_BASE_REF"
 fi

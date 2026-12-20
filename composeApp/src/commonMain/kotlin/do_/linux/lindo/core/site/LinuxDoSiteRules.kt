@@ -96,10 +96,24 @@ object LinuxDoSiteRules {
     }
 
     /**
+     * 清洗可能由 Android `org.json.JSONObject.optString`（对 `JSONObject.NULL` 返回 `"null"`）
+     * 或旧版本持久化缓存写入的字面量 `"null"` / `"undefined"`。
+     */
+    fun sanitizeNullableJsonText(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val trimmed = raw.trim()
+        if (trimmed.equals("null", ignoreCase = true) || trimmed.equals("undefined", ignoreCase = true)) {
+            return null
+        }
+        return trimmed
+    }
+
+    /**
      * 判断用户头衔是否应使用全息流光渐变特效
      */
     fun isHolographicTitle(userTitle: String?): Boolean {
-        return userTitle != null && holographicTitles.contains(userTitle.trim().lowercase())
+        val clean = sanitizeNullableJsonText(userTitle) ?: return false
+        return holographicTitles.contains(clean.lowercase())
     }
 
     /**
@@ -107,8 +121,7 @@ object LinuxDoSiteRules {
      * 保留 `data:` / `blob:` 内联资源，并拒绝将未知非 HTTP 协议误拼接到主站域名下。
      */
     fun resolveUrl(rawUrl: String?): String {
-        if (rawUrl.isNullOrBlank()) return ""
-        val trimmed = rawUrl.trim()
+        val trimmed = sanitizeNullableJsonText(rawUrl) ?: return ""
         if (trimmed.startsWith("data:", ignoreCase = true) || trimmed.startsWith("blob:", ignoreCase = true)) {
             return trimmed
         }
@@ -144,9 +157,11 @@ object LinuxDoSiteRules {
      *    将 `/letter_avatar_proxy/v4/` 直连 `https://avatars.discourse-cdn.com`，绕开主站 WAF/WebView Base64 桥接瓶颈实现毫秒级直出。
      */
     fun resolveStaticAvatarUrl(avatarTemplate: String?, sizePx: Int = 144): String {
-        if (avatarTemplate.isNullOrBlank()) return ""
+        val trimmed = sanitizeNullableJsonText(avatarTemplate) ?: return ""
+        if (trimmed.endsWith("/null", ignoreCase = true) || trimmed.endsWith("/undefined", ignoreCase = true)) {
+            return ""
+        }
         val targetSize = normalizeAvatarSize(sizePx).toString()
-        val trimmed = avatarTemplate.trim()
         val sized = if ("{size}" in trimmed) {
             trimmed.replace("{size}", targetSize)
         } else {
@@ -186,8 +201,11 @@ object LinuxDoSiteRules {
      * 解析动画头像原件 URL（GIF / WebP，用于首帧就绪后无缝覆盖静态底图）
      */
     fun resolveAnimatedAvatarUrl(animatedAvatar: String?): String? {
-        if (animatedAvatar.isNullOrBlank()) return null
-        return resolveUrl(animatedAvatar)
+        val clean = sanitizeNullableJsonText(animatedAvatar) ?: return null
+        if (clean.endsWith("/null", ignoreCase = true) || clean.endsWith("/undefined", ignoreCase = true)) {
+            return null
+        }
+        return resolveUrl(clean).takeIf { it.isNotBlank() }
     }
 
     /**

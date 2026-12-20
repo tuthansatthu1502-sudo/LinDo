@@ -2,6 +2,7 @@ package do_.linux.lindo.ui
 
 import do_.linux.lindo.core.copy.platformCopy
 import do_.linux.lindo.core.links.BARE_FEATURE
+import do_.linux.lindo.core.site.LinuxDoEmojiCatalog
 import do_.linux.lindo.core.links.resolveFeature
 
 import androidx.compose.foundation.*
@@ -43,7 +44,19 @@ internal fun TextFieldValue.chatInsert(text: String, end: String = "", placehold
     return TextFieldValue(this.text.replaceRange(start, stop, text + content + end), TextRange(index, index + content.length))
 }
 
-private val marks = Regex("""\*\*[^*\n]+\*\*|~~[^~\n]+~~|`[^`\n]+`|(?<!\*)\*[^*\n]+\*(?!\*)|\[[^\]\n]+\]\((?:https?://|#lindo-go-|lindo://go/)[^\s()]+\)|$BARE_FEATURE""")
+private val marks = Regex("""\*\*[^*\n]+\*\*|~~[^~\n]+~~|`[^`\n]+`|(?<!\*)\*[^*\n]+\*(?!\*)|\[[^\]\n]+\]\((?:https?://|#lindo-go-|lindo://go/)(?:[^\s()]++|\([^\s()]*\))++\)|$BARE_FEATURE""")
+
+// Render only for display. Preserve code, escaped shortcodes and link targets verbatim.
+private val chatEmojiPattern = Regex(
+    """```[\s\S]*?```|`[^`\n]*`|\]\((?:https?|lindo|upload)://(?:[^\s()]++|\([^\s()]*\))++\)|(?:https?|lindo|upload)://\S+|\\:[a-z0-9_+-]+(?::t\d+)?:|(?<!\d):([a-z0-9_+-]+(?::t\d+)?):(?!\d)""",
+    RegexOption.IGNORE_CASE
+)
+internal fun chatEmojiText(raw: String): String {
+    if (':' !in raw) return raw
+    return chatEmojiPattern.replace(raw) { match ->
+        match.groups[1]?.let { LinuxDoEmojiCatalog.shortcodeToUnicode(it.value) } ?: match.value
+    }
+}
 
 private val dateTag = Regex("""\[date=(\d{4}-\d\d-\d\d)(?: time=(\d\d:\d\d):00)? timezone="([^"]{1,80})"\]""")
 internal fun chatDisplay(raw: String, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): AnnotatedString {
@@ -55,7 +68,7 @@ internal fun chatDisplay(raw: String, zone: java.time.ZoneId = java.time.ZoneId.
                 .withZoneSameInstant(zone).format(java.time.format.DateTimeFormatter.ofPattern("uuuu/MM/dd HH:mm"))
         }.getOrDefault(match.value)
     }
-    return ChatRichText.filter(AnnotatedString(body)).text
+    return ChatRichText.filter(AnnotatedString(chatEmojiText(body))).text
 }
 
 // Keep Markdown as the only draft. Map both directions, including hidden delimiters, for IME selection.

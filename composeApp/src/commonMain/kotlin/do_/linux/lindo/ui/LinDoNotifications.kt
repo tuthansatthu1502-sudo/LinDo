@@ -314,6 +314,7 @@ internal fun LinDoNotificationRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    if (!effectiveItem.read) MessageUnreadDot()
                     Text(
                         primaryHeadline, modifier = Modifier.weight(1f, fill = false),
                         color = palette.inkPrimary, fontSize = 13.8.sp, lineHeight = 18.5.sp,

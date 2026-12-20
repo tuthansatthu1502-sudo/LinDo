@@ -137,14 +137,62 @@ class EchRoutingAndVerifyFixTest {
         assertEquals(EchRoutingMode.SYSTEM_DEFAULT, EchRoutingPolicy.mode)
         assertEquals(EchRoutingMode.SYSTEM_DEFAULT, captured)
 
-        assertEquals(EchRoutingMode.SMART_AUTO, EchRoutingMode.fromPref(null))
+        assertEquals(EchRoutingMode.FORCE_DIRECT, EchRoutingMode.fromPref(null))
         assertEquals(EchRoutingMode.SMART_AUTO, EchRoutingMode.fromPref("smart_bypass"))
         assertEquals(EchRoutingMode.SMART_AUTO, EchRoutingMode.fromPref("direct_only"))
+        assertEquals(EchRoutingMode.FORCE_DIRECT, EchRoutingMode.fromPref("ech_force_direct"))
         assertEquals(EchRoutingMode.SYSTEM_DEFAULT, EchRoutingMode.fromPref("system_default"))
 
-        assertTrue(EchRoutingMode.SMART_AUTO.labelZh in setOf("智能推荐", "智能模式（推荐）"))
-        assertEquals(listOf("smart_auto", "system_default"), EchRoutingMode.entries.map { it.prefValue })
+        assertEquals("代理优先", EchRoutingMode.SMART_AUTO.labelZh)
+        assertEquals(listOf("smart_auto", "ech_force_direct", "system_default"), EchRoutingMode.entries.map { it.prefValue })
+        assertEquals("内部默认", EchRoutingMode.FORCE_DIRECT.labelZh)
         assertEquals("跟随系统网络", EchRoutingMode.SYSTEM_DEFAULT.labelZh)
+
+        // FORCE_DIRECT routing matrix: bypasses system proxy directly, binds physical NIC under VPN only when permitted,
+        // and yields cleanly (never splitting egress) when system VPN lockdown blocks binding.
+        val directProxy = do_.linux.lindo.core.network.decideEchGatewayRoute(
+            mode = EchRoutingMode.FORCE_DIRECT,
+            vpnNow = false,
+            hasSysProxy = true,
+            upstreamFakeIpDetected = true,
+            hasIpv4Route = true,
+            canBindPhys = false
+        )
+        assertTrue(directProxy.shouldRun)
+        assertFalse(directProxy.bypassVpn)
+        assertFalse(directProxy.yielded)
+
+        val vpnBypass = do_.linux.lindo.core.network.decideEchGatewayRoute(
+            mode = EchRoutingMode.FORCE_DIRECT,
+            vpnNow = true,
+            hasSysProxy = false,
+            hasIpv4Route = true,
+            canBindPhys = true
+        )
+        assertTrue(vpnBypass.shouldRun)
+        assertTrue(vpnBypass.bypassVpn)
+        assertFalse(vpnBypass.yielded)
+
+        val vpnLockdown = do_.linux.lindo.core.network.decideEchGatewayRoute(
+            mode = EchRoutingMode.FORCE_DIRECT,
+            vpnNow = true,
+            hasSysProxy = false,
+            hasIpv4Route = true,
+            canBindPhys = false
+        )
+        assertFalse(vpnLockdown.shouldRun)
+        assertFalse(vpnLockdown.bypassVpn)
+        assertTrue(vpnLockdown.yielded)
+
+        val noIpv4 = do_.linux.lindo.core.network.decideEchGatewayRoute(
+            mode = EchRoutingMode.FORCE_DIRECT,
+            vpnNow = false,
+            hasSysProxy = false,
+            hasIpv4Route = false,
+            canBindPhys = true
+        )
+        assertFalse(noIpv4.shouldRun)
+        assertFalse(noIpv4.yielded)
     }
 
     @Test
@@ -274,7 +322,7 @@ class EchRoutingAndVerifyFixTest {
 
     @Test
     fun smartAutoStrictlyUsesSystemVpnWhenVpnActiveAndEchWhenDirect() {
-        for (mode in EchRoutingMode.entries) {
+        for (mode in listOf(EchRoutingMode.SMART_AUTO, EchRoutingMode.SYSTEM_DEFAULT)) {
             for (vpn in listOf(false, true)) for (proxy in listOf(false, true)) {
                 for (ipv4 in listOf(false, true)) {
                     val expected = mode == EchRoutingMode.SMART_AUTO && !vpn && !proxy && ipv4
@@ -284,6 +332,27 @@ class EchRoutingAndVerifyFixTest {
                         "mode=$mode vpn=$vpn proxy=$proxy ipv4=$ipv4"
                     )
                 }
+            }
+        }
+        for (vpn in listOf(false, true)) for (proxy in listOf(false, true)) {
+            for (ipv4 in listOf(false, true)) for (canBind in listOf(false, true)) {
+                val expected = when {
+                    !ipv4 -> EchRouteDecision(shouldRun = false, bypassVpn = false, yielded = false)
+                    !vpn -> EchRouteDecision(shouldRun = true, bypassVpn = false, yielded = false)
+                    canBind -> EchRouteDecision(shouldRun = true, bypassVpn = true, yielded = false)
+                    else -> EchRouteDecision(shouldRun = false, bypassVpn = false, yielded = true)
+                }
+                assertEquals(
+                    expected,
+                    decideEchGatewayRoute(
+                        mode = EchRoutingMode.FORCE_DIRECT,
+                        vpnNow = vpn,
+                        hasSysProxy = proxy,
+                        hasIpv4Route = ipv4,
+                        canBindPhys = canBind
+                    ),
+                    "FORCE_DIRECT vpn=$vpn proxy=$proxy ipv4=$ipv4 canBind=$canBind"
+                )
             }
         }
     }
@@ -851,6 +920,40 @@ class EchRoutingAndVerifyFixTest {
             "Generic ERROR_UNKNOWN (-1) net::ERR_FAILED without transport failure must not false-alarm"
         )
         assertTrue(
+            policy.isCriticalChallengeWidgetSubresourceFailure(
+                host = "challenges.cloudflare.com",
+                description = "net::ERR_FAILED",
+                path = "/turnstile/v0/api.js",
+                errorCode = -1
+            ),
+            "Primary Turnstile entry asset failing with net::ERR_FAILED must trigger widget-blocked rescue"
+        )
+        assertTrue(
+            policy.canOfferForceDirectRecovery(
+                EchRuntimeSnapshot(
+                    supported = true,
+                    active = false,
+                    mode = EchRoutingMode.SMART_AUTO,
+                    vpnActive = true,
+                    hasIpv4Route = true
+                ),
+                EchRoutingMode.SMART_AUTO
+            )
+        )
+        assertFalse(
+            policy.canOfferForceDirectRecovery(
+                EchRuntimeSnapshot(
+                    supported = true,
+                    active = false,
+                    mode = EchRoutingMode.FORCE_DIRECT,
+                    vpnActive = true,
+                    vpnLockdownYielded = true,
+                    hasIpv4Route = true
+                ),
+                EchRoutingMode.FORCE_DIRECT
+            )
+        )
+        assertTrue(
             policy.shouldStartDirectlyAtChallengeRoute(
                 forumUrl = policy.DEFAULT_FORUM_URL,
                 currentClearances = setOf("hard_403_cf"),
@@ -888,27 +991,32 @@ class EchRoutingAndVerifyFixTest {
         )
         assertFalse(policy.isChallengeFramePageLoopingConsoleMessage("Uncaught ReferenceError: foo is not defined"))
 
-        val recoverableSnap = EchRuntimeSnapshot(
-            supported = true,
-            active = false,
-            mode = EchRoutingMode.SYSTEM_DEFAULT,
-            vpnActive = false,
-            upstreamFakeIpDetected = false,
-            hasIpv4Route = true
+        val vpnBlockedCopy = policy.describeChallengeWidgetSubresourceBlocked(vpnOrProxyActive = true)
+        assertEquals("验证码加载受阻", vpnBlockedCopy)
+        assertEquals(
+            "验证码加载受阻，可切换代理为全局模式重试",
+            policy.describeChallengeWidgetSubresourceBlocked(vpnOrProxyActive = true, vpnLockdownYielded = true)
         )
-        assertTrue(policy.canOfferSmartAutoRecovery(recoverableSnap))
-        assertFalse(policy.canOfferSmartAutoRecovery(recoverableSnap.copy(vpnActive = true)))
-        assertFalse(policy.canOfferSmartAutoRecovery(recoverableSnap.copy(upstreamFakeIpDetected = true)))
-        assertFalse(policy.canOfferSmartAutoRecovery(recoverableSnap.copy(hasIpv4Route = false)))
-        assertFalse(policy.canOfferSmartAutoRecovery(recoverableSnap.copy(lastError = "native library load failed")))
-        assertFalse(policy.canOfferSmartAutoRecovery(recoverableSnap.copy(mode = EchRoutingMode.SMART_AUTO)))
 
-        val vpnBlockedCopy = policy.describeChallengeWidgetSubresourceBlocked(vpnOrProxyActive = true, canEnableSmartEch = false)
-        assertTrue(vpnBlockedCopy.contains("重新加载"))
-        assertFalse(vpnBlockedCopy.contains("关闭 VPN"))
-        assertFalse(vpnBlockedCopy.contains("同节点"))
-        assertTrue(
-            policy.describeDirectFailedWithEchDisabled().contains("智能推荐")
+        // Challenge loop detection ignores initial double-403 burst and triggers on repeated OTP/verify loops.
+        assertFalse(policy.isChallengeLooping(challengeResponses = 1, elapsedSinceFirstChallengeMs = 0L))
+        assertFalse(policy.isChallengeLooping(challengeResponses = 2, elapsedSinceFirstChallengeMs = 207L))
+        assertFalse(policy.isChallengeLooping(challengeResponses = 2, elapsedSinceFirstChallengeMs = 30_000L))
+        assertFalse(policy.isChallengeLooping(challengeResponses = 3, elapsedSinceFirstChallengeMs = 7_999L))
+        assertTrue(policy.isChallengeLooping(challengeResponses = 3, elapsedSinceFirstChallengeMs = 8_000L))
+        assertTrue(policy.isChallengeLooping(challengeResponses = 3, elapsedSinceFirstChallengeMs = 14_557L))
+        assertTrue(policy.isChallengeLooping(challengeResponses = 4, elapsedSinceFirstChallengeMs = 1_000L))
+        assertEquals(
+            "验证反复跳转，可切换内置直连重试",
+            policy.describeChallengeLooping(canSwitchForceDirect = true, vpnLockdownYielded = false)
+        )
+        assertEquals(
+            "验证反复跳转，可切换代理为全局模式重试",
+            policy.describeChallengeLooping(canSwitchForceDirect = false, vpnLockdownYielded = true)
+        )
+        assertEquals(
+            "验证反复跳转",
+            policy.describeChallengeLooping(canSwitchForceDirect = false, vpnLockdownYielded = false)
         )
     }
 }
@@ -945,6 +1053,33 @@ class Issue9RoutingPolicyTest {
         assertFalse(decideEchGatewayRoute(EchRoutingMode.SMART_AUTO, false, false, false, hasIpv4Route = false).shouldRun)
         assertEquals(EchRoutingMode.SYSTEM_DEFAULT, EchRoutingMode.fromPref("system_default"))
         assertEquals(EchRoutingMode.SMART_AUTO, EchRoutingMode.fromPref("direct_only"))
-        assertEquals(EchRoutingMode.SMART_AUTO, EchRoutingMode.fromPref(null))
+        assertEquals(EchRoutingMode.FORCE_DIRECT, EchRoutingMode.fromPref(null))
+    }
+
+    @Test
+    fun androidV3RoutingMigrationSwitchesUpgradedUsersOnceAndRemembersSubsequentChoice() {
+        val persistedWrites = mutableListOf<String>()
+        val firstLaunchMode = do_.linux.lindo.core.network.resolveOrMigrateAndroidRoutingMode(
+            storedV3Pref = null,
+            persistV3Pref = { persistedWrites += it }
+        )
+        assertEquals(EchRoutingMode.FORCE_DIRECT, firstLaunchMode)
+        assertEquals(listOf("ech_force_direct"), persistedWrites)
+
+        val secondWrites = mutableListOf<String>()
+        val manualSmart = do_.linux.lindo.core.network.resolveOrMigrateAndroidRoutingMode(
+            storedV3Pref = "smart_auto",
+            persistV3Pref = { secondWrites += it }
+        )
+        assertEquals(EchRoutingMode.SMART_AUTO, manualSmart)
+        assertTrue(secondWrites.isEmpty())
+
+        val thirdWrites = mutableListOf<String>()
+        val manualSystem = do_.linux.lindo.core.network.resolveOrMigrateAndroidRoutingMode(
+            storedV3Pref = "system_default",
+            persistV3Pref = { thirdWrites += it }
+        )
+        assertEquals(EchRoutingMode.SYSTEM_DEFAULT, manualSystem)
+        assertTrue(thirdWrites.isEmpty())
     }
 }

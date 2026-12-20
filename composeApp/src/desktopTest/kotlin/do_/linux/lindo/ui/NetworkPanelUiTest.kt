@@ -55,7 +55,7 @@ class NetworkPanelUiTest {
         waitUntil { onAllNodesWithText("已清除记忆").fetchSemanticsNodes().isNotEmpty() }
         assertEquals(1,clears.get())
         assertEquals(1,probes)
-        assertEquals(EchRoutingMode.SMART_AUTO,EchRoutingPolicy.mode)
+        assertEquals(EchRoutingMode.FORCE_DIRECT,EchRoutingPolicy.mode)
     }
 
     @Test fun challengeOrFailureNeverShowsSuccess() = runDesktopComposeUiTest(width=320,height=214) {
@@ -109,7 +109,8 @@ class NetworkPanelUiTest {
         waitForIdle()
         captureVerificationScreenshot("feature-network-$style")
         onAllNodesWithText("网络设置").assertCountEquals(1)
-        onNodeWithText("智能推荐").assertIsDisplayed()
+        onNodeWithText("内部默认").assertIsDisplayed()
+        onNodeWithText("代理优先").assertIsDisplayed()
         onNodeWithText("测试连接").assertIsDisplayed()
         onNodeWithContentDescription("关闭").performClick()
         waitForIdle()

@@ -117,7 +117,7 @@ internal object SavedAccounts {
         return stored.sessions.singleOrNull { item ->
             !item.needsLogin && item.profile.username.isNotBlank() && item.profile.username != "linuxdo_user" &&
                 if (token != null) tokens(item.cookies) == selected else item.apiKey == key
-        }?.profile
+        }?.profile?.sanitized()
     }
 
     fun configure(encoded: String?, save: (String) -> Unit) {
@@ -132,7 +132,8 @@ internal object SavedAccounts {
             pendingUsername = stored.pendingUsername ?: returnTo.takeIf { interruptedAdd }
             stored.sessions.forEach {
                 if (it.profile.username.isNotBlank() && it.profile.username != "linuxdo_user") {
-                    sessions[key(it.profile)] = it.copy(cookies = accountCookieSnapshot(it.cookies))
+                    val cleanProfile = it.profile.sanitized()
+                    sessions[key(cleanProfile)] = it.copy(profile = cleanProfile, cookies = accountCookieSnapshot(it.cookies))
                 }
             }
             enabled = true; persist = save; publish()
@@ -156,7 +157,7 @@ internal object SavedAccounts {
         persist?.invoke(json.encodeToString(Store(sessions.values.toList(), pendingSwitch, pendingUsername, returnTo)))
     }
     @Synchronized fun captureCurrent() {
-        if (!enabled || applying || blocked || pendingSwitch) return
+        if (!enabled || applying || blocked || pendingSwitch || LinuxDoRepository.hasAccountMismatch()) return
         val user = UserApiKeyAuthManager.currentUser ?: return
         if (user.username.isBlank() || user.username == "linuxdo_user") return
         val cookies = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")

@@ -275,23 +275,25 @@ test("5. settles hung fetch via JS hardCapMs with originLost=false before Rust I
 });
 
 test("an interrupted publication records its phase and never repeats the POST", async () => {
-  for (const phase of ["csrf", "fetch", "read_body"]) {
+  for (const phase of ["csrf", "csrf_body", "fetch", "read_body"]) {
     const methods = [];
     const { res } = await runBridgeInVm({
       url: "https://linux.do/posts.json", method: "POST", reqTimeoutMs: 400, csrfTimeoutMs: 400,
     }, {
-      domCsrf: phase === "csrf" ? null : "local-fixture",
+      domCsrf: phase.startsWith("csrf") ? null : "local-fixture",
       fetchImpl: async (_url, init) => {
         methods.push(init.method ?? "GET");
         const stalled = () => new Promise((_, reject) => init.signal.addEventListener("abort",
           () => reject(new Error("Fetch is aborted")), { once: true }));
+        if (phase === "csrf_body") return { ...makeResponse(200, {}), json: stalled };
         return phase === "read_body" ? { ...makeResponse(200, {}), text: stalled } : stalled();
       },
     });
     assert.equal(res.phase, phase);
     assert.equal(res.timedOut, true);
     assert.equal(res.responseStatus, phase === "read_body" ? 200 : null);
-    assert.deepEqual(methods, phase === "csrf" ? ["GET"] : ["POST"]);
+    assert.equal(res.targetDispatched, !phase.startsWith("csrf"));
+    assert.deepEqual(methods, phase.startsWith("csrf") ? ["GET"] : ["POST"]);
   }
 });
 
@@ -305,7 +307,8 @@ test("a late shared CSRF result cannot send a post after the editor was told not
     windowProps: { __lindoCsrfPromise: pendingCsrf },
     fetchImpl: async (url) => { requests.push(url); return makeResponse(200, {}); },
   });
-  assert.equal(res.phase, "csrf");
+  assert.equal(res.phase, "csrf_shared");
+  assert.equal(res.targetDispatched, false);
   assert.equal(res.timedOut, true);
   finishCsrf({ token: "local-fixture" });
   await new Promise((resolve) => setImmediate(resolve));

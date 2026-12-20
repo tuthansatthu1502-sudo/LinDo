@@ -674,12 +674,11 @@ class AndroidNetworkRecoveryTest {
 
     @Test fun circuitBreakerRecoveryGuidanceAndManualReloadReset() {
         val echCopy = AndroidVerificationEnginePolicy.describeCircuitBreakerRecovery(echActive = true, vpnActive = false)
-        assertTrue("跟随系统网络" in echCopy)
+        assertEquals("验证未生效，请重试", echCopy)
         val vpnCopy = AndroidVerificationEnginePolicy.describeCircuitBreakerRecovery(echActive = false, vpnActive = true)
-        assertTrue("重新加载" in vpnCopy)
-        assertFalse("同节点" in vpnCopy)
+        assertEquals("验证未生效，请重试", vpnCopy)
         val plainCopy = AndroidVerificationEnginePolicy.describeCircuitBreakerRecovery(echActive = false, vpnActive = false)
-        assertTrue("重新加载" in plainCopy)
+        assertEquals("验证未生效，请重试", plainCopy)
 
         val tracker = AndroidVerificationEnginePolicy.ClearanceRejectionTracker()
         assertEquals(AndroidVerificationEnginePolicy.ClearanceRejectionAction.NONE, tracker.onChallengedMainFrame("cf#reopen_1").action)

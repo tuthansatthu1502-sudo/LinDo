@@ -20,10 +20,6 @@ import androidx.compose.ui.unit.sp
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
 import do_.linux.lindo.core.site.AuthorFeedbackSpec
 import do_.linux.lindo.ui.components.LinDoIcons
-import lindo.composeapp.generated.resources.Res
-import lindo.composeapp.generated.resources.lindo_brand_mark
-import lindo.composeapp.generated.resources.lindo_linuxdo_mark
-import org.jetbrains.compose.resources.painterResource
 
 private const val LINDO_PROJECT_URL = "https://github.com/lucaslus/LinDo"
 
@@ -49,15 +45,18 @@ internal fun LindoAboutPage(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         val hideMascot = LocalLinDoHideMascot.current
+                        val currentIcon = LocalLinDoAppIcon.current ?: LinDoAppIcon.Classic
+                        val displayedArtwork = currentIcon.artwork.resolveDisplayedArtwork(hideMascot)
                         val monochromeFilter = remember(palette.isLightweight) {
                             if (palette.isLightweight) {
                                 ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
                             } else null
                         }
-                        Image(
-                            painterResource(if (hideMascot) Res.drawable.lindo_linuxdo_mark else Res.drawable.lindo_brand_mark),
-                            if (hideMascot) "Lindo LOGO" else platformCopy("Lindo 零度娘 LOGO", "Logo Lindo và linh vật"),
-                            Modifier.size(if (hideMascot) 64.dp else 76.dp),
+                        LinDoIconArtworkImage(
+                            artwork = displayedArtwork,
+                            modifier = Modifier.size(if (!displayedArtwork.isMascot) 64.dp else 76.dp),
+                            contentDescription = displayedArtwork.description,
+                            respectHideMascot = false,
                             colorFilter = monochromeFilter
                         )
                         Spacer(Modifier.height(14.dp))

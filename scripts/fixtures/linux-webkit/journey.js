@@ -176,6 +176,31 @@
   async function checkCustomization() {
     button("我的", document.querySelector("aside")).click();
     const edit = await until("navigation order", () => document.querySelector('button[aria-label="主导航栏排序"]'));
+    check(!document.body.innerText.includes("Connect 保级与成长"), "duplicate Connect 保级与成长 row should not render");
+    const assetGroup = document.querySelector('[role="group"][aria-label="社区资产入口"]');
+    const profileContainer = document.querySelector('[data-profile-container="1"]');
+    check(assetGroup && profileContainer, "missing Profile asset quick row");
+    const gr = assetGroup.getBoundingClientRect();
+    const cr = profileContainer.getBoundingClientRect();
+    check(gr.width >= cr.width - 48, `profile asset row crushed: ${gr.width.toFixed(1)}px < ${(cr.width - 48).toFixed(1)}px`);
+    const assetBtns = ["profile-asset-connect", "profile-asset-credit", "profile-asset-cdk"].map(
+      id => document.querySelector(`[data-testid="${id}"]`)
+    );
+    check(assetBtns.every(Boolean), "missing profile asset buttons");
+    for (let i = 0; i < assetBtns.length; i++) {
+      const btn = assetBtns[i];
+      const br = btn.getBoundingClientRect();
+      check(btn.scrollWidth <= btn.clientWidth + 1, `asset button overflow: ${btn.textContent.trim()}`);
+      for (const child of btn.querySelectorAll("span, svg")) {
+        const rr = child.getBoundingClientRect();
+        check(rr.left >= br.left - 1.5 && rr.right <= br.right + 1.5,
+          `asset child bleeds outside ${btn.textContent.trim()}`);
+      }
+      if (i > 0) {
+        const prevR = assetBtns[i - 1].getBoundingClientRect();
+        check(br.left >= prevR.right - 1.5, "adjacent asset buttons overlap");
+      }
+    }
     check(edit.textContent.includes("首页 · 发现 · 发布"), "missing navigation preview");
     edit.click();
     const publish = await until("publish sort row", () => document.querySelector('[data-nav-item="PUBLISH"] button'));

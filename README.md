@@ -2,12 +2,16 @@
   <img src="website/public/icon-192.png" width="88" height="88" alt="LinDo 图标" />
 </p>
 <h1 align="center">LinDo</h1>
-<p align="center">LINUX DO 第三方客户端，支持 Android、macOS、Windows 和 Linux。</p>
+<p align="center">LINUX DO 第三方客户端，支持 Android、macOS、Windows、Linux；鸿蒙 NEXT 原生版已在华为 AppTest 陆续邀请内测。</p>
+<p align="center">
+  <strong>简体中文</strong> · <a href="README.en.md">English</a>
+</p>
 <p align="center">
   <a href="https://lucaslus.github.io/LinDo/">官网</a> ·
   <a href="#下载安装">下载安装</a> ·
-  <a href="https://lucaslus.github.io/LinDo/docs/">使用文档</a> ·
+  <a href="https://lucaslus.github.io/LinDo/docs/features/">功能介绍</a> ·
   <a href="https://lucaslus.github.io/LinDo/docs/verification/">站点验证</a> ·
+  <a href="https://linux.do/t/topic/3374964">鸿蒙 AppTest 预约</a> ·
   <a href="https://linux.do/">LINUX DO 社区</a>
 </p>
 <p align="center">
@@ -39,12 +43,13 @@
 
 [![最新正式版](https://img.shields.io/github/v/release/lucaslus/LinDo?label=最新正式版&color=2ea043)](https://github.com/lucaslus/LinDo/releases/latest)　[![开源协议](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)　[官网按系统一键下载](https://lucaslus.github.io/LinDo/#download)　·　[GitHub Releases 最新版](https://github.com/lucaslus/LinDo/releases/latest)　·　[SHA256SUMS.txt](https://github.com/lucaslus/LinDo/releases/latest/download/SHA256SUMS.txt)
 
-| 平台 | 支持格式与架构 | 获取方式 |
+| 平台 | 支持格式与架构 | 状态与获取方式 |
 | :--- | :--- | :--- |
-| **Android** | APK · arm64（Android 7.0+） | [前往最新 Release 下载](https://github.com/lucaslus/LinDo/releases/latest) |
-| **Windows** | 安装程序 `-setup.exe` · MSI（x64 / arm64，Win 10/11） | [前往最新 Release 下载](https://github.com/lucaslus/LinDo/releases/latest) |
-| **macOS** | Apple Silicon DMG · Intel DMG（macOS 11+） | [前往最新 Release 下载](https://github.com/lucaslus/LinDo/releases/latest) |
-| **Linux** | AppImage · DEB · RPM（x86_64 / arm64） | [前往最新 Release 下载](https://github.com/lucaslus/LinDo/releases/latest) |
+| **Android** | APK · arm64（Android 7.0+） | 正式发布 · [前往最新 Release 下载](https://github.com/lucaslus/LinDo/releases/latest) |
+| **Windows** | 安装程序 `-setup.exe` · MSI（x64 / arm64，Win 10/11） | 正式发布 · [前往最新 Release 下载](https://github.com/lucaslus/LinDo/releases/latest) |
+| **macOS** | Apple Silicon DMG · Intel DMG（macOS 11+） | 正式发布 · [前往最新 Release 下载](https://github.com/lucaslus/LinDo/releases/latest) |
+| **Linux** | AppImage · DEB · RPM（x86_64 / arm64） | 正式发布 · [前往最新 Release 下载](https://github.com/lucaslus/LinDo/releases/latest) |
+| **HarmonyOS NEXT** | 原生客户端（手机 / 折叠屏 / 平板 / PC） | **AppTest 陆续邀请内测中** · [前往预约帖举手](https://linux.do/t/topic/3374964) |
 
 > [!IMPORTANT]
 > **🍎 macOS 首次打开提示「Apple 无法验证“Lindo”是否包含可能危害 Mac 安全的恶意软件」怎么办？**
@@ -58,39 +63,50 @@
 
 Arch Linux / Omarchy 可用仓库内的 [`PKGBUILD`](packaging/arch/PKGBUILD) 本地构建。[分平台安装说明](https://lucaslus.github.io/LinDo/docs/install/)
 
-## 在 LinDo 里逛社区
+## 核心体验
 
-| 功能 | 用法 |
+| 功能 | 说明 |
 | --- | --- |
-| 阅读与回复 | 回到帖子可以接着上次的位置读。点引用能跳到原楼层，写回复时可以预览 Markdown。草稿保存在本机，登录后也可同步到论坛。 |
-| 折叠屏与平板 | 折叠屏合上时用单栏，展开后左边选帖、右边阅读。拖动分隔线可以调宽度，也可以切回单栏。 |
-| 聊天与私信 | 在聊天中发送图片和附件，私信可归档或移回收件箱。Android 发送后，最新消息会留在键盘上方。 |
-| 跨设备登录 | 在已登录的设备上生成二维码或口令。手机可以扫码，电脑可以导入二维码截图，两端都能粘贴口令。 |
-| 原生 Android | 帖子列表、正文和编辑器使用 Kotlin 与 Compose。零度娘的启动图标可以换表情，图标背景可以跟随系统深浅色。 |
-| Connect | 从「我的」或「发现」直接打开 Connect 官网，查看当前账号的保级进度和社区权益。 |
+| 直连与强制直连 | 内置加密 DNS 与 ECH，多数网络可以直接访问；遇到共享代理 IP 导致验证转圈时，可一键切到 **「强制直连」** 绕过 TUN。 |
+| 全端换图标与伪装 | Android 和桌面端都能切换零度娘表情，还内置 **4 款办公伪装图标**，平时放在桌面或手机里更低调。 |
+| 阅读与固定帖子 | 回到帖子接着上次读，点引用直跳原楼层；追更长帖点图钉收进纯本地「固定帖子」抽屉，搜索框贴帖子链接就能直接打开。 |
+| 折叠屏与宽屏分栏 | 折叠屏合上单栏，展开后列表和正文并排，拖动分隔线可调宽度；桌面端也能一键收起侧栏沉浸阅读。 |
+| 聊天与私信 | 支持拖放和粘贴图片、文件，验证中断后保留附件状态供重试；私信支持归档整理。 |
+| 跨设备登录 | 在已登录设备生成一次性二维码或口令。手机扫码，电脑导入二维码截图或粘贴口令。 |
+| 轻量与主题 | 提供浅深色、多套配色预设、轻量模式和五档字号；无广告、无遥测 SDK。 |
+| Connect | 从「我的」或「发现」直接打开 Connect 官网，查看账号保级进度和社区权益。 |
+
+> 想看更通俗完整的使用介绍，请前往 [官网 · 功能与设置](https://lucaslus.github.io/LinDo/docs/features/)。
+
+## 鸿蒙 NEXT 原生版进展
+
+纯血 HarmonyOS NEXT 客户端（`feat/harmony-app` 分支）已完成手机、折叠屏、平板与 PC/2in1 适配，目前已通过华为 **AppTest 外部邀请测试**分批向社区发放资格（不再直接在 Release 放安装包）：
+
+- **新用户**：去 [鸿蒙 AppTest 预约帖](https://linux.do/t/topic/3374964) 留言举手，收到私信链接后用鸿蒙设备浏览器打开，按引导进入官方 **AppTest** 客户端安装。
+- **已有测试资格**：直接打开 **AppTest** 找到 **Lindo** 覆盖更新即可。
 
 ## 切网与站点验证
 
-从 Wi-Fi 切到移动网络后，LinDo 会尝试重新加载帖子。遇到 Cloudflare 验证时，点「去验证」，在应用里按页面提示完成即可。如果显示验证已通过、帖子却没加载出来，可以单独重试连接。[站点验证指南](https://lucaslus.github.io/LinDo/docs/verification/)
+从 Wi-Fi 切到移动网络后，LinDo 会自动尝试重连。遇到 Cloudflare 验证时点「去验证」，在应用内完成即可回到原帖。若验证反复转圈或一直空白，建议先在「网络设置」切到 **「强制直连」** 再重试。[站点验证指南](https://lucaslus.github.io/LinDo/docs/verification/)
 
 ## 隐私与安装包校验
 
-登录凭证和阅读进度保存在设备上，社区请求直接发往 LINUX DO。LinDo 没有接入遥测 SDK。GitHub Actions 构建的正式安装包附有 `SHA256SUMS.txt`。[网络与隐私](https://lucaslus.github.io/LinDo/docs/security/) · [发布工作流](.github/workflows/release.yml)
+登录凭证和阅读进度保存在设备上，没有自建中转后端，也没有接入遥测 SDK，社区请求直接发往 LINUX DO。GitHub Actions 构建的正式安装包附有 `SHA256SUMS.txt`。[网络与隐私](https://lucaslus.github.io/LinDo/docs/security/) · [发布工作流](.github/workflows/release.yml)
 
 ## 反馈与参与共创
 
-遇到 Bug、有好点子，或者顺手想改点代码，都非常欢迎。不用拘谨，按下面几条来就行，大家都能省不少沟通成本：
+遇到 Bug、有好点子，或者顺手想改点代码，都非常欢迎：
 
-- **报 Bug**：直接提 [Bug 反馈](https://github.com/lucaslus/LinDo/issues/new?template=bug_report.yml)，写清楚用的哪一端、系统和版本号，以及怎么点出来的。如果方便，可以在应用里打开「我的 → 诊断与崩溃日志」导出一份贴上来——日志会自动去掉 Cookie 和 Token，带日志排查比干猜快得多。
-- **提建议**：提一个 [功能建议](https://github.com/lucaslus/LinDo/issues/new?template=feature_request.yml)，说一下你平时遇到什么不顺手的地方、希望怎么解决。
-- **提 PR 共创**：改小 Bug、修错别字、调样式或者补文档，直接 fork 提 PR 就行；如果是大改动或者新功能，建议先开个 Issue 聊两句确认方向，省得写完合不进去白折腾。提交前顺手跑一下对应端的测试（桌面端 `pnpm test` / `cargo test`，安卓端 `./gradlew :composeApp:testDebugUnitTest`），UI 改动附张截图最好。
-- **AI 辅助写的代码**：欢迎用 AI 帮忙提速，只要你自己跑过、看过改动、确认没问题就能提。
+- **报 Bug**：提 [Bug 反馈](https://github.com/lucaslus/LinDo/issues/new?template=bug_report.yml)，写清端/系统/版本号与复现步骤。可在「我的 → 诊断与崩溃日志」导出脱敏日志（会自动去掉 Cookie 和 Token）。
+- **提建议**：提 [功能建议](https://github.com/lucaslus/LinDo/issues/new?template=feature_request.yml)，聊聊平时觉得哪里不顺手。
+- **提 PR 共创**：改小 Bug、修文案、调样式可以直接 fork 提 PR；大改动建议先开 Issue 确认方向。提交前跑对应端测试（桌面端 `pnpm test` / `cargo test`，Android `./gradlew :composeApp:testDebugUnitTest`）。
+- **AI 辅助写的代码**：欢迎使用，只要你自己跑过、看过改动、确认没问题就能提。
 
 | 目录 | 职责 |
 | --- | --- |
 | [`composeApp/`](composeApp) | Android 客户端、共享业务代码与测试 |
-| [`desktop-tauri/`](desktop-tauri) | macOS、Windows、Linux 桌面客户端 |
-| [`website/`](website) | 官网和文档 |
+| [`desktop-tauri/`](desktop-tauri) | macOS、Windows、Linux 桌面客户端（Tauri 2 + Rust + React） |
+| [`website/`](website) | 官网和使用文档（Next.js + Nextra） |
 
 <details>
 <summary>展开本地构建与调试说明</summary>

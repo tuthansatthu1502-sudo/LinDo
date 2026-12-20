@@ -16,6 +16,19 @@ object AppAppearance {
     val dark: Boolean get() = resolveDark(appearance, systemDark)
     val darkIcon: Boolean get() = resolveDark(iconAppearance, systemDark)
     fun resolveDark(mode: String, system: Boolean): Boolean = when (mode) { "dark" -> true; "light" -> false; else -> system }
+    fun resolvePersistedDark(
+        savedAppearance: String?,
+        legacyUiDarkPref: Boolean,
+        hasLegacyUiDarkPref: Boolean,
+        systemNight: Boolean
+    ): Boolean {
+        val mode = savedAppearance ?: if (hasLegacyUiDarkPref) {
+            if (legacyUiDarkPref) "dark" else "light"
+        } else {
+            "system"
+        }
+        return resolveDark(mode, systemNight)
+    }
     fun selectAppearance(value: String) { appearance = value; onPersist?.invoke() }
     fun selectIconAppearance(value: String) {
         iconChangeFailed = onApplyIconAppearance?.invoke(value) == false

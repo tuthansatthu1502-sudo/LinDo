@@ -177,8 +177,9 @@ def jvm_scan():
 SCALAR, REF, WIDE = "scalar", "ref", "wide"
 
 # Per-register type bit set (merge = bitwise OR, so one Python int holds the whole register file).
-B_SCALAR, B_REF, B_WIDE, B_ZERO, B_UNINIT, B_ANY = 1, 2, 4, 8, 16, 32
-CAT_BITS = {SCALAR: B_SCALAR, REF: B_REF, WIDE: B_WIDE}
+B_SCALAR, B_REF, B_WIDE_LO, B_WIDE_HI, B_ZERO, B_UNINIT, B_ANY = 1, 2, 4, 8, 16, 32, 64
+B_WIDE_ANY = B_WIDE_LO | B_WIDE_HI
+CAT_BITS = {SCALAR: B_SCALAR, REF: B_REF, WIDE: B_WIDE_LO}
 
 # (mnemonics whose first operand is NOT a destination register)
 NO_WRITE_PREFIXES = (
@@ -248,43 +249,59 @@ def parse_operand_registers(rest):
 
 
 def decode(mn, rest, offset):
-    """Decode one instruction into (writes, scalar_reads, ref_reads, flow).
+    """Decode one instruction into
+    (writes, scalar_reads, ref_reads, wide_reads, cond_zero_reads, eq_pairs, flow).
 
-    writes       : [(reg, bitmask)]
-    scalar_reads : registers that must hold a scalar (not Reference / uninitialised)
-    ref_reads    : registers that must hold a Reference (not scalar / uninitialised)
-    flow         : None | ("goto", target) | ("if", target) | ("switch", payload) | ("end", None)
+    writes          : [(reg, bitmask)]
+    scalar_reads    : registers that must hold a scalar/zero (not Reference / Wide / uninitialised)
+    ref_reads       : registers that must hold a Reference/zero (not scalar / Wide / uninitialised)
+    wide_reads      : [(rLo, rHi)] register pairs that must hold (WideLo, WideHi)
+    cond_zero_reads : registers tested by if-eqz/if-nez (not Wide / uninit / Scalar|Ref conflict)
+    eq_pairs        : [(r0, r1)] pairs compared by if-eq/if-ne (both scalar-compatible or both ref-compatible)
+    flow            : None | ("goto", target) | ("if", target) | ("switch", payload) | ("end", None)
     """
     base = mn.split("/")[0]
-    writes, sreads, rreads, flow = [], [], [], None
+    writes, sreads, rreads, wreads, zreads, eqpairs, flow = [], [], [], [], [], [], None
 
     if base.startswith("invoke") or base.startswith("filled-new-array"):
-        if base.startswith("invoke") and "{" in rest and "}" in rest:
+        if "{" in rest and "}" in rest:
             inside = rest[rest.index("{") + 1:rest.index("}")]
             if ".." in inside:
                 lo, hi = [int(x) for x in re.findall(r"v(\d+)", inside)[:2]]
                 regs = list(range(lo, hi + 1))
-            else:
+            elif inside.strip():
                 regs = [int(x) for x in re.findall(r"v(\d+)", inside)]
-            m = INVOKE_DESC_RE.search(rest)
-            if m is not None:
-                try:
-                    cats = descriptor_arg_categories(m.group(1))
-                except ValueError:
-                    cats = None
-                if cats is not None:
-                    if not base.startswith("invoke-static"):
-                        cats = [REF] + cats
-                    idx = 0
-                    for cat in cats:
-                        if idx >= len(regs):
-                            break
-                        if cat == SCALAR:
-                            sreads.append(regs[idx])
-                        elif cat == REF:
-                            rreads.append(regs[idx])
-                        idx += 2 if cat == WIDE else 1
-        return writes, sreads, rreads, flow
+            else:
+                regs = []
+            if base.startswith("invoke"):
+                m = INVOKE_DESC_RE.search(rest)
+                if m is not None:
+                    try:
+                        cats = descriptor_arg_categories(m.group(1))
+                    except ValueError:
+                        cats = None
+                    if cats is not None:
+                        if not base.startswith(("invoke-static", "invoke-custom")):
+                            cats = [REF] + cats
+                        idx = 0
+                        for cat in cats:
+                            if idx >= len(regs):
+                                break
+                            if cat == SCALAR:
+                                sreads.append(regs[idx])
+                            elif cat == REF:
+                                rreads.append(regs[idx])
+                            elif cat == WIDE and idx + 1 < len(regs):
+                                wreads.append((regs[idx], regs[idx + 1]))
+                            idx += 2 if cat == WIDE else 1
+            else:
+                mt = re.search(r"(\[[^\s,]+)", rest)
+                is_obj_arr = mt is not None and (mt.group(1).startswith("[L") or mt.group(1).startswith("[["))
+                if is_obj_arr:
+                    rreads.extend(regs)
+                else:
+                    sreads.extend(regs)
+        return writes, sreads, rreads, wreads, zreads, eqpairs, flow
 
     regs = parse_operand_registers(rest)
     last_tok = rest.split(", ")[-1].strip() if rest else ""
@@ -301,13 +318,14 @@ def decode(mn, rest, offset):
                 rreads.append(regs[1])
                 writes.append((regs[0], B_REF))
             else:
-                writes.append((regs[0], B_WIDE))
-                writes.append((regs[0] + 1, B_WIDE))
+                wreads.append((regs[1], regs[1] + 1))
+                writes.append((regs[0], B_WIDE_LO))
+                writes.append((regs[0] + 1, B_WIDE_HI))
     elif base in ("move-result", "move-result-object", "move-result-wide", "move-exception"):
         if regs:
             if base == "move-result-wide":
-                writes.append((regs[0], B_WIDE))
-                writes.append((regs[0] + 1, B_WIDE))
+                writes.append((regs[0], B_WIDE_LO))
+                writes.append((regs[0] + 1, B_WIDE_HI))
             else:
                 writes.append((regs[0], B_SCALAR if base == "move-result" else B_REF))
     elif base == "const":
@@ -316,8 +334,8 @@ def decode(mn, rest, offset):
             writes.append((regs[0], B_ZERO if zero else B_SCALAR))
     elif base == "const-wide":
         if regs:
-            writes.append((regs[0], B_WIDE))
-            writes.append((regs[0] + 1, B_WIDE))
+            writes.append((regs[0], B_WIDE_LO))
+            writes.append((regs[0] + 1, B_WIDE_HI))
     elif base in ("const-string", "const-class", "const-method-handle", "const-method-type", "new-instance"):
         if regs:
             writes.append((regs[0], B_REF))
@@ -339,7 +357,7 @@ def decode(mn, rest, offset):
     elif base.startswith("iget") or base.startswith("sget") or base.startswith("aget"):
         if regs:
             wide = base.endswith("-wide")
-            mask = B_REF if base.endswith("-object") else B_WIDE if wide else B_SCALAR
+            mask = B_REF if base.endswith("-object") else B_WIDE_LO if wide else B_SCALAR
             if base.startswith("iget") and len(regs) >= 2:
                 rreads.append(regs[1])
             if base.startswith("aget") and len(regs) >= 3:
@@ -347,28 +365,41 @@ def decode(mn, rest, offset):
                 sreads.append(regs[2])
             writes.append((regs[0], mask))
             if wide:
-                writes.append((regs[0] + 1, B_WIDE))
+                writes.append((regs[0] + 1, B_WIDE_HI))
     elif base.startswith("iput") and len(regs) >= 2:
         rreads.append(regs[1])
         if base.endswith("-object"):
             rreads.append(regs[0])
-        elif not base.endswith("-wide"):
+        elif base.endswith("-wide"):
+            wreads.append((regs[0], regs[0] + 1))
+        else:
             sreads.append(regs[0])
     elif base.startswith("sput"):
         if regs:
             if base.endswith("-object"):
                 rreads.append(regs[0])
-            elif not base.endswith("-wide"):
+            elif base.endswith("-wide"):
+                wreads.append((regs[0], regs[0] + 1))
+            else:
                 sreads.append(regs[0])
     elif base.startswith("aput") and len(regs) >= 3:
         rreads.append(regs[1])
         sreads.append(regs[2])
         if base.endswith("-object"):
             rreads.append(regs[0])
-        elif not base.endswith("-wide"):
+        elif base.endswith("-wide"):
+            wreads.append((regs[0], regs[0] + 1))
+        else:
             sreads.append(regs[0])
     elif base in CMP_BASES:
         if regs:
+            if len(regs) >= 3:
+                if base in ("cmpl-double", "cmpg-double", "cmp-long"):
+                    wreads.append((regs[1], regs[1] + 1))
+                    wreads.append((regs[2], regs[2] + 1))
+                else:
+                    sreads.append(regs[1])
+                    sreads.append(regs[2])
             writes.append((regs[0], B_SCALAR))
     elif base == "return-object":
         if regs:
@@ -378,7 +409,11 @@ def decode(mn, rest, offset):
         if regs:
             sreads.append(regs[0])
         flow = ("end", None)
-    elif base in ("return-void", "return-wide", "throw"):
+    elif base == "return-wide":
+        if regs:
+            wreads.append((regs[0], regs[0] + 1))
+        flow = ("end", None)
+    elif base in ("return-void", "throw"):
         if base == "throw" and regs:
             rreads.append(regs[0])
         flow = ("end", None)
@@ -390,54 +425,82 @@ def decode(mn, rest, offset):
     elif base.startswith("if-"):
         if base in IF_SCALAR_BASES:
             sreads.extend(regs[:2])
+        elif base in ("if-eqz", "if-nez") and regs:
+            zreads.append(regs[0])
+        elif base in ("if-eq", "if-ne") and len(regs) >= 2:
+            eqpairs.append((regs[0], regs[1]))
         flow = ("if", target())
     elif base in ("packed-switch", "sparse-switch"):
         if regs:
             sreads.append(regs[0])
         flow = ("switch", target())
+    elif base == "fill-array-data":
+        if regs:
+            rreads.append(regs[0])
     elif base.startswith(NO_WRITE_PREFIXES):
         pass
     else:
         m = CONV_RE.match(base)
         if m:
             if regs:
-                if m.group(1) in ("int", "float") and len(regs) >= 2:
-                    sreads.append(regs[1])
+                if len(regs) >= 2:
+                    if m.group(1) in ("long", "double"):
+                        wreads.append((regs[1], regs[1] + 1))
+                    else:
+                        sreads.append(regs[1])
                 wide = m.group(2) in ("long", "double")
-                writes.append((regs[0], B_WIDE if wide else B_SCALAR))
+                writes.append((regs[0], B_WIDE_LO if wide else B_SCALAR))
                 if wide:
-                    writes.append((regs[0] + 1, B_WIDE))
-            return writes, sreads, rreads, flow
+                    writes.append((regs[0] + 1, B_WIDE_HI))
+            return writes, sreads, rreads, wreads, zreads, eqpairs, flow
         m = UNARY_RE.match(base)
         if m:
             if regs:
-                if m.group(2) in ("int", "float") and len(regs) >= 2:
-                    sreads.append(regs[1])
+                if len(regs) >= 2:
+                    if m.group(2) in ("long", "double"):
+                        wreads.append((regs[1], regs[1] + 1))
+                    else:
+                        sreads.append(regs[1])
                 wide = m.group(2) in ("long", "double")
-                writes.append((regs[0], B_WIDE if wide else B_SCALAR))
+                writes.append((regs[0], B_WIDE_LO if wide else B_SCALAR))
                 if wide:
-                    writes.append((regs[0] + 1, B_WIDE))
-            return writes, sreads, rreads, flow
+                    writes.append((regs[0] + 1, B_WIDE_HI))
+            return writes, sreads, rreads, wreads, zreads, eqpairs, flow
         m = ARITH_RE.match(base)
         is_rsub = base == "rsub-int"
         if m or is_rsub:
+            op = "rsub" if is_rsub else m.group(1)
             kind = "int" if is_rsub else m.group(2)
+            wide = kind in ("long", "double")
+            is_shift_w = wide and op in ("shl", "shr", "ushr")
             if regs:
-                if kind in ("int", "float"):
-                    if mn.endswith("/2addr"):
+                if mn.endswith("/2addr"):
+                    if wide and len(regs) >= 2:
+                        wreads.append((regs[0], regs[0] + 1))
+                        if is_shift_w:
+                            sreads.append(regs[1])
+                        else:
+                            wreads.append((regs[1], regs[1] + 1))
+                    else:
                         sreads.extend(regs[0:2])
-                    elif "/lit" in mn or is_rsub:
-                        sreads.extend(regs[1:2])
+                elif "/lit" in mn or is_rsub:
+                    sreads.extend(regs[1:2])
+                else:
+                    if wide and len(regs) >= 3:
+                        wreads.append((regs[1], regs[1] + 1))
+                        if is_shift_w:
+                            sreads.append(regs[2])
+                        else:
+                            wreads.append((regs[2], regs[2] + 1))
                     else:
                         sreads.extend(regs[1:3])
-                wide = kind in ("long", "double")
-                writes.append((regs[0], B_WIDE if wide else B_SCALAR))
+                writes.append((regs[0], B_WIDE_LO if wide else B_SCALAR))
                 if wide:
-                    writes.append((regs[0] + 1, B_WIDE))
-            return writes, sreads, rreads, flow
+                    writes.append((regs[0] + 1, B_WIDE_HI))
+            return writes, sreads, rreads, wreads, zreads, eqpairs, flow
         if regs:  # unknown mnemonic: never let it produce a violation
             writes.append((regs[0], B_ANY))
-    return writes, sreads, rreads, flow
+    return writes, sreads, rreads, wreads, zreads, eqpairs, flow
 
 
 class MethodAnalyzer(object):
@@ -509,7 +572,7 @@ class MethodAnalyzer(object):
             entry = (entry & clear[reg]) | (bits << (8 * reg))
             reg += 1
             if cat == WIDE:
-                entry = (entry & clear[reg]) | (bits << (8 * reg))
+                entry = (entry & clear[reg]) | (B_WIDE_HI << (8 * reg))
                 reg += 1
 
         index_of = {ins[0]: i for i, ins in enumerate(insns)}
@@ -549,10 +612,26 @@ class MethodAnalyzer(object):
             queued[i] = False
             st = states[i]
             off, _, mn, rest = insns[i]
-            writes, sreads, rreads, flow = decoded[i]
+            writes, sreads, rreads, wreads, zreads, eqpairs, flow = decoded[i]
 
             def mask_of(r):
                 return (st >> (8 * r)) & 0xFF
+
+            def fmt_mask(m):
+                names = []
+                if m & B_SCALAR:
+                    names.append("Integer")
+                if m & B_REF:
+                    names.append("Reference")
+                if m & B_WIDE_LO:
+                    names.append("WideLo")
+                if m & B_WIDE_HI:
+                    names.append("WideHi")
+                if m & B_ZERO:
+                    names.append("Zero")
+                if m & B_UNINIT:
+                    names.append("Uninit")
+                return "|".join(names) or "Unknown"
 
             for r in sreads:
                 m = mask_of(r) if r < regs else 0
@@ -562,6 +641,10 @@ class MethodAnalyzer(object):
                     reported.add((i, r, "s"))
                     self.violations.append(
                         "[0x%04x] %s %s: register v%d has type Reference but expected Integer" % (off, mn, rest, r))
+                elif m & B_WIDE_ANY:
+                    reported.add((i, r, "s"))
+                    self.violations.append(
+                        "[0x%04x] %s %s: register v%d has type %s but expected Integer" % (off, mn, rest, r, fmt_mask(m)))
                 elif m & B_UNINIT:
                     reported.add((i, r, "s"))
                     self.violations.append(
@@ -574,10 +657,53 @@ class MethodAnalyzer(object):
                     reported.add((i, r, "r"))
                     self.violations.append(
                         "[0x%04x] %s %s: register v%d has type Integer but expected Reference" % (off, mn, rest, r))
+                elif m & B_WIDE_ANY:
+                    reported.add((i, r, "r"))
+                    self.violations.append(
+                        "[0x%04x] %s %s: register v%d has type %s but expected Reference" % (off, mn, rest, r, fmt_mask(m)))
                 elif m & B_UNINIT:
                     reported.add((i, r, "r"))
                     self.violations.append(
                         "[0x%04x] %s %s: register v%d is uninitialised on some path (expected Reference)" % (off, mn, rest, r))
+            for rlo, rhi in wreads:
+                mlo = mask_of(rlo) if rlo < regs else 0
+                mhi = mask_of(rhi) if rhi < regs else 0
+                if (mlo & B_ANY) or (mhi & B_ANY) or (i, rlo, "w") in reported:
+                    continue
+                if (mlo & ~B_WIDE_LO) or (mhi & ~B_WIDE_HI):
+                    reported.add((i, rlo, "w"))
+                    self.violations.append(
+                        "[0x%04x] %s %s: register pair (v%d, v%d) has types (%s, %s) but expected (WideLo, WideHi)"
+                        % (off, mn, rest, rlo, rhi, fmt_mask(mlo), fmt_mask(mhi)))
+            for r in zreads:
+                m = mask_of(r) if r < regs else 0
+                if not (m & B_ANY) and (i, r, "z") not in reported:
+                    if (m & (B_UNINIT | B_WIDE_ANY)) or ((m & B_SCALAR) and (m & B_REF)):
+                        reported.add((i, r, "z"))
+                        self.violations.append(
+                            "[0x%04x] %s %s: register v%d has type %s (invalid for %s)"
+                            % (off, mn, rest, r, fmt_mask(m), mn))
+                if i + 1 < n and (i, r, "z8") not in reported:
+                    _, nsreads, nrreads, nwreads, _, _, _ = decoded[i + 1]
+                    next_reads = list(nsreads) + list(nrreads) + [x for pair in nwreads for x in pair]
+                    trunc_hit = next((nr for nr in next_reads if nr >= 256 and (nr & 0xFF) == r), None)
+                    if trunc_hit is not None:
+                        reported.add((i, r, "z8"))
+                        self.violations.append(
+                            "[0x%04x] %s %s: 8-bit register v%d looks like truncated v%d (read on fallthrough [0x%04x])"
+                            % (off, mn, rest, r, trunc_hit, insns[i + 1][0]))
+            for r0, r1 in eqpairs:
+                m0 = mask_of(r0) if r0 < regs else 0
+                m1 = mask_of(r1) if r1 < regs else 0
+                if (m0 & B_ANY) or (m1 & B_ANY) or (i, r0, "eq") in reported:
+                    continue
+                both_s = not (m0 & ~(B_SCALAR | B_ZERO)) and not (m1 & ~(B_SCALAR | B_ZERO))
+                both_r = not (m0 & ~(B_REF | B_ZERO)) and not (m1 & ~(B_REF | B_ZERO))
+                if not (both_s or both_r):
+                    reported.add((i, r0, "eq"))
+                    self.violations.append(
+                        "[0x%04x] %s %s: incompatible types v%d=%s, v%d=%s for %s"
+                        % (off, mn, rest, r0, fmt_mask(m0), r1, fmt_mask(m1), mn))
 
             # exception edges use the state BEFORE the instruction executes
             for h in handlers_by_idx.get(i, ()):
@@ -804,7 +930,31 @@ _SYNTH_BAD_BODY = """\
 000010: 0000                                   |0008: if-eqz v1, 000c // +0004
 000014: 0000                                   |000a: const/4 v1, #int 3 // #3
 000018: 0000                                   |000c: add-int/lit8 v2, v1, #int 1 // #01
-00001c: 0000                                   |000e: return-void
+00001c: 0000                                   |000e: const-wide/16 v5, #int 0 // #0
+000020: 0000                                   |0010: if-eqz v6, 0014 // +0004
+000024: 0000                                   |0012: invoke-virtual/range {v254}, Ljava/lang/Object;.toString:()Ljava/lang/String;
+000028: 0000                                   |0014: return-void
+      catches       : (none)
+"""
+
+_SYNTH_TRUNC_HEADER = """\
+    #1              : (in Ldo_/linux/lindo/ui/SynthKt;)
+      name          : 'TruncIfEqz'
+      type          : '(Ljava/lang/String;Lkotlin/jvm/functions/Function1;J)V'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      code          -
+      registers     : 266
+      ins           : 4
+      outs          : 1
+      insns size    : 12 16-bit code units
+"""
+
+# params: v262=String v263=Function1 v264..v265=long
+_SYNTH_TRUNC_BODY = """\
+000000: 0000                                   |0000: move-wide/from16 v5, v264
+000004: 0000                                   |0002: if-eqz v6, 0006 // +0004
+000008: 0000                                   |0004: invoke-virtual/range {v262}, Ljava/lang/String;.length:()I
+00000c: 0000                                   |0006: return-void
       catches       : (none)
 """
 
@@ -822,24 +972,29 @@ _SYNTH_GOOD_BODY = """\
 
 
 def run_synthetic_self_test():
-    def scan(name, body):
-        text = _SYNTH_HEADER.format(name=name) + body
+    def scan(name, body, header=_SYNTH_HEADER):
+        text = header.format(name=name) + body
         return scan_dexdump_stream(text.encode("utf-8").splitlines(True))[0]
 
     bad = scan("Broken", _SYNTH_BAD_BODY)
+    trunc = scan("TruncIfEqz", _SYNTH_TRUNC_BODY, header=_SYNTH_TRUNC_HEADER)
     good = scan("Fine", _SYNTH_GOOD_BODY)
     kinds = "\n".join(m for _, m in bad)
+    trunc_kinds = "\n".join(m for _, m in trunc)
     ok = (
         "[0x0002] and-int/lit8 v34, v1, #int 6: register v1 has type Reference but expected Integer" in kinds
         and "[0x0004] move/from16 v28, v255: register v255 has type Reference but expected Integer" in kinds
         and "register v77 is uninitialised" in kinds
         and "[0x000c]" in kinds  # v1 is Reference on one path and Integer on the other (merge conflict)
+        and "[0x0010] if-eqz v6" in kinds  # WideHi in if-eqz
+        and "[0x0002] if-eqz v6" in trunc_kinds  # WideHi + truncated v262
+        and "truncated v262" in trunc_kinds
         and not good
     )
-    print("[self-test] synthetic broken method flagged %d violation(s); synthetic clean method flagged %d" % (len(bad), len(good)))
+    print("[self-test] synthetic broken method flagged %d violation(s); trunc method flagged %d; synthetic clean method flagged %d" % (len(bad), len(trunc), len(good)))
     if not ok:
         print("[self-test] FAIL: analyzer did not behave as expected")
-        for _, m in bad + good:
+        for _, m in bad + trunc + good:
             print("   ", m)
     return ok
 

@@ -44,6 +44,7 @@ class LinDoApplication : Application() {
                 pkgInfo.versionCode
             }
             LinDoDiagnosticLogger.bindInstalledVersion(pkgInfo.versionName, installedCode)
+            LinDoDiagnosticLogger.info(DiagnosticCategory.SYSTEM, "Startup", "${LinDoDiagnosticLogger.APP_VERSION_DISPLAY} process=${LinDoDiagnosticLogger.processTag}")
         }
         recordPreviousProcessExitInfo()
         LinDoDiagnosticLogger.runtimeEnvironmentProvider = ::buildAndroidRuntimeEnvironmentLines
@@ -124,6 +125,7 @@ class LinDoApplication : Application() {
             "AndroidEnv   : webView=${webViewPkg?.packageName ?: "unknown"}@${webViewPkg?.versionName ?: "?"}, " +
                 "abi=$abis, screen=${cfg.screenWidthDp}x${cfg.screenHeightDp}dp(d=$density,fontScale=$fontScale), night=$nightMode"
         )
+        MainActivity.activeInstance?.let { add("SessionCheck : ${it.browserSessionDiagnostic()}") }
         add("MemorySnap   : ${formatMemorySnapshot()}")
         lastProcessExitSummary?.let { add("PrevExit     : $it") }
     }

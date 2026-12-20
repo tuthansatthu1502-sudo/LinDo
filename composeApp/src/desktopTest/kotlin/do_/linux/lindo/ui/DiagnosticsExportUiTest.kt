@@ -164,11 +164,15 @@ class DiagnosticsExportUiTest {
             }
             val lite = mutableStateOf(false)
             val sheetOpen = mutableStateOf(false)
+            var exportNotice: String? = null
             setContent {
                 val style = if (lite.value) LinDoVisualStyle.LIGHTWEIGHT else LinDoVisualStyle.STANDARD
                 CompositionLocalProvider(LocalPalette provides buildLinDoPalette(isDark = !lite.value, visualStyle = style)) {
                     if (sheetOpen.value) {
-                        DebugDiagnosticsSheet(onChat = { community.open("https://linux.do/chat/c/-/$it") }) {
+                        DebugDiagnosticsSheet(
+                            onChat = { community.open("https://linux.do/chat/c/-/$it") },
+                            onExportNotice = { exportNotice = it }
+                        ) {
                             sheetOpen.value = false
                         }
                     }
@@ -208,7 +212,8 @@ class DiagnosticsExportUiTest {
             onNodeWithTag("diagnostic_export_confirm").performClick()
             waitForIdle()
             assertEquals(listOf("save", "save"), steps.toList())
-            onNodeWithTag("diagnostic_status_success").assertIsDisplayed()
+            assertFalse(sheetOpen.value)
+            assertEquals("已导出", exportNotice)
             reopen()
             onNodeWithTag("diagnostic_status_success").assertDoesNotExist()
             onNodeWithTag("diagnostic_export_confirm").performClick()

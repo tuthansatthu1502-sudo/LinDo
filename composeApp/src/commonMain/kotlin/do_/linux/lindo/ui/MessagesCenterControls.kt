@@ -37,22 +37,23 @@ import androidx.compose.ui.unit.sp
 import do_.linux.lindo.core.copy.LinDoFeedCopy
 import do_.linux.lindo.ui.components.LinDoIcons
 
-/**
- * 聊天 Tab 未读条数圆角标（取代原先不显眼的 8.dp 小红点）：
- * - 标准主题采用高辨识度圆胶囊 `#D92D3F` + 粗体白字（`1..99` / `99+`）；轻量主题适配小圆角。
- * - 内层数字使用 `clearAndSetSemantics`，避免污染父级 `Role.Tab` 的文本匹配（`onNodeWithText("聊天")`），
- *   外层保留 `contentDescription = "有未读聊天"` 与 `stateDescription = "N 条未读"` 供无障碍与测试校验。
- */
 @Composable
-internal fun ChatUnreadCountBadge(
+internal fun MessageUnreadDot() {
+    Box(Modifier.size(8.dp).background(Color(0xFFEB3649), CircleShape).testTag("message_unread_dot"))
+}
+
+// Keep the numeric text out of the tab label while exposing its count to screen readers.
+@Composable
+internal fun MessageUnreadCountBadge(
     count: Int,
+    label: String,
     modifier: Modifier = Modifier
 ) {
     if (count <= 0) return
     val palette = LocalPalette.current
     val badgeColor = if (palette.isLightweight) Color(0xFFE05A56) else MessageBadgeRed
     val shape = if (palette.isLightweight) RoundedCornerShape(3.dp) else CircleShape
-    val label = if (count > 99) "99+" else count.toString()
+    val valueText = if (count > 99) "99+" else count.toString()
 
     Box(
         modifier = modifier
@@ -61,13 +62,13 @@ internal fun ChatUnreadCountBadge(
             .background(badgeColor, shape)
             .padding(horizontal = if (count < 10) 4.dp else 4.5.dp)
             .semantics {
-                contentDescription = platformCopy("有未读聊天", "Có trò chuyện chưa đọc")
-                stateDescription = platformCopy("$label 条未读", "$label chưa đọc")
+                contentDescription = platformCopy("有未读$label", "Có $label chưa đọc")
+                stateDescription = platformCopy("$valueText 条未读", "$valueText chưa đọc")
             },
         contentAlignment = Alignment.Center
     ) {
         Text(
-            text = label,
+            text = valueText,
             color = Color.White,
             fontSize = 10.sp,
             lineHeight = 11.sp,

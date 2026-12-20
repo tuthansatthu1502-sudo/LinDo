@@ -445,7 +445,7 @@ internal fun NetworkRoutingSetting(
     val controls: @Composable () -> Unit = {
         Column(Modifier.widthIn(max = 360.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             SettingsChoices(
-                options = listOf(EchRoutingMode.SMART_AUTO, EchRoutingMode.SYSTEM_DEFAULT),
+                options = listOf(EchRoutingMode.FORCE_DIRECT, EchRoutingMode.SMART_AUTO, EchRoutingMode.SYSTEM_DEFAULT),
                 selected = selected, label = { it.labelZh }, fillRow = true,
                 onSelect = { if (it != selected) EchRoutingPolicy.selectMode(it) }
             )
@@ -455,38 +455,7 @@ internal fun NetworkRoutingSetting(
                 test = { if (state == RouteAction.CONFIRM) state = RouteAction.IDLE else runAction(false) },
                 erase = { if (state == RouteAction.CONFIRM) runAction(true) else state = RouteAction.CONFIRM }
             )
-            val snap = EchRoutingPolicy.snapshot
-            if (selected == EchRoutingMode.SYSTEM_DEFAULT &&
-                state == RouteAction.FAILED &&
-                snap.supported &&
-                !snap.vpnActive &&
-                !snap.upstreamFakeIpDetected
-            ) {
-                val p = LocalPalette.current
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 2.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = platformCopy("未检测到代理或 VPN，直连建议开启智能推荐", "Không phát hiện proxy hoặc VPN; khi kết nối trực tiếp nên bật Đề xuất thông minh"),
-                        fontSize = 11.5.sp,
-                        color = p.inkSecondary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = platformCopy("切回智能推荐", "Quay lại Đề xuất thông minh"),
-                        fontSize = 11.8.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = p.accent,
-                        modifier = Modifier
-                            .clickable(role = Role.Button) { EchRoutingPolicy.selectMode(EchRoutingMode.SMART_AUTO) }
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
-            }
+            VerificationFaqCollapsibleCard()
         }
     }
     if (initialExpanded) controls() else {

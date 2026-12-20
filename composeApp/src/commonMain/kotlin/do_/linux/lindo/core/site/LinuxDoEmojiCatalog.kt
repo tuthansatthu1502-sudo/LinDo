@@ -468,6 +468,11 @@ object LinuxDoEmojiCatalog {
         map["flame"] = "🔥"
         map["hugging"] = "🤗"
         map["hugging_face"] = "🤗"
+        map["kissing_face_with_closed_eyes"] = "😚"
+        map["kissing_closed_eyes"] = "😚"
+        map["kissing_face_with_smiling_eyes"] = "😙"
+        map["kissing_smiling_eyes"] = "😙"
+        map["kissing"] = "😗"
         map["thinking_face"] = "🤔"
         map["folded_hands"] = "🙏"
         map["melting_face"] = "🫠"
@@ -483,6 +488,12 @@ object LinuxDoEmojiCatalog {
         map
     }
 
+    private val toneSuffix = Regex(":t([2-6])$")
+    private val toneBases = setOf(
+        "👍", "👎", "👏", "🙏", "👌", "✌", "🤞", "🤟", "🤙", "💪", "👋", "🙌", "🤝",
+        "✊", "👊", "☝", "👇", "👈", "👉", "✍", "🤳", "🙇", "🤷", "🤦"
+    )
+
     /**
      * 将任意 `:shortcode:` 或 `reactionId` 转换为 Unicode Emoji（若为纯自定义图片表情则返回 null）
      */
@@ -490,8 +501,10 @@ object LinuxDoEmojiCatalog {
         if (raw.isNullOrBlank()) return null
         val key = raw.trim().removeSurrounding(":").lowercase()
         builtInShortcodeToUnicode[key]?.let { return it }
-        val baseWithoutTone = key.replace(Regex(":t[2-6]$"), "")
-        return builtInShortcodeToUnicode[baseWithoutTone]
+        val tone = toneSuffix.find(key) ?: return null
+        val base = builtInShortcodeToUnicode[key.substring(0, tone.range.first)]?.removeSuffix("\uFE0F")
+            ?.takeIf { it in toneBases } ?: return null
+        return base + String(Character.toChars(0x1F3FB + tone.groupValues[1].toInt() - 2))
     }
 
     /**

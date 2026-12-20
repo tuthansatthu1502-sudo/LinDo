@@ -124,6 +124,7 @@ import {
 import { useLiveTopicReplies } from "../lib/useLiveTopicReplies";
 import {
   type InlineReplyJumpTarget,
+  resolveContiguousJumpWindowPosts,
   shouldAnchorMiddleGapFromBelow,
 } from "../lib/postReplyJump";
 
@@ -395,7 +396,8 @@ function LazyReaderLoad({ label, load, onScrollUp = false }: {
       if (started || !root || !root.clientHeight) return;
       const bounds = root.getBoundingClientRect();
       const row = element.getBoundingClientRect();
-      if (row.top < bounds.bottom + 160 && row.bottom > bounds.top - 160) start();
+      const margin = onScrollUp ? 520 : 160;
+      if (row.top < bounds.bottom + margin && row.bottom > bounds.top - margin) start();
     };
     if (attempt > 0) {
       start();
@@ -1141,6 +1143,8 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   const [flashInlineReply, setFlashInlineReply] = useState<{ topicId: number; postId: number } | null>(null);
   const flashInlineTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const jumpSettlingUntilRef = useRef(0);
+  const cachedPostsByIdRef = useRef<Map<number, PostItemModel>>(new Map());
+  const lastScrollDirectionUpRef = useRef(false);
   const activeJumpTargetFloorRef = useRef<number | null>(targetFloor);
   const activeJumpWatchCleanupRef = useRef<(() => void) | null>(null);
   const lastHandledInlineJumpNonceRef = useRef(0);
@@ -1268,23 +1272,23 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           clearTimeout(stopTimer);
           stopTimer = null;
         }
-        container.removeEventListener("wheel", stopWatching);
-        container.removeEventListener("pointerdown", stopWatching);
-        container.removeEventListener("touchstart", stopWatching);
-        container.removeEventListener("keydown", stopWatching);
+        container.removeEventListener("wheel", stopWatching, true);
+        container.removeEventListener("pointerdown", stopWatching, true);
+        container.removeEventListener("touchstart", stopWatching, true);
+        container.removeEventListener("keydown", stopWatching, true);
       };
       if (typeof ResizeObserver !== "undefined" && observeEls.length > 0) {
         observer = new ResizeObserver(() => {
           if (!stopped) onAlign();
         });
         for (const node of observeEls) observer.observe(node);
-        container.addEventListener("wheel", stopWatching, { passive: true });
-        container.addEventListener("pointerdown", stopWatching, { passive: true });
-        container.addEventListener("touchstart", stopWatching, { passive: true });
-        container.addEventListener("keydown", stopWatching, { passive: true });
-        stopTimer = setTimeout(stopWatching, durationMs);
-        activeJumpWatchCleanupRef.current = stopWatching;
       }
+      container.addEventListener("wheel", stopWatching, { passive: true, capture: true });
+      container.addEventListener("pointerdown", stopWatching, { passive: true, capture: true });
+      container.addEventListener("touchstart", stopWatching, { passive: true, capture: true });
+      container.addEventListener("keydown", stopWatching, { passive: true, capture: true });
+      stopTimer = setTimeout(stopWatching, durationMs);
+      activeJumpWatchCleanupRef.current = stopWatching;
       return stopWatching;
     },
     [cancelActiveJumpWatch]
@@ -1292,10 +1296,12 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
 
   useEffect(() => cancelActiveJumpWatch, [cancelActiveJumpWatch]);
 
-  const opFloorPost = useMemo(
-    () => detail?.posts.find((p) => p.postNumber === 1) ?? null,
-    [detail?.posts]
-  );
+  const opFloorPost = useMemo(() => {
+    const inView = detail?.posts.find((p) => p.postNumber === 1);
+    if (inView) return inView;
+    const opId = detail?.streamIds?.[0];
+    return opId != null ? cachedPostsByIdRef.current.get(opId) ?? null : null;
+  }, [detail?.posts, detail?.streamIds]);
   const resolvedTopicOp = useMemo(() => {
     const summaryOp = summary?.originalPoster;
     const summaryHasRealOp = Boolean(
@@ -1779,9 +1785,11 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   } | null>(null);
 
   const post1Headings = useMemo<TopicHeadingItem[]>(() => {
-    const p1 = detail?.posts.find((p) => p.postNumber === 1);
+    const opId = detail?.streamIds?.[0];
+    const p1 = detail?.posts.find((p) => p.postNumber === 1) ??
+      (opId != null ? cachedPostsByIdRef.current.get(opId) : undefined);
     return p1 ? extractPostHeadings(p1.cookedHtml) : [];
-  }, [detail?.posts]);
+  }, [detail?.posts, detail?.streamIds]);
 
   useEffect(() => {
     const onReaderKey = (e: KeyboardEvent) => {
@@ -2380,6 +2388,8 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     setFetchedReplyCounts({});
     setReplyExpansion({});
     setUnavailableGapPosts(new Set());
+    cachedPostsByIdRef.current.clear();
+    lastScrollDirectionUpRef.current = false;
     setExpandedLinkPostIds(new Set());
     setResolvedParentMap({});
     setLoadingParentFloors(new Set());
@@ -2402,6 +2412,13 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     locallyViewedRef.current = new Set();
     setLocallyViewedFloors(new Set());
   }, [summary?.id, cancelActiveJumpWatch]);
+
+  useEffect(() => {
+    if (!detail || detail.id !== summary?.id || onlyOpFilter || summaryFilter || isFilterSwitching) return;
+    for (const p of detail.posts) {
+      cachedPostsByIdRef.current.set(p.id, p);
+    }
+  }, [detail?.id, detail?.posts, summary?.id, onlyOpFilter, summaryFilter, isFilterSwitching]);
 
   useEffect(() => {
     if (activeFloorMorePostId === null && activeReactionPickerPostId === null && !aiSummaryOpen && !floorNavOpen) return;
@@ -2881,8 +2898,13 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       }
     };
 
+    let prevScrollTop = container.scrollTop;
     const handleScroll = () => {
-      onViewportScrollRef.current?.(detail.id, container.scrollTop);
+      const curScrollTop = container.scrollTop;
+      if (curScrollTop < prevScrollTop) lastScrollDirectionUpRef.current = true;
+      else if (curScrollTop > prevScrollTop) lastScrollDirectionUpRef.current = false;
+      prevScrollTop = curScrollTop;
+      onViewportScrollRef.current?.(detail.id, curScrollTop);
       if (isAuthorized) {
         desktopScreenTrack.markUserActivity();
       }
@@ -3001,27 +3023,81 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
 
   // Passive, zero-interference text selection quote (`引用并回复`): never runs while pointer is dragging!
   useEffect(() => {
+    setSelectionQuote(null);
     const container = scrollContainerRef.current;
     if (!container || !summary?.id) return;
 
     let pointerDown = false;
+    let suppressNextPointerUp = false;
+    let downWithActiveQuote = false;
+    let downX = 0;
+    let downY = 0;
     let quoteTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const onPointerDown = (ev: PointerEvent) => {
-      pointerDown = true;
+    const clearQuoteTimer = () => {
       if (quoteTimer) {
         clearTimeout(quoteTimer);
         quoteTimer = null;
       }
-      const target = ev.target as HTMLElement | null;
-      if (selectionQuoteRef.current && !target?.closest("[data-selection-quote-popover]")) {
+    };
+
+    const dismissQuoteImmediate = () => {
+      clearQuoteTimer();
+      if (selectionQuoteRef.current) {
         setSelectionQuote(null);
       }
     };
 
-    const onPointerUp = () => {
+    const onPointerDown = (ev: Event) => {
+      pointerDown = true;
+      clearQuoteTimer();
+      const target = ev.target instanceof Element ? ev.target : null;
+      if (target?.closest("[data-selection-quote-popover]")) {
+        suppressNextPointerUp = true;
+        downWithActiveQuote = false;
+        return;
+      }
+      const hadActiveQuote = selectionQuoteRef.current !== null;
+      downWithActiveQuote = hadActiveQuote;
+      const mouseEv = ev as MouseEvent;
+      downX = typeof mouseEv.clientX === "number" ? mouseEv.clientX : 0;
+      downY = typeof mouseEv.clientY === "number" ? mouseEv.clientY : 0;
+      const insideCooked = Boolean(target?.closest(".lindo-cooked[data-quote-post-id]"));
+      suppressNextPointerUp = !insideCooked;
+      if (hadActiveQuote) {
+        setSelectionQuote(null);
+        const insideEditable = Boolean(
+          target?.closest('input, textarea, [contenteditable="true"], [contenteditable=""]')
+        );
+        if (!insideCooked && !insideEditable) {
+          window.getSelection()?.removeAllRanges();
+        }
+      }
+    };
+
+    const onPointerUp = (ev: Event) => {
       pointerDown = false;
-      if (quoteTimer) clearTimeout(quoteTimer);
+      clearQuoteTimer();
+      if (suppressNextPointerUp) {
+        suppressNextPointerUp = false;
+        downWithActiveQuote = false;
+        return;
+      }
+      if (downWithActiveQuote) {
+        downWithActiveQuote = false;
+        const mouseEv = ev as MouseEvent;
+        if (
+          "clientX" in ev &&
+          typeof mouseEv.clientX === "number" &&
+          typeof mouseEv.clientY === "number" &&
+          (mouseEv.detail || 1) <= 1 &&
+          Math.hypot(mouseEv.clientX - downX, mouseEv.clientY - downY) < 4
+        ) {
+          window.getSelection()?.removeAllRanges();
+          setSelectionQuote(null);
+          return;
+        }
+      }
       quoteTimer = setTimeout(() => {
         const sel = window.getSelection();
         if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
@@ -3114,15 +3190,27 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       }
     };
 
-    container.addEventListener("pointerdown", onPointerDown, { passive: true });
+    const onEscapeKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape" && selectionQuoteRef.current !== null) {
+        dismissQuoteImmediate();
+      }
+    };
+
+    window.addEventListener("pointerdown", onPointerDown, { capture: true, passive: true });
     window.addEventListener("pointerup", onPointerUp, { passive: true });
     document.addEventListener("selectionchange", onSelectionChange, { passive: true });
+    container.addEventListener("scroll", dismissQuoteImmediate, { passive: true });
+    window.addEventListener("blur", dismissQuoteImmediate);
+    window.addEventListener("keydown", onEscapeKey);
 
     return () => {
-      container.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointerdown", onPointerDown, { capture: true });
       window.removeEventListener("pointerup", onPointerUp);
       document.removeEventListener("selectionchange", onSelectionChange);
-      if (quoteTimer) clearTimeout(quoteTimer);
+      container.removeEventListener("scroll", dismissQuoteImmediate);
+      window.removeEventListener("blur", dismissQuoteImmediate);
+      window.removeEventListener("keydown", onEscapeKey);
+      clearQuoteTimer();
     };
   }, [summary?.id]);
 
@@ -3175,6 +3263,65 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       return;
     }
     const unavailable = onlyOpFilter || summaryFilter ? "该楼层不在当前筛选范围内" : `#${floorNum} 楼暂不可见`;
+    const isFilteredJump = Boolean(onlyOpFilter || summaryFilter);
+    if (!isFilteredJump) {
+      for (const p of detail.posts) cachedPostsByIdRef.current.set(p.id, p);
+      if (cachedPostsByIdRef.current.size > 0) {
+        let cachedCandidates: PostItemModel[] | null = null;
+        if (tailId != null) {
+          const tailSlice = detail.streamIds.filter((id) => !unavailableGapPosts.has(id)).slice(-20);
+          if (tailSlice.length > 0 && tailSlice.every((id) => cachedPostsByIdRef.current.has(id))) {
+            cachedCandidates = tailSlice
+              .map((id) => cachedPostsByIdRef.current.get(id)!)
+              .sort((a, b) => a.postNumber - b.postNumber);
+          }
+        } else {
+          let hit: PostItemModel | undefined;
+          for (const p of cachedPostsByIdRef.current.values()) {
+            if (p.postNumber === floorNum) {
+              hit = p;
+              break;
+            }
+          }
+          if (hit) {
+            const win = resolveContiguousJumpWindowPosts({
+              existingPosts: detail.posts,
+              anchorPosts: [hit],
+              streamIds: detail.streamIds,
+              cachedPostsById: cachedPostsByIdRef.current,
+              unavailableIds: unavailableGapPosts,
+            });
+            const headSlice = detail.streamIds.slice(0, Math.min(20, detail.streamIds.length));
+            const hasCachedHead =
+              floorNum === 1 &&
+              headSlice.every((id) => cachedPostsByIdRef.current.has(id) || unavailableGapPosts.has(id));
+            if (hasCachedHead || win.posts.length >= Math.min(10, detail.streamIds.length)) {
+              cachedCandidates = win.posts;
+            }
+          }
+        }
+        if (cachedCandidates && cachedCandidates.length > 0) {
+          const dest = tailId != null
+            ? cachedCandidates.at(-1)
+            : cachedCandidates.find((p) => p.postNumber === floorNum);
+          if (dest) {
+            const win = resolveContiguousJumpWindowPosts({
+              existingPosts: detail.posts,
+              anchorPosts: cachedCandidates,
+              streamIds: detail.streamIds,
+              cachedPostsById: cachedPostsByIdRef.current,
+              unavailableIds: unavailableGapPosts,
+            });
+            onAppendPosts(win.posts, win.replace ? "replace" : "after");
+            activeJumpTargetFloorRef.current = dest.postNumber;
+            const nextPending = { floor: dest.postNumber, sequence, mode };
+            pendingScrollRef.current = nextPending;
+            setPendingScroll(nextPending);
+            return;
+          }
+        }
+      }
+    }
     activeJumpTargetFloorRef.current = knownFloor ?? floorNum;
     jumpSettlingUntilRef.current = performance.now() + 900;
     try {
@@ -3271,7 +3418,18 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           );
         }
       }
-      onAppendPosts(candidates, "after");
+      if (!onlyOpFilter && !summaryFilter) {
+        for (const p of candidates) cachedPostsByIdRef.current.set(p.id, p);
+      }
+      const win = resolveContiguousJumpWindowPosts({
+        existingPosts: detail.posts,
+        anchorPosts: candidates,
+        streamIds: effectiveStreamIds,
+        cachedPostsById: onlyOpFilter || summaryFilter ? undefined : cachedPostsByIdRef.current,
+        unavailableIds: unavailableGapPosts,
+        isFiltered: Boolean(onlyOpFilter || summaryFilter),
+      });
+      onAppendPosts(win.posts, win.replace ? "replace" : "after");
       activeJumpTargetFloorRef.current = destination.postNumber;
       const nextPending = { floor: destination.postNumber, sequence, mode };
       pendingScrollRef.current = nextPending;
@@ -3296,28 +3454,51 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   const earlierRequest = useRef(0);
   const handleLoadEarlier = async (_marker: HTMLElement, isCurrent: () => boolean) => {
     if (!detail || missingEarlierIds.length === 0) return;
+    if (pendingScrollRef.current !== null || jumpSettlingUntilRef.current > performance.now()) {
+      return false;
+    }
     const request = ++earlierRequest.current;
     const jumpAtLoad = jumpSequence.current;
     setLoadingEarlier(true);
     try {
+      const cachedBatch = missingEarlierIds
+        .map((id) => cachedPostsByIdRef.current.get(id))
+        .filter((p): p is PostItemModel => Boolean(p));
+      const uncachedIds = missingEarlierIds.filter((id) => !cachedPostsByIdRef.current.has(id));
       const effLastRead = Math.max(detail.lastReadPostNumber ?? 0, confirmedReadFloor);
-      const earlier = await fetchPostsByIds(
-        detail.id,
-        missingEarlierIds,
-        knownAuthorBadges,
-        effLastRead > 0 ? effLastRead : detail.lastReadPostNumber
-      );
+      const fetched =
+        uncachedIds.length === 0
+          ? []
+          : await fetchPostsByIds(
+              detail.id,
+              uncachedIds,
+              knownAuthorBadges,
+              effLastRead > 0 ? effLastRead : detail.lastReadPostNumber
+            );
       if (!isCurrent()) return;
-      const returned = new Set(earlier.map(p => p.id));
-      const omitted = missingEarlierIds.filter(id => !returned.has(id));
-      if (omitted.length) setUnavailableGapPosts(prev => new Set([...prev, ...omitted]));
-      if (earlier.length > 0) {
-        const firstFloor = detail.posts[0].postNumber;
-        const row = scrollContainerRef.current?.querySelector<HTMLElement>(`[data-floor="${firstFloor}"]`);
-        if (row && jumpAtLoad === jumpSequence.current) {
-          gapAnchor.current = { topic: detail.id, floor: firstFloor, top: row.getBoundingClientRect().top };
+      for (const p of fetched) cachedPostsByIdRef.current.set(p.id, p);
+      const returned = new Set(fetched.map((p) => p.id));
+      const omitted = uncachedIds.filter((id) => !returned.has(id));
+      if (omitted.length) setUnavailableGapPosts((prev) => new Set([...prev, ...omitted]));
+      const combined = [...cachedBatch, ...fetched];
+      if (combined.length > 0) {
+        const win = resolveContiguousJumpWindowPosts({
+          existingPosts: detail.posts,
+          anchorPosts: combined,
+          streamIds: detail.streamIds,
+          cachedPostsById: cachedPostsByIdRef.current,
+          unavailableIds: unavailableGapPosts,
+        });
+        const existingIds = new Set(detail.posts.map((p) => p.id));
+        const stitchedEarlier = win.posts.filter((p) => !existingIds.has(p.id));
+        if (stitchedEarlier.length > 0) {
+          const firstFloor = detail.posts[0].postNumber;
+          const row = scrollContainerRef.current?.querySelector<HTMLElement>(`[data-floor="${firstFloor}"]`);
+          if (row && jumpAtLoad === jumpSequence.current) {
+            gapAnchor.current = { topic: detail.id, floor: firstFloor, top: row.getBoundingClientRect().top };
+          }
+          onAppendPosts(stitchedEarlier, "before");
         }
-        onAppendPosts(earlier, "before");
       }
     } finally {
       if (request === earlierRequest.current) setLoadingEarlier(false);
@@ -3585,7 +3766,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     detail?.categoryName || summary.categoryName || "",
     detail?.categoryColorHex || summary.categoryColorHex
   );
-  const firstPost = detail?.posts.find((p) => p.postNumber === 1) ?? null;
+  const firstPost = opFloorPost;
   const resolvedTopPostId = firstPost?.id ?? detail?.streamIds?.[0] ?? 0;
   const resolvedTopBookmarkId = firstPost?.bookmarkId ?? detail?.bookmarkId ?? null;
   const isTopTopicBookmarked = Boolean(
@@ -3630,6 +3811,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         initialCategoryId: detail.categoryId ?? summary.categoryId,
         initialTitle: detail.title || summary.title,
         initialTags: detail.tags || summary.tags,
+        isPrivateMessage: detail.archetype === "private_message",
       });
       return;
     }
@@ -3659,6 +3841,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         initialCategoryId: fetched.categoryId ?? detail.categoryId ?? summary.categoryId,
         initialTitle: fetched.title || detail.title || summary.title,
         initialTags: fetched.tags || detail.tags || summary.tags,
+        isPrivateMessage: (fetched.archetype ?? detail.archetype) === "private_message",
       });
     } catch (e: any) {
       if (!(e instanceof SiteError && e.isVerification)) {
@@ -3954,8 +4137,14 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                   if (res.error) {
                     setReaderRefreshFailed(true);
                     setToastMsg(res.error);
-                  } else if (res.addedReplies && res.addedReplies > 0) {
-                    setToastMsg(`已更新，新增 ${res.addedReplies} 条回复`);
+                  } else {
+                    cachedPostsByIdRef.current.clear();
+                    if (!onlyOpFilter && !summaryFilter && detailRef.current) {
+                      for (const p of detailRef.current.posts) cachedPostsByIdRef.current.set(p.id, p);
+                    }
+                    if (res.addedReplies && res.addedReplies > 0) {
+                      setToastMsg(`已更新，新增 ${res.addedReplies} 条回复`);
+                    }
                   }
                 }
               } catch (err: any) {
@@ -4753,6 +4942,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                           headerHeight: headerHeightRef.current,
                           lowerFloorNumber: post.postNumber,
                           activeAnchorFloor,
+                          scrollingUp: lastScrollDirectionUpRef.current,
                         }),
                       };
                     };
@@ -6223,6 +6413,8 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                           post.postNumber === 1
                                             ? detail?.tags || summary.tags
                                             : undefined,
+                                        isPrivateMessage:
+                                          detail?.archetype === "private_message",
                                       });
                                     }}
                                     className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.8px]"

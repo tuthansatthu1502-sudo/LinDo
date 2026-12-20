@@ -10,6 +10,7 @@ import {
   IconShieldCheck,
   IconSplitColumns,
 } from "@/components/icons";
+import { BookOpenText, DeviceMobile, Palette, Sparkle } from "@phosphor-icons/react/ssr";
 import { DeviceShowcase } from "@/components/showcase";
 import { formatMiB, type ReleaseDownloads } from "@/lib/release";
 import { SITE } from "@/lib/site";
@@ -25,7 +26,7 @@ export function Hero() {
             <span>Lin<span className="brand-do">Do</span></span>
           </h1>
 
-          <p className="hero-subtitle">LINUX DO 第三方客户端</p>
+          <p className="hero-subtitle">LINUX DO 第三方客户端 · 直连顺畅，全端顺手</p>
 
           <div className="hero-actions">
             <a href="#download" className="btn-primary">
@@ -62,37 +63,68 @@ export function Highlights({ release }: { release: ReleaseDownloads }) {
           <span className="feature-icon-raw" aria-hidden="true">
             <IconShieldCheck size={34} strokeWidth={1.6} />
           </span>
-          <h3>站点验证</h3>
-          <p>换网后遇到 Cloudflare 验证，可以直接在 LinDo 里完成，再回到刚才的帖子。</p>
+          <h3>直连与验证救援</h3>
+          <p>内置加密 DNS 与 ECH。遇到代理共用 IP 反复弹验证时，切到「强制直连」绕过 TUN，往往直接进站。</p>
           <Link href="/docs/verification" className="home-text-link mt-2">查看验证指南 <IconArrowRight size={15} /></Link>
+        </article>
+        <article className="feature-card matte-card">
+          <span className="feature-icon-raw" aria-hidden="true">
+            <Palette size={34} weight="regular" />
+          </span>
+          <h3>全端换图标与伪装</h3>
+          <p>Android 与桌面端都能切换零度娘表情，还内置 4 款低调办公伪装图标，日常使用更随心。</p>
         </article>
         <article className="feature-card matte-card">
           <span className="feature-icon-raw" aria-hidden="true">
             <IconSplitColumns size={34} strokeWidth={1.6} />
           </span>
-          <h3>折叠屏分栏</h3>
-          <p>外屏单栏。展开后列表和正文并排，拖动分隔线可调宽度。</p>
+          <h3>折叠屏与宽屏分栏</h3>
+          <p>外屏单栏，展开或平板横屏并排浏览，拖动分隔线调宽度；桌面端也能一键收起侧栏沉浸读帖。</p>
+        </article>
+        <article className="feature-card matte-card">
+          <span className="feature-icon-raw" aria-hidden="true">
+            <BookOpenText size={34} weight="regular" />
+          </span>
+          <h3>续读与固定帖子</h3>
+          <p>回到帖子接着上次读，追更长帖随手钉进抽屉；搜索框直接贴帖子链接就能直达对应楼层。</p>
         </article>
         <article className="feature-card matte-card">
           <span className="feature-icon-raw" aria-hidden="true">
             <IconQrCode size={34} strokeWidth={1.6} />
           </span>
           <h3>跨设备登录</h3>
-          <p>在已登录的设备生成登录码。手机可扫码，电脑可识别二维码截图，也可以粘贴口令。</p>
+          <p>在已登录设备生成一次性登录码。手机扫码、电脑导入截图或粘贴口令，省去反复输密码。</p>
         </article>
         <article className="feature-card matte-card">
           <span className="feature-icon-raw" aria-hidden="true">
             <ChatsCircle size={34} weight="regular" />
           </span>
           <h3>聊天与附件</h3>
-          <p>在聊天里发送图片和文件。桌面端支持拖放和粘贴，Android 发送后最新消息会留在键盘上方。</p>
+          <p>支持拖放、粘贴发图和文件，断线或过盾中断后会保留上传状态供重试；私信支持归档整理。</p>
+        </article>
+        <article className="feature-card matte-card">
+          <span className="feature-icon-raw" aria-hidden="true">
+            <Sparkle size={34} weight="regular" />
+          </span>
+          <h3>轻量好看好上手</h3>
+          <p>提供浅深色、配色预设、轻量模式和五档字号。无多余广告和弹窗，低配设备滑起来也轻快。</p>
+        </article>
+        <article className="feature-card matte-card">
+          <span className="feature-icon-raw" aria-hidden="true">
+            <DeviceMobile size={34} weight="regular" />
+          </span>
+          <h3>鸿蒙原生内测中</h3>
+          <p>纯血 HarmonyOS NEXT 适配手机、折叠屏、平板和 PC，正在华为 AppTest 陆续邀请体验。</p>
+          <a href="https://linux.do/t/topic/3374964" target="_blank" rel="noreferrer" className="home-text-link mt-2">
+            预约名额 <IconArrowRight size={15} />
+          </a>
         </article>
       </div>
 
       <div className="home-footprint matte-card">
         <div className="home-footprint-copy">
-          <h3>原生 Android</h3>
-          <p>帖子列表、正文和编辑器使用 Kotlin 与 Compose。</p>
+          <h3>全端原生体验</h3>
+          <p>Android 使用 Kotlin + Compose，桌面端（macOS / Windows / Linux）使用 Tauri 2 + Rust + React，鸿蒙 NEXT 原生版已进入 AppTest 邀请测试。</p>
         </div>
         {(android || macArm64) && (
           <div className="footprint-stats">

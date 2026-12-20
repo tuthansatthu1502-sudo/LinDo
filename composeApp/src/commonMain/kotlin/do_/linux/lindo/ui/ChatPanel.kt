@@ -286,7 +286,7 @@ private fun ChatChannelRow(state: CommunityPanelState, row: ChatChannel) {
     val preview = when {
         draft.isNotBlank() -> platformCopy("草稿 · $draft", "Bản nháp · $draft")
         remaining > 0 && remaining == row.threadUnread -> platformCopy("子讨论有新消息 · 网页版查看", "Chủ đề con có tin mới · Xem trên bản web")
-        row.preview.isNotBlank() -> row.preview
+        row.preview.isNotBlank() -> remember(row.preview) { chatEmojiText(row.preview) }
         row.muted -> platformCopy("消息已静音", "Đã tắt tiếng tin nhắn")
         !row.direct -> platformCopy("公开频道", "Kênh công khai")
         else -> platformCopy("私聊", "Trò chuyện riêng")
@@ -1024,7 +1024,7 @@ private fun ChatQuoteBlock(quote: ChatQuote, modifier: Modifier = Modifier) {
         Column(Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
             Text(quote.author, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 18.sp,
                 color = p.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(quote.text, fontSize = 13.sp, lineHeight = 18.sp, color = p.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(remember(quote.text) { chatEmojiText(quote.text) }, fontSize = 13.sp, lineHeight = 18.sp, color = p.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

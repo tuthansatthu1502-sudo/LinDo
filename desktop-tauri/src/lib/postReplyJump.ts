@@ -192,6 +192,72 @@ export function resolveFallbackReplyTailFloor(
 }
 
 /**
+ * Builds a contiguous post window around `anchorPosts` along `streamIds`, stitching any
+ * adjacent cached/existing posts while dropping disjoint far-away windows so scrolling backward
+ * from a jumped-to tail (`#481..#500`) hits a hard top edge instead of slipping across a tiny
+ * gap placeholder into `#1..#20`.
+ */
+export function resolveContiguousJumpWindowPosts(params: {
+  existingPosts: PostItemModel[];
+  anchorPosts: PostItemModel[];
+  streamIds: number[];
+  cachedPostsById?: ReadonlyMap<number, PostItemModel>;
+  unavailableIds?: ReadonlySet<number>;
+  isFiltered?: boolean;
+}): { posts: PostItemModel[]; replace: boolean } {
+  const { existingPosts, anchorPosts, streamIds, cachedPostsById, unavailableIds, isFiltered } = params;
+  if (anchorPosts.length === 0) return { posts: existingPosts, replace: false };
+  const mergeAll = () => {
+    const map = new Map<number, PostItemModel>();
+    for (const p of existingPosts) map.set(p.id, p);
+    for (const p of anchorPosts) map.set(p.id, p);
+    return {
+      posts: Array.from(map.values()).sort((a, b) => a.postNumber - b.postNumber),
+      replace: false,
+    };
+  };
+  if (isFiltered || streamIds.length === 0) return mergeAll();
+
+  const pool = new Map<number, PostItemModel>();
+  if (cachedPostsById) {
+    cachedPostsById.forEach((p, id) => pool.set(id, p));
+  }
+  for (const p of existingPosts) pool.set(p.id, p);
+  for (const p of anchorPosts) pool.set(p.id, p);
+
+  const indexById = new Map<number, number>();
+  for (let i = 0; i < streamIds.length; i++) indexById.set(streamIds[i], i);
+
+  let minIdx = Number.POSITIVE_INFINITY;
+  let maxIdx = Number.NEGATIVE_INFINITY;
+  for (const p of anchorPosts) {
+    const idx = indexById.get(p.id);
+    if (idx === undefined) continue;
+    if (idx < minIdx) minIdx = idx;
+    if (idx > maxIdx) maxIdx = idx;
+  }
+  if (!Number.isFinite(minIdx)) return mergeAll();
+
+  const canStep = (id: number) => pool.has(id) || Boolean(unavailableIds?.has(id));
+  let start = minIdx;
+  while (start > 0 && canStep(streamIds[start - 1])) start -= 1;
+  let end = maxIdx;
+  while (end < streamIds.length - 1 && canStep(streamIds[end + 1])) end += 1;
+
+  const selected = new Map<number, PostItemModel>();
+  for (let i = start; i <= end; i++) {
+    const p = pool.get(streamIds[i]);
+    if (p) selected.set(p.id, p);
+  }
+  for (const p of anchorPosts) {
+    if (!indexById.has(p.id)) selected.set(p.id, p);
+  }
+  const windowPosts = Array.from(selected.values()).sort((a, b) => a.postNumber - b.postNumber);
+  const droppedExisting = existingPosts.some((p) => !selected.has(p.id));
+  return { posts: windowPosts, replace: droppedExisting };
+}
+
+/**
  * Decides whether a middle-gap loader sits ABOVE the user's active reading/jump floor
  * so we slice from the bottom of the gap (`slice(-20)`) AND anchor scrollTop to the
  * first floor below the gap (preventing newly inserted posts from pushing the view down!).
@@ -202,7 +268,11 @@ export function shouldAnchorMiddleGapFromBelow(params: {
   headerHeight: number;
   lowerFloorNumber: number;
   activeAnchorFloor: number | null;
+  scrollingUp?: boolean;
 }): boolean {
+  if (params.scrollingUp) {
+    return true;
+  }
   if (params.activeAnchorFloor !== null && params.activeAnchorFloor >= params.lowerFloorNumber) {
     return true;
   }

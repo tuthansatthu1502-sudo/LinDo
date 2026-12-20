@@ -319,6 +319,50 @@ fun shouldUseTailJumpWindow(
 ): Boolean = targetNumber >= totalFloorCount && !exact && returnTo == null && streamIds.isNotEmpty()
 
 /**
+ * Builds a contiguous post window around [anchorPosts] along [streamIds], stitching any
+ * adjacent cached/existing posts while dropping disjoint far-away windows so scrolling backward
+ * from a jumped-to tail (`#481..#500`) hits a hard top edge instead of slipping across a tiny
+ * gap placeholder into `#1..#20`.
+ */
+fun resolveContiguousJumpWindowPosts(
+    existingPosts: List<PostItemModel>,
+    anchorPosts: List<PostItemModel>,
+    streamIds: List<Int>,
+    cachedPostsById: Map<Int, PostItemModel> = emptyMap(),
+    isFiltered: Boolean = false
+): List<PostItemModel> {
+    if (anchorPosts.isEmpty()) return existingPosts
+    if (isFiltered || streamIds.isEmpty()) return mergeTopicPosts(existingPosts, anchorPosts)
+    val pool = HashMap<Int, PostItemModel>(cachedPostsById.size + existingPosts.size + anchorPosts.size)
+    cachedPostsById.forEach { (id, p) -> pool[id] = p }
+    existingPosts.forEach { pool[it.id] = it }
+    anchorPosts.forEach { pool[it.id] = it }
+    val indexById = HashMap<Int, Int>(streamIds.size)
+    streamIds.forEachIndexed { idx, id -> indexById[id] = idx }
+    var minIdx = Int.MAX_VALUE
+    var maxIdx = Int.MIN_VALUE
+    for (p in anchorPosts) {
+        val idx = indexById[p.id] ?: continue
+        if (idx < minIdx) minIdx = idx
+        if (idx > maxIdx) maxIdx = idx
+    }
+    if (minIdx == Int.MAX_VALUE) return mergeTopicPosts(existingPosts, anchorPosts)
+    var start = minIdx
+    while (start > 0 && pool.containsKey(streamIds[start - 1])) start--
+    var end = maxIdx
+    while (end < streamIds.lastIndex && pool.containsKey(streamIds[end + 1])) end++
+    val selected = LinkedHashMap<Int, PostItemModel>(end - start + 1 + anchorPosts.size)
+    for (i in start..end) {
+        val p = pool[streamIds[i]]
+        if (p != null) selected[p.id] = p
+    }
+    for (p in anchorPosts) {
+        if (!indexById.containsKey(p.id)) selected[p.id] = p
+    }
+    return selected.values.sortedBy { it.postNumber }
+}
+
+/**
  * Merges a fetched floor-jump window into [current] without dropping newer `streamIds`,
  * `postsCount`, or `highestPostNumber` returned by Discourse.
  */
@@ -326,16 +370,29 @@ fun mergeJumpWindowDetail(
     current: TopicDetailModel,
     window: TopicDetailModel?,
     candidates: List<PostItemModel>,
-    isFiltered: Boolean
+    isFiltered: Boolean,
+    replaceDisjointWindow: Boolean = false,
+    cachedPostsById: Map<Int, PostItemModel> = emptyMap()
 ): TopicDetailModel {
-    val mergedPosts = mergeTopicPosts(current.posts, candidates)
-    if (window == null) {
-        return current.copy(posts = mergedPosts)
-    }
     val mergedStreamIds = when {
+        window == null -> current.streamIds
         !isFiltered && window.streamIds.isNotEmpty() && window.streamIds.size >= current.streamIds.size -> window.streamIds
         isFiltered && window.streamIds.isNotEmpty() -> window.streamIds
         else -> current.streamIds
+    }
+    val mergedPosts = if (replaceDisjointWindow) {
+        resolveContiguousJumpWindowPosts(
+            existingPosts = current.posts,
+            anchorPosts = candidates,
+            streamIds = mergedStreamIds,
+            cachedPostsById = cachedPostsById,
+            isFiltered = isFiltered
+        )
+    } else {
+        mergeTopicPosts(current.posts, candidates)
+    }
+    if (window == null) {
+        return current.copy(posts = mergedPosts)
     }
     val mergedPostsCount = maxOf(current.postsCount, window.postsCount)
     val mergedHighest = maxOf(
@@ -362,9 +419,13 @@ fun shouldFetchMiddleGapFromBelow(
     viewportStartOffset: Int,
     viewportEndOffset: Int,
     topmostVisibleFloor: Int?,
-    upperPostNumber: Int
+    upperPostNumber: Int,
+    scrolledBackward: Boolean = false
 ): Boolean {
     if (topmostVisibleFloor != null && topmostVisibleFloor > upperPostNumber) {
+        return true
+    }
+    if (scrolledBackward) {
         return true
     }
     if (upperItemOffsetPx == null || upperItemSizePx == null) {

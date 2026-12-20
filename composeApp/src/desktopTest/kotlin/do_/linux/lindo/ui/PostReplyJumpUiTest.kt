@@ -1064,4 +1064,136 @@ class PostReplyJumpUiTest {
             assertEquals(3, detailState.posts.first { it.postNumber == 2 }.replyCount)
         }
     }
+
+    @Test
+    fun jumpToBottomIsolatesTailWindowPrefetchesEarlierOnScrollUpAndRestoresHeadFromCache() {
+        val requestedUrls = CopyOnWriteArrayList<String>()
+        val topicId = 9801
+        val summary = makeSummary(topicId, "120楼直达末楼滑动窗口与回首楼缓存验证", postsCount = 120)
+        val streamIds = (1..120).map { 8000 + it }
+        val initialPosts = (1..20).map { n ->
+            makePost(
+                topicId = topicId,
+                id = 8000 + n,
+                postNumber = n,
+                body = "首屏第 $n 楼内容，用于测试直达末楼后不会拼入首屏造成跨断层穿模。".repeat(3)
+            )
+        }
+        var detailState by mutableStateOf(
+            TopicDetailModel(
+                id = topicId,
+                title = summary.title,
+                categoryName = summary.categoryName,
+                postsCount = 120,
+                highestPostNumber = 120,
+                posts = initialPosts,
+                streamIds = streamIds,
+                originalPosterUsername = "alice"
+            )
+        )
+
+        UserApiKeyAuthManager.webViewHttpExecutor = { url, method, _, _ ->
+            requestedUrls += "$method $url"
+            val path = URI(url).path
+            if (method.equals("GET", ignoreCase = true) && path == "/t/$topicId/posts.json") {
+                val ids = Regex("post_ids(?:%5B%5D|\\[\\])=(\\d+)")
+                    .findAll(url)
+                    .map { it.groupValues[1].toInt() }
+                    .toList()
+                val batch = ids.map { pid ->
+                    val pnum = pid - 8000
+                    pid to (pnum to "第 $pnum 楼内容 ".repeat(4))
+                }
+                200 to buildPostsBatchJson(topicId, batch)
+            } else {
+                200 to "{}"
+            }
+        }
+
+        runDesktopComposeUiTest(width = 720, height = 680) {
+            setContent {
+                val palette = buildLinDoPalette(isDark = false, option = BrandThemeOption.OFFICIAL_GOLD)
+                CompositionLocalProvider(
+                    LocalPalette provides palette,
+                    LocalLinDoDarkTheme provides false,
+                    LocalLinDoAnimations provides false,
+                    LocalCurrentAccountUsername provides "jedilus"
+                ) {
+                    MaterialTheme {
+                        CommunityTopicReaderPane(
+                            summary = summary,
+                            detail = detailState,
+                            isLoading = false,
+                            enableAnimations = false,
+                            showBackButton = false,
+                            onBack = {},
+                            onRefresh = {},
+                            onDetailUpdated = { detailState = it },
+                            onInspectBadge = {},
+                            onInspectUser = {},
+                            onRequestLogin = {},
+                            pauseLiveUpdates = true
+                        )
+                    }
+                }
+            }
+
+            waitUntil(timeoutMillis = 5_000L) {
+                edt { onAllNodesWithTag("reader_quick_jump_to_bottom_btn").fetchSemanticsNodes().isNotEmpty() }
+            }
+            edt { onNodeWithTag("reader_quick_jump_to_bottom_btn").performClick() }
+
+            // Must land on #120 with a strictly contiguous #101..#120 window (no #20!).
+            waitUntil(timeoutMillis = 6_000L) {
+                edt { onAllNodesWithTag("post_floor_card_120").fetchSemanticsNodes().isNotEmpty() }
+            }
+            assertEquals((101..120).toList(), detailState.posts.map { it.postNumber })
+            assertEquals(0, edt { onAllNodesWithTag("post_floor_card_20").fetchSemanticsNodes().size })
+            val requestsAfterJump = requestedUrls.size
+            assertTrue(
+                requestedUrls.any { it.contains("/t/$topicId/posts.json") && it.contains("8120") },
+                "Quick jump to bottom should fetch tail via /posts.json, got=$requestedUrls"
+            )
+
+            // Wait for jumpSettling (240ms) to finish, then scroll up near the top of the tail window.
+            mainClock.advanceTimeBy(400L)
+            waitForIdle()
+            edt { onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToIndex(0) }
+            waitForIdle()
+
+            // TopicEarlierFloorPrefetchEffect must automatically load #81..#100 via /posts.json.
+            waitUntil(timeoutMillis = 6_000L) {
+                detailState.posts.any { it.postNumber == 81 }
+            }
+            waitForIdle()
+            fun topicFetchUrls() = requestedUrls.filter { it.contains("/t/$topicId") }
+            assertEquals((81..120).toList(), detailState.posts.map { it.postNumber })
+            assertTrue(requestedUrls.size > requestsAfterJump, "Expected earlier-floor prefetch request")
+            assertTrue(
+                requestedUrls.any { it.contains("8081") && it.contains("8100") },
+                "Expected prefetch of #81..#100, got=$requestedUrls"
+            )
+            assertEquals(
+                2,
+                topicFetchUrls().size,
+                "Expected exact 2 topic fetches (tail + 1 earlier batch), got=${topicFetchUrls()}"
+            )
+
+            // Jump back to #1 via quick back-to-top button -> must restore cached #1..#20 with ZERO new requests!
+            waitUntil(timeoutMillis = 5_000L) {
+                edt { onAllNodesWithTag("reader_quick_back_to_top_btn").fetchSemanticsNodes().isNotEmpty() }
+            }
+            edt { onNodeWithTag("reader_quick_back_to_top_btn").performClick() }
+            waitUntil(timeoutMillis = 6_000L) {
+                edt { onAllNodesWithTag("post_floor_card_1").fetchSemanticsNodes().isNotEmpty() }
+            }
+            waitForIdle()
+            assertEquals((1..20).toList(), detailState.posts.map { it.postNumber })
+            assertEquals(
+                2,
+                topicFetchUrls().size,
+                "Back to top must restore #1..#20 from cache without refetching, got=${topicFetchUrls()}"
+            )
+        }
+    }
 }

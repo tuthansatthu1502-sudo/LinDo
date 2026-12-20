@@ -20,10 +20,11 @@ use bridge::{
 };
 use futures_util::StreamExt;
 use legacy::{
-    load_or_migrate_state, normalize_discover_section_order, normalize_pinned_topics,
-    normalize_theme_style, prune_read_floors_map, save_state, snapshot_active_account_state,
-    LocalDraftRecord, PersistedState, PinnedTopicRecord, UserPreferences, UserProfile,
-    MAX_PERSISTED_READ_FLOORS,
+    load_or_migrate_state, normalize_app_icon, normalize_default_feed_sort,
+    normalize_discover_section_order, normalize_pinned_topics, normalize_theme_style,
+    prune_read_floors_map, read_desktop_app_icon_cache, save_desktop_app_icon_cache, save_state,
+    snapshot_active_account_state, LocalDraftRecord, PersistedState, PinnedTopicRecord,
+    UserPreferences, UserProfile, MAX_PERSISTED_READ_FLOORS,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -40,6 +41,8 @@ use tauri_plugin_opener::OpenerExt;
 #[cfg(target_os = "macos")]
 extern "C" {
     fn lindo_macos_protect_main_webview(webview: *mut std::ffi::c_void);
+    fn lindo_macos_set_application_icon_png(bytes: *const u8, len: usize) -> bool;
+    fn lindo_macos_reset_application_icon();
 }
 
 pub(crate) static EXPLICIT_QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -438,14 +441,26 @@ async fn open_in_app_forum_panel(
 }
 
 #[tauri::command]
+async fn switch_to_force_direct_and_retry_site_window(
+    app: AppHandle,
+    engine: State<'_, Arc<BridgeEngine>>,
+) -> Result<ech_desktop::EchDesktopSnapshot, String> {
+    Ok(engine.switch_site_window_to_force_direct(&app).await)
+}
+
+#[tauri::command]
 async fn save_preferences(
     app: AppHandle,
     engine: State<'_, Arc<BridgeEngine>>,
     mut preferences: UserPreferences,
 ) -> Result<(), String> {
     preferences.theme_style = normalize_theme_style(&preferences.theme_style);
+    preferences.app_icon = normalize_app_icon(&preferences.app_icon);
     preferences.discover_section_order =
         normalize_discover_section_order(&preferences.discover_section_order);
+    preferences.default_feed_sort =
+        normalize_default_feed_sort(&preferences.default_feed_sort);
+    preferences.ech_default_direct_v71_migrated = true;
     let appearance = preferences.appearance.clone();
     let next_ech_mode = preferences.ech_routing_mode.clone();
     let ech_changed = {
@@ -470,6 +485,355 @@ async fn save_preferences(
         let _ = w.set_theme(theme_opt);
     }
     Ok(())
+}
+
+fn scale_rgba_icon_bgra(
+    rgba: &[u8],
+    src_w: u32,
+    src_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+) -> Option<Vec<u8>> {
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+        return None;
+    }
+    let sw = src_w as usize;
+    let sh = src_h as usize;
+    let dw = dst_w as usize;
+    let dh = dst_h as usize;
+    let expected_len = sw.checked_mul(sh)?.checked_mul(4)?;
+    if rgba.len() != expected_len {
+        return None;
+    }
+    let out_len = dw.checked_mul(dh)?.checked_mul(4)?;
+    let mut out = vec![0u8; out_len];
+    if sw == dw && sh == dh {
+        for (src, dst) in rgba.chunks_exact(4).zip(out.chunks_exact_mut(4)) {
+            dst[0] = src[2]; // B
+            dst[1] = src[1]; // G
+            dst[2] = src[0]; // R
+            dst[3] = src[3]; // A
+        }
+        return Some(out);
+    }
+    for dy in 0..dh {
+        let y0 = (dy * sh) / dh;
+        let y1 = (((dy + 1) * sh + dh - 1) / dh).max(y0 + 1).min(sh);
+        for dx in 0..dw {
+            let x0 = (dx * sw) / dw;
+            let x1 = (((dx + 1) * sw + dw - 1) / dw).max(x0 + 1).min(sw);
+            let mut sum_r = 0.0f64;
+            let mut sum_g = 0.0f64;
+            let mut sum_b = 0.0f64;
+            let mut sum_a = 0.0f64;
+            let mut count = 0.0f64;
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let i = (sy * sw + sx) * 4;
+                    let a = rgba[i + 3] as f64 / 255.0;
+                    sum_r += rgba[i] as f64 * a;
+                    sum_g += rgba[i + 1] as f64 * a;
+                    sum_b += rgba[i + 2] as f64 * a;
+                    sum_a += a;
+                    count += 1.0;
+                }
+            }
+            let out_a = (sum_a / count * 255.0).round().clamp(0.0, 255.0) as u8;
+            let (out_r, out_g, out_b) = if sum_a > 1e-6 {
+                (
+                    (sum_r / sum_a).round().clamp(0.0, 255.0) as u8,
+                    (sum_g / sum_a).round().clamp(0.0, 255.0) as u8,
+                    (sum_b / sum_a).round().clamp(0.0, 255.0) as u8,
+                )
+            } else {
+                (0, 0, 0)
+            };
+            let di = (dy * dw + dx) * 4;
+            out[di] = out_b;
+            out[di + 1] = out_g;
+            out[di + 2] = out_r;
+            out[di + 3] = out_a;
+        }
+    }
+    Some(out)
+}
+
+#[cfg(target_os = "windows")]
+static WIN_MAIN_CUSTOM_HICONS: std::sync::Mutex<(isize, isize)> = std::sync::Mutex::new((0, 0));
+
+#[cfg(target_os = "windows")]
+fn create_win32_hicon_from_rgba(
+    rgba: &[u8],
+    src_w: u32,
+    src_h: u32,
+    target_w: u32,
+    target_h: u32,
+) -> Option<isize> {
+    use core::ffi::c_void;
+
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct BitmapInfoHeader {
+        biSize: u32,
+        biWidth: i32,
+        biHeight: i32,
+        biPlanes: u16,
+        biBitCount: u16,
+        biCompression: u32,
+        biSizeImage: u32,
+        biXPelsPerMeter: i32,
+        biYPelsPerMeter: i32,
+        biClrUsed: u32,
+        biClrImportant: u32,
+    }
+
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct IconInfo {
+        fIcon: i32,
+        xHotspot: u32,
+        yHotspot: u32,
+        hbmMask: *mut c_void,
+        hbmColor: *mut c_void,
+    }
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateDIBSection(
+            hdc: *mut c_void,
+            lpbmi: *const BitmapInfoHeader,
+            usage: u32,
+            ppvBits: *mut *mut c_void,
+            hSection: *mut c_void,
+            offset: u32,
+        ) -> *mut c_void;
+        fn CreateBitmap(
+            nWidth: i32,
+            nHeight: i32,
+            nPlanes: u32,
+            nBitCount: u32,
+            lpBits: *const c_void,
+        ) -> *mut c_void;
+        fn DeleteObject(ho: *mut c_void) -> i32;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn CreateIconIndirect(piconinfo: *const IconInfo) -> *mut c_void;
+    }
+
+    const BI_RGB: u32 = 0;
+    const DIB_RGB_COLORS: u32 = 0;
+
+    let bgra = scale_rgba_icon_bgra(rgba, src_w, src_h, target_w, target_h)?;
+    let bmi = BitmapInfoHeader {
+        biSize: std::mem::size_of::<BitmapInfoHeader>() as u32,
+        biWidth: target_w as i32,
+        biHeight: -(target_h as i32), // top-down DIB matching row-major BGRA buffer
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB,
+        biSizeImage: bgra.len() as u32,
+        biXPelsPerMeter: 0,
+        biYPelsPerMeter: 0,
+        biClrUsed: 0,
+        biClrImportant: 0,
+    };
+
+    unsafe {
+        let mut bits_ptr: *mut c_void = std::ptr::null_mut();
+        let hbm_color = CreateDIBSection(
+            std::ptr::null_mut(),
+            &bmi,
+            DIB_RGB_COLORS,
+            &mut bits_ptr,
+            std::ptr::null_mut(),
+            0,
+        );
+        if hbm_color.is_null() || bits_ptr.is_null() {
+            if !hbm_color.is_null() {
+                DeleteObject(hbm_color);
+            }
+            return None;
+        }
+        std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits_ptr as *mut u8, bgra.len());
+
+        let hbm_mask = CreateBitmap(target_w as i32, target_h as i32, 1, 1, std::ptr::null());
+        if hbm_mask.is_null() {
+            DeleteObject(hbm_color);
+            return None;
+        }
+
+        let info = IconInfo {
+            fIcon: 1,
+            xHotspot: 0,
+            yHotspot: 0,
+            hbmMask: hbm_mask,
+            hbmColor: hbm_color,
+        };
+        let hicon = CreateIconIndirect(&info);
+        DeleteObject(hbm_color);
+        DeleteObject(hbm_mask);
+        if hicon.is_null() {
+            None
+        } else {
+            Some(hicon as isize)
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn sync_windows_taskbar_and_small_icon(w: &tauri::WebviewWindow, img: &tauri::image::Image<'_>) {
+    use core::ffi::c_void;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetSystemMetrics(nIndex: i32) -> i32;
+        fn SendMessageW(hWnd: *mut c_void, Msg: u32, wParam: usize, lParam: isize) -> isize;
+        fn DestroyIcon(hIcon: *mut c_void) -> i32;
+    }
+
+    const WM_SETICON: u32 = 0x0080;
+    const ICON_SMALL: usize = 0;
+    const ICON_BIG: usize = 1;
+    const SM_CXICON: i32 = 11;
+    const SM_CYICON: i32 = 12;
+    const SM_CXSMICON: i32 = 49;
+    const SM_CYSMICON: i32 = 50;
+
+    let Ok(hwnd) = w.hwnd() else {
+        return;
+    };
+    let (big_w, big_h, sm_w, sm_h) = unsafe {
+        (
+            GetSystemMetrics(SM_CXICON).max(32) as u32,
+            GetSystemMetrics(SM_CYICON).max(32) as u32,
+            GetSystemMetrics(SM_CXSMICON).max(16) as u32,
+            GetSystemMetrics(SM_CYSMICON).max(16) as u32,
+        )
+    };
+    let rgba = img.rgba();
+    let src_w = img.width();
+    let src_h = img.height();
+    let new_big = create_win32_hicon_from_rgba(rgba, src_w, src_h, big_w, big_h);
+    let new_small = create_win32_hicon_from_rgba(rgba, src_w, src_h, sm_w, sm_h);
+
+    let (old_big, old_small) = {
+        let mut guard = WIN_MAIN_CUSTOM_HICONS.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_big = if let Some(h) = new_big {
+            unsafe {
+                SendMessageW(hwnd.0 as *mut c_void, WM_SETICON, ICON_BIG, h);
+            }
+            std::mem::replace(&mut guard.0, h)
+        } else {
+            0
+        };
+        let prev_small = if let Some(h) = new_small {
+            unsafe {
+                SendMessageW(hwnd.0 as *mut c_void, WM_SETICON, ICON_SMALL, h);
+            }
+            std::mem::replace(&mut guard.1, h)
+        } else {
+            0
+        };
+        (prev_big, prev_small)
+    };
+    unsafe {
+        if old_big != 0 {
+            DestroyIcon(old_big as *mut c_void);
+        }
+        if old_small != 0 {
+            DestroyIcon(old_small as *mut c_void);
+        }
+    }
+}
+
+fn apply_native_desktop_icon(app: &AppHandle, key: &str, png_bytes: Option<&[u8]>) -> Result<(), String> {
+    let normalized = normalize_app_icon(key);
+    if normalized == "classic_amber" {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = png_bytes;
+            unsafe { lindo_macos_reset_application_icon(); }
+            return Ok(());
+        }
+        #[cfg(not(target_os = "macos"))]
+        if png_bytes.is_none() {
+            if let Some(default_icon) = app.default_window_icon().cloned() {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.set_icon(default_icon.clone());
+                    #[cfg(target_os = "windows")]
+                    sync_windows_taskbar_and_small_icon(&w, &default_icon);
+                }
+                if let Some(tray) = app.tray_by_id("main_tray") {
+                    let _ = tray.set_icon(Some(default_icon));
+                }
+            }
+            return Ok(());
+        }
+    }
+    let Some(bytes) = png_bytes else {
+        return Err("缺少图标 PNG 数据".to_string());
+    };
+    if bytes.is_empty() || bytes.len() > 8 * 1024 * 1024 {
+        return Err("图标 PNG 数据大小无效".to_string());
+    }
+    if bytes.len() < 8 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
+        return Err("无效的 PNG 文件头".to_string());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        let ok = unsafe { lindo_macos_set_application_icon_png(bytes.as_ptr(), bytes.len()) };
+        if !ok {
+            return Err("设置 macOS Dock 图标失败".to_string());
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let img = tauri::image::Image::from_bytes(bytes)
+            .map_err(|e| format!("解析桌面图标失败: {e}"))?;
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.set_icon(img.clone());
+            #[cfg(target_os = "windows")]
+            sync_windows_taskbar_and_small_icon(&w, &img);
+        }
+        if let Some(tray) = app.tray_by_id("main_tray") {
+            let _ = tray.set_icon(Some(img));
+        }
+        Ok(())
+    }
+}
+
+#[tauri::command]
+async fn set_desktop_app_icon(
+    app: AppHandle,
+    engine: State<'_, Arc<BridgeEngine>>,
+    key: String,
+    png_base64: String,
+) -> Result<String, String> {
+    let normalized = normalize_app_icon(&key);
+    let trimmed = png_base64.trim();
+    let decoded = if trimmed.is_empty() {
+        None
+    } else {
+        let b64 = trimmed
+            .strip_prefix("data:image/png;base64,")
+            .unwrap_or(trimmed);
+        let bytes = BASE64_STD
+            .decode(b64)
+            .map_err(|e| format!("解码图标数据失败: {e}"))?;
+        save_desktop_app_icon_cache(&normalized, &bytes)?;
+        Some(bytes)
+    };
+    apply_native_desktop_icon(&app, &normalized, decoded.as_deref())?;
+    {
+        let mut st = engine.state.lock().unwrap();
+        st.preferences.app_icon = normalized.clone();
+        save_state(&st);
+    }
+    Ok(normalized)
 }
 
 static READ_FLOOR_SAVE_DIRTY: AtomicBool = AtomicBool::new(false);
@@ -4876,7 +5240,15 @@ pub fn run() {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 if let Some(eng) = handle.try_state::<Arc<BridgeEngine>>() {
-                    let unread = message_badge(&eng.state.lock().unwrap());
+                    let (unread, saved_icon) = {
+                        let st = eng.state.lock().unwrap();
+                        (message_badge(&st), normalize_app_icon(&st.preferences.app_icon))
+                    };
+                    if saved_icon != "classic_amber" {
+                        if let Some(cached_png) = read_desktop_app_icon_cache(&saved_icon) {
+                            let _ = apply_native_desktop_icon(&handle, &saved_icon, Some(&cached_png));
+                        }
+                    }
                     eng.set_dock_badge(unread).await;
                     for arg in startup_args {
                         let lower = arg.to_ascii_lowercase();
@@ -4956,6 +5328,8 @@ pub fn run() {
             save_binary_file,
             print_main_webview,
             save_preferences,
+            set_desktop_app_icon,
+            switch_to_force_direct_and_retry_site_window,
             record_read_floor,
             clear_read_history,
             clear_local_caches,
@@ -6708,5 +7082,40 @@ mod tests {
             ReentrancyGuard::enter(&TEST_REENTER).is_some(),
             "RAII guard must reset flag on unwind"
         );
+    }
+
+    #[test]
+    fn scale_rgba_icon_bgra_swaps_rb_preserves_alpha_and_downscales_cleanly() {
+        // 1. Same-size conversion swaps R and B and preserves G/A verbatim.
+        let src_2x2 = vec![
+            255, 10, 20, 255, // opaque red-ish
+            0, 200, 50, 128,  // semi-transparent green-ish
+            10, 20, 240, 255, // opaque blue-ish
+            123, 45, 67, 0,   // fully transparent
+        ];
+        let same = scale_rgba_icon_bgra(&src_2x2, 2, 2, 2, 2).expect("same size");
+        assert_eq!(
+            same,
+            vec![
+                20, 10, 255, 255,
+                50, 200, 0, 128,
+                240, 20, 10, 255,
+                67, 45, 123, 0,
+            ]
+        );
+
+        // 2. Downscale 2x2 -> 1x1 ignores transparent pixel RGB via alpha-weighted average.
+        let down = scale_rgba_icon_bgra(&vec![
+            200, 0, 0, 255,
+            200, 0, 0, 255,
+            0, 0, 0, 0,
+            0, 0, 0, 0,
+        ], 2, 2, 1, 1).expect("downscale");
+        assert_eq!(down, vec![0, 0, 200, 128]);
+
+        // 3. Invalid dimensions or short buffers return None.
+        assert!(scale_rgba_icon_bgra(&src_2x2, 0, 2, 2, 2).is_none());
+        assert!(scale_rgba_icon_bgra(&src_2x2, 2, 2, 0, 2).is_none());
+        assert!(scale_rgba_icon_bgra(&src_2x2[..4], 2, 2, 2, 2).is_none());
     }
 }

@@ -9,7 +9,8 @@
 #   scripts/fast-verify.sh --compose-only                   # testDebugUnitTest (+ --ui-tests) + bytecode gate
 #   scripts/fast-verify.sh --compose-only --ui-tests PinnedTopicsAndFeedbackUiTest,LotteryReplyCostUiTest
 #   scripts/fast-verify.sh --apk path/to/app.apk            # also D8 register-truncation scan of that APK
-#   scripts/fast-verify.sh --with-vite-build                # also run `vite build` in the Desktop TS gate
+#   scripts/fast-verify.sh --with-vite-build                # also run `vite build` + Chrome layout invariants in Desktop TS gate
+#   scripts/fast-verify.sh --with-ui-layout                 # build dist/ and run real-browser Desktop UI layout invariants (Chrome CDP)
 #   scripts/fast-verify.sh --fresh                          # force Gradle test tasks to really execute (--rerun)
 #
 # Gradle build caching is on, so a Compose test task whose inputs did not change is restored
@@ -26,6 +27,7 @@ RUN_DESKTOP_TS=true
 RUN_DESKTOP_RUST=true
 RUN_COMPOSE=true
 WITH_VITE_BUILD=false
+WITH_UI_LAYOUT=false
 FRESH=false
 UI_TESTS=""
 APK_PATH=""
@@ -72,6 +74,12 @@ while [[ $# -gt 0 ]]; do
       ;;
     --with-vite-build)
       WITH_VITE_BUILD=true
+      WITH_UI_LAYOUT=true
+      shift
+      ;;
+    --with-ui-layout)
+      WITH_VITE_BUILD=true
+      WITH_UI_LAYOUT=true
       shift
       ;;
     --fresh)
@@ -277,6 +285,9 @@ check_dex_bytecode() {
 
 if [[ "$RUN_DESKTOP_TS" == "true" ]]; then
   run_gate "Desktop TypeScript (tsc --noEmit) + Vitest" check_desktop_ts
+  if [[ "$WITH_UI_LAYOUT" == "true" ]]; then
+    run_gate "Desktop UI real-browser layout & overflow invariants (Chrome CDP)" node "$ROOT_DIR/scripts/verify-desktop-ui-layout.mjs"
+  fi
 fi
 if [[ "$RUN_DESKTOP_RUST" == "true" ]]; then
   run_gate "Desktop Rust unit tests (cargo test --locked --lib)" check_desktop_rust

@@ -29,8 +29,11 @@ it("opens Connect directly in the site window from Profile and Discover", async 
     .find(node => node.textContent?.trim().startsWith(label));
   try {
     await act(async () => root.render(React.createElement(App)));
-    for (const [tab, entry] of [["我的", "Connect 保级与成长"], ["发现", "Connect 中心"]]) {
+    for (const [tab, entry] of [["我的", "Connect"], ["发现", "Connect 中心"]]) {
       await act(async () => button(tab)!.click());
+      if (tab === "我的") {
+        expect(container.textContent).not.toContain("Connect 保级与成长");
+      }
       const origin = button(entry)!;
       openSiteWindow.mockClear();
       await act(async () => origin.click());

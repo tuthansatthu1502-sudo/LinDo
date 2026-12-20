@@ -30,6 +30,31 @@ object AndroidDeepLinkPolicy {
         "/auth"
     )
     private val safeSlugRegex = Regex("^[a-zA-Z0-9_-]{1,48}$")
+    private val sharedUrlCandidateRegex = Regex(
+        """(?:https://|lindo://go/)[^\s"'`<>（）【】《》「」『』“”‘’、，。！？；：]+""",
+        RegexOption.IGNORE_CASE
+    )
+    private val leadingWrapperChars = setOf('"', '\'', '`', '<', '(', '[', '{', '（', '【', '《', '「', '『', '“', '‘')
+    private val trailingWrapperChars = setOf('"', '\'', '`', '>', ')', ']', '}', '）', '】', '》', '」', '』', '”', '’', '，', '。', '、', '！', '？', '；', '：', ',', '.', '!', '?', ';', ':')
+
+    /**
+     * Safely extracts the first allow-listed LINUX DO content link from `Intent.ACTION_SEND` plain text
+     * (supporting mixed "title + URL" shares and trailing Chinese/ASCII punctuation).
+     */
+    fun extractFirstSharedInAppRouteUrl(sharedText: String?): String? {
+        val bounded = sharedText?.take(8192)?.trim().orEmpty()
+        if (bounded.isEmpty()) return null
+        for (match in sharedUrlCandidateRegex.findAll(bounded)) {
+            var candidate = match.value.trimStart { it in leadingWrapperChars }
+            while (candidate.isNotEmpty()) {
+                extractInAppRouteUrl(candidate)?.let { return it }
+                val last = candidate.last()
+                if (last !in trailingWrapperChars) break
+                candidate = candidate.dropLast(1)
+            }
+        }
+        return null
+    }
 
     fun extractInAppRouteUrl(rawUri: String?): String? {
         val trimmed = rawUri?.trim().orEmpty()

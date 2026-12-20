@@ -306,6 +306,11 @@ describe("Notification semantics, full Discourse enum coverage, and inline actio
     );
     expect(actionTags).toEqual(["发布了新话题"]);
     expect(el.textContent).toContain("想要办一张外币卡");
+    const dots = () => el.querySelectorAll('[role="img"][aria-label="未读"]');
+    expect(dots()).toHaveLength(2);
+    await act(async () => el.querySelector<HTMLButtonElement>('[data-msg-topic-id="9901"]')!.click());
+    expect(dots()).toHaveLength(1);
+    expect(dots()[0].closest("button")?.textContent).toContain("wenjuhe");
 
     // 3. Group membership accepted (22): shows "已通过加入群组「trust_level_3」的申请" cleanly once
     expect(el.textContent).toContain("已通过加入群组「trust_level_3」的申请");

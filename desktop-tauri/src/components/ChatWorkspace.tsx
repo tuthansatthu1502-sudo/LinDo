@@ -9,6 +9,7 @@ import { AvatarWithFlair } from "./SecondaryScreens";
 import { useUiVisualMode } from "../lib/uiVisualMode";
 import { isImeComposingEvent } from "../lib/imeGuard";
 import { LinDoIcons as I } from "./LinDoIcons";
+import { chatEmojiText } from "../lib/emojiShortcodes";
 import { ChatBody, ChatEditor, FileLink } from "./ChatEditor";
 import type { ChatFile } from "../lib/communityTools";
 import "./ChatWorkspace.css";
@@ -154,7 +155,7 @@ export function ChatWorkspace({
                 <span className="chat-overview">
                   <span><strong>{c.title}</strong><time>{localTime(c.date, "summary")}</time></span>
                   <span><span className={draft ? "chat-draft" : ""}>
-                    {draft ? "草稿 · " + draft : unread(c) > 0 && unread(c) === c.threadUnread ? "子讨论有新消息 · 网页版查看" : c.preview || (c.muted ? "消息已静音" : c.direct ? "私聊" : "公开频道")}
+                    {draft ? "草稿 · " + draft : unread(c) > 0 && unread(c) === c.threadUnread ? "子讨论有新消息 · 网页版查看" : chatEmojiText(c.preview || "") || (c.muted ? "消息已静音" : c.direct ? "私聊" : "公开频道")}
                   </span>{unread(c) > 0 && <b aria-label={unread(c) + " 条未读"}>{unread(c) > 99 ? "99+" : unread(c)}</b>}</span>
                 </span>
               </button>;
@@ -802,7 +803,7 @@ function History({ navigation, refreshRef, busy, nudgeNonce = 0, id, username, f
 }
 
 function QuoteBlock({quote}: {quote: Quote}) {
-  return <blockquote><strong>{quote.author}</strong><span>{quote.text}</span></blockquote>;
+  return <blockquote><strong>{quote.author}</strong><span>{chatEmojiText(quote.text)}</span></blockquote>;
 }
 
 function MessageRow({ message, prior, self, room, onReply, highlighted, jump, onWeb, onVerify, onNotify }: {

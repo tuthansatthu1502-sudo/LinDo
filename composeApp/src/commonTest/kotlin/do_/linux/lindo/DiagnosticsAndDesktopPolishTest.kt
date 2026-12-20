@@ -136,7 +136,7 @@ class DiagnosticsAndDesktopPolishTest {
         val card = log.snapshot().first { it.tag == "Card" }
         assertFalse(card.summary.contains("challengeSource="))
         assertTrue(card.detail.orEmpty().contains("waitSource=body waitHintMs=9000"))
-        assertTrue(card.detail.orEmpty().contains("routeStart: mode=smart_auto,gateway=true"))
+        assertTrue(card.detail.orEmpty().contains("routeStart: mode=ech_force_direct,gateway=true"))
         log.recordHttpFailure(
             method = "POST", url = "https://linux.do/uploads.json", statusCode = 429,
             transport = "Upload", elapsedMs = 11, cfMitigated = "Challenge", rateLimitReset = "45",

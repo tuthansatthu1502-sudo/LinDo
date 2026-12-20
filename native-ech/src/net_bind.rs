@@ -8,6 +8,10 @@ use tokio::time::timeout;
 
 #[cfg(target_os = "android")]
 use std::os::unix::io::AsRawFd;
+#[cfg(target_os = "macos")]
+use std::os::unix::io::AsRawFd;
+#[cfg(target_os = "windows")]
+use std::os::windows::io::AsRawSocket;
 
 #[cfg(target_os = "android")]
 #[link(name = "android")]
@@ -17,6 +21,48 @@ extern "C" {
         fd: std::os::raw::c_int,
     ) -> std::os::raw::c_int;
 }
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn setsockopt(
+        socket: std::os::raw::c_int,
+        level: std::os::raw::c_int,
+        option_name: std::os::raw::c_int,
+        option_value: *const std::ffi::c_void,
+        option_len: u32,
+    ) -> std::os::raw::c_int;
+}
+
+#[cfg(target_os = "macos")]
+const MACOS_IPPROTO_IP: std::os::raw::c_int = 0;
+#[cfg(target_os = "macos")]
+const MACOS_IP_BOUND_IF: std::os::raw::c_int = 25;
+#[cfg(target_os = "macos")]
+const MACOS_IPPROTO_IPV6: std::os::raw::c_int = 41;
+#[cfg(target_os = "macos")]
+const MACOS_IPV6_BOUND_IF: std::os::raw::c_int = 125;
+
+#[cfg(target_os = "windows")]
+#[link(name = "ws2_32")]
+extern "system" {
+    fn setsockopt(
+        s: usize,
+        level: i32,
+        optname: i32,
+        optval: *const u8,
+        optlen: i32,
+    ) -> i32;
+    fn WSAGetLastError() -> i32;
+}
+
+#[cfg(target_os = "windows")]
+const WIN_IPPROTO_IP: i32 = 0;
+#[cfg(target_os = "windows")]
+const WIN_IP_UNICAST_IF: i32 = 31;
+#[cfg(target_os = "windows")]
+const WIN_IPPROTO_IPV6: i32 = 41;
+#[cfg(target_os = "windows")]
+const WIN_IPV6_UNICAST_IF: i32 = 31;
 
 static PHYSICAL_NET_HANDLE: AtomicU64 = AtomicU64::new(0);
 static BYPASS_VPN: AtomicBool = AtomicBool::new(false);
@@ -64,9 +110,11 @@ pub fn last_bind_errno() -> i32 {
     LAST_BIND_ERRNO.load(Ordering::Relaxed)
 }
 
-/// Probes whether Android `netd` (`FwmarkServer`) permits this UID to bind sockets
-/// directly to `net_handle`. When an active VPN enforces global lockdown (`allowBypass = false`),
-/// `android_setsocknetwork` fails immediately with `EPERM` without any network I/O.
+/// Probes whether the OS permits this process to bind outbound sockets directly
+/// to `net_handle` (Android `net_handle_t` via `android_setsocknetwork`, macOS
+/// `if_index` via `IP_BOUND_IF`, Windows `if_index` via `IP_UNICAST_IF`).
+/// Fails closed without network I/O when binding is denied (e.g. Android VPN
+/// lockdown `EPERM` or unprivileged Linux without `CAP_NET_RAW`).
 pub fn can_bind_network(net_handle: u64) -> bool {
     if net_handle == 0 {
         LAST_BIND_ERRNO.store(0, Ordering::Relaxed);
@@ -91,11 +139,88 @@ pub fn can_bind_network(net_handle: u64) -> bool {
             false
         }
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(if_idx) = u32::try_from(net_handle) else {
+            LAST_BIND_ERRNO.store(22, Ordering::Relaxed);
+            return false;
+        };
+        let Ok(sock) = socket2::Socket::new(
+            socket2::Domain::IPV4,
+            socket2::Type::STREAM,
+            Some(socket2::Protocol::TCP),
+        ) else {
+            return false;
+        };
+        let rc = unsafe {
+            setsockopt(
+                sock.as_raw_fd(),
+                MACOS_IPPROTO_IP,
+                MACOS_IP_BOUND_IF,
+                (&if_idx as *const u32).cast::<std::ffi::c_void>(),
+                std::mem::size_of::<u32>() as u32,
+            )
+        };
+        if rc == 0 {
+            LAST_BIND_ERRNO.store(0, Ordering::Relaxed);
+            true
+        } else {
+            let err = io::Error::last_os_error().raw_os_error().unwrap_or(-1);
+            LAST_BIND_ERRNO.store(err, Ordering::Relaxed);
+            false
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let Ok(if_idx) = u32::try_from(net_handle) else {
+            LAST_BIND_ERRNO.store(10022, Ordering::Relaxed);
+            return false;
+        };
+        let Ok(sock) = socket2::Socket::new(
+            socket2::Domain::IPV4,
+            socket2::Type::STREAM,
+            Some(socket2::Protocol::TCP),
+        ) else {
+            return false;
+        };
+        // WinSock IP_UNICAST_IF (IPv4) requires network byte order (`to_be()`).
+        let idx_be = if_idx.to_be();
+        let rc = unsafe {
+            setsockopt(
+                sock.as_raw_socket() as usize,
+                WIN_IPPROTO_IP,
+                WIN_IP_UNICAST_IF,
+                (&idx_be as *const u32).cast::<u8>(),
+                std::mem::size_of::<u32>() as i32,
+            )
+        };
+        if rc == 0 {
+            LAST_BIND_ERRNO.store(0, Ordering::Relaxed);
+            true
+        } else {
+            let err = unsafe { WSAGetLastError() };
+            LAST_BIND_ERRNO.store(if err != 0 { err } else { -1 }, Ordering::Relaxed);
+            false
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = net_handle;
+        // Unprivileged desktop Linux lacks CAP_NET_RAW for SO_BINDTODEVICE; fail closed
+        // so ForceDirect yields cleanly rather than leaking unbound sockets into TUN.
+        LAST_BIND_ERRNO.store(1, Ordering::Relaxed);
+        false
+    }
+    #[cfg(not(any(
+        target_os = "android",
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "linux"
+    )))]
     {
         let _ = net_handle;
         LAST_BIND_ERRNO.store(0, Ordering::Relaxed);
-        true
+        false
     }
 }
 
@@ -168,7 +293,10 @@ async fn connect_with_handle(
     };
     let _ = sock.set_nodelay(true);
 
-    #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
+    #[cfg_attr(
+        not(any(target_os = "android", target_os = "macos", target_os = "windows")),
+        allow(unused_mut)
+    )]
     let mut bound = false;
     #[cfg(target_os = "android")]
     if let Some(handle) = net_handle {
@@ -181,6 +309,71 @@ async fn connect_with_handle(
             LAST_BIND_ERRNO.store(os_err.raw_os_error().unwrap_or(-1), Ordering::Relaxed);
             return Err(os_err);
         }
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(handle) = net_handle {
+        let if_idx = u32::try_from(handle).map_err(|_| {
+            LAST_BIND_ERRNO.store(22, Ordering::Relaxed);
+            io::Error::new(io::ErrorKind::InvalidInput, "invalid macOS interface index")
+        })?;
+        let (level, opt) = if addr.is_ipv4() {
+            (MACOS_IPPROTO_IP, MACOS_IP_BOUND_IF)
+        } else {
+            (MACOS_IPPROTO_IPV6, MACOS_IPV6_BOUND_IF)
+        };
+        let rc = unsafe {
+            setsockopt(
+                sock.as_raw_fd(),
+                level,
+                opt,
+                (&if_idx as *const u32).cast::<std::ffi::c_void>(),
+                std::mem::size_of::<u32>() as u32,
+            )
+        };
+        if rc == 0 {
+            LAST_BIND_ERRNO.store(0, Ordering::Relaxed);
+            bound = true;
+        } else {
+            let os_err = io::Error::last_os_error();
+            LAST_BIND_ERRNO.store(os_err.raw_os_error().unwrap_or(-1), Ordering::Relaxed);
+            return Err(os_err);
+        }
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(handle) = net_handle {
+        let if_idx = u32::try_from(handle).map_err(|_| {
+            LAST_BIND_ERRNO.store(10022, Ordering::Relaxed);
+            io::Error::new(io::ErrorKind::InvalidInput, "invalid Windows interface index")
+        })?;
+        // IP_UNICAST_IF (IPv4) takes network byte order; IPV6_UNICAST_IF takes host byte order.
+        let (level, opt, val) = if addr.is_ipv4() {
+            (WIN_IPPROTO_IP, WIN_IP_UNICAST_IF, if_idx.to_be())
+        } else {
+            (WIN_IPPROTO_IPV6, WIN_IPV6_UNICAST_IF, if_idx)
+        };
+        let rc = unsafe {
+            setsockopt(
+                sock.as_raw_socket() as usize,
+                level,
+                opt,
+                (&val as *const u32).cast::<u8>(),
+                std::mem::size_of::<u32>() as i32,
+            )
+        };
+        if rc == 0 {
+            LAST_BIND_ERRNO.store(0, Ordering::Relaxed);
+            bound = true;
+        } else {
+            let err = unsafe { WSAGetLastError() };
+            let code = if err != 0 { err } else { -1 };
+            LAST_BIND_ERRNO.store(code, Ordering::Relaxed);
+            return Err(io::Error::from_raw_os_error(code));
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if net_handle.is_some() {
+        LAST_BIND_ERRNO.store(1, Ordering::Relaxed);
+        return Err(io::Error::from_raw_os_error(1));
     }
 
     let stream = timeout(timeout_dur, sock.connect(addr))

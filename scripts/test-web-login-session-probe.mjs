@@ -99,13 +99,22 @@ test('early login navigation signals read the document only and never start or r
  assert.equal(p.calls,1);
 });
 
-test('Android login keeps the live document through boot without another HTTP lookup',()=>{
+test('Android login keeps the live document through #d-splash boot AND post-boot initializer settle without another HTTP lookup',()=>{
  const p=page({preload:user,readyState:'interactive'});
  assert.equal(p.poll('a',true,true).state,'settling');
- p.tick(250);p.context.document.readyState='complete';
+ p.tick(6200);
  p.context.getComputedStyle=()=>({display:'block'});
+ // Even past 5.5s on slow cellular, #d-splash active up to 8s keeps waiting for deferred JS bundles
  assert.equal(p.poll('a',false,true).state,'settling');
+ p.tick(300);
+ p.context.document.readyState='complete';
+ assert.equal(p.poll('a',false,true).state,'settling');
+ // Once #d-splash hides, post-boot initializers (initializers/fingerprint, /srv/pv) get a 1.5s grace window
  p.context.getComputedStyle=()=>({display:'none'});
+ assert.equal(p.poll('a',true,true).state,'settling');
+ p.tick(1499);
+ assert.equal(p.poll('a',true,true).state,'settling');
+ p.tick(1);
  assert.equal(p.poll('a',true,true).user.id,user.id);
  assert.equal(p.calls,0);
 });
@@ -114,7 +123,9 @@ test('a stuck subresource cannot trap Android login or turn a later challenge in
  assert.equal(p.poll('a',false,true).state,'settling');
  p.tick(2000);
  assert.equal(p.poll('b',false,true).state,'settling');
- p.tick(2000);
+ p.tick(2499);
+ assert.equal(p.poll('b',false,true).state,'settling');
+ p.tick(1);
  assert.equal(p.poll('b',false,true).state,'ready');
  p.context.document.title='Just a moment...';
  assert.equal(p.poll('b',false,true).state,'challenge');
@@ -123,7 +134,7 @@ test('a stuck subresource cannot trap Android login or turn a later challenge in
  assert.equal(p.calls,0);
 });
 
-test('Android reuses a successful session lookup while the page completes',async()=>{
+test('Android reuses a successful session lookup while the page completes and settles post-boot',async()=>{
  const p=page({readyState:'interactive'});
  assert.equal(p.poll('a',false,true).state,'waiting');
  await flush();
@@ -132,6 +143,8 @@ test('Android reuses a successful session lookup while the page completes',async
   assert.equal(p.poll('a',false,true).state,'settling');
  }
  p.context.document.readyState='complete';
+ assert.equal(p.poll('a',false,true).state,'settling');
+ p.tick(1500);
  assert.equal(p.poll('a',false,true).user.id,user.id);
  assert.equal(p.calls,1);
 });

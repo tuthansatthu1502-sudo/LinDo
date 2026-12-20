@@ -15,7 +15,9 @@ import {
   drainPendingMarkReads,
   fetchNotifications,
   fetchNotificationsPage,
+  getForumBadges,
   getShortCachedUnreadCount,
+  markAllNotificationsRead,
   markSingleNotificationRead,
   normalizeNotificationsLoadMoreUrl,
   recordConfirmedTopicFloorForNotifications,
@@ -118,6 +120,15 @@ describe("Notification read-state & 60-page sync refactor", () => {
     expect(putCalls).toBe(1);
     expect(getShortCachedUnreadCount()).toBe(1);
 
+    // Opening Messages before the retry reads the optimistic cache, not a server acknowledgement.
+    expect((await fetchNotifications())[0].read).toBe(true);
+    allowPut = true;
+    await drainPendingMarkReads();
+    expect(serverNotifs[0].read).toBe(true);
+
+    allowPut = false;
+    serverNotifs[0].read = false;
+    await markSingleNotificationRead(11);
     // Even if server hasn't persisted yet, forceRefresh still overlays locallyReadNotifIds
     // and drainPendingMarkReads keeps pending id until server 200
     const reloadedWhileBlocked = await fetchNotifications(null, true);
@@ -198,6 +209,53 @@ describe("Notification read-state & 60-page sync refactor", () => {
     resetNotificationReadState();
     const afterReset = await fetchNotifications(null, true);
     expect(afterReset[0].read).toBe(false);
+  });
+
+  it("counts older unread rows once and preserves their receipts across a head refresh", async () => {
+    let fresh = [makeRawNotif(4, true), makeRawNotif(3)];
+    const cursor = "/notifications.json?before_id=3";
+    invokeMock.mockImplementation(async (cmd, args) => {
+      if (cmd !== "site_request") return null;
+      const body = args.method === "PUT" ? { success: "OK" }
+        : args.url.includes("before_id") ? { notifications: [
+            makeRawNotif(3), makeRawNotif(2), makeRawNotif(1), { ...makeRawNotif(6), notification_type: 6 },
+          ] }
+        : { notifications: fresh, load_more_notifications: cursor };
+      return { status: 200, body: JSON.stringify(body) };
+    });
+    const head = await fetchNotificationsPage(null, true);
+    const older = await fetchNotificationsPage(head.nextPageUrl, true);
+    expect(getForumBadges()).toEqual({ notifications: 3, privateMessages: 1 });
+    await markSingleNotificationRead(2, older.items.find(item => item.id === 2));
+    expect(getForumBadges().notifications).toBe(2);
+    fresh = [makeRawNotif(5), ...fresh];
+    await fetchNotificationsPage(null, true);
+    expect(getForumBadges().notifications).toBe(3);
+    expect(getShortCachedUnreadCount()).toBe(3);
+    await markAllNotificationsRead();
+    await fetchNotificationsPage(cursor, true);
+    expect(getForumBadges()).toEqual({ notifications: 0, privateMessages: 1 });
+  });
+
+  it("keeps an in-flight older page read when mark-all succeeds first", async () => {
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    invokeMock.mockImplementation(async (cmd, args) => {
+      if (cmd !== "site_request") return null;
+      if (args.method === "PUT") return { status: 200, body: '{"success":"OK"}' };
+      const older = args.url.includes("before_id");
+      if (older) await blocked;
+      return { status: 200, body: JSON.stringify({
+        notifications: [makeRawNotif(older ? 1 : 2)],
+        load_more_notifications: older ? null : "/notifications.json?before_id=2",
+      }) };
+    });
+    const head = await fetchNotificationsPage(null, true);
+    const pending = fetchNotificationsPage(head.nextPageUrl, true);
+    await markAllNotificationsRead();
+    release();
+    expect((await pending).items[0].read).toBe(true);
+    expect(getForumBadges().notifications).toBe(0);
   });
 
   it("paginates notifications via Discourse cursor load_more_notifications without sending offset=", async () => {

@@ -1927,6 +1927,73 @@ impl EchDirectMicroPacer {
     }
 }
 
+/// Dedicated background-lane pacer (`Discourse-Background: true`) that caps passive background
+/// burst density (e.g. timings + notifications + profile summary + top prefetch) and briefly yields
+/// right after a foreground navigation so shared proxy IPs reserve burst headroom for user clicks.
+pub struct BackgroundRequestPacer {
+    min_spacing: Duration,
+    post_fg_hold: Duration,
+    max_wait: Duration,
+    last_bg_slot: Option<Instant>,
+    fg_quiet_until: Option<Instant>,
+}
+
+impl Default for BackgroundRequestPacer {
+    fn default() -> Self {
+        Self::new(
+            Duration::from_millis(1_500),
+            Duration::from_millis(2_000),
+            Duration::from_millis(4_500),
+        )
+    }
+}
+
+impl BackgroundRequestPacer {
+    pub fn new(min_spacing: Duration, post_fg_hold: Duration, max_wait: Duration) -> Self {
+        Self {
+            min_spacing,
+            post_fg_hold,
+            max_wait,
+            last_bg_slot: None,
+            fg_quiet_until: None,
+        }
+    }
+
+    pub fn note_foreground(&mut self, now: Instant) {
+        let next_until = now + self.post_fg_hold;
+        self.fg_quiet_until = Some(match self.fg_quiet_until {
+            Some(prev) => prev.max(next_until),
+            None => next_until,
+        });
+    }
+
+    pub fn reserve(&mut self, now: Instant, is_exempt_interactive_bg: bool) -> Duration {
+        if is_exempt_interactive_bg {
+            return Duration::ZERO;
+        }
+        let mut next_allowed = now;
+        if let Some(fg_until) = self.fg_quiet_until {
+            if fg_until > next_allowed {
+                next_allowed = fg_until;
+            }
+        }
+        if let Some(last) = self.last_bg_slot {
+            let spaced = last + self.min_spacing;
+            if spaced > next_allowed {
+                next_allowed = spaced;
+            }
+        }
+        let capped = next_allowed.min(now + self.max_wait);
+        self.last_bg_slot = Some(capped);
+        capped.saturating_duration_since(now)
+    }
+
+    pub fn reset(&mut self) {
+        self.last_bg_slot = None;
+        self.fg_quiet_until = None;
+    }
+}
+
 // ============================================================================
 // 5. Complete RFC 7231 + X-RateLimit-Reset + Discourse Retry-After Parser
 // ============================================================================
@@ -3634,6 +3701,28 @@ mod tests {
         assert_eq!(
             pacer.reserve(true, t0 + Duration::from_millis(6_600)),
             Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn background_request_pacer_spaces_bursts_and_yields_after_foreground() {
+        let mut pacer = BackgroundRequestPacer::default();
+        let t0 = Instant::now();
+        // First background call on an idle lane goes immediately; consecutive ones space by 1500ms, capped at 4500ms.
+        assert_eq!(pacer.reserve(t0, false), Duration::ZERO);
+        assert_eq!(pacer.reserve(t0, false), Duration::from_millis(1_500));
+        assert_eq!(pacer.reserve(t0, false), Duration::from_millis(3_000));
+        assert_eq!(pacer.reserve(t0, false), Duration::from_millis(4_500));
+        assert_eq!(pacer.reserve(t0, false), Duration::from_millis(4_500));
+        // Interactive direct topic link preview stays exempt (0ms).
+        assert_eq!(pacer.reserve(t0, true), Duration::ZERO);
+        // Foreground navigation introduces a 2000ms hold before passive background work runs.
+        pacer.reset();
+        pacer.note_foreground(t0);
+        assert_eq!(pacer.reserve(t0, false), Duration::from_millis(2_000));
+        assert_eq!(
+            pacer.reserve(t0 + Duration::from_millis(2_100), false),
+            Duration::from_millis(1_400)
         );
     }
 }

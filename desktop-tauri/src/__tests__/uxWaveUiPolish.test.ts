@@ -574,17 +574,23 @@ describe("Desktop UX Wave Polish (Items 3, 4, 5, 7)", () => {
     expect(newTab.title).toContain("尚未浏览");
     expect(latestCalls).toBe(1);
 
-    // Re-clicking active 动态 tab triggers fresh live reload (not a no-op!)
+    // Clicking active 动态 tab opens dropdown; clicking active 按回复 triggers fresh live reload
     const scroller = appEl.querySelector<HTMLElement>(".lindo-scroll");
     if (scroller) scroller.scrollTo = vi.fn();
     await act(async () => {
       activityTab.click();
+    });
+    expect(document.body.querySelector('[data-testid="latest-subfilter-dropdown-menu"]')).toBeTruthy();
+    const activityOption = document.body.querySelector<HTMLButtonElement>('[data-testid="latest-subfilter-activity"]')!;
+    expect(activityOption).toBeTruthy();
+    await act(async () => {
+      activityOption.click();
       await new Promise((r) => setTimeout(r, 80));
     });
     expect(latestCalls).toBe(2);
     expect(appEl.textContent).toContain("动态第 2 轮话题");
 
-    // Switching to 新帖 fetches /new.json fresh, and re-clicking 新帖 refreshes again
+    // Switching to 新帖 fetches /new.json fresh; clicking active 新帖 opens dropdown and 全部新帖 refreshes again
     await act(async () => {
       newTab.click();
       await new Promise((r) => setTimeout(r, 80));
@@ -594,6 +600,12 @@ describe("Desktop UX Wave Polish (Items 3, 4, 5, 7)", () => {
 
     await act(async () => {
       newTab.click();
+    });
+    expect(document.body.querySelector('[data-testid="latest-subfilter-dropdown-menu"]')).toBeTruthy();
+    const allNewOption = document.body.querySelector<HTMLButtonElement>('[data-testid="latest-subfilter-activity"]')!;
+    expect(allNewOption).toBeTruthy();
+    await act(async () => {
+      allNewOption.click();
       await new Promise((r) => setTimeout(r, 80));
     });
     expect(newCalls).toBe(2);

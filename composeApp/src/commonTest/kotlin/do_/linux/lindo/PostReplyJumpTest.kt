@@ -11,6 +11,8 @@ import do_.linux.lindo.core.model.mergeJumpWindowDetail
 import do_.linux.lindo.core.model.middleGapStreamIdsBetween
 import do_.linux.lindo.core.model.planPostReplyPublish
 import do_.linux.lindo.core.model.readerPostsStartItemIndex
+import do_.linux.lindo.core.model.previousUnloadedStreamIds
+import do_.linux.lindo.core.model.resolveContiguousJumpWindowPosts
 import do_.linux.lindo.core.model.resolveOptimisticInlineCacheCount
 import do_.linux.lindo.core.model.resolveReaderPostLazyIndex
 import do_.linux.lindo.core.model.resolveRestoredAnchorScrollTarget
@@ -409,5 +411,69 @@ class PostReplyJumpTest {
         assertEquals(listOf(12, 45, 60, 81), merged.map { it.postNumber })
         assertEquals(9, merged.first { it.id == 1012 }.likeCount, "Server copy should update existing post fields")
         assertTrue(merged.any { it.id == 1081 }, "Freshly published optimistic reply must survive read-replica lag")
+    }
+
+    @Test
+    fun contiguousJumpWindowReplacesDisjointTailStitchesOverlapAndRestoresCachedHead() {
+        val streamIds = (1..500).map { 10_000 + it }
+        val head = (1..20).map { makePost(10_000 + it, it) }
+        val tail = (481..500).map { makePost(10_000 + it, it) }
+        val baseDetail = TopicDetailModel(
+            id = 9910,
+            title = "长帖滑动窗口测试",
+            categoryName = "开发调优",
+            postsCount = 500,
+            highestPostNumber = 500,
+            posts = head,
+            streamIds = streamIds
+        )
+        val cached = head.associateBy { it.id }
+
+        // 1) Distant jump (#1..#20 -> #481..#500) must produce a strictly contiguous #481..#500 window.
+        val jumped = mergeJumpWindowDetail(
+            current = baseDetail,
+            window = null,
+            candidates = tail,
+            isFiltered = false,
+            replaceDisjointWindow = true,
+            cachedPostsById = cached
+        )
+        assertEquals((481..500).toList(), jumped.posts.map { it.postNumber })
+        assertEquals((1..480).map { 10_000 + it }, previousUnloadedStreamIds(jumped.streamIds, jumped.posts.map { it.id }.toSet()))
+
+        // 2) Overlapping jump (#1..#20 -> #16..#35) stitches smoothly into #1..#35.
+        val overlap = (16..35).map { makePost(10_000 + it, it) }
+        val stitchedOverlap = resolveContiguousJumpWindowPosts(
+            existingPosts = head,
+            anchorPosts = overlap,
+            streamIds = streamIds,
+            cachedPostsById = cached,
+            isFiltered = false
+        )
+        assertEquals((1..35).toList(), stitchedOverlap.map { it.postNumber })
+
+        // 3) Scrolling up from #40 -> #21 stitches cached #1..#20 back automatically without refetching.
+        val middle21to40 = (21..40).map { makePost(10_000 + it, it) }
+        val stitchedHead = resolveContiguousJumpWindowPosts(
+            existingPosts = (41..60).map { makePost(10_000 + it, it) },
+            anchorPosts = middle21to40,
+            streamIds = streamIds,
+            cachedPostsById = cached,
+            isFiltered = false
+        )
+        assertEquals((1..60).toList(), stitchedHead.map { it.postNumber })
+
+        // 4) scrolledBackward = true forces fromBelow = true even when upper post sits inside viewport top.
+        assertTrue(
+            shouldFetchMiddleGapFromBelow(
+                upperItemOffsetPx = 40,
+                upperItemSizePx = 300,
+                viewportStartOffset = 0,
+                viewportEndOffset = 800,
+                topmostVisibleFloor = 20,
+                upperPostNumber = 20,
+                scrolledBackward = true
+            )
+        )
     }
 }

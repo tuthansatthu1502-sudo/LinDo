@@ -19,17 +19,29 @@
         } catch (_) { return false; }
     }
     function ready(u) {
-        // On Android, returning ready destroys this WebView. Let the forum finish its
-        // initial post-login bootstrap and commit rotated `_rt` / `_t` cookies first.
-        var splash = splashVisible();
-        if (settleLogin && (document.readyState !== 'complete' || splash)) {
+        // On Android, returning ready hands off from the login WebView to apiWebView.
+        // Wait for Discourse #d-splash / deferred scripts to finish booting AND give
+        // post-boot initializers (`initializers/fingerprint`, `/srv/pv`) a short grace
+        // window to dispatch before apiWebView starts issuing concurrent XHR calls.
+        if (settleLogin) {
+            var now = Date.now();
+            var splash = splashVisible();
             var seen = window.__lindoLoginHandoff;
             if (!seen || seen.owner !== owner || seen.id !== u.id || seen.username !== u.username) {
-                seen = {owner:owner, id:u.id, username:u.username, since:Date.now()};
+                seen = {owner:owner, id:u.id, username:u.username, since:now, bootedAt:0};
                 window.__lindoLoginHandoff = seen;
             }
-            // Allow up to 5.5s while Discourse #d-splash bootstrap is active; cap lone stuck subresources at 2s.
-            if (Date.now() - seen.since < (splash ? 5500 : 2000)) return JSON.stringify({state:'settling'});
+            if (document.readyState !== 'complete' || splash) {
+                seen.bootedAt = 0;
+                // Allow up to 8s while Discourse #d-splash script bootstrap is active over cellular;
+                // cap lone stuck subresources (when #d-splash is already hidden) at 2.5s.
+                if (now - seen.since < (splash ? 8000 : 2500)) return JSON.stringify({state:'settling'});
+            } else {
+                if (!seen.bootedAt) seen.bootedAt = now;
+                if (now - seen.bootedAt < 1500 && now - seen.since < 9500) {
+                    return JSON.stringify({state:'settling'});
+                }
+            }
         }
         return JSON.stringify({state:'ready', user:u, csrf:csrf});
     }

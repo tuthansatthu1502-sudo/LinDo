@@ -294,6 +294,59 @@ class ComposerFormValidationTest {
 
     @Test fun replyToolsOnNarrowScreen() = checkToolbar(ComposerAction.REPLY, 320, 472)
     @Test fun editToolsOnPhone() = checkToolbar(ComposerAction.EDIT, 390, 720)
+
+    @Test
+    fun privateMessageFirstPostEditHasNoCategoryOrTagRequirement() = runDesktopComposeUiTest(width = 900, height = 760) {
+        val metaWrites = mutableListOf<Map<String, String>>()
+        val published = mutableListOf<ComposerPublished>()
+        UserApiKeyAuthManager.webViewHttpExecutor = { url, method, form, _ ->
+            when {
+                method == "PUT" && url.contains("/t/-/77385.json") -> {
+                    metaWrites += form.orEmpty()
+                    200 to """{"basic_topic":{"id":77385,"title":"私信标题已经更新"}}"""
+                }
+                url.contains("/drafts/") -> 200 to """{"draft":null,"draft_sequence":1}"""
+                url.contains("/tags/filter/search.json") ->
+                    200 to """{"results":[],"required_tag_group":{"name":"类版块组"}}"""
+                else -> 200 to "{}"
+            }
+        }
+        val palette = buildLinDoPalette(isDark = true, option = BrandThemeOption.OFFICIAL_GOLD)
+        setContent {
+            CompositionLocalProvider(LocalPalette provides palette, LocalLinDoDarkTheme provides true,
+                LocalLinDoAnimations provides false) {
+                MaterialTheme(colorScheme = buildMaterialSchemeFromPalette(palette)) {
+                    ComposerSheet(
+                        action = ComposerAction.EDIT,
+                        topicId = 77385,
+                        topicTitle = "私信标题原文",
+                        post = PostItemModel(44, 1, 1001, "tester", topicId = 77385, raw = "私信正文原文内容"),
+                        canEditTopicMeta = true,
+                        isPrivateMessage = true,
+                        onDismiss = {},
+                        onPublished = { published += it }
+                    )
+                }
+            }
+        }
+        waitUntil(timeoutMillis = 5_000L) {
+            onEdt { onAllNodesWithText("编辑私信").fetchSemanticsNodes().isNotEmpty() }
+        }
+        waitForIdle()
+        onEdt {
+            onAllNodesWithText("选择标签", substring = true).assertCountEquals(0)
+            onAllNodesWithText("开发调优", substring = true).assertCountEquals(0)
+            onAllNodes(hasSetTextAction()).onFirst().performTextInput("已经更新")
+        }
+        waitForIdle()
+        onEdt { onNodeWithContentDescription("保存").performClick() }
+        waitUntil(timeoutMillis = 5_000L) { published.isNotEmpty() }
+        assertEquals(1, metaWrites.size)
+        assertEquals(setOf("title"), metaWrites.single().keys)
+        assertNull(published.single().updatedCategoryId)
+        assertNull(published.single().updatedTags)
+        onEdt { onAllNodesWithText("需选标签", substring = true).assertCountEquals(0) }
+    }
     @Test fun directMessageTools() = checkToolbar(null, 320, 420)
 
     private fun checkToolbar(action: ComposerAction?, width: Int, height: Int) =

@@ -3,7 +3,9 @@ import rest from "../assets/lindo_mascot_rest.png?url";
 import retry from "../assets/lindo_mascot_retry.png?url";
 import success from "../assets/lindo_mascot_success.png?url";
 import waiting from "../assets/lindo_mascot_waiting.png?url";
-import { useUiVisualMode } from "../lib/uiVisualMode";
+import { parseDesktopAppIcon, resolveDisplayedDesktopArtwork } from "../lib/appIcons";
+import { useDesktopAppIcon, useUiVisualMode } from "../lib/uiVisualMode";
+import { AppIconArtworkImg } from "./AppIconControls";
 import { LinDoIcons } from "./LinDoIcons";
 
 const illustrations = { greeting, rest, retry, success, waiting };
@@ -18,20 +20,55 @@ export function BrandMarkIcon({
   className?: string;
 }) {
   const { hideMascot } = useUiVisualMode();
+  const appIconKey = useDesktopAppIcon();
+  const parsed = parseDesktopAppIcon(appIconKey);
+  const effectiveArtwork = resolveDisplayedDesktopArtwork(parsed.artwork, hideMascot);
+  const markKind = effectiveArtwork.isMascot ? "mascot" : "standard";
+
+  if (!effectiveArtwork.expressionUrl) {
+    return (
+      <img
+        src={effectiveArtwork.baseUrl}
+        width={sizePx}
+        height={sizePx}
+        alt={alt}
+        draggable={false}
+        data-brand-mark={markKind}
+        className={`inline-block shrink-0 select-none object-contain pointer-events-none ${className}`}
+        style={{
+          width: sizePx,
+          height: sizePx,
+        }}
+      />
+    );
+  }
+
   return (
-    <img
-      src={hideMascot ? "/brand/linuxdo-mark.svg" : "/brand/lindo-mark.svg"}
-      width={sizePx}
-      height={sizePx}
-      alt={alt}
-      draggable={false}
-      data-brand-mark={hideMascot ? "standard" : "mascot"}
-      className={`inline-block shrink-0 select-none object-contain pointer-events-none ${className}`}
+    <span
+      data-brand-mark={markKind}
+      className={`relative inline-block shrink-0 select-none pointer-events-none ${className}`}
       style={{
         width: sizePx,
         height: sizePx,
       }}
-    />
+    >
+      <img
+        src={effectiveArtwork.baseUrl}
+        width={sizePx}
+        height={sizePx}
+        alt={alt}
+        draggable={false}
+        className="h-full w-full object-contain"
+      />
+      <img
+        src={effectiveArtwork.expressionUrl}
+        width={sizePx}
+        height={sizePx}
+        alt=""
+        draggable={false}
+        className="pointer-events-none absolute inset-0 h-full w-full object-contain"
+      />
+    </span>
   );
 }
 
@@ -47,6 +84,30 @@ export function MascotIllustration({
   className?: string;
 }) {
   const { hideMascot } = useUiVisualMode();
+  const appIconKey = useDesktopAppIcon();
+  const selectedArtwork = parseDesktopAppIcon(appIconKey).artwork;
+
+  if (!selectedArtwork.isMascot && !(hideMascot && selectedArtwork.id === "official")) {
+    const iconSize =
+      pose === "greeting"
+        ? Math.min(Math.max(Math.round(sizePx * 0.62), 36), 80)
+        : Math.max(sizePx, pose === "waiting" ? 20 : 18);
+    return (
+      <span
+        data-office-mascot={selectedArtwork.id}
+        data-office-mascot-pose={pose}
+        className={`inline-flex shrink-0 items-center justify-center select-none pointer-events-none ${className}`}
+        style={{ width: iconSize, height: iconSize }}
+      >
+        <AppIconArtworkImg
+          artwork={selectedArtwork}
+          sizePx={iconSize}
+          alt={alt || selectedArtwork.description}
+          respectHideMascot={false}
+        />
+      </span>
+    );
+  }
 
   if (hideMascot) {
     const cleanAlt = alt.replace(/零度娘/g, "").trim();

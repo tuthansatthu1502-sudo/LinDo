@@ -26,6 +26,12 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.TextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.unit.em
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -151,8 +157,8 @@ internal fun RichPostText(rich: RichText, palette: LinDoThemePalette,
         !plain.italic && !plain.code && !plain.strike && !plain.underline &&
         plain.colorHex == null && plain.bgColorHex == null && findQuery.isBlank()
     ) {
-        var plainLayoutResult by remember(plain.text) { mutableStateOf<TextLayoutResult?>(null) }
-        SelectablePostText(plain.text, onSelectionChange, plainLayoutResult) {
+        val insideFloorHost = LocalInsideFloorSelectionHost.current
+        if (insideFloorHost) {
             Text(
                 plain.text,
                 color = baseTextColor,
@@ -160,9 +166,22 @@ internal fun RichPostText(rich: RichText, palette: LinDoThemePalette,
                 lineHeight = resolvedLineHeight,
                 fontFamily = resolvedBodyFontFamily,
                 letterSpacing = bodyLetterSpacing,
-                fontWeight = if (heading) FontWeight.SemiBold else null,
-                onTextLayout = { plainLayoutResult = it }
+                fontWeight = if (heading) FontWeight.SemiBold else null
             )
+        } else {
+            var plainLayoutResult by remember(plain.text) { mutableStateOf<TextLayoutResult?>(null) }
+            SelectablePostText(plain.text, onSelectionChange, plainLayoutResult) {
+                Text(
+                    plain.text,
+                    color = baseTextColor,
+                    fontSize = resolvedFontSize,
+                    lineHeight = resolvedLineHeight,
+                    fontFamily = resolvedBodyFontFamily,
+                    letterSpacing = bodyLetterSpacing,
+                    fontWeight = if (heading) FontWeight.SemiBold else null,
+                    onTextLayout = { plainLayoutResult = it }
+                )
+            }
         }
         return
     }
@@ -248,8 +267,8 @@ internal fun RichPostText(rich: RichText, palette: LinDoThemePalette,
             }
         } }.toMap()
     }
-    var richLayoutResult by remember(annotated.text) { mutableStateOf<TextLayoutResult?>(null) }
-    SelectablePostText(annotated.text, onSelectionChange, richLayoutResult) {
+    val insideFloorHost = LocalInsideFloorSelectionHost.current
+    if (insideFloorHost) {
         Text(
             annotated,
             inlineContent = inlineImages,
@@ -257,23 +276,325 @@ internal fun RichPostText(rich: RichText, palette: LinDoThemePalette,
             fontSize = resolvedFontSize,
             lineHeight = resolvedLineHeight,
             fontFamily = resolvedBodyFontFamily,
-            letterSpacing = bodyLetterSpacing,
-            onTextLayout = { richLayoutResult = it }
+            letterSpacing = bodyLetterSpacing
         )
+    } else {
+        var richLayoutResult by remember(annotated.text) { mutableStateOf<TextLayoutResult?>(null) }
+        SelectablePostText(annotated.text, onSelectionChange, richLayoutResult) {
+            Text(
+                annotated,
+                inlineContent = inlineImages,
+                color = baseTextColor,
+                fontSize = resolvedFontSize,
+                lineHeight = resolvedLineHeight,
+                fontFamily = resolvedBodyFontFamily,
+                letterSpacing = bodyLetterSpacing,
+                onTextLayout = { richLayoutResult = it }
+            )
+        }
     }
     unavailableMailLink?.let { mail ->
-        TextButton(onClick = { clipboard.setText(AnnotatedString(mail.removePrefix("mailto:"))) }) {
-            Text(LinDoReaderCopy.CANNOT_OPEN_MAIL_APP.text, color = palette.activeChipText)
+        DisableSelection {
+            TextButton(onClick = { clipboard.setText(AnnotatedString(mail.removePrefix("mailto:"))) }) {
+                Text(LinDoReaderCopy.CANNOT_OPEN_MAIL_APP.text, color = palette.activeChipText)
+            }
         }
     }
 }
 
-private val LocalActiveSelectionOwner = compositionLocalOf<MutableState<Any?>?> { null }
+internal val LocalActiveSelectionOwner = compositionLocalOf<MutableState<Any?>?> { null }
+private val LocalInsideFloorSelectionHost = compositionLocalOf { false }
 private val LocalInQuoteBlock = compositionLocalOf { false }
 internal val LocalOnQuoteSelectedText = compositionLocalOf<((String) -> Unit)?> { null }
 internal val LocalOnJumpToFloorNumber = compositionLocalOf<((Int) -> Unit)?> { null }
 private val isAndroidSelectionRuntime: Boolean =
     System.getProperty("java.vm.name")?.contains("Dalvik", ignoreCase = true) == true
+
+private object NoOpQuoteTextToolbar : TextToolbar {
+    override val status: TextToolbarStatus = TextToolbarStatus.Hidden
+    override fun showMenu(
+        rect: androidx.compose.ui.geometry.Rect,
+        onCopyRequested: (() -> Unit)?,
+        onPasteRequested: (() -> Unit)?,
+        onCutRequested: (() -> Unit)?,
+        onSelectAllRequested: (() -> Unit)?
+    ) {}
+    override fun hide() {}
+}
+
+private data class ExtractedFloorSelection(
+    val text: String,
+    val minLeftPx: Float,
+    val maxRightPx: Float,
+    val minTopPx: Float,
+    val maxBottomPx: Float
+)
+
+@Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
+private fun extractMultiBlockFloorSelection(
+    selection: androidx.compose.foundation.text.selection.Selection?,
+    registrar: androidx.compose.foundation.text.selection.SelectionRegistrarImpl?,
+    hostCoords: LayoutCoordinates?
+): ExtractedFloorSelection? {
+    if (selection == null || registrar == null) return null
+    val ordered = runCatching {
+        if (hostCoords != null && hostCoords.isAttached) registrar.sort(hostCoords) else registrar.selectables
+    }.getOrDefault(registrar.selectables)
+    if (ordered.isEmpty()) return null
+    val startIdx = ordered.indexOfFirst { it.selectableId == selection.start.selectableId }
+    val endIdx = ordered.indexOfFirst { it.selectableId == selection.end.selectableId }
+    if (startIdx < 0 || endIdx < 0) return null
+
+    val forward = startIdx < endIdx || (startIdx == endIdx && selection.start.offset <= selection.end.offset)
+    val firstIdx = if (forward) startIdx else endIdx
+    val lastIdx = if (forward) endIdx else startIdx
+    val firstAnchor = if (forward) selection.start else selection.end
+    val lastAnchor = if (forward) selection.end else selection.start
+
+    val slices = mutableListOf<String>()
+    var minLeft = Float.POSITIVE_INFINITY
+    var maxRight = Float.NEGATIVE_INFINITY
+    var minTop = Float.POSITIVE_INFINITY
+    var maxBottom = Float.NEGATIVE_INFINITY
+
+    for (idx in firstIdx..lastIdx) {
+        val selectable = ordered[idx]
+        val raw = runCatching { selectable.getText().text }.getOrNull().orEmpty()
+        if (raw.isEmpty()) continue
+        val a = if (idx == firstIdx) firstAnchor.offset.coerceIn(0, raw.length) else 0
+        val b = if (idx == lastIdx) lastAnchor.offset.coerceIn(0, raw.length) else raw.length
+        val lo = minOf(a, b)
+        val hi = maxOf(a, b)
+        if (hi <= lo) continue
+        val piece = raw.substring(lo, hi)
+        if (piece.isNotBlank()) slices.add(piece)
+
+        val childCoords = runCatching { selectable.getLayoutCoordinates() }.getOrNull()
+        if (hostCoords != null && hostCoords.isAttached && childCoords != null && childCoords.isAttached) {
+            val endChar = (hi - 1).coerceIn(lo, (raw.length - 1).coerceAtLeast(0))
+            val startBox = runCatching { selectable.getBoundingBox(lo.coerceAtMost((raw.length - 1).coerceAtLeast(0))) }.getOrNull()
+            val endBox = runCatching { selectable.getBoundingBox(endChar) }.getOrNull()
+            if (startBox != null && endBox != null) {
+                val tl = hostCoords.localPositionOf(childCoords, Offset(minOf(startBox.left, endBox.left), minOf(startBox.top, endBox.top)))
+                val br = hostCoords.localPositionOf(childCoords, Offset(maxOf(startBox.right, endBox.right), maxOf(startBox.bottom, endBox.bottom)))
+                minLeft = minOf(minLeft, tl.x, br.x)
+                maxRight = maxOf(maxRight, tl.x, br.x)
+                minTop = minOf(minTop, tl.y, br.y)
+                maxBottom = maxOf(maxBottom, tl.y, br.y)
+            }
+        }
+    }
+
+    val joined = slices.joinToString("\n").trim().takeIf { it.isNotEmpty() } ?: return null
+    val hasBounds = minLeft.isFinite() && maxRight.isFinite() && minTop.isFinite() && maxBottom.isFinite()
+    return ExtractedFloorSelection(
+        text = joined,
+        minLeftPx = if (hasBounds) minLeft else 0f,
+        maxRightPx = if (hasBounds) maxRight else 0f,
+        minTopPx = if (hasBounds) minTop else 0f,
+        maxBottomPx = if (hasBounds) maxBottom else 0f
+    )
+}
+
+@Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
+@Composable
+private fun FloorSelectionHost(
+    onSelectionChange: ((String?) -> Unit)?,
+    onQuoteAction: ((String) -> Unit)?,
+    content: @Composable () -> Unit
+) {
+    val palette = LocalPalette.current
+    val clipboard = LocalClipboardManager.current
+    val density = LocalDensity.current
+    val ownerToken = remember { Any() }
+    val activeOwner = LocalActiveSelectionOwner.current
+    var selection by remember {
+        mutableStateOf<androidx.compose.foundation.text.selection.Selection?>(null)
+    }
+    var isPointerPressed by remember(ownerToken) { mutableStateOf(false) }
+    var hostCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var hostWidthPx by remember { mutableIntStateOf(0) }
+    var pillWidthPx by remember { mutableIntStateOf(with(density) { 168.dp.roundToPx() }) }
+    val registrarRef = remember {
+        arrayOfNulls<androidx.compose.foundation.text.selection.SelectionRegistrarImpl>(1)
+    }
+    val latestCallback by rememberUpdatedState(onSelectionChange)
+    val latestQuoteAction by rememberUpdatedState(onQuoteAction)
+
+    LaunchedEffect(activeOwner?.value) {
+        if (activeOwner != null && activeOwner.value != ownerToken && selection != null) {
+            selection = null
+            latestCallback?.invoke(null)
+        }
+    }
+    DisposableEffect(ownerToken) {
+        onDispose {
+            if (activeOwner == null) {
+                if (selection != null) latestCallback?.invoke(null)
+            } else if (activeOwner.value == ownerToken) {
+                activeOwner.value = null
+                latestCallback?.invoke(null)
+            }
+        }
+    }
+
+    val extracted = remember(selection, hostCoords) {
+        extractMultiBlockFloorSelection(selection, registrarRef[0], hostCoords)
+    }
+    val activeSelectedText = extracted?.text
+
+    val pillAnchorOffset = remember(extracted, hostCoords, hostWidthPx, pillWidthPx, density) {
+        val sel = extracted ?: return@remember IntOffset.Zero
+        val pillHeightPx = with(density) { 40.dp.toPx() }
+        val aboveGapPx = with(density) { 10.dp.toPx() }
+        val belowHandleSafeGapPx = with(density) { if (isAndroidSelectionRuntime) 32.dp.toPx() else 8.dp.toPx() }
+        val safeTopWindowPx = with(density) { 96.dp.toPx() }
+        val minTopInWindow = hostCoords?.takeIf { it.isAttached }?.localToWindow(Offset(0f, sel.minTopPx))?.y
+            ?: sel.minTopPx
+        val yPx = if (minTopInWindow - pillHeightPx - aboveGapPx >= safeTopWindowPx) {
+            (sel.minTopPx - pillHeightPx - aboveGapPx).roundToInt()
+        } else {
+            (sel.maxBottomPx + belowHandleSafeGapPx).roundToInt()
+        }
+        val centerX = (sel.minLeftPx + sel.maxRightPx) * 0.5f
+        val maxX = (hostWidthPx - pillWidthPx).coerceAtLeast(0)
+        IntOffset((centerX - pillWidthPx * 0.5f).roundToInt().coerceIn(0, maxX), yPx)
+    }
+
+    val bodyContent: @Composable () -> Unit = {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .onGloballyPositioned { hostCoords = it }
+                .onSizeChanged { hostWidthPx = it.width }
+                .pointerInput(ownerToken) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                            isPointerPressed = ev.changes.any { it.pressed }
+                        }
+                    }
+                }
+        ) {
+            SelectionContainer(
+                selection = selection,
+                onSelectionChange = { next ->
+                    val hadSelection = selection != null
+                    selection = next
+                    val nextExtracted = extractMultiBlockFloorSelection(next, registrarRef[0], hostCoords)
+                    val selectedText = nextExtracted?.text
+                    if (selectedText != null) {
+                        activeOwner?.value = ownerToken
+                        latestCallback?.invoke(selectedText)
+                    } else if (hadSelection && (activeOwner == null || activeOwner.value == ownerToken)) {
+                        if (activeOwner?.value == ownerToken) activeOwner.value = null
+                        latestCallback?.invoke(null)
+                    }
+                }
+            ) {
+                registrarRef[0] = androidx.compose.foundation.text.selection.LocalSelectionRegistrar.current
+                    as? androidx.compose.foundation.text.selection.SelectionRegistrarImpl
+                content()
+            }
+
+            if (activeSelectedText != null && !isPointerPressed && latestQuoteAction != null) {
+                Popup(
+                    alignment = Alignment.TopStart,
+                    offset = pillAnchorOffset,
+                    properties = PopupProperties(focusable = false)
+                ) {
+                    val pillShape = RoundedCornerShape(20.dp)
+                    val pillBg = if (palette.isDark) Color(0xFF1E222B) else Color(0xFF1F2329)
+                    Row(
+                        modifier = Modifier
+                            .testTag("quote_and_reply_pill")
+                            .onSizeChanged { if (it.width > 0) pillWidthPx = it.width }
+                            .shadow(elevation = 8.dp, shape = pillShape, clip = false)
+                            .background(pillBg, pillShape)
+                            .border(0.6.dp, Color.White.copy(alpha = 0.14f), pillShape)
+                            .padding(horizontal = 4.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable {
+                                    val captured = activeSelectedText
+                                    selection = null
+                                    if (activeOwner?.value == ownerToken) activeOwner.value = null
+                                    latestCallback?.invoke(null)
+                                    latestQuoteAction?.invoke(captured)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = LinDoIcons.Quote,
+                                contentDescription = null,
+                                modifier = Modifier.size(13.dp),
+                                tint = palette.brandGold
+                            )
+                            Text(
+                                text = LinDoReaderCopy.QUOTE_AND_REPLY_PILL.text,
+                                fontSize = 12.5.sp,
+                                lineHeight = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(0.6.dp)
+                                .height(14.dp)
+                                .background(Color.White.copy(alpha = 0.18f))
+                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable {
+                                    clipboard.setText(AnnotatedString(activeSelectedText))
+                                    selection = null
+                                    if (activeOwner?.value == ownerToken) activeOwner.value = null
+                                    latestCallback?.invoke(null)
+                                }
+                                .padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = LinDoIcons.FaClone,
+                                contentDescription = null,
+                                modifier = Modifier.size(11.5.dp),
+                                tint = Color.White.copy(alpha = 0.85f)
+                            )
+                            Text(
+                                text = LinDoCommonCopy.COPY.text,
+                                fontSize = 12.2.sp,
+                                lineHeight = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color.White.copy(alpha = 0.92f),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (onQuoteAction != null) {
+        CompositionLocalProvider(LocalTextToolbar provides NoOpQuoteTextToolbar, content = bodyContent)
+    } else {
+        bodyContent()
+    }
+}
 
 // Compose exposes selection offsets through its controlled container on the pinned runtime.
 @Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
@@ -497,31 +818,38 @@ internal fun PostRichContent(
     tocHeadingStartIndex: Int? = null
 ) {
     val existingSelectionOwner = LocalActiveSelectionOwner.current
+    val insideFloorSelectionHost = LocalInsideFloorSelectionHost.current
     val effectiveQuoteAction = onQuoteSelection ?: LocalOnQuoteSelectedText.current
     val effectiveJumpAction = onJumpToFloorNumber ?: LocalOnJumpToFloorNumber.current
     val existingWideGallery = LocalPostWideImageGallery.current
     val rootWideGallery = remember(nodes, existingWideGallery) {
         existingWideGallery ?: collectAllImagesFromPostNodes(nodes)
     }
-    if (existingSelectionOwner == null) {
-        val rootSelectionOwner = remember { mutableStateOf<Any?>(null) }
+    if (!insideFloorSelectionHost) {
+        val rootSelectionOwner = existingSelectionOwner ?: remember { mutableStateOf<Any?>(null) }
         val effectiveStartIndex = tocHeadingStartIndex ?: if (registerTocHeadings) 0 else null
         CompositionLocalProvider(
             LocalActiveSelectionOwner provides rootSelectionOwner,
+            LocalInsideFloorSelectionHost provides true,
             LocalOnQuoteSelectedText provides effectiveQuoteAction,
             LocalOnJumpToFloorNumber provides effectiveJumpAction,
             LocalPostWideImageGallery provides rootWideGallery
         ) {
-            PostRichContentBody(
-                nodes = nodes,
-                palette = palette,
-                onOpenLink = onOpenLink,
-                originalUrl = originalUrl,
-                postId = postId,
+            FloorSelectionHost(
                 onSelectionChange = onSelectionChange,
-                onRequestLogin = onRequestLogin,
-                tocHeadingStartIndex = effectiveStartIndex
-            )
+                onQuoteAction = effectiveQuoteAction
+            ) {
+                PostRichContentBody(
+                    nodes = nodes,
+                    palette = palette,
+                    onOpenLink = onOpenLink,
+                    originalUrl = originalUrl,
+                    postId = postId,
+                    onSelectionChange = onSelectionChange,
+                    onRequestLogin = onRequestLogin,
+                    tocHeadingStartIndex = effectiveStartIndex
+                )
+            }
         }
     } else {
         CompositionLocalProvider(
@@ -596,16 +924,20 @@ private fun PostRichContentBody(
             is PostBlockNode.Spoiler -> {
                 var revealed by remember(node) { mutableStateOf(false) }
                 Column {
-                    TextButton(onClick = { revealed = !revealed }) {
-                        Text(
-                            if (revealed) LinDoReaderCopy.COLLAPSE_SPOILER.text else LinDoReaderCopy.REVEAL_SPOILER.text,
-                            color = palette.inkSecondary
-                        )
+                    DisableSelection {
+                        TextButton(onClick = { revealed = !revealed }) {
+                            Text(
+                                if (revealed) LinDoReaderCopy.COLLAPSE_SPOILER.text else LinDoReaderCopy.REVEAL_SPOILER.text,
+                                color = palette.inkSecondary
+                            )
+                        }
                     }
                     if (revealed) PostRichContent(node.children, palette, onOpenLink, originalUrl, postId, onSelectionChange, onRequestLogin)
                 }
             }
-            is PostBlockNode.Poll -> NativePostPoll(node, palette, postId, originalUrl, onOpenLink, onRequestLogin)
+            is PostBlockNode.Poll -> DisableSelection {
+                NativePostPoll(node, palette, postId, originalUrl, onOpenLink, onRequestLogin)
+            }
 
             is PostBlockNode.QuoteBlock -> {
                 val onJumpFloor = LocalOnJumpToFloorNumber.current
@@ -642,6 +974,7 @@ private fun PostRichContentBody(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     if (headerLabel != null || quoteFloorNum != null) {
+                        DisableSelection {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -720,6 +1053,7 @@ private fun PostRichContentBody(
                                         .padding(horizontal = 4.dp, vertical = 1.dp)
                                 )
                             }
+                        }
                         }
                     }
                     CompositionLocalProvider(LocalInQuoteBlock provides true) {
@@ -818,6 +1152,7 @@ private fun PostRichContentBody(
                             .background(palette.subtleSurface)
                             .border(0.5.dp, palette.hairline, RoundedCornerShape(8.dp))
                     ) {
+                        DisableSelection {
                         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(node.language.ifBlank { "text" }, Modifier.weight(1f), color = palette.inkSecondary, fontSize = 12.sp)
                             if (isMermaid) {
@@ -835,18 +1170,15 @@ private fun PostRichContentBody(
                                 Text(if (copied) LinDoCommonCopy.COPIED.text else LinDoReaderCopy.COPY_CODE.text, color = palette.activeChipText)
                             }
                         }
-                        var codeLayoutResult by remember(node.code) { mutableStateOf<TextLayoutResult?>(null) }
-                        SelectablePostText(node.code, onSelectionChange, codeLayoutResult) {
-                            Text(
-                                text = highlightedCode,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 13.sp,
-                                lineHeight = 20.sp,
-                                color = palette.inkPrimary,
-                                onTextLayout = { codeLayoutResult = it },
-                                modifier = Modifier.horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
-                            )
                         }
+                        Text(
+                            text = highlightedCode,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 13.sp,
+                            lineHeight = 20.sp,
+                            color = palette.inkPrimary,
+                            modifier = Modifier.horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+                        )
                     }
                 }
             }
@@ -885,15 +1217,17 @@ private fun PostRichContentBody(
                         .background(palette.subtleSurface, RoundedCornerShape(8.dp))
                         .padding(8.dp)
                 ) {
-                    TextButton(onClick = { expanded = !expanded }, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Icon(
-                            imageVector = if (expanded) LinDoIcons.ChevronDown else LinDoIcons.ChevronRight,
-                            contentDescription = null,
-                            tint = palette.inkSecondary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(node.title, color = palette.inkPrimary)
+                    DisableSelection {
+                        TextButton(onClick = { expanded = !expanded }, modifier = Modifier.heightIn(min = 48.dp)) {
+                            Icon(
+                                imageVector = if (expanded) LinDoIcons.ChevronDown else LinDoIcons.ChevronRight,
+                                contentDescription = null,
+                                tint = palette.inkSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(node.title, color = palette.inkPrimary)
+                        }
                     }
                     if (expanded) {
                         val fallbackNodes = if (node.innerText.isNotBlank()) listOf(PostBlockNode.Paragraph(node.innerText)) else emptyList()
@@ -1455,6 +1789,7 @@ private fun PostRichContentBody(
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                DisableSelection {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         text = platformCopy("数学公式", "công thức toán học"),
@@ -1476,17 +1811,16 @@ private fun PostRichContentBody(
                                             .padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
                                 }
-                                SelectionContainer {
-                                    Text(
-                                        text = formattedMath,
-                                        color = palette.inkPrimary,
-                                        fontFamily = FontFamily.Serif,
-                                        fontStyle = FontStyle.Italic,
-                                        fontSize = 15.5.sp,
-                                        lineHeight = 23.sp,
-                                        modifier = Modifier.horizontalScroll(rememberScrollState())
-                                    )
                                 }
+                                Text(
+                                    text = formattedMath,
+                                    color = palette.inkPrimary,
+                                    fontFamily = FontFamily.Serif,
+                                    fontStyle = FontStyle.Italic,
+                                    fontSize = 15.5.sp,
+                                    lineHeight = 23.sp,
+                                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                                )
                             }
                             if (showMathSheet) {
                                 AcademicPreviewDialog(
@@ -1524,14 +1858,12 @@ private fun PostRichContentBody(
                                 if (node.label.isNotBlank() && node.label != LinDoReaderCopy.INTERACTIVE_CONTENT_SENTINEL.text) {
                                     Text(node.label, color = palette.inkPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
                                 }
-                                SelectionContainer {
-                                    Text(
-                                        node.text,
-                                        color = if (inQuote) palette.inkSecondary else palette.inkBody,
-                                        fontSize = 14.sp,
-                                        lineHeight = 20.sp
-                                    )
-                                }
+                                Text(
+                                    node.text,
+                                    color = if (inQuote) palette.inkSecondary else palette.inkBody,
+                                    fontSize = 14.sp,
+                                    lineHeight = 20.sp
+                                )
                             }
                         }
                     }

@@ -83,7 +83,7 @@ export function ShortcutGuide({ platform, keepOpenTopics, mouseSideButtonToggleF
         {group("我的", [
           ["提交问题与建议", [mod, "Enter"]],
           ["调整导航或发现页顺序", ["↑", "/", "↓"], "在「我的 → 导航与交互」展开排序项后使用"],
-          ["粘贴登录口令或二维码", [mod, "V"], "在「登录二维码」的「口令 / 识图」中使用"],
+          ["粘贴登录口令或二维码", [mod, "V"], "在「二维码 / 口令登录」中使用"],
         ])}
       </div>
       <div className="space-y-5">

@@ -48,7 +48,11 @@ internal class StartupClearance {
 internal fun sessionCookiesForRestore(browserCookies: String, savedCookies: String): String {
     fun pairs(raw: String) = raw.split(';').mapNotNull {
         val pair = it.trim(); val split = pair.indexOf('=')
-        if (split <= 0) null else pair.substring(0, split) to pair.substring(split + 1)
+        if (split <= 0) return@mapNotNull null
+        val name = pair.substring(0, split).trim()
+        val value = pair.substring(split + 1).trim()
+        // An empty or placeholder duplicate must not shadow a rotated browser token.
+        if (name == "_t" && (value.isBlank() || value == "demo_session_token")) null else name to value
     }.toMap()
     val live = pairs(browserCookies).toMutableMap()
     if (live["_t"].isNullOrBlank() || live["_t"] == "demo_session_token") {

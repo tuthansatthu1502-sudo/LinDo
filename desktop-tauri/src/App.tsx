@@ -5,7 +5,17 @@ import { ShortcutGuide } from "./components/ShortcutGuide";
 import { BetaUpdateConfirmModal } from "./components/SecondaryScreens";
 import { chooseResumeFloor, createTopicPositions } from "./lib/topicResume";
 import { MascotIllustration } from "./components/MascotIllustration";
-import { normalizeThemeStyle, resolveUiVisualMode, UiVisualModeProvider } from "./lib/uiVisualMode";
+import {
+  DesktopAppIconProvider,
+  normalizeThemeStyle,
+  resolveUiVisualMode,
+  UiVisualModeProvider,
+} from "./lib/uiVisualMode";
+import {
+  DEFAULT_DESKTOP_APP_ICON,
+  normalizeDesktopAppIcon,
+  renderDesktopAppIconPngBase64,
+} from "./lib/appIcons";
 import { ChatPane, ChatWorkspace } from "./components/ChatWorkspace";
 import { CommunityPanel } from "./components/CommunityPanel";
 import { recordApp, type CommunityRoute } from "./lib/communityTools";
@@ -22,12 +32,13 @@ import { LinDoIcons } from "./components/LinDoIcons";
 import { ensureGlobalImeTracking, isImeComposingEvent, matchesShortcutCode, matchesShortcutKey } from "./lib/imeGuard";
 import type {
   CategoryMeta,
-  ChallengeLoopHintEvent,
   ComposerLaunchRequest,
   CustomTopDateRange,
+  DefaultFeedSortPref,
   DesktopUpdateInfo,
   FeedSort,
   GrantedBadge,
+  LatestFeedSubFilter,
   LocalDraftRecord,
   MainTab,
   PinnedTopicRecord,
@@ -37,6 +48,7 @@ import type {
   ReaderPaperMode,
   ReaderWidthMode,
   SavedAccountEntry,
+  SiteWindowRescueEvent,
   TopPeriod,
   TopicDetailModel,
   TopicSummary,
@@ -51,7 +63,6 @@ import {
   clearExpiredNoticeInRust,
   deleteCloudDraft,
   deleteLocalDraftInRust,
-  dismissChallengeLoopHint,
   downloadAndInstallUpdateInRust,
   downloadAndOpenSiteAttachment,
   currentRecoveryEpoch,
@@ -79,7 +90,6 @@ import {
   normalizePinnedTopicList,
   openInAppForumPanel,
   openOrCreateDirectMessageChannel,
-  parseSessionUnreadCount,
   pauseAndDropPendingTimings,
   putCachedTopicDetail,
   recordConfirmedTopicFloorForNotifications,
@@ -91,7 +101,10 @@ import {
   savePinnedTopicsInRust,
   savePreferencesToRust,
   setApiDarkTheme,
-  setUnreadBadgeInRust,
+  setDesktopAppIcon,
+  seedForumBadges,
+  subscribeForumBadges,
+  getForumBadges,
   setChatBadgeInRust,
   siteVerify,
   SiteError,
@@ -99,6 +112,7 @@ import {
   type InteractiveVerifyOptions,
   startBrowserOneClickAuth,
   switchSavedAccount,
+  switchToForceDirectAndRetrySiteWindow,
   triggerInteractiveVerifyOnce,
 } from "./lib/api";
 import {
@@ -207,18 +221,37 @@ const DEFAULT_PREFS: UserPreferences = {
   floatingRefreshYRatio: FLOATING_REFRESH_DEFAULT_Y_RATIO,
   multiTabBrowserClickMode: false,
   pendingFeedNewTopicsOnly: false,
+  defaultFeedSort: "latest",
   enhanceReading: false,
   readerFontFamily: "sans",
   readerFontStep: 0,
   readerWidthMode: "standard",
   readerPaperMode: "theme",
-  echRoutingMode: "smart_auto",
+  echRoutingMode: "ech_force_direct",
+  echDefaultDirectV71Migrated: true,
+  appIcon: DEFAULT_DESKTOP_APP_ICON,
 };
 
 function sanitizeSplitFraction(value: unknown): number {
   const numeric = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(numeric)) return DEFAULT_PREFS.splitFraction;
   return Math.min(0.75, Math.max(0.24, numeric));
+}
+
+export function normalizeDefaultFeedSort(raw: unknown): DefaultFeedSortPref {
+  const clean = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (clean === "hot" || clean === "new" || clean === "unread" || clean === "follow") {
+    return clean;
+  }
+  return "latest";
+}
+
+export function resolveInitialFeedSort(pref: unknown, isAuthorized: boolean): FeedSort {
+  const norm = normalizeDefaultFeedSort(pref);
+  if (!isAuthorized && (norm === "new" || norm === "unread" || norm === "follow")) {
+    return "latest";
+  }
+  return norm;
 }
 
 function normalizeUserPreferences(raw?: Partial<UserPreferences> | null): UserPreferences {
@@ -238,10 +271,12 @@ function normalizeUserPreferences(raw?: Partial<UserPreferences> | null): UserPr
   merged.compactAdjacentReplyQuote = true;
   merged.multiTabBrowserClickMode = Boolean(merged.multiTabBrowserClickMode);
   merged.pendingFeedNewTopicsOnly = Boolean(merged.pendingFeedNewTopicsOnly);
+  merged.defaultFeedSort = normalizeDefaultFeedSort(merged.defaultFeedSort);
   merged.enhanceReading = Boolean(merged.enhanceReading);
   merged.colorSchemePreset = normalizeColorSchemePreset(merged.colorSchemePreset);
   merged.readerFontFamily = normalizeReaderFontFamily(merged.readerFontFamily);
   merged.readerFontStep = clampReaderFontStep(merged.readerFontStep);
+  merged.appIcon = normalizeDesktopAppIcon(merged.appIcon);
   merged.readerWidthMode = normalizeReaderWidthMode(merged.readerWidthMode);
   merged.readerPaperMode = normalizeReaderPaperMode(merged.readerPaperMode);
   return merged;
@@ -361,9 +396,8 @@ export const App: React.FC = () => {
     () => new Set(pinnedTopics.map((item) => item.topicId)),
     [pinnedTopics]
   );
-  const [unreadCount, setUnreadCount] = useState(0);
-  const unreadCountRef = useRef(0);
-  unreadCountRef.current = unreadCount;
+  const { notifications, privateMessages } = React.useSyncExternalStore(subscribeForumBadges, getForumBadges);
+  const unreadCount = notifications + privateMessages;
   const [notifRefreshNonce, setNotifRefreshNonce] = useState(0);
   const [messagesTabTapNonce, setMessagesTabTapNonce] = useState(0);
   const [discoverManualRefreshNonce, setDiscoverManualRefreshNonce] = useState(0);
@@ -389,6 +423,9 @@ export const App: React.FC = () => {
   const categoriesRef = useRef(categories);
   categoriesRef.current = categories;
   const [currentSort, setCurrentSort] = useState<FeedSort>("latest");
+  const [latestSubFilter, setLatestSubFilter] = useState<LatestFeedSubFilter>("activity");
+  const latestFeedOrder: "created" | undefined =
+    currentSort === "latest" && latestSubFilter !== "activity" ? "created" : undefined;
   const [topPeriod, setTopPeriod] = useState<TopPeriod>("daily");
   const [customTopUiOpen, setCustomTopUiOpen] = useState(false);
   const [customTopAppliedRange, setCustomTopAppliedRange] = useState<CustomTopDateRange | null>(null);
@@ -423,11 +460,13 @@ export const App: React.FC = () => {
     currentSort === "latest" && preferences.pendingFeedNewTopicsOnly === true;
   const pendingNewCount = useMemo(
     () =>
-      countEffectivePendingTopics(pendingFeed, topics, {
-        newTopicsOnly: pendingNewTopicsOnlyActive,
-        baselineMaxTopicId,
-      }),
-    [pendingFeed, topics, pendingNewTopicsOnlyActive, baselineMaxTopicId]
+      currentSort === "latest" && latestSubFilter !== "activity"
+        ? 0
+        : countEffectivePendingTopics(pendingFeed, topics, {
+            newTopicsOnly: pendingNewTopicsOnlyActive,
+            baselineMaxTopicId,
+          }),
+    [pendingFeed, topics, pendingNewTopicsOnlyActive, baselineMaxTopicId, currentSort, latestSubFilter]
   );
 
   // Home topic reader state
@@ -726,13 +765,19 @@ export const App: React.FC = () => {
     viewingChat,
     currentTab === "MESSAGES"
   );
-  const messageBadgeCount = isAuthorized ? Math.max(0, unreadCount) + chatUnreadCount : 0;
+  const messageBadgeCount = isAuthorized ? unreadCount + chatUnreadCount : 0;
+  useEffect(() => {
+    if (isAuthorized) recordBreadcrumb("Unread", `rail=${messageBadgeCount} notifications=${notifications} pm=${privateMessages} chat=${chatUnreadCount}`);
+  }, [isAuthorized, messageBadgeCount, notifications, privateMessages, chatUnreadCount]);
   useEffect(() => {
     if (!communityOwner || switchingBusy) return;
     void setChatBadgeInRust(communityOwner, chatUnreadCount).catch(() => {});
   }, [communityOwner, chatUnreadCount, switchingBusy]);
   const [cfAttentionDismissed, setCfAttentionDismissed] = useState(false);
-  const [challengeLoopHint, setChallengeLoopHint] = useState<ChallengeLoopHintEvent | null>(null);
+  const [readingSyncVerifyNeeded, setReadingSyncVerifyNeeded] = useState(false);
+  const [readingSyncDismissed, setReadingSyncDismissed] = useState(false);
+  const [siteWindowRescue, setSiteWindowRescue] = useState<SiteWindowRescueEvent | null>(null);
+  const [rescueSwitching, setRescueSwitching] = useState(false);
   const [lastVerifiedAtMs, setLastVerifiedAtMs] = useState<number | null>(null);
   const lastFeedSyncedAtRef = useRef<number>(Date.now());
   const backgroundPollInFlightRef = useRef(false);
@@ -793,6 +838,7 @@ export const App: React.FC = () => {
         `readerCollapsed=${readerCollapsedRef.current}`,
         `floatingRefreshButton=${Boolean(p.floatingRefreshButton)}`,
         `enhanceReading=${Boolean(p.enhanceReading)}`,
+        `appIcon=${normalizeDesktopAppIcon(p.appIcon)}`,
         `pinnedCount=${pinnedTopicsRef.current.length}`,
       ].join(" · ");
     });
@@ -924,11 +970,13 @@ export const App: React.FC = () => {
       preferences.colorSchemePreset
     );
     document.documentElement.classList.toggle("lindo-hide-mascot", uiVisualMode.hideMascot);
+    document.documentElement.dataset.appIcon = normalizeDesktopAppIcon(preferences.appIcon);
   }, [
     isDark,
     preferences.themeOption,
     preferences.fontScale,
     preferences.colorSchemePreset,
+    preferences.appIcon,
     uiVisualMode.themeStyle,
     uiVisualMode.hideMascot,
   ]);
@@ -944,6 +992,55 @@ export const App: React.FC = () => {
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
   }, []);
+
+  const [hasBootstrapped, setHasBootstrapped] = useState(false);
+  const [appIconStatus, setAppIconStatus] = useState<{
+    error?: string | null;
+    appliedKey?: string | null;
+  }>({});
+  const lastSyncedNativeIconRef = useRef<string>("");
+
+  const applyDesktopIconAsset = useCallback(
+    async (
+      iconKey: string,
+      systemDarkNow: boolean,
+      targetPlatform: "macos" | "windows" | "linux"
+    ) => {
+      const normalized = normalizeDesktopAppIcon(iconKey);
+      if (normalized === DEFAULT_DESKTOP_APP_ICON) {
+        return setDesktopAppIcon(normalized, "");
+      }
+      const probeCanvas =
+        typeof document !== "undefined" ? document.createElement("canvas") : null;
+      const has2d = Boolean(probeCanvas?.getContext?.("2d"));
+      const pngBase64 = has2d
+        ? await renderDesktopAppIconPngBase64(normalized, {
+            systemDark: systemDarkNow,
+            platform: targetPlatform,
+          })
+        : "";
+      return setDesktopAppIcon(normalized, pngBase64);
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!hasBootstrapped) return;
+    const activeIcon = normalizeDesktopAppIcon(preferences.appIcon);
+    if (activeIcon === DEFAULT_DESKTOP_APP_ICON) {
+      lastSyncedNativeIconRef.current = `${activeIcon}|${systemPrefersDark}|${platform}`;
+      return;
+    }
+    const probeCanvas =
+      typeof document !== "undefined" ? document.createElement("canvas") : null;
+    if (!probeCanvas?.getContext?.("2d")) return;
+    const stamp = `${activeIcon}|${systemPrefersDark}|${platform}`;
+    if (lastSyncedNativeIconRef.current === stamp) return;
+    lastSyncedNativeIconRef.current = stamp;
+    void applyDesktopIconAsset(activeIcon, systemPrefersDark, platform).catch(
+      () => {}
+    );
+  }, [hasBootstrapped, preferences.appIcon, systemPrefersDark, platform, applyDesktopIconAsset]);
 
   useEffect(() => {
     let lastCommittedWidth = window.innerWidth;
@@ -1011,7 +1108,7 @@ export const App: React.FC = () => {
     } else if (!initial && !boot.isAuthorized && boot.state.expiredUsername != null) {
       guestTarget.current = undefined;
       setResumeAfterLogin(undefined);
-      setSelectedCategoryId(null);setSelectedTag(null);setCurrentSort("latest");
+      setSelectedCategoryId(null);setSelectedTag(null);setCurrentSort("latest");setLatestSubFilter("activity");
       setCurrentTab("HOME");setNarrowShowingReader(false);
     }
     browserLoginUntil.current = started + (boot.recentBrowserLoginMs ?? 0);
@@ -1032,6 +1129,7 @@ export const App: React.FC = () => {
       setBaselineMaxTopicId(0);
       setCustomTopUiOpen(false);
       setCustomTopAppliedRange(null);
+      setLatestSubFilter("activity");
       setProfileWorkbench(null);
       setProfileWorkbenchActivityFilter(undefined);
       setProfilePreviewDraft(null);
@@ -1072,6 +1170,8 @@ export const App: React.FC = () => {
       dispatchVerification({ type: "verified" });
       setLastVerifiedAtMs(null);
       setCfAttentionDismissed(false);
+      setReadingSyncVerifyNeeded(false);
+      setReadingSyncDismissed(false);
     }
     accountOwner.current = username;
     setPlatform(boot.platform);
@@ -1096,7 +1196,17 @@ export const App: React.FC = () => {
       setAuthStatusHint(null);
     }
     setSavedAccounts(boot.state.savedAccounts ?? []);
-    setPreferences(normalizeUserPreferences(boot.state.preferences));
+    const normalizedPrefs = normalizeUserPreferences(boot.state.preferences);
+    setPreferences(normalizedPrefs);
+    if (initial) {
+      setCurrentSort(
+        resolveInitialFeedSort(
+          normalizedPrefs.defaultFeedSort,
+          Boolean(boot.isAuthorized && boot.state.currentUser)
+        )
+      );
+    }
+    setHasBootstrapped(true);
     setReadFloors(boot.state.readFloors ?? {});
     setDrafts(boot.state.drafts ?? {});
     const normalizedPins = normalizePinnedTopicList(boot.state.pinnedTopics ?? []);
@@ -1163,7 +1273,7 @@ export const App: React.FC = () => {
         }
       );
     }
-    setUnreadCount(boot.state.unreadNotifications ?? 0);
+    seedForumBadges(username, boot.state.unreadNotifications ?? 0);
     setBootstrapped(true);
     return boot;
   }, []);
@@ -1236,6 +1346,7 @@ export const App: React.FC = () => {
               categoryId: catId,
               tag: tg,
               topPeriod: period,
+              order: sort === "latest" ? latestFeedOrder : undefined,
               username: currentUser?.username,
               bypassShortCache: opts?.bypassShortCache ?? (sort === "new" || sort === "unread"),
             });
@@ -1274,7 +1385,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [currentSort, topPeriod, customTopAppliedRange, selectedCategoryId, selectedTag, currentUser?.username]
+    [currentSort, latestFeedOrder, topPeriod, customTopAppliedRange, selectedCategoryId, selectedTag, currentUser?.username]
   );
 
   const launchOrAppendComposer = useCallback((req: ComposerLaunchRequest) => {
@@ -1350,14 +1461,7 @@ export const App: React.FC = () => {
   }, [drafts]);
 
   const handleFloorSeen = useCallback((tid: number, floor: number) => {
-    const cleared = recordConfirmedTopicFloorForNotifications(tid, floor);
-    if (cleared > 0) {
-      setUnreadCount((prev) => {
-        const next = Math.max(0, prev - cleared);
-        setUnreadBadgeInRust(next).catch(() => {});
-        return next;
-      });
-    }
+    recordConfirmedTopicFloorForNotifications(tid, floor);
     setReadFloors((prev) => {
       const old = prev[String(tid)] ?? 0;
       if (floor <= old) return prev;
@@ -2349,20 +2453,6 @@ export const App: React.FC = () => {
     [navigateTopicLinkInReader, isDark, isAuthorized, requestGuestLogin, communityOwner, setCommunity, openFeature]
   );
 
-  const handleDecrementUnread = useCallback(() => {
-    setUnreadCount((prev) => {
-      const next = Math.max(0, prev - 1);
-      setUnreadBadgeInRust(next).catch(() => {});
-      return next;
-    });
-  }, []);
-
-  const handleSyncUnreadCount = useCallback((next: number) => {
-    const clamped = Math.max(0, next);
-    setUnreadCount(clamped);
-    setUnreadBadgeInRust(clamped).catch(() => {});
-  }, []);
-
   const persistPinnedTopics = useCallback((next: PinnedTopicRecord[]) => {
     const normalized = normalizePinnedTopicList(next);
     pinnedTopicsRef.current = normalized;
@@ -2870,6 +2960,8 @@ export const App: React.FC = () => {
         listen<{ refreshBlocked?: boolean } | null>("lindo://verified", ({ payload }) => {
           dispatchVerification({ type: "verified" });
           setCfAttentionDismissed(false);
+          setReadingSyncVerifyNeeded(false);
+          setReadingSyncDismissed(false);
           resumeTimingsAfterVerify();
           // When manualVerifyInFlight is active, handleTriggerVerify owns setLastVerifiedAtMs,
           // view recovery, and draining queued mark-reads/timings AFTER siteVerify clears caches.
@@ -2915,14 +3007,21 @@ export const App: React.FC = () => {
           dispatchVerification({ type: "attention", needed });
           if (needed) setCfAttentionDismissed(false);
         }),
-        listen("lindo://cf-origin-without-challenge", () => {
-          setGlobalNotice("已连接到站点，本轮没有可完成的安全验证");
+        listen<boolean>("lindo://reading-sync-verify-needed", (ev) => {
+          const needed = Boolean(ev.payload);
+          setReadingSyncVerifyNeeded(needed);
+          if (needed) setReadingSyncDismissed(false);
         }),
-        listen<ChallengeLoopHintEvent>("lindo://challenge-loop-hint", (ev) => {
+        listen("lindo://cf-origin-without-challenge", () => {
+          setGlobalNotice("已连接到站点");
+        }),
+        listen<SiteWindowRescueEvent>("lindo://site-window-rescue", (ev) => {
           if (ev.payload?.visible) {
-            setChallengeLoopHint(ev.payload);
+            setSiteWindowRescue(ev.payload);
+            setRescueSwitching(false);
           } else {
-            setChallengeLoopHint(null);
+            setSiteWindowRescue(null);
+            setRescueSwitching(false);
           }
         }),
         listen<VerifyPillEvent>("lindo://verify-pill", ({ payload }) => {
@@ -3066,7 +3165,7 @@ export const App: React.FC = () => {
     if (nextUnread <= 0) return;
     const cachedUnread = getShortCachedUnreadCount();
     if (nextUnread > prevUnread || (cachedUnread !== null && cachedUnread < nextUnread)) {
-      invalidateNotificationShortCache();
+      if (cachedUnread !== nextUnread) invalidateNotificationShortCache();
       setNotifRefreshNonce((n) => n + 1);
     }
   }, []);
@@ -3087,18 +3186,17 @@ export const App: React.FC = () => {
     lastUnreadSyncAtRef.current = Date.now();
     if (performance.now() < browserLoginUntil.current) return;
     let cancelled = false;
+    const prevUnread = getForumBadges().notifications;
     refreshCurrentUserSession(() => !cancelled)
-      .then(({ profile, unread }) => {
+      .then(({ profile }) => {
         if (cancelled) return;
         lastUnreadSyncAtRef.current = Date.now();
         if (profile) {
-          const prevUnread = unreadCountRef.current;
           initialSessionSyncedAccountRef.current = profile.username;
           setHomeReadyAccount(profile.username);
           setIsAuthorized(true);
           setCurrentUser(profile);
-          setUnreadCount(unread);
-          signalUnreadNotificationsRefresh(prevUnread, unread);
+          signalUnreadNotificationsRefresh(prevUnread, getForumBadges().notifications);
         }
       })
       .catch(() => {});
@@ -3187,6 +3285,7 @@ export const App: React.FC = () => {
   const feedPollCtxRef = useRef({
     currentTab,
     currentSort,
+    latestSubFilter,
     selectedCategoryId,
     selectedTag,
     topics,
@@ -3200,6 +3299,7 @@ export const App: React.FC = () => {
   feedPollCtxRef.current = {
     currentTab,
     currentSort,
+    latestSubFilter,
     selectedCategoryId,
     selectedTag,
     topics,
@@ -3221,6 +3321,7 @@ export const App: React.FC = () => {
         now < schedule.resumeAt || now < schedule.retryAt || now - lastSync < 60_000) return;
     if (
       ctx.currentTab !== "HOME" ||
+      (ctx.currentSort === "latest" && ctx.latestSubFilter !== "activity") ||
       (ctx.currentSort !== "latest" &&
         ctx.currentSort !== "new" &&
         ctx.currentSort !== "unread")
@@ -3307,15 +3408,14 @@ export const App: React.FC = () => {
       }
       unreadSyncInFlightRef.current = true;
       try {
+        const prevUnread = getForumBadges().notifications;
         const me = await refreshCurrentUserSession(() => owner === messageSyncOwner.current);
         if (owner !== messageSyncOwner.current) return;
         lastUnreadSyncAtRef.current = Date.now();
         unreadSyncConsecutiveFailuresRef.current = 0;
         unreadSyncRetryAtRef.current = 0;
         if (me.profile) {
-          const prevUnread = unreadCountRef.current;
-          setUnreadCount(me.unread);
-          signalUnreadNotificationsRefresh(prevUnread, me.unread);
+          signalUnreadNotificationsRefresh(prevUnread, getForumBadges().notifications);
         }
       } catch (err) {
         if (owner !== messageSyncOwner.current) return;
@@ -3381,30 +3481,16 @@ export const App: React.FC = () => {
     if (!inMainApp || !isAuthorized || !homeReady || !currentUser?.userId) return;
     const unsubNotif = discourseMessageBus.subscribe(
       `/notification/${currentUser.userId}`,
-      (data) => {
+      () => {
+        // Push totals can describe a read we have already applied locally.
         invalidateNotificationShortCache();
-        const hasUnreadField =
-          data &&
-          typeof data === "object" &&
-          ("unread_notifications" in data ||
-            "unread_high_priority_notifications" in data ||
-            "all_unread_notifications_count" in data ||
-            "unread_private_messages" in data);
-        if (hasUnreadField) {
-          const nextUnread = parseSessionUnreadCount(data);
-          const prevUnread = unreadCountRef.current;
-          setUnreadCount(nextUnread);
-          setUnreadBadgeInRust(nextUnread).catch(() => {});
-          signalUnreadNotificationsRefresh(prevUnread, nextUnread);
-        } else {
-          void syncUnreadNotificationsSilently({ force: true });
-        }
+        void syncUnreadNotificationsSilently({ force: true });
       }
     );
     return () => {
       unsubNotif();
     };
-  }, [inMainApp, isAuthorized, homeReady, currentUser?.userId, syncUnreadNotificationsSilently, signalUnreadNotificationsRefresh]);
+  }, [inMainApp, isAuthorized, homeReady, currentUser?.userId, syncUnreadNotificationsSilently]);
 
   // Leave the first seconds after resume to visible reads. A simultaneous
   // interval or HOME event goes through the same freshness and retry checks.
@@ -3556,10 +3642,15 @@ export const App: React.FC = () => {
       }
       feedLoadedOnceRef.current = false;
       recordBreadcrumb("UI", `filterSort(${nextSort})`);
+      setLatestSubFilter("activity");
       setCurrentSort(nextSort);
     },
     [currentSort, pendingNewCount, applyPendingNewTopicsNow, loadFeed]
   );
+
+  const handleSelectLatestSubFilter = useCallback((next: LatestFeedSubFilter) => {
+    setLatestSubFilter((prev) => (prev === next ? prev : next));
+  }, []);
 
   const handleSelectTopPeriod = useCallback((period: TopPeriod) => {
     setCustomTopUiOpen(false);
@@ -4123,6 +4214,7 @@ export const App: React.FC = () => {
             categoryId: selectedCategoryId,
             tag: selectedTag,
             topPeriod,
+            order: currentSort === "latest" ? latestFeedOrder : undefined,
             username: currentUser?.username,
           });
       if (generation !== feedGenerationRef.current) return;
@@ -4153,6 +4245,7 @@ export const App: React.FC = () => {
     feedLoading,
     feedPage,
     currentSort,
+    latestFeedOrder,
     customTopAppliedRange,
     selectedCategoryId,
     selectedTag,
@@ -4210,6 +4303,30 @@ export const App: React.FC = () => {
       savePreferencesToRust(next).catch(() => {});
     },
     [preferences, systemPrefersDark]
+  );
+
+  const handleSelectAppIcon = useCallback(
+    async (nextIconKey: string) => {
+      const normalized = normalizeDesktopAppIcon(nextIconKey);
+      const nextPrefs: UserPreferences = {
+        ...preferencesRef.current,
+        appIcon: normalized,
+      };
+      preferencesRef.current = nextPrefs;
+      setPreferences(nextPrefs);
+      setAppIconStatus({});
+      try {
+        lastSyncedNativeIconRef.current = `${normalized}|${systemPrefersDark}|${platform}`;
+        await applyDesktopIconAsset(normalized, systemPrefersDark, platform);
+        setAppIconStatus({ appliedKey: normalized, error: null });
+      } catch (err) {
+        setAppIconStatus({
+          appliedKey: null,
+          error: extractTauriErrorMessage(err, "切换图标失败，请重试"),
+        });
+      }
+    },
+    [applyDesktopIconAsset, platform, systemPrefersDark]
   );
 
   const toggleDarkPref = useCallback(() => {
@@ -4893,6 +5010,7 @@ export const App: React.FC = () => {
 
   return (
     <UiVisualModeProvider value={uiVisualMode}>
+    <DesktopAppIconProvider value={normalizeDesktopAppIcon(preferences.appIcon)}>
     <WindowsWindowControls enabled={platform === "windows"} />
     <div
       className="relative flex h-screen w-screen overflow-hidden"
@@ -4954,6 +5072,7 @@ export const App: React.FC = () => {
             hasUpdate={Boolean(updateInfo?.hasUpdate)}
             isMacos={platform === "macos"}
             cfAttentionNeeded={cfAttentionNeeded && !cfAttentionDismissed}
+            readingSyncVerifyNeeded={isAuthorized && readingSyncVerifyNeeded && !readingSyncDismissed}
             connectionPending={connectionPending}
             verifyActive={verifyActive}
             pinnedTopics={pinnedTopics}
@@ -4971,7 +5090,14 @@ export const App: React.FC = () => {
             }}
             onUnpinTopic={unpinTopic}
             onMovePinnedTopic={movePinnedTopic}
-            onTriggerVerify={() => { void handleTriggerVerify({ source: "sidebar" }); }}
+            onTriggerVerify={() => {
+              if (!cfAttentionNeeded && readingSyncVerifyNeeded) {
+                setReadingSyncVerifyNeeded(false);
+                void handleTriggerVerify({ source: "sidebar", forceRefresh: true });
+              } else {
+                void handleTriggerVerify({ source: "sidebar" });
+              }
+            }}
             onJumpToLatestMessage={() => setMessageJumpNonce((n) => n + 1)}
             onSelectTab={(tab) => {
               if (tab === currentTab) {
@@ -5098,6 +5224,9 @@ export const App: React.FC = () => {
                 knownTopics={topics}
                 onUpdatePreferences={updatePreferences}
                 onToggleDark={toggleDarkPref}
+                systemDark={systemPrefersDark}
+                onSelectAppIcon={handleSelectAppIcon}
+                appIconStatus={appIconStatus}
                 onRequestLogin={() =>
                   requestGuestLogin(
                     PROFILE_GUEST_LOGIN_PROMPT.title,
@@ -5279,7 +5408,8 @@ export const App: React.FC = () => {
                       isDark={isDark}
                       currentUser={currentUser}
                       selectedTopicId={viewingChat ? null : msgSummary?.id ?? null}
-                      unreadCount={unreadCount}
+                      unreadCount={notifications}
+                      pmUnreadCount={privateMessages}
                       chatUnread={chatUnread}
                       chatUnreadCount={chatUnreadCount}
                       pmRefreshNonce={pmRefreshNonce}
@@ -5303,12 +5433,6 @@ export const App: React.FC = () => {
                         setMsgReaderHistory([]);
                         openMessageTopicById(tid, title, postNum, true, Boolean(opts?.focusFooter));
                       }}
-                      onUnreadCleared={() => {
-                        setUnreadCount(0);
-                        setUnreadBadgeInRust(0).catch(() => {});
-                      }}
-                      onDecrementUnread={handleDecrementUnread}
-                      onSyncUnreadCount={handleSyncUnreadCount}
                       onInspectUser={(uname) => setInspectedUsername(uname)}
                       onInspectBadge={(b) => setInspectedBadge(b)}
                       onOpenAuth={() =>
@@ -5398,6 +5522,8 @@ export const App: React.FC = () => {
                       topics={topics}
                       categories={categories}
                       currentSort={currentSort}
+                      latestSubFilter={latestSubFilter}
+                      onSelectLatestSubFilter={handleSelectLatestSubFilter}
                       topPeriod={topPeriod}
                       selectedCategoryId={selectedCategoryId}
                       selectedTag={selectedTag}
@@ -5736,7 +5862,8 @@ export const App: React.FC = () => {
                 isDark={isDark}
                 currentUser={currentUser}
                 selectedTopicId={null}
-                unreadCount={unreadCount}
+                unreadCount={notifications}
+                pmUnreadCount={privateMessages}
                 chatUnread={chatUnread}
                 chatUnreadCount={chatUnreadCount}
                 pmRefreshNonce={pmRefreshNonce}
@@ -5760,12 +5887,6 @@ export const App: React.FC = () => {
                   setHomeReaderHistory([]);
                   openTopicById(tid, title, postNum, true, Boolean(opts?.focusFooter));
                 }}
-                onUnreadCleared={() => {
-                  setUnreadCount(0);
-                  setUnreadBadgeInRust(0).catch(() => {});
-                }}
-                onDecrementUnread={handleDecrementUnread}
-                onSyncUnreadCount={handleSyncUnreadCount}
                 onInspectUser={(uname) => setInspectedUsername(uname)}
                 onInspectBadge={(b) => setInspectedBadge(b)}
                 onOpenAuth={() =>
@@ -5844,6 +5965,8 @@ export const App: React.FC = () => {
                 topics={topics}
                 categories={categories}
                 currentSort={currentSort}
+                latestSubFilter={latestSubFilter}
+                onSelectLatestSubFilter={handleSelectLatestSubFilter}
                 topPeriod={topPeriod}
                 selectedCategoryId={selectedCategoryId}
                 selectedTag={selectedTag}
@@ -6259,6 +6382,7 @@ export const App: React.FC = () => {
       {/* 跨端登录二维码弹窗 */}
       {showQrLoginModal && (
         <QrLoginModal
+          key={`${qrLoginInitialMode}-${isAuthorized}-${currentUser?.username}`}
           isAuthorized={isAuthorized}
           isDark={isDark}
           currentUser={currentUser}
@@ -6657,76 +6781,144 @@ export const App: React.FC = () => {
           </div>
         )}
 
-      {/* 代理出口频繁触发验证的轻量一次性引导卡（按网络签名 24h 可关闭，不打断浏览） */}
-      {challengeLoopHint?.visible && !authCompleting && !switchingBusy && (
-        <div
-          data-testid="challenge-loop-guidance"
-          className="fixed bottom-16 right-5 z-[46] w-[336px] max-w-[calc(100vw-2.5rem)] rounded-2xl p-3.5 shadow-xl"
-          style={{
-            backgroundColor: "color-mix(in srgb, var(--card-surface) 96%, transparent)",
-            backdropFilter: "blur(14px)",
-            WebkitBackdropFilter: "blur(14px)",
-            border: "0.5px solid var(--hairline)",
-            color: "var(--ink-primary)",
-          }}
-        >
-          <div className="flex items-start gap-2.5">
+      {/* 仅阅读计数连续硬挑战时的非打断轻胶囊（不触发全局后台暂停） */}
+      {inMainApp &&
+        !isWideLayout &&
+        isAuthorized &&
+        readingSyncVerifyNeeded &&
+        !readingSyncDismissed &&
+        !cfAttentionNeeded &&
+        !verification.pillVisible &&
+        !authCompleting &&
+        !switchingBusy && (
+          <div className="fixed bottom-5 right-5 z-[45] flex items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="reading-sync-verify-pill"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setReadingSyncVerifyNeeded(false);
+                void handleTriggerVerify({ source: "pill", forceRefresh: true });
+              }}
+              title="阅读计数同步受阻，点击刷新安全确认"
+              className="lindo-interactive group flex w-max whitespace-nowrap items-center gap-2 rounded-full px-3.5 py-1.5 shadow-lg transition-[background-color,color,border-color,opacity] duration-150 cursor-pointer"
+              style={{
+                backgroundColor: "color-mix(in srgb, var(--card-surface) 92%, transparent)",
+                backdropFilter: "blur(12px)",
+                WebkitBackdropFilter: "blur(12px)",
+                border: "0.5px solid var(--hairline)",
+                color: "var(--ink-primary)",
+              }}
+            >
+              <span
+                className="h-2 w-2 rounded-full shrink-0"
+                style={{ backgroundColor: "var(--brand-gold)" }}
+              />
+              <span className="text-[12px] font-medium" style={{ color: "var(--ink-primary)" }}>
+                阅读计数受阻 · 去验证
+              </span>
+              <LinDoIcons.ChevronRight
+                size={12.5}
+                className="opacity-65 group-hover:opacity-100 transition-opacity"
+                style={{ color: "var(--ink-tertiary)" }}
+              />
+            </button>
+            <button
+              type="button"
+              data-testid="reading-sync-verify-dismiss"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setReadingSyncDismissed(true)}
+              aria-label="忽略阅读计数提示"
+              className="lindo-interactive flex h-[31px] w-[31px] items-center justify-center rounded-full shadow-lg transition-[background-color,color,border-color,opacity] duration-150 cursor-pointer hover:opacity-90"
+              style={{
+                backgroundColor: "color-mix(in srgb, var(--card-surface) 92%, transparent)",
+                backdropFilter: "blur(12px)",
+                WebkitBackdropFilter: "blur(12px)",
+                border: "0.5px solid var(--hairline)",
+                color: "var(--ink-secondary)",
+              }}
+            >
+              <LinDoIcons.Close size={13.5} />
+            </button>
+          </div>
+        )}
+
+      {/* 验证/登录/OTP 窗口检测到验证码连接被阻断时的极简救援条 */}
+      {siteWindowRescue?.visible &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            data-testid="site-window-rescue-card"
+            className="fixed bottom-16 right-5 z-[60] flex max-w-[calc(100vw-2.5rem)] items-center gap-2.5 rounded-full py-2 pl-3.5 pr-2 shadow-2xl"
+            style={{
+              backgroundColor: "color-mix(in srgb, var(--card-surface) 97%, transparent)",
+              backdropFilter: "blur(16px)",
+              WebkitBackdropFilter: "blur(16px)",
+              border: "0.5px solid var(--hairline)",
+              color: "var(--ink-primary)",
+            }}
+          >
             <LinDoIcons.ShieldCheck
               size={15}
-              className="mt-0.5 shrink-0"
+              className="shrink-0"
               style={{ color: "var(--brand-gold)" }}
             />
-            <div className="min-w-0 flex-1">
-              <div className="text-[12.5px] font-semibold leading-snug">
-                近期多次触发站点验证
-              </div>
-              <p
-                className="mt-1 text-[11.8px] leading-relaxed"
-                style={{ color: "var(--ink-secondary)" }}
+            <span className="min-w-0 text-[12.2px] font-medium leading-snug">
+              {siteWindowRescue.reason === "challenge_loop"
+                ? siteWindowRescue.vpnYielded
+                  ? "验证反复跳转，可切换代理为全局模式重试"
+                  : siteWindowRescue.canForceDirect
+                    ? "验证反复跳转，可切换内置直连重试"
+                    : "验证反复跳转"
+                : siteWindowRescue.vpnYielded
+                  ? "验证码加载受阻，可切换代理为全局模式重试"
+                  : "验证码加载受阻"}
+            </span>
+            {siteWindowRescue.canForceDirect && (
+              <button
+                type="button"
+                data-testid="site-window-rescue-force-direct-btn"
+                disabled={rescueSwitching}
+                onClick={() => {
+                  setRescueSwitching(true);
+                  void switchToForceDirectAndRetrySiteWindow()
+                    .then((snap) => {
+                      setPreferences((prev) => ({ ...prev, echRoutingMode: "ech_force_direct" }));
+                      if (!snap?.vpnYielded) {
+                        setSiteWindowRescue(null);
+                        setGlobalNotice("已切换内置直连");
+                      } else {
+                        setSiteWindowRescue((prev) =>
+                          prev ? { ...prev, canForceDirect: false, vpnYielded: true } : prev
+                        );
+                      }
+                    })
+                    .catch((err) => {
+                      setGlobalNotice(extractTauriErrorMessage(err, "切换内置直连失败，请重试"));
+                    })
+                    .finally(() => setRescueSwitching(false));
+                }}
+                className="lindo-interactive shrink-0 whitespace-nowrap w-max rounded-full px-2.5 py-1 text-[11.6px] font-semibold cursor-pointer disabled:opacity-60"
+                style={{
+                  backgroundColor: "var(--accent)",
+                  color: "var(--on-accent, #111318)",
+                }}
               >
-                {challengeLoopHint.env === "fake_ip"
-                  ? "检测到透明代理（Fake-IP），当前网络出口可能波动，建议切换更稳定的网络节点或稍后再试。"
-                  : challengeLoopHint.env === "tun"
-                    ? "当前使用 TUN / 全局代理，网络出口可能波动，建议切换更稳定的网络节点或稍后再试。"
-                    : challengeLoopHint.env === "system_proxy"
-                      ? "当前使用系统代理，网络出口可能波动，建议切换更稳定的代理节点或稍后再试。"
-                      : challengeLoopHint.echMode !== "system_default"
-                        ? "当前为直连/ECH 通道（已自动为您切换边缘节点）；若路由器已开启透明代理（Redir-Host），建议在网络设置切换为「跟随系统网络」。若仍反复出现，请导出全部诊断日志以便排查。"
-                        : "建议稍缓连续刷新或切换网络；若验证后仍反复出现，请导出全部诊断日志以便排查。"}
-              </p>
-              <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    void openUrl(
-                      "https://lucaslus.github.io/LinDo/docs/verification/#proxy-verify-loop"
-                    ).catch(() => {});
-                  }}
-                  className="rounded-lg px-2.5 py-1 text-[11.5px] font-medium cursor-pointer"
-                  style={{
-                    backgroundColor: "var(--subtle-surface)",
-                    border: "0.5px solid var(--hairline)",
-                    color: "var(--ink-primary)",
-                  }}
-                >
-                  查看排查方法
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setChallengeLoopHint(null);
-                    void dismissChallengeLoopHint().catch(() => {});
-                  }}
-                  className="ml-auto rounded-lg px-2 py-1 text-[11.5px] cursor-pointer"
-                  style={{ color: "var(--ink-tertiary)" }}
-                >
-                  不再提示
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+                {rescueSwitching ? "切换中…" : "切换内置直连"}
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label="关闭提示"
+              onClick={() => setSiteWindowRescue(null)}
+              className="lindo-interactive flex h-6 w-6 shrink-0 items-center justify-center rounded-full cursor-pointer"
+              style={{ color: "var(--ink-tertiary)" }}
+            >
+              <LinDoIcons.Close size={13} />
+            </button>
+          </div>,
+          document.body
+        )}
 
       {/* 全局通知 Toast */}
       {globalNotice && (
@@ -6742,6 +6934,7 @@ export const App: React.FC = () => {
         </div>
       )}
     </div>
+    </DesktopAppIconProvider>
     </UiVisualModeProvider>
   );
 };

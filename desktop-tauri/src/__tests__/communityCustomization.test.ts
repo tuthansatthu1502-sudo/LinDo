@@ -2,9 +2,9 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { expect, it, vi } from "vitest";
-import { App } from "../App";
+import { App, normalizeDefaultFeedSort, resolveInitialFeedSort } from "../App";
 import { OpenTopicBar } from "../components/OpenTopicBar";
-import { clearTopicDetailCache } from "../lib/api";
+import { clearTopicDetailCache, fetchTopicFeed } from "../lib/api";
 import { discoverSectionOrder, navigationOrder } from "../lib/customization";
 import type { TopicSummary, UserPreferences } from "../lib/types";
 
@@ -168,7 +168,6 @@ it("applies customization immediately, drops background tabs on disable, and rel
     vi.unstubAllGlobals();
   }
 });
-
 
 it("reveals the whole selected chip when the reader opens before its tab is registered", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -419,6 +418,99 @@ it("reorders Discover sections live from 佬友定制, persists via save_prefere
     expect(saved?.discoverSectionOrder).toEqual(["hot-topics", "categories", "tags", "ecosystem"]);
     await click(button("发现"));
     expect(discoverOrderInDom()).toEqual(["hot-topics", "categories", "tags", "ecosystem"]);
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    clearMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("resolves defaultFeedSort safely, sends order=created, and filters zero-reply topics without extra fetches", async () => {
+  expect(normalizeDefaultFeedSort(undefined)).toBe("latest");
+  expect(normalizeDefaultFeedSort("invalid")).toBe("latest");
+  expect(normalizeDefaultFeedSort(" HOT ")).toBe("hot");
+  expect(resolveInitialFeedSort("hot", false)).toBe("hot");
+  expect(resolveInitialFeedSort("new", false)).toBe("latest");
+  expect(resolveInitialFeedSort("unread", false)).toBe("latest");
+  expect(resolveInitialFeedSort("follow", false)).toBe("latest");
+  expect(resolveInitialFeedSort("unread", true)).toBe("unread");
+
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+  );
+  const requestedUrls: string[] = [];
+  const sampleTopics = [
+    { id: 901, title: "置顶公告", posts_count: 1, pinned: true },
+    { id: 902, title: "零回复新帖", posts_count: 1, pinned: false },
+    { id: 903, title: "已有回复帖", posts_count: 3, pinned: false },
+  ];
+  mockWindows("main");
+  mockIPC(
+    (command, args: any) => {
+      if (command === "bootstrap_state") {
+        return {
+          platform: "macos",
+          isAuthorized: true,
+          state: {
+            currentUser: { username: "reader", userId: 7 },
+            preferences: { defaultFeedSort: "latest" },
+          },
+        };
+      }
+      if (command === "site_request") {
+        requestedUrls.push(String(args.url));
+        return { status: 200, body: JSON.stringify({ topic_list: { topics: sampleTopics }, users: [] }) };
+      }
+      return {};
+    },
+    { shouldMockEvents: true }
+  );
+
+  // Direct API check for order=created
+  await fetchTopicFeed({ sort: "latest", order: "created", bypassShortCache: true });
+  expect(requestedUrls.some((u) => u.includes("/latest.json") && u.includes("order=created"))).toBe(true);
+  clearTopicDetailCache();
+
+  const el = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(el);
+  try {
+    requestedUrls.length = 0;
+    await act(async () => root.render(React.createElement(App)));
+    // Secondary sort pills stay collapsed off the feed row until the active tab is clicked
+    expect(document.body.querySelector('[data-testid="latest-subfilter-created"]')).toBeNull();
+    expect(document.body.querySelector('[data-testid="latest-subfilter-dropdown-menu"]')).toBeNull();
+
+    const latestTab = el.querySelector<HTMLButtonElement>('[data-testid="feed-sort-tab-latest"]')!;
+    expect(latestTab).toBeTruthy();
+    await act(async () => latestTab.click());
+    expect(document.body.querySelector('[data-testid="latest-subfilter-dropdown-menu"]')).toBeTruthy();
+
+    const createdBtn = document.body.querySelector<HTMLButtonElement>('[data-testid="latest-subfilter-created"]')!;
+    expect(createdBtn).toBeTruthy();
+    await act(async () => createdBtn.click());
+    const afterCreatedUrls = requestedUrls.filter((u) => u.includes("order=created")).length;
+    expect(afterCreatedUrls).toBeGreaterThanOrEqual(1);
+    expect(document.body.querySelector('[data-testid="latest-subfilter-dropdown-menu"]')).toBeNull();
+    expect(latestTab.textContent).toContain("·发帖");
+    const countBeforeUnanswered = requestedUrls.length;
+
+    await act(async () => latestTab.click());
+    const unansweredBtn = document.body.querySelector<HTMLButtonElement>('[data-testid="latest-subfilter-unanswered"]')!;
+    expect(unansweredBtn).toBeTruthy();
+    await act(async () => unansweredBtn.click());
+    // Switching created -> unanswered reuses loaded order=created topics with 0 extra network requests
+    expect(requestedUrls.length).toBe(countBeforeUnanswered);
+    expect(el.textContent).toContain("零回复新帖");
+    expect(el.querySelector('[data-topic-id="901"]')).toBeNull();
+    expect(el.querySelector('[data-topic-id="903"]')).toBeNull();
+    expect(el.querySelector('[data-topic-id="902"]')).toBeTruthy();
   } finally {
     await act(async () => root.unmount());
     el.remove();

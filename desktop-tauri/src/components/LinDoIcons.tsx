@@ -2651,7 +2651,7 @@ export const LinDoCategoryBadge: React.FC<{
   const CatIcon = vis.Icon;
   return (
     <span
-      className={`lindo-category-badge inline-flex shrink-0 items-center gap-[4px] font-normal leading-none ${className}`}
+      className={`lindo-category-badge inline-flex shrink-0 items-center gap-[4px] font-normal leading-[1.35] ${className}`}
       style={{ color: "var(--ink-secondary)" }}
     >
       <CatIcon size={iconSize} className="lindo-category-icon" style={{ color: vis.color }} />

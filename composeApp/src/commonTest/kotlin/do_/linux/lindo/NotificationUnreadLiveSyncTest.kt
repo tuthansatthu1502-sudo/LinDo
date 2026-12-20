@@ -1,6 +1,10 @@
 package do_.linux.lindo
 
 import do_.linux.lindo.core.model.UserNotificationItem
+import do_.linux.lindo.core.model.TopicSummary
+import do_.linux.lindo.core.model.TopicUser
+import do_.linux.lindo.core.network.ForumCounts
+import do_.linux.lindo.core.network.ForumUnread
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.network.NotificationReadCoordinator
 import do_.linux.lindo.ui.MainTab
@@ -21,6 +25,45 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TestTimeSource
 
 class NotificationUnreadLiveSyncTest {
+
+    @Test
+    fun firstVisitClearsUnseenButLeavesUnreadRepliesUntilTheLastFloor() {
+        val unread = ForumUnread()
+        val thread = TopicSummary(81, "Inbox", postsCount = 3, unseen = true, originalPoster = TopicUser(9, "sender"))
+        unread.inboxPage(listOf(thread, thread.copy(id = 82, unreadPosts = 2)), complete = true, fallback = 0)
+        assertEquals(ForumCounts(0, 2), unread.counts.value)
+        unread.readThrough(81, 1)
+        unread.readThrough(82, 1)
+        assertEquals(ForumCounts(0, 1), unread.counts.value)
+        unread.readThrough(82, 3)
+        assertEquals(ForumCounts(0, 0), unread.counts.value)
+    }
+
+    @Test
+    fun privateThreadIsCountedOnceAndLateSessionCannotUndoReads() {
+        val unread = ForumUnread()
+        val pm = UserNotificationItem(3, 6, false, "1m", topicId = 88, postNumber = 2, title = "Inbox")
+        val topic = TopicSummary(88, "Inbox", highestPostNumber = 2, unreadPosts = 2, originalPoster = TopicUser(9, "sender"))
+        unread.session(3, 1)
+        unread.page(listOf(notif(1), notif(2), pm, pm.copy(id = 4, postNumber = 1)), 3)
+        unread.inboxPage(listOf(topic), complete = true, fallback = 3)
+        assertEquals(ForumCounts(2, 1), unread.counts.value)
+        unread.markNotificationsRead()
+        unread.readThrough(88, 1)
+        assertEquals(ForumCounts(0, 1), unread.counts.value)
+        unread.readThrough(88, 2)
+        unread.session(3, 1)
+        assertEquals(ForumCounts(0, 0), unread.counts.value)
+        unread.page(listOf(notif(5), pm.copy(id = 6, postNumber = 3)), 0)
+        assertEquals(ForumCounts(1, 1), unread.counts.value)
+        unread.reset()
+        assertEquals(0, unread.session(0, null))
+        unread.page(listOf(pm), 0)
+        unread.markNotificationsRead()
+        assertEquals(ForumCounts(0, 1), unread.counts.value)
+        unread.readThrough(88, 2)
+        assertEquals(ForumCounts(0, 0), unread.counts.value)
+    }
 
     @Test
     fun messagesDoubleTapConsumesOnePairAndResetsAcrossTabsOrTimeout() {

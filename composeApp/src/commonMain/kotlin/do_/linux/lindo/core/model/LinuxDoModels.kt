@@ -608,7 +608,8 @@ data class UserNotificationItem(
     val badgeName: String = "",
     val chatChannelId: Int = 0,
     val groupName: String = "",
-    val customActionLabel: String = ""
+    val customActionLabel: String = "",
+    val isPrivateMessage: Boolean = notificationType == 6 || notificationType == 7
 ) {
     val kind: DiscourseNotificationKind
         get() = DiscourseNotificationKind.fromCode(notificationType)

@@ -207,6 +207,24 @@ class ForumChallengeIsolationTest {
         assertFalse(trail.contains("topic_time"))
     }
 
+    @Test fun timingRejectionSurvivesManualResumeWithoutBlockingForegroundOrSpendingRetries() = runBlocking {
+        val queue = ScreenTrackEngine
+        val now = System.currentTimeMillis()
+        queue.consolidateBatch(41, 1_500, mapOf(2 to 1_500))
+        val batch = assertNotNull(repo.pollReadingTimings(now))
+        repo.deferReadingTimings("timings_429")
+        repo.clearChallengeCooldown()
+        repo.clearLocalChallengeRateLimitCooldown()
+        assertFalse(repo.isRateLimitedNow())
+        assertEquals(429, repo.backgroundDispatchPause("POST", "https://linux.do/topics/timings")?.first)
+        assertNull(repo.backgroundDispatchPause("GET", "https://linux.do/notifications.json"))
+        queue.onBatchSendResult(batch, ScreenTrackEngine.STATUS_LOCALLY_DEFERRED, now)
+        assertNull(repo.pollReadingTimings(now + 90_000))
+        val next = assertNotNull(repo.pollReadingTimings(now + 121_000))
+        assertEquals(1_500, next.timingsMs[2])
+        queue.onBatchSendResult(next, 200, now + 121_001)
+    }
+
     @Test fun rapidTopicSwitchesKeepReadingReportsMergeableUntilQuiet() = runBlocking {
         repo.postForegroundBgGateMs = 3_000
         auth.webViewHttpExecutor = { url, _, _, _ ->

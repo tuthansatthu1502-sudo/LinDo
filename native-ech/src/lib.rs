@@ -2,6 +2,8 @@ pub mod ca;
 pub mod doh;
 pub mod net_bind;
 pub mod proxy;
+#[cfg(any(target_os = "android", test))]
+mod session_evidence;
 pub mod tls_upstream;
 
 use std::sync::{Arc, OnceLock};
@@ -246,6 +248,10 @@ pub fn notify_network_changed() {
     } else {
         net_bind::update_network(net_bind::physical_handle(), net_bind::bypass_vpn());
     }
+}
+
+pub fn set_browser_major_version(major: u32) {
+    tls_upstream::set_chromium_major_version(major);
 }
 
 pub fn verify_leaf_der(leaf_der: &[u8], expected_host: &str) -> bool {
@@ -622,6 +628,15 @@ pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeStopGatew
 }
 
 #[no_mangle]
+pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeSetBrowserMajorVersion<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    major: jint,
+) {
+    crate::set_browser_major_version(major.max(0) as u32);
+}
+
+#[no_mangle]
 pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeUpdateNetwork<'local>(
     _env: JNIEnv<'local>,
     _cls: JClass<'local>,
@@ -678,6 +693,17 @@ pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeRotateSti
     _cls: JClass<'local>,
 ) {
     rotate_sticky_ip_for_challenge();
+}
+
+#[cfg(any(target_os = "android", test))]
+#[no_mangle]
+pub extern "system" fn Java_do_1_linux_lindo_ech_NativeEchBridge_nativeTakeSessionEvidence<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    ray: JString<'local>,
+) -> jstring {
+    let key: String = env.get_string(&ray).map(Into::into).unwrap_or_default();
+    new_jstring(&env, &session_evidence::take(&key))
 }
 
 #[no_mangle]
@@ -1841,6 +1867,8 @@ mod tests {
         let res_no_handle = net_bind::connect_tcp(pub_addr, std::time::Duration::from_millis(300)).await;
         assert!(res_no_handle.is_err());
         assert_eq!(net_bind::test_unbound_connect_count(), 0);
+        assert!(!net_bind::can_bind_network(0));
+        assert!(!net_bind::can_bind_network(u64::MAX));
 
         // FakeIP literal must be rejected immediately under bypass_vpn == true.
         net_bind::update_network(777, true);

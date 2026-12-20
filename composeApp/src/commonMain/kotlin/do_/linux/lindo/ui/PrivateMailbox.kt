@@ -128,7 +128,7 @@ internal fun PrivateMessageRow(
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (unread) Box(Modifier.size(7.dp).background(palette.brandGold, CircleShape))
+                    if (unread) MessageUnreadDot()
                     Text(
                         message.title, Modifier.weight(1f), color = palette.inkPrimary,
                         fontSize = 15.sp, lineHeight = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
