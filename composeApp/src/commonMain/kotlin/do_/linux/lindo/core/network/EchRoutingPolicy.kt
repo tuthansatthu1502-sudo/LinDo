@@ -297,7 +297,7 @@ object EchRoutingPolicy {
             return platformCopy("已关闭 · 使用系统默认网络", "Đã tắt · Dùng mạng mặc định của hệ thống")
         }
         if (snap.mode == EchRoutingMode.FORCE_DIRECT && snap.vpnLockdownYielded && !snap.active) {
-            return "当前 VPN 禁止绕过 · 已回退代理通道（可将代理切为全局模式或对 Lindo 分应用放行）"
+            return platformCopy("当前 VPN 禁止绕过 · 已回退代理通道（可将代理切为全局模式或对 Lindo 分应用放行）", "VPN hiện tại chặn bỏ qua · Đã quay lại kênh proxy (có thể chuyển proxy sang chế độ toàn cục hoặc cho phép riêng Lindo)")
         }
         if (snap.mode == EchRoutingMode.SMART_AUTO &&
             (snap.vpnActive || snap.upstreamFakeIpDetected || snap.vpnLockdownYielded) &&

@@ -1502,9 +1502,9 @@ internal object AndroidVerificationEnginePolicy {
         canForceDirectEch: Boolean = false,
         vpnLockdownYielded: Boolean = false
     ): String = if (vpnLockdownYielded) {
-        "验证码加载受阻，可切换代理为全局模式重试"
+        platformCopy("验证码加载受阻，可切换代理为全局模式重试", "Mã xác minh tải bị chặn, có thể chuyển proxy sang chế độ toàn cục rồi thử lại")
     } else {
-        "验证码加载受阻"
+        platformCopy("验证码加载受阻", "Mã xác minh tải bị chặn")
     }
 
     const val CHALLENGE_LOOP_MIN_RESPONSES = 3
@@ -3789,8 +3789,8 @@ object LinuxDoRepository {
             categoryRestrictedLookup[sub.preferredName] = readRestricted
 
             val computedSubLabel = when {
-                sub.preferredName.startsWith("网盘资源") && sub.detectedLv != null -> "网盘 Lv${sub.detectedLv}"
-                sub.preferredName.startsWith("网盘资源") -> "网盘"
+                sub.preferredName.startsWith("网盘资源") && sub.detectedLv != null -> platformCopy("网盘 Lv${sub.detectedLv}", "Kho đám mây Lv${sub.detectedLv}")
+                sub.preferredName.startsWith("网盘资源") -> platformCopy("网盘", "Kho đám mây")
                 sub.detectedLv != null -> "Lv${sub.detectedLv}"
                 else -> sub.preferredName.substringAfter(",", sub.preferredName).trim()
             }
@@ -4050,11 +4050,11 @@ object LinuxDoRepository {
 
     internal fun requireConfirmedWriteSession() {
         if (hasAccountMismatch()) {
-            throw ApiMutationException("当前登录账号与本地账号不一致，本次操作未发送。请在账号管理中重新登录")
+            throw ApiMutationException(platformCopy("当前登录账号与本地账号不一致，本次操作未发送。请在账号管理中重新登录", "Tài khoản đăng nhập hiện tại không khớp với tài khoản trên máy, thao tác này chưa được gửi. Hãy đăng nhập lại trong quản lý tài khoản"))
         }
         if (isBrowserSessionPending()) {
             scheduleAuthVerificationIfNeeded()
-            throw ApiMutationException("正在核实登录状态，本次操作未发送，请稍后重试")
+            throw ApiMutationException(platformCopy("正在核实登录状态，本次操作未发送，请稍后重试", "Đang xác minh trạng thái đăng nhập, thao tác này chưa được gửi, vui lòng thử lại sau"))
         }
         if (NetworkRecoveryPolicy.enabled && uncertainSession.get()?.active() == true) {
             throw ApiMutationException(platformCopy("登录状态暂时无法确认，本次操作未发送。请检查登录状态后重试", "Tạm thời chưa xác nhận được trạng thái đăng nhập, thao tác này chưa được gửi. Hãy kiểm tra trạng thái đăng nhập rồi thử lại"))

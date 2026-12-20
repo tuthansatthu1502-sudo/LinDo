@@ -479,7 +479,7 @@ internal fun WebModalTopBar(
                 ) {
                     Icon(
                         imageVector = LinDoIcons.InfoCircle,
-                        contentDescription = "常见问题",
+                        contentDescription = platformCopy("常见问题", "Câu hỏi thường gặp"),
                         modifier = Modifier.size(16.5.dp),
                         tint = palette.inkSecondary
                     )
@@ -572,7 +572,7 @@ internal fun WebModalTopBar(
                 ) {
                     Icon(
                         imageVector = LinDoIcons.InfoCircle,
-                        contentDescription = "常见问题",
+                        contentDescription = platformCopy("常见问题", "Câu hỏi thường gặp"),
                         modifier = Modifier.size(16.5.dp),
                         tint = palette.inkSecondary
                     )

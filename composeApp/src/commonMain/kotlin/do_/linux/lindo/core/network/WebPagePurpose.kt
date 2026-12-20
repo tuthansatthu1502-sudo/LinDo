@@ -1,6 +1,7 @@
 package do_.linux.lindo.core.network
 
 import do_.linux.lindo.core.render.DiscourseAstParser
+import do_.linux.lindo.core.copy.platformCopy
 import java.net.URI
 
 /** The entry intent survives redirects; visiting Connect must never complete app login. */
@@ -35,7 +36,7 @@ internal fun webPageToolbarLabel(initialUrl: String, currentUrl: String, pageTit
     // Preserve the actual origin on third-party auth pages; never duplicate their page heading.
     if (!host.equals("linux.do", true)) return host
     return when (purpose) {
-        WebPagePurpose.LOGIN -> "登录"
+        WebPagePurpose.LOGIN -> platformCopy("登录", "Đăng nhập")
         WebPagePurpose.VERIFICATION -> host
         WebPagePurpose.BROWSE -> host
     }

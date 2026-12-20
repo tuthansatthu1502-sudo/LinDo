@@ -309,7 +309,7 @@ internal fun TopicExportSheet(
                         } else {
                             clipboard.setText(AnnotatedString(md))
                             busy = false
-                            onExportFeedback("已生成并复制 Markdown ($fileName)")
+                            onExportFeedback(platformCopy("已生成并复制 Markdown ($fileName)", "Đã tạo và sao chép Markdown ($fileName)"))
                             onDismiss()
                         }
                     } else {
@@ -329,7 +329,7 @@ internal fun TopicExportSheet(
                             }
                         } else {
                             busy = false
-                            statusText = "当前环境未配置系统打印导出器"
+                            statusText = platformCopy("当前环境未配置系统打印导出器", "Môi trường hiện tại chưa cấu hình trình xuất in hệ thống")
                         }
                     }
                 }
@@ -342,7 +342,7 @@ internal fun TopicExportSheet(
                     onClick = onCopyMarkdown
                 ) {
                     Text(
-                        text = "复制 Markdown",
+                        text = platformCopy("复制 Markdown", "Sao chép Markdown"),
                         fontSize = 12.8.sp,
                         color = palette.inkSecondary,
                         maxLines = 1,

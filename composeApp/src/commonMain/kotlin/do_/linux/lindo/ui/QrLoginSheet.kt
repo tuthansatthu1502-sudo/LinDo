@@ -162,7 +162,7 @@ internal fun QrLoginSheet(
                     try {
                         matrix = QrLoginManager.encodeQrBooleanMatrix(uri)
                     } catch (_: Exception) {
-                        genFailure = IllegalStateException("二维码显示失败，请复制登录口令")
+                        genFailure = IllegalStateException(platformCopy("二维码显示失败，请复制登录口令", "Hiển thị mã QR thất bại, hãy sao chép mã đăng nhập"))
                     }
                 } else {
                     genFailure = res.exceptionOrNull()

@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import do_.linux.lindo.core.copy.LinDoCommonCopy
+import do_.linux.lindo.core.copy.platformCopy
 import do_.linux.lindo.ui.components.LinDoIcons
 
 internal data class VerificationFaqItem(
@@ -53,24 +54,24 @@ internal data class VerificationFaqItem(
 
 internal val VERIFICATION_FAQ_ITEMS: List<VerificationFaqItem> = listOf(
     VerificationFaqItem(
-        question = "用 Lindo 需要开梯子/代理吗？",
-        answer = "不用，国内网络推荐直接裸连。Lindo 内置了免代理直连通道（DoH + ECH），使用自己的宽带/5G 独享 IP，比共用代理节点更稳、更少弹验证。"
+        question = platformCopy("用 Lindo 需要开梯子/代理吗？", "Dùng Lindo có cần bật VPN/proxy không?"),
+        answer = platformCopy("不用，国内网络推荐直接裸连。Lindo 内置了免代理直连通道（DoH + ECH），使用自己的宽带/5G 独享 IP，比共用代理节点更稳、更少弹验证。", "Không cần, mạng nội địa nên kết nối trực tiếp. Lindo tích hợp kênh kết nối trực tiếp không cần proxy (DoH + ECH), dùng IP riêng của đường truyền/5G, ổn định hơn và ít bị xác minh hơn so với nút proxy dùng chung.")
     ),
     VerificationFaqItem(
-        question = "验证框一直转圈刷不出来，或浏览器点完“允许”回 Lindo 还是登不上？",
-        answer = "当前代理的“分流规则”把 L 站和验证码拆到了不同线路。任选一种即可解决：① 点弹窗里的「切换内置直连」，让 Lindo 自动绕开代理直连；② 若仍想走代理，把代理软件从“规则模式”临时切到「全局模式（Global）」，过完验证即可。"
+        question = platformCopy("验证框一直转圈刷不出来，或浏览器点完“允许”回 Lindo 还是登不上？", "Hộp xác minh quay mãi không hiện, hoặc đã bấm “Cho phép” trên trình duyệt về Lindo vẫn không đăng nhập được?"),
+        answer = platformCopy("当前代理的“分流规则”把 L 站和验证码拆到了不同线路。任选一种即可解决：① 点弹窗里的「切换内置直连」，让 Lindo 自动绕开代理直连；② 若仍想走代理，把代理软件从“规则模式”临时切到「全局模式（Global）」，过完验证即可。", "Quy tắc phân luồng của proxy hiện tại tách L站 và mã xác minh sang tuyến khác nhau. Chọn một cách là xong: ① bấm 「Chuyển sang kết nối trực tiếp tích hợp」 trong hộp thoại để Lindo tự vòng qua proxy; ② nếu vẫn muốn dùng proxy, tạm chuyển proxy từ “Chế độ quy tắc” sang 「Chế độ toàn cục (Global)」, xác minh xong là vào được.")
     ),
     VerificationFaqItem(
-        question = "刚过完验证，刷几下又弹验证或提示请求频繁（429）？",
-        answer = "说明当前代理节点共用人数太多，或开启了“自动测速换节点”（中途变 IP 会让刚过的验证失效）。建议切到「内部默认」，或固定一个干净单节点。"
+        question = platformCopy("刚过完验证，刷几下又弹验证或提示请求频繁（429）？", "Vừa xác minh xong, làm mới vài lần lại bật xác minh hoặc báo yêu cầu quá thường xuyên (429)?"),
+        answer = platformCopy("说明当前代理节点共用人数太多，或开启了“自动测速换节点”（中途变 IP 会让刚过的验证失效）。建议切到「内部默认」，或固定一个干净单节点。", "Chứng tỏ nút proxy hiện tại có quá nhiều người dùng chung, hoặc đang bật “tự động đo tốc độ đổi nút” (đổi IP giữa chừng sẽ làm xác minh vừa qua mất hiệu lực). Nên chuyển sang 「Mặc định tích hợp」, hoặc cố định một nút sạch đơn lẻ.")
     ),
     VerificationFaqItem(
-        question = "安卓端验证界面文字全变成小圆圈 ○○○○ 怎么办？",
-        answer = "部分手机自定义字体与测试版系统 WebView 的兼容问题：① 先切到「内部默认」（干净 IP 大多免弹验证直接进站）；② 若仍需验证，恢复手机默认系统字体，或卸载 Android System WebView Beta 更新。"
+        question = platformCopy("安卓端验证界面文字全变成小圆圈 ○○○○ 怎么办？", "Chữ trên giao diện xác minh Android biến thành các vòng tròn nhỏ ○○○○ thì làm sao?"),
+        answer = platformCopy("部分手机自定义字体与测试版系统 WebView 的兼容问题：① 先切到「内部默认」（干净 IP 大多免弹验证直接进站）；② 若仍需验证，恢复手机默认系统字体，或卸载 Android System WebView Beta 更新。", "Do một số điện thoại dùng font tùy chỉnh không tương thích với WebView hệ thống bản thử nghiệm: ① trước tiên chuyển sang 「Mặc định tích hợp」 (IP sạch phần lớn vào thẳng không cần xác minh); ② nếu vẫn cần xác minh, khôi phục font mặc định của máy hoặc gỡ bản cập nhật Android System WebView Beta.")
     ),
     VerificationFaqItem(
-        question = "校园网 / 公司内网直连也连不上怎么办？",
-        answer = "部分内网屏蔽了公共加密 DNS（223.5.5.5 / 1.12.12.12），可先切换手机热点完成登录。"
+        question = platformCopy("校园网 / 公司内网直连也连不上怎么办？", "Mạng trường học / mạng nội bộ công ty kết nối trực tiếp cũng không vào được thì sao?"),
+        answer = platformCopy("部分内网屏蔽了公共加密 DNS（223.5.5.5 / 1.12.12.12），可先切换手机热点完成登录。", "Một số mạng nội bộ chặn DNS mã hóa công cộng (223.5.5.5 / 1.12.12.12), có thể chuyển sang dùng hotspot điện thoại để đăng nhập trước.")
     )
 )
 
@@ -114,14 +115,14 @@ internal fun VerificationFaqCollapsibleCard(
             )
             Spacer(Modifier.width(6.dp))
             Text(
-                text = "登录与验证常见问题",
+                text = platformCopy("登录与验证常见问题", "Câu hỏi thường gặp về đăng nhập và xác minh"),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 color = p.inkPrimary,
                 modifier = Modifier.weight(1f)
             )
             Text(
-                text = if (expanded) "收起" else "展开",
+                text = if (expanded) platformCopy("收起", "Thu gọn") else platformCopy("展开", "Mở rộng"),
                 fontSize = 11.5.sp,
                 color = p.inkTertiary
             )
@@ -177,7 +178,7 @@ internal fun VerificationFaqSheetDialog(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "登录与验证常见问题",
+                        text = platformCopy("登录与验证常见问题", "Câu hỏi thường gặp về đăng nhập và xác minh"),
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = p.inkPrimary,

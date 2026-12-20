@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import do_.linux.lindo.core.copy.platformCopy
 import do_.linux.lindo.ui.components.LinDoIcons
 
 internal const val PROFILE_CONNECT_URL = "https://connect.linux.do/"
@@ -35,7 +36,7 @@ internal const val PROFILE_CDK_URL = "https://cdk.linux.do/"
  */
 internal fun resolveConnectQuickChipLabel(trustLevel: Int?): String =
     if (trustLevel != null && trustLevel in 0..1) {
-        "Connect 进度"
+        platformCopy("Connect 进度", "Tiến độ Connect")
     } else {
         "Connect"
     }

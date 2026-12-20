@@ -538,7 +538,7 @@ internal fun NavigationInteractionSettingsSection() {
     Row(
         Modifier.fillMaxWidth()
             .testTag("customization_default_feed_sort_toggle")
-            .semantics { stateDescription = if (editingDefaultFeedSort) "已展开" else "已收起" }
+            .semantics { stateDescription = if (editingDefaultFeedSort) platformCopy("已展开", "Đã mở rộng") else platformCopy("已收起", "Đã thu gọn") }
             .clickable(role = Role.Button) { editingDefaultFeedSort = !editingDefaultFeedSort }
             .heightIn(min = LinDoTokens.SettingRowHeight)
             .padding(horizontal = LinDoTokens.PageHorizontalPadding),
@@ -547,7 +547,7 @@ internal fun NavigationInteractionSettingsSection() {
     ) {
         Icon(LinDoIcons.Flame, null, Modifier.size(20.dp), tint = palette.inkSecondary)
         Spacer(Modifier.width(6.dp))
-        Text("启动默认首页页签", fontSize = 15.sp, color = palette.inkPrimary)
+        Text(platformCopy("启动默认首页页签", "Thẻ trang chủ mặc định khi khởi động"), fontSize = 15.sp, color = palette.inkPrimary)
         Text(
             activeDefaultFeedSort.label,
             Modifier.weight(1f), fontSize = 13.sp, maxLines = 1, textAlign = TextAlign.End,
@@ -605,7 +605,7 @@ internal fun NavigationInteractionSettingsSection() {
                 }
             }
             Text(
-                text = "未登录时选择「新帖 / 未读 / 关注」会自动回退到「动态」。",
+                text = platformCopy("未登录时选择「新帖 / 未读 / 关注」会自动回退到「动态」。", "Khi chưa đăng nhập, chọn 「Bài mới / Chưa đọc / Đang theo dõi」 sẽ tự động quay về 「Bảng tin」."),
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
                 color = palette.inkTertiary

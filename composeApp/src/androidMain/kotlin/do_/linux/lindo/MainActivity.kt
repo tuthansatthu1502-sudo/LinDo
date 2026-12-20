@@ -4209,7 +4209,7 @@ class MainActivity : ComponentActivity() {
                 "Paused before opening reason=server_wait remainingMs=$serverWait manual=$manual")
             if (manual) withContext(Dispatchers.Main.immediate) {
                 android.widget.Toast.makeText(applicationContext,
-                    "请求过于频繁，请在 ${(serverWait + 999) / 1000} 秒后重试。", android.widget.Toast.LENGTH_SHORT).show()
+                    "Yêu cầu quá thường xuyên, vui lòng thử lại sau ${(serverWait + 999) / 1000} giây.", android.widget.Toast.LENGTH_SHORT).show()
             }
             return false
         }
@@ -5856,7 +5856,7 @@ class MainActivity : ComponentActivity() {
             } else {
                 android.widget.Toast.makeText(
                     this,
-                    "未识别到可直达的 LINUX DO 帖子或页面链接",
+                    "Không nhận diện được liên kết bài viết hoặc trang LINUX DO để truy cập trực tiếp",
                     android.widget.Toast.LENGTH_SHORT
                 ).show()
             }

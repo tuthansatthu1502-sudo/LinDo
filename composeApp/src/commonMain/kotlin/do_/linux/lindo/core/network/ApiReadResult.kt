@@ -230,7 +230,7 @@ internal fun requiresExternalStickyRotateForLocal502(status: Int, rawBody: Strin
 
 internal fun checkedApiBody(response: Pair<Int, String>?, retryAfterHeader: String? = null): String {
     if (response == LinuxDoRepository.localSessionCheck) {
-        throw ApiReadException(ApiFailureKind.Authentication, customMessage = "登录状态待确认，请稍后重试")
+        throw ApiReadException(ApiFailureKind.Authentication, customMessage = platformCopy("登录状态待确认，请稍后重试", "Trạng thái đăng nhập đang được xác nhận, vui lòng thử lại sau"))
     }
     if (response == null || response.first == 0) throw ApiReadException(ApiFailureKind.Connection)
     val (status, rawBody) = response
