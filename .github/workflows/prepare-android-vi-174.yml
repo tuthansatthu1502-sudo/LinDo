@@ -13,10 +13,11 @@ jobs:
         with:
           ref: ci/prepare-android-vi-1.1.74
           fetch-depth: 0
-      - name: Fetch upstream v1.1.74
+      - name: Fetch upstream v1.1.74 and the VI branch
         run: |
           git remote add upstream https://github.com/lucaslus/LinDo.git
           git fetch upstream refs/tags/v1.1.74:refs/tags/v1.1.74
+          git fetch origin refs/heads/android-vi:refs/heads/android-vi
       - name: Reapply Vietnamese overlay onto v1.1.74
         id: overlay
         run: |
