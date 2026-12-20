@@ -1,0 +1,526 @@
+--- a/composeApp/src/androidMain/kotlin/do_/linux/lindo/MainActivity.kt
++++ b/composeApp/src/androidMain/kotlin/do_/linux/lindo/MainActivity.kt
+@@ -4209,7 +4209,7 @@
+                 "Paused before opening reason=server_wait remainingMs=$serverWait manual=$manual")
+             if (manual) withContext(Dispatchers.Main.immediate) {
+                 android.widget.Toast.makeText(applicationContext,
+-                    "请求过于频繁，请在 ${(serverWait + 999) / 1000} 秒后重试。", android.widget.Toast.LENGTH_SHORT).show()
++                    "Yêu cầu quá thường xuyên, vui lòng thử lại sau ${(serverWait + 999) / 1000} giây.", android.widget.Toast.LENGTH_SHORT).show()
+             }
+             return false
+         }
+@@ -5856,7 +5856,7 @@
+             } else {
+                 android.widget.Toast.makeText(
+                     this,
+-                    "未识别到可直达的 LINUX DO 帖子或页面链接",
++                    "Không nhận diện được liên kết bài viết hoặc trang LINUX DO để truy cập trực tiếp",
+                     android.widget.Toast.LENGTH_SHORT
+                 ).show()
+             }
+--- a/composeApp/src/commonMain/kotlin/do_/linux/lindo/core/network/ApiReadResult.kt
++++ b/composeApp/src/commonMain/kotlin/do_/linux/lindo/core/network/ApiReadResult.kt
+@@ -230,7 +230,7 @@
+ 
+ internal fun checkedApiBody(response: Pair<Int, String>?, retryAfterHeader: String? = null): String {
+     if (response == LinuxDoRepository.localSessionCheck) {
+-        throw ApiReadException(ApiFailureKind.Authentication, customMessage = "登录状态待确认，请稍后重试")
++        throw ApiReadException(ApiFailureKind.Authentication, customMessage = platformCopy("登录状态待确认，请稍后重试", "Trạng thái đăng nhập đang được xác nhận, vui lòng thử lại sau"))
+     }
+     if (response == null || response.first == 0) throw ApiReadException(ApiFailureKind.Connection)
+     val (status, rawBody) = response
+--- a/composeApp/src/commonMain/kotlin/do_/linux/lindo/core/network/EchRoutingPolicy.kt
++++ b/composeApp/src/commonMain/kotlin/do_/linux/lindo/core/network/EchRoutingPolicy.kt
+@@ -297,7 +297,7 @@
+             return platformCopy("已关闭 · 使用系统默认网络", "Đã tắt · Dùng mạng mặc định của hệ thống")
+         }
+         if (snap.mode == EchRoutingMode.FORCE_DIRECT && snap.vpnLockdownYielded && !snap.active) {
+-            return "当前 VPN 禁止绕过 · 已回退代理通道（可将代理切为全局模式或对 Lindo 分应用放行）"
++            return platformCopy("当前 VPN 禁止绕过 · 已回退代理通道（可将代理切为全局模式或对 Lindo 分应用放行）", "VPN hiện tại chặn bỏ qua · Đã quay lại kênh proxy (có thể chuyển proxy sang chế độ toàn cục hoặc cho phép riêng Lindo)")
+         }
+         if (snap.mode == EchRoutingMode.SMART_AUTO &&
+             (snap.vpnActive || snap.upstreamFakeIpDetected || snap.vpnLockdownYielded) &&
+--- a/composeApp/src/commonMain/kotlin/do_/linux/lindo/core/network/LinDoNetworkStack.kt
++++ b/composeApp/src/commonMain/kotlin/do_/linux/lindo/core/network/LinDoNetworkStack.kt
+@@ -1502,9 +1502,9 @@
+         canForceDirectEch: Boolean = false,
+         vpnLockdownYielded: Boolean = false
+     ): String = if (vpnLockdownYielded) {
+-        "验证码加载受阻，可切换代理为全局模式重试"
++        platformCopy("验证码加载受阻，可切换代理为全局模式重试", "Mã xác minh tải bị chặn, có thể chuyển proxy sang chế độ toàn cục rồi thử lại")
+     } else {
+-        "验证码加载受阻"
++        platformCopy("验证码加载受阻", "Mã xác minh tải bị chặn")
+     }
+ 
+     const val CHALLENGE_LOOP_MIN_RESPONSES = 3
+@@ -3789,8 +3789,8 @@
+             categoryRestrictedLookup[sub.preferredName] = readRestricted
+ 
+             val computedSubLabel = when {
+-                sub.preferredName.startsWith("网盘资源") && sub.detectedLv != null -> "网盘 Lv${sub.detectedLv}"
+-                sub.preferredName.startsWith("网盘资源") -> "网盘"
++                sub.preferredName.startsWith("网盘资源") && sub.detectedLv != null -> platformCopy("网盘 Lv${sub.detectedLv}", "Kho đám mây Lv${sub.detectedLv}")
++                sub.preferredName.startsWith("网盘资源") -> platformCopy("网盘", "Kho đám mây")
+                 sub.detectedLv != null -> "Lv${sub.detectedLv}"
+                 else -> sub.preferredName.substringAfter(",", sub.preferredName).trim()
+             }
+@@ -4050,11 +4050,11 @@
+ 
+     internal fun requireConfirmedWriteSession() {
+         if (hasAccountMismatch()) {
+-            throw ApiMutationException("当前登录账号与本地账号不一致，本次操作未发送。请在账号管理中重新登录")
++            throw ApiMutationException(platformCopy("当前登录账号与本地账号不一致，本次操作未发送。请在账号管理中重新登录", "Tài khoản đăng nhập hiện tại không khớp với tài khoản trên máy, thao tác này chưa được gửi. Hãy đăng nhập lại trong quản lý tài khoản"))
+         }
+         if (isBrowserSessionPending()) {
+             scheduleAuthVerificationIfNeeded()
+-            throw ApiMutationException("正在核实登录状态，本次操作未发送，请稍后重试")
++            throw ApiMutationException(platformCopy("正在核实登录状态，本次操作未发送，请稍后重试", "Đang xác minh trạng thái đăng nhập, thao tác này chưa được gửi, vui lòng thử lại sau"))
+         }
+         if (NetworkRecoveryPolicy.enabled && uncertainSession.get()?.active() == true) {
+             throw ApiMutationException(platformCopy("登录状态暂时无法确认，本次操作未发送。请检查登录状态后重试", "Tạm thời chưa xác nhận được trạng thái đăng nhập, thao tác này chưa được gửi. Hãy kiểm tra trạng thái đăng nhập rồi thử lại"))
+--- a/composeApp/src/commonMain/kotlin/do_/linux/lindo/core/network/WebPagePurpose.kt
++++ b/composeApp/src/commonMain/kotlin/do_/linux/lindo/core/network/WebPagePurpose.kt
+@@ -1,6 +1,7 @@
+ package do_.linux.lindo.core.network
+ 
+ import do_.linux.lindo.core.render.DiscourseAstParser
++import do_.linux.lindo.core.copy.platformCopy
+ import java.net.URI
+ 
+ /** The entry intent survives redirects; visiting Connect must never complete app login. */
+@@ -35,7 +36,7 @@
+     // Preserve the actual origin on third-party auth pages; never duplicate their page heading.
+     if (!host.equals("linux.do", true)) return host
+     return when (purpose) {
+-        WebPagePurpose.LOGIN -> "登录"
++        WebPagePurpose.LOGIN -> platformCopy("登录", "Đăng nhập")
+         WebPagePurpose.VERIFICATION -> host
+         WebPagePurpose.BROWSE -> host
+     }
+--- a/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/CommunityCustomization.kt
++++ b/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/CommunityCustomization.kt
+@@ -538,7 +538,7 @@
+     Row(
+         Modifier.fillMaxWidth()
+             .testTag("customization_default_feed_sort_toggle")
+-            .semantics { stateDescription = if (editingDefaultFeedSort) "已展开" else "已收起" }
++            .semantics { stateDescription = if (editingDefaultFeedSort) platformCopy("已展开", "Đã mở rộng") else platformCopy("已收起", "Đã thu gọn") }
+             .clickable(role = Role.Button) { editingDefaultFeedSort = !editingDefaultFeedSort }
+             .heightIn(min = LinDoTokens.SettingRowHeight)
+             .padding(horizontal = LinDoTokens.PageHorizontalPadding),
+@@ -547,7 +547,7 @@
+     ) {
+         Icon(LinDoIcons.Flame, null, Modifier.size(20.dp), tint = palette.inkSecondary)
+         Spacer(Modifier.width(6.dp))
+-        Text("启动默认首页页签", fontSize = 15.sp, color = palette.inkPrimary)
++        Text(platformCopy("启动默认首页页签", "Thẻ trang chủ mặc định khi khởi động"), fontSize = 15.sp, color = palette.inkPrimary)
+         Text(
+             activeDefaultFeedSort.label,
+             Modifier.weight(1f), fontSize = 13.sp, maxLines = 1, textAlign = TextAlign.End,
+@@ -605,7 +605,7 @@
+                 }
+             }
+             Text(
+-                text = "未登录时选择「新帖 / 未读 / 关注」会自动回退到「动态」。",
++                text = platformCopy("未登录时选择「新帖 / 未读 / 关注」会自动回退到「动态」。", "Khi chưa đăng nhập, chọn 「Bài mới / Chưa đọc / Đang theo dõi」 sẽ tự động quay về 「Bảng tin」."),
+                 fontSize = 12.sp,
+                 lineHeight = 17.sp,
+                 color = palette.inkTertiary
+--- a/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/FeedToolbar.kt
++++ b/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/FeedToolbar.kt
+@@ -32,6 +32,7 @@
+ import androidx.compose.ui.unit.dp
+ import androidx.compose.ui.unit.sp
+ import do_.linux.lindo.core.copy.LinDoFeedCopy
++import do_.linux.lindo.core.copy.platformCopy
+ import do_.linux.lindo.ui.components.LinDoIcons
+ 
+ @Composable
+@@ -115,7 +116,7 @@
+                             if (active && hasSubMenu) {
+                                 Icon(
+                                     imageVector = if (menuExpanded) LinDoIcons.ChevronUp else LinDoIcons.ChevronDown,
+-                                    contentDescription = if (menuExpanded) "收起排序筛选" else "展开排序筛选",
++                                    contentDescription = if (menuExpanded) platformCopy("收起排序筛选", "Thu gọn sắp xếp và lọc") else platformCopy("展开排序筛选", "Mở sắp xếp và lọc"),
+                                     modifier = Modifier.size(12.dp),
+                                     tint = if (menuExpanded || badgeSuffix != null) palette.activeChipText else palette.inkSecondary
+                                 )
+@@ -149,7 +150,7 @@
+                                         selectedSubFilter == opt
+                                     }
+                                     val optLabel = if (sort == FeedSortFilter.NEW && opt == LatestFeedSubFilter.ACTIVITY) {
+-                                        "全部新帖"
++                                        platformCopy("全部新帖", "Tất cả bài mới")
+                                     } else {
+                                         opt.label
+                                     }
+@@ -219,9 +220,9 @@
+ }
+ 
+ internal enum class LatestFeedSubFilter(val key: String, val label: String) {
+-    ACTIVITY("activity", "按回复"),
+-    CREATED("created", "按发帖时间"),
+-    UNANSWERED("unanswered", "零回复新帖")
++    ACTIVITY("activity", platformCopy("按回复", "Theo trả lời")),
++    CREATED("created", platformCopy("按发帖时间", "Theo thời gian đăng")),
++    UNANSWERED("unanswered", platformCopy("零回复新帖", "Bài mới chưa trả lời"))
+ }
+ 
+ internal fun resolveFeedRequestOrderParam(sort: FeedSortFilter, subFilter: LatestFeedSubFilter): String? =
+@@ -265,11 +266,11 @@
+ ): String? = when (sort) {
+     FeedSortFilter.LATEST -> when (subFilter) {
+         LatestFeedSubFilter.ACTIVITY -> null
+-        LatestFeedSubFilter.CREATED -> "·发帖"
+-        LatestFeedSubFilter.UNANSWERED -> "·零回复"
++        LatestFeedSubFilter.CREATED -> platformCopy("·发帖", "·bài mới")
++        LatestFeedSubFilter.UNANSWERED -> platformCopy("·零回复", "·chưa trả lời")
+     }
+     FeedSortFilter.NEW -> when (subFilter) {
+-        LatestFeedSubFilter.UNANSWERED -> "·零回复"
++        LatestFeedSubFilter.UNANSWERED -> platformCopy("·零回复", "·chưa trả lời")
+         else -> null
+     }
+     else -> null
+--- a/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/LinDoApp.kt
++++ b/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/LinDoApp.kt
+@@ -17624,8 +17624,8 @@
+     if (!remember(authTick) { LinuxDoRepository.isBrowserSessionPending() }) return
+     val palette = LocalPalette.current
+     Text(
+-        text = if (LinuxDoRepository.hasAccountMismatch()) "登录账号不一致 · 管理账号"
+-            else "登录状态待确认 · 管理账号",
++        text = if (LinuxDoRepository.hasAccountMismatch()) platformCopy("登录账号不一致 · 管理账号", "Tài khoản đăng nhập không khớp · Quản lý tài khoản")
++            else platformCopy("登录状态待确认 · 管理账号", "Trạng thái đăng nhập đang xác nhận · Quản lý tài khoản"),
+         color = palette.activeChipText,
+         fontSize = 14.sp,
+         modifier = Modifier.fillMaxWidth()
+@@ -18029,10 +18029,10 @@
+                         ProfileAssetQuickRow(
+                             onOpenConnect = { promptGuest(GuestGateScenario.CONNECT) },
+                             onOpenCredit = {
+-                                onRequestGuestLogin("登录后查看 Credit 积分", "登录 LINUX DO 账号后可访问 Credit 积分中心")
++                                onRequestGuestLogin(platformCopy("登录后查看 Credit 积分", "Đăng nhập để xem điểm Credit"), platformCopy("登录 LINUX DO 账号后可访问 Credit 积分中心", "Đăng nhập tài khoản LINUX DO để truy cập trung tâm điểm Credit"))
+                             },
+                             onOpenCdk = {
+-                                onRequestGuestLogin("登录后访问 CDK 分发", "登录 LINUX DO 账号后可发布与领取社区福利")
++                                onRequestGuestLogin(platformCopy("登录后访问 CDK 分发", "Đăng nhập để truy cập phân phát CDK"), platformCopy("登录 LINUX DO 账号后可发布与领取社区福利", "Đăng nhập tài khoản LINUX DO để đăng và nhận phúc lợi cộng đồng"))
+                             }
+                         )
+                     }
+@@ -22457,7 +22457,7 @@
+             Spacer(modifier = Modifier.height(7.dp))
+             Text(
+                 text = item.title,
+-                modifier = Modifier.fillMaxWidth().semantics { if (opened) stateDescription = "已浏览" },
++                modifier = Modifier.fillMaxWidth().semantics { if (opened) stateDescription = platformCopy("已浏览", "Đã xem") },
+                 fontSize = 15.2.sp,
+                 fontWeight = FontWeight.SemiBold,
+                 color = if (opened) palette.inkSecondary else palette.inkPrimary,
+@@ -28154,7 +28154,7 @@
+                     .background(palette.brandGold)
+             )
+             Text(
+-                text = "阅读计数受阻 · 去验证",
++                text = platformCopy("阅读计数受阻 · 去验证", "Đếm lượt đọc bị chặn · Đi xác minh"),
+                 fontSize = 12.sp,
+                 fontWeight = FontWeight.Medium,
+                 color = palette.inkPrimary,
+@@ -28163,7 +28163,7 @@
+             )
+             Icon(
+                 imageVector = LinDoIcons.ChevronRight,
+-                contentDescription = "刷新阅读计数安全确认",
++                contentDescription = platformCopy("刷新阅读计数安全确认", "Làm mới xác nhận bảo mật đếm lượt đọc"),
+                 modifier = Modifier.size(13.dp),
+                 tint = palette.inkTertiary
+             )
+@@ -28187,7 +28187,7 @@
+         ) {
+             Icon(
+                 imageVector = LinDoIcons.Close,
+-                contentDescription = "忽略阅读计数提示",
++                contentDescription = platformCopy("忽略阅读计数提示", "Bỏ qua thông báo đếm lượt đọc"),
+                 modifier = Modifier.size(14.dp),
+                 tint = palette.inkSecondary
+             )
+@@ -28380,7 +28380,7 @@
+                         .background(palette.brandGold)
+                 )
+                 Text(
+-                    text = forumStage.label.ifEmpty { if (showVerifyAttentionPill) "需安全确认" else "安全校验中…" },
++                    text = forumStage.label.ifEmpty { if (showVerifyAttentionPill) platformCopy("需安全确认", "Cần xác nhận bảo mật") else platformCopy("安全校验中…", "Đang kiểm tra bảo mật…") },
+                     fontSize = 12.sp,
+                     fontWeight = FontWeight.Medium,
+                     color = palette.inkPrimary,
+@@ -28389,7 +28389,7 @@
+                 )
+                 Icon(
+                     imageVector = LinDoIcons.ChevronRight,
+-                    contentDescription = if (showVerifyAttentionPill) "打开安全确认" else "展开安全校验",
++                    contentDescription = if (showVerifyAttentionPill) platformCopy("打开安全确认", "Mở xác nhận bảo mật") else platformCopy("展开安全校验", "Mở phần kiểm tra bảo mật"),
+                     modifier = Modifier.size(13.dp),
+                     tint = palette.inkTertiary
+                 )
+@@ -28426,7 +28426,7 @@
+                 ) {
+                     Icon(
+                         imageVector = LinDoIcons.Refresh,
+-                        contentDescription = "直接刷新重试",
++                        contentDescription = platformCopy("直接刷新重试", "Làm mới và thử lại"),
+                         modifier = Modifier.size(14.dp),
+                         tint = palette.inkSecondary
+                     )
+@@ -28514,7 +28514,7 @@
+             verticalAlignment = Alignment.CenterVertically
+         ) {
+             Text(
+-                text = "登录已过期",
++                text = platformCopy("登录已过期", "Phiên đăng nhập đã hết hạn"),
+                 color = palette.inkSecondary,
+                 fontSize = 13.sp,
+                 maxLines = 1
+@@ -28539,13 +28539,13 @@
+                         interactionSource = reloginInteraction,
+                         indication = null
+                     ) {
+-                        onRequestGuestLogin("重新登录 LINUX DO", "登录已过期，请选择登录方式。")
++                        onRequestGuestLogin(platformCopy("重新登录 LINUX DO", "Đăng nhập lại LINUX DO"), platformCopy("登录已过期，请选择登录方式。", "Phiên đăng nhập đã hết hạn, hãy chọn cách đăng nhập."))
+                     }
+                     .padding(horizontal = 10.dp),
+                 contentAlignment = Alignment.Center
+             ) {
+                 Text(
+-                    text = "重新登录",
++                    text = platformCopy("重新登录", "Đăng nhập lại"),
+                     color = palette.brandGold,
+                     fontSize = 13.sp,
+                     fontWeight = FontWeight.SemiBold,
+@@ -28584,7 +28584,7 @@
+             ) {
+                 Icon(
+                     imageVector = LinDoIcons.Close,
+-                    contentDescription = "关闭提示",
++                    contentDescription = platformCopy("关闭提示", "Đóng lời nhắc"),
+                     modifier = Modifier.size(14.dp),
+                     tint = palette.inkTertiary
+                 )
+@@ -29010,7 +29010,7 @@
+         LinDoConfirmDialog(
+             title = LinDoReaderCopy.EXTERNAL_LINK_RISKY_TITLE.text,
+             detail = reason,
+-            confirmLabel = "知道了",
++            confirmLabel = platformCopy("知道了", "Đã hiểu"),
+             onDismiss = { overlays.blockedExternalLinkNotice = null },
+             onConfirm = { overlays.blockedExternalLinkNotice = null }
+         )
+@@ -29116,8 +29116,8 @@
+                 if (!isAuthorized) {
+                     guestReturn.directChatRecipient = targetUser
+                     onRequestGuestLogin(
+-                        "登录后发起一对一聊天",
+-                        "登录 LINUX DO 账号，与 @$targetUser 实时聊天"
++                        platformCopy("登录后发起一对一聊天", "Đăng nhập để trò chuyện riêng"),
++                        platformCopy("登录 LINUX DO 账号，与 @$targetUser 实时聊天", "Đăng nhập tài khoản LINUX DO để trò chuyện trực tiếp với @$targetUser")
+                     )
+                     Result.success(Unit)
+                 } else {
+@@ -29184,9 +29184,9 @@
+ 
+     if (overlays.showCloseAllTabsConfirm) {
+         LinDoConfirmDialog(
+-            title = "关闭全部已打开帖子？",
+-            detail = "部分已打开帖子存在未提交草稿（关闭标签不会删除草稿箱记录），确认关闭全部 $openTabCount 篇帖子吗？",
+-            confirmLabel = "关闭全部",
++            title = platformCopy("关闭全部已打开帖子？", "Đóng tất cả bài viết đang mở?"),
++            detail = platformCopy("部分已打开帖子存在未提交草稿（关闭标签不会删除草稿箱记录），确认关闭全部 $openTabCount 篇帖子吗？", "Một số bài đang mở có bản nháp chưa gửi (đóng thẻ không xóa bản nháp đã lưu). Đóng cả $openTabCount bài?"),
++            confirmLabel = platformCopy("关闭全部", "Đóng tất cả"),
+             onDismiss = { overlays.showCloseAllTabsConfirm = false },
+             onConfirm = {
+                 overlays.showCloseAllTabsConfirm = false
+@@ -29286,7 +29286,7 @@
+                 LinuxDoRepository.clearLocalChallengeRateLimitCooldown()
+                 LinuxDoRepository.armPostVerifyBackgroundQuietWindow()
+                 overlays.lastSiteVerifiedAtMs = System.currentTimeMillis()
+-                overlays.verificationFeedbackNotice = "安全验证已刷新"
++                overlays.verificationFeedbackNotice = platformCopy("安全验证已刷新", "Đã làm mới xác minh bảo mật")
+                 if (!hasEmbeddedWebLogin || siteVerificationRestoreVersion == versionBeforeVerify) {
+                     onFinishVerifyWaiters(VerificationDialogResult.Passed)
+                     onIncrementSiteVerificationRestoreVersion()
+@@ -29383,7 +29383,7 @@
+                                 LinuxDoRepository.clearChallengeCooldown()
+                                 LinuxDoRepository.clearLocalChallengeRateLimitCooldown()
+                                 LinuxDoRepository.armPostVerifyBackgroundQuietWindow()
+-                                overlays.verificationFeedbackNotice = "安全验证已刷新"
++                                overlays.verificationFeedbackNotice = platformCopy("安全验证已刷新", "Đã làm mới xác minh bảo mật")
+                                 onFinishVerifyWaiters(VerificationDialogResult.Passed)
+                                 overlays.showSiteVerifySheet = false
+                                 if (hadVerifyWaiters) {
+@@ -29459,7 +29459,7 @@
+                 },
+             contentAlignment = Alignment.Center
+         ) {
+-            LinDoLoadingIndicator(label = if (SavedAccounts.busy) "切换中" else "登录中")
++            LinDoLoadingIndicator(label = if (SavedAccounts.busy) platformCopy("切换中", "Đang chuyển") else platformCopy("登录中", "Đang đăng nhập"))
+         }
+     }
+ }
+--- a/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/ProfileGrowthAndAssets.kt
++++ b/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/ProfileGrowthAndAssets.kt
+@@ -22,6 +22,7 @@
+ import androidx.compose.ui.text.style.TextOverflow
+ import androidx.compose.ui.unit.dp
+ import androidx.compose.ui.unit.sp
++import do_.linux.lindo.core.copy.platformCopy
+ import do_.linux.lindo.ui.components.LinDoIcons
+ 
+ internal const val PROFILE_CONNECT_URL = "https://connect.linux.do/"
+@@ -35,7 +36,7 @@
+  */
+ internal fun resolveConnectQuickChipLabel(trustLevel: Int?): String =
+     if (trustLevel != null && trustLevel in 0..1) {
+-        "Connect 进度"
++        platformCopy("Connect 进度", "Tiến độ Connect")
+     } else {
+         "Connect"
+     }
+--- a/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/QrLoginSheet.kt
++++ b/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/QrLoginSheet.kt
+@@ -162,7 +162,7 @@
+                     try {
+                         matrix = QrLoginManager.encodeQrBooleanMatrix(uri)
+                     } catch (_: Exception) {
+-                        genFailure = IllegalStateException("二维码显示失败，请复制登录口令")
++                        genFailure = IllegalStateException(platformCopy("二维码显示失败，请复制登录口令", "Hiển thị mã QR thất bại, hãy sao chép mã đăng nhập"))
+                     }
+                 } else {
+                     genFailure = res.exceptionOrNull()
+--- a/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/TopicExportSheet.kt
++++ b/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/TopicExportSheet.kt
+@@ -309,7 +309,7 @@
+                         } else {
+                             clipboard.setText(AnnotatedString(md))
+                             busy = false
+-                            onExportFeedback("已生成并复制 Markdown ($fileName)")
++                            onExportFeedback(platformCopy("已生成并复制 Markdown ($fileName)", "Đã tạo và sao chép Markdown ($fileName)"))
+                             onDismiss()
+                         }
+                     } else {
+@@ -329,7 +329,7 @@
+                             }
+                         } else {
+                             busy = false
+-                            statusText = "当前环境未配置系统打印导出器"
++                            statusText = platformCopy("当前环境未配置系统打印导出器", "Môi trường hiện tại chưa cấu hình trình xuất in hệ thống")
+                         }
+                     }
+                 }
+@@ -342,7 +342,7 @@
+                     onClick = onCopyMarkdown
+                 ) {
+                     Text(
+-                        text = "复制 Markdown",
++                        text = platformCopy("复制 Markdown", "Sao chép Markdown"),
+                         fontSize = 12.8.sp,
+                         color = palette.inkSecondary,
+                         maxLines = 1,
+--- a/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/VerificationFaqControls.kt
++++ b/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/VerificationFaqControls.kt
+@@ -44,6 +44,7 @@
+ import androidx.compose.ui.window.Dialog
+ import androidx.compose.ui.window.DialogProperties
+ import do_.linux.lindo.core.copy.LinDoCommonCopy
++import do_.linux.lindo.core.copy.platformCopy
+ import do_.linux.lindo.ui.components.LinDoIcons
+ 
+ internal data class VerificationFaqItem(
+@@ -53,24 +54,24 @@
+ 
+ internal val VERIFICATION_FAQ_ITEMS: List<VerificationFaqItem> = listOf(
+     VerificationFaqItem(
+-        question = "用 Lindo 需要开梯子/代理吗？",
+-        answer = "不用，国内网络推荐直接裸连。Lindo 内置了免代理直连通道（DoH + ECH），使用自己的宽带/5G 独享 IP，比共用代理节点更稳、更少弹验证。"
+-    ),
+-    VerificationFaqItem(
+-        question = "验证框一直转圈刷不出来，或浏览器点完“允许”回 Lindo 还是登不上？",
+-        answer = "当前代理的“分流规则”把 L 站和验证码拆到了不同线路。任选一种即可解决：① 点弹窗里的「切换内置直连」，让 Lindo 自动绕开代理直连；② 若仍想走代理，把代理软件从“规则模式”临时切到「全局模式（Global）」，过完验证即可。"
+-    ),
+-    VerificationFaqItem(
+-        question = "刚过完验证，刷几下又弹验证或提示请求频繁（429）？",
+-        answer = "说明当前代理节点共用人数太多，或开启了“自动测速换节点”（中途变 IP 会让刚过的验证失效）。建议切到「内部默认」，或固定一个干净单节点。"
+-    ),
+-    VerificationFaqItem(
+-        question = "安卓端验证界面文字全变成小圆圈 ○○○○ 怎么办？",
+-        answer = "部分手机自定义字体与测试版系统 WebView 的兼容问题：① 先切到「内部默认」（干净 IP 大多免弹验证直接进站）；② 若仍需验证，恢复手机默认系统字体，或卸载 Android System WebView Beta 更新。"
+-    ),
+-    VerificationFaqItem(
+-        question = "校园网 / 公司内网直连也连不上怎么办？",
+-        answer = "部分内网屏蔽了公共加密 DNS（223.5.5.5 / 1.12.12.12），可先切换手机热点完成登录。"
++        question = platformCopy("用 Lindo 需要开梯子/代理吗？", "Dùng Lindo có cần bật VPN/proxy không?"),
++        answer = platformCopy("不用，国内网络推荐直接裸连。Lindo 内置了免代理直连通道（DoH + ECH），使用自己的宽带/5G 独享 IP，比共用代理节点更稳、更少弹验证。", "Không cần, mạng nội địa nên kết nối trực tiếp. Lindo tích hợp kênh kết nối trực tiếp không cần proxy (DoH + ECH), dùng IP riêng của đường truyền/5G, ổn định hơn và ít bị xác minh hơn so với nút proxy dùng chung.")
++    ),
++    VerificationFaqItem(
++        question = platformCopy("验证框一直转圈刷不出来，或浏览器点完“允许”回 Lindo 还是登不上？", "Hộp xác minh quay mãi không hiện, hoặc đã bấm “Cho phép” trên trình duyệt về Lindo vẫn không đăng nhập được?"),
++        answer = platformCopy("当前代理的“分流规则”把 L 站和验证码拆到了不同线路。任选一种即可解决：① 点弹窗里的「切换内置直连」，让 Lindo 自动绕开代理直连；② 若仍想走代理，把代理软件从“规则模式”临时切到「全局模式（Global）」，过完验证即可。", "Quy tắc phân luồng của proxy hiện tại tách L站 và mã xác minh sang tuyến khác nhau. Chọn một cách là xong: ① bấm 「Chuyển sang kết nối trực tiếp tích hợp」 trong hộp thoại để Lindo tự vòng qua proxy; ② nếu vẫn muốn dùng proxy, tạm chuyển proxy từ “Chế độ quy tắc” sang 「Chế độ toàn cục (Global)」, xác minh xong là vào được.")
++    ),
++    VerificationFaqItem(
++        question = platformCopy("刚过完验证，刷几下又弹验证或提示请求频繁（429）？", "Vừa xác minh xong, làm mới vài lần lại bật xác minh hoặc báo yêu cầu quá thường xuyên (429)?"),
++        answer = platformCopy("说明当前代理节点共用人数太多，或开启了“自动测速换节点”（中途变 IP 会让刚过的验证失效）。建议切到「内部默认」，或固定一个干净单节点。", "Chứng tỏ nút proxy hiện tại có quá nhiều người dùng chung, hoặc đang bật “tự động đo tốc độ đổi nút” (đổi IP giữa chừng sẽ làm xác minh vừa qua mất hiệu lực). Nên chuyển sang 「Mặc định tích hợp」, hoặc cố định một nút sạch đơn lẻ.")
++    ),
++    VerificationFaqItem(
++        question = platformCopy("安卓端验证界面文字全变成小圆圈 ○○○○ 怎么办？", "Chữ trên giao diện xác minh Android biến thành các vòng tròn nhỏ ○○○○ thì làm sao?"),
++        answer = platformCopy("部分手机自定义字体与测试版系统 WebView 的兼容问题：① 先切到「内部默认」（干净 IP 大多免弹验证直接进站）；② 若仍需验证，恢复手机默认系统字体，或卸载 Android System WebView Beta 更新。", "Do một số điện thoại dùng font tùy chỉnh không tương thích với WebView hệ thống bản thử nghiệm: ① trước tiên chuyển sang 「Mặc định tích hợp」 (IP sạch phần lớn vào thẳng không cần xác minh); ② nếu vẫn cần xác minh, khôi phục font mặc định của máy hoặc gỡ bản cập nhật Android System WebView Beta.")
++    ),
++    VerificationFaqItem(
++        question = platformCopy("校园网 / 公司内网直连也连不上怎么办？", "Mạng trường học / mạng nội bộ công ty kết nối trực tiếp cũng không vào được thì sao?"),
++        answer = platformCopy("部分内网屏蔽了公共加密 DNS（223.5.5.5 / 1.12.12.12），可先切换手机热点完成登录。", "Một số mạng nội bộ chặn DNS mã hóa công cộng (223.5.5.5 / 1.12.12.12), có thể chuyển sang dùng hotspot điện thoại để đăng nhập trước.")
+     )
+ )
+ 
+@@ -114,14 +115,14 @@
+             )
+             Spacer(Modifier.width(6.dp))
+             Text(
+-                text = "登录与验证常见问题",
++                text = platformCopy("登录与验证常见问题", "Câu hỏi thường gặp về đăng nhập và xác minh"),
+                 fontSize = 12.sp,
+                 fontWeight = FontWeight.Medium,
+                 color = p.inkPrimary,
+                 modifier = Modifier.weight(1f)
+             )
+             Text(
+-                text = if (expanded) "收起" else "展开",
++                text = if (expanded) platformCopy("收起", "Thu gọn") else platformCopy("展开", "Mở rộng"),
+                 fontSize = 11.5.sp,
+                 color = p.inkTertiary
+             )
+@@ -177,7 +178,7 @@
+                     )
+                     Spacer(Modifier.width(8.dp))
+                     Text(
+-                        text = "登录与验证常见问题",
++                        text = platformCopy("登录与验证常见问题", "Câu hỏi thường gặp về đăng nhập và xác minh"),
+                         fontSize = 14.sp,
+                         fontWeight = FontWeight.SemiBold,
+                         color = p.inkPrimary,
+--- a/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/VerificationPageSurface.kt
++++ b/composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/VerificationPageSurface.kt
+@@ -479,7 +479,7 @@
+                 ) {
+                     Icon(
+                         imageVector = LinDoIcons.InfoCircle,
+-                        contentDescription = "常见问题",
++                        contentDescription = platformCopy("常见问题", "Câu hỏi thường gặp"),
+                         modifier = Modifier.size(16.5.dp),
+                         tint = palette.inkSecondary
+                     )
+@@ -572,7 +572,7 @@
+                 ) {
+                     Icon(
+                         imageVector = LinDoIcons.InfoCircle,
+-                        contentDescription = "常见问题",
++                        contentDescription = platformCopy("常见问题", "Câu hỏi thường gặp"),
+                         modifier = Modifier.size(16.5.dp),
+                         tint = palette.inkSecondary
+                     )
