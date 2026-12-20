@@ -1,5 +1,6 @@
 name: LinDo Android tiếng Việt
 on:
+  workflow_dispatch:
   push:
     branches: [android-vi, "ci/android-vi-*"]
 permissions:
