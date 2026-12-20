@@ -1,6 +1,8 @@
 name: Prepare LinDo v1.1.74 VI candidate
 on:
   workflow_dispatch:
+  push:
+    branches: [ci/prepare-android-vi-1.1.74]
 permissions:
   contents: write
 jobs:
