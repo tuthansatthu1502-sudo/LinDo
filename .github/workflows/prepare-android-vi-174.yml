@@ -18,38 +18,20 @@ jobs:
           git remote add upstream https://github.com/lucaslus/LinDo.git
           git fetch upstream refs/tags/v1.1.74:refs/tags/v1.1.74
           git fetch origin refs/heads/android-vi:refs/heads/android-vi
-      - name: Reapply Vietnamese overlay onto v1.1.74
+      - name: Reapply VI overlay onto v1.1.74 and apply reviewed conflict resolutions
         id: overlay
         run: |
           set -uo pipefail
           git diff --binary c62c878e android-vi > /tmp/vi-overlay.patch
-          wc -l /tmp/vi-overlay.patch
           git checkout -B vi-candidate v1.1.74
-          if git apply --3way /tmp/vi-overlay.patch; then
-            echo 'overlay=clean' >> "$GITHUB_OUTPUT"
-          else
-            echo 'overlay=conflict' >> "$GITHUB_OUTPUT"
-            git status --porcelain | grep -E '^(UU|AA|DU|UD|AU|UA|DD)' | awk '{print $2}' > /tmp/conflicted.txt || true
-            echo '## Conflicted files' >> "$GITHUB_STEP_SUMMARY"
-            cat /tmp/conflicted.txt >> "$GITHUB_STEP_SUMMARY" || true
-            tar czf /tmp/conflicts.tar.gz -T /tmp/conflicted.txt
-            git diff --cc >> /tmp/conflicts.diff || true
+          git apply --3way /tmp/vi-overlay.patch || true
+          git apply --verbose .github/vi-fixes/fix-vi-1.1.74.patch
+          if grep -rn '^<<<<<<<' composeApp/src --include='*.kt'; then
+            echo '::error::conflict markers remain'; exit 1
           fi
-      - name: Upload conflicts
-        if: steps.overlay.outputs.overlay == 'conflict'
-        uses: actions/upload-artifact@v4
-        with:
-          name: vi-overlay-conflicts-1.1.74
-          path: |
-            /tmp/conflicts.tar.gz
-            /tmp/conflicts.diff
-          if-no-files-found: warn
-      - name: Publish candidate branch
-        if: steps.overlay.outputs.overlay == 'clean'
-        run: |
-          set -euo pipefail
+          rm -rf .github/vi-fixes
+          git add -A
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -A
           git commit -m 'Vietnamese overlay and translate button on v1.1.74 (build 223)'
           git push origin HEAD:refs/heads/ci/android-vi-1.1.74
