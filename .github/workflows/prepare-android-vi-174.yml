@@ -31,6 +31,9 @@ jobs:
             echo '::error::conflict markers remain'; exit 1
           fi
           rm -rf .github/vi-fixes
+          # GITHUB_TOKEN lacks the workflows scope and may not touch workflow files.
+          rm -f .github/workflows/android-vi.yml
+          git checkout HEAD -- .github/workflows/regression.yml .github/workflows/release.yml
           git add -A
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
