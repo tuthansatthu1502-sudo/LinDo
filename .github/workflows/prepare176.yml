@@ -1,0 +1,25 @@
+name: Prepare VI 176
+on:
+  push:
+    branches: [ci/prepare-vi176]
+permissions:
+  contents: write
+jobs:
+  overlay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          git fetch https://github.com/lucaslus/LinDo.git refs/tags/v1.1.74:refs/tags/v1.1.74 refs/tags/v1.1.76:refs/tags/v1.1.76
+          test "$(git rev-parse v1.1.76^{commit})" = 7843543339b8be9c06046e0a9d30aebd9d63554e
+          git diff --binary v1.1.74 44763e81 -- composeApp scripts > /tmp/vi.patch
+          git switch --detach v1.1.76
+          git apply --3way /tmp/vi.patch || { git diff --name-only --diff-filter=U; git grep -n -A2 -B2 '^<<<<<<<\|^=======\|^>>>>>>>' -- composeApp; exit 1; }
+          git restore --source=44763e81 --staged --worktree .github/workflows
+          git reset --soft 44763e81
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git commit -m 'Apply Android Vietnamese overlay to LinDo v1.1.76'
+          git push origin HEAD:refs/heads/stage/lindo176
