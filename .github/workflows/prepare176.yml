@@ -1,32 +1,30 @@
-name: LinDo 176 VI patch
+name: Publish LinDo Android VI 176
 on:
   push:
     branches: [ci/prepare-vi176]
     paths: [.github/workflows/prepare176.yml]
 permissions:
-  contents: read
+  actions: read
+  contents: write
 jobs:
-  patch:
+  publish:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: 1357cf0a264a842db59b1e3b2c846b2c8992368d
-          fetch-depth: 0
-      - run: |
-          git fetch https://github.com/lucaslus/LinDo.git refs/tags/v1.1.76
-          base=7843543339b8be9c06046e0a9d30aebd9d63554e
-          git diff --stat $base HEAD -- composeApp
-          git diff --binary $base HEAD -- composeApp/src > lindo-1.1.76-vi-translation.patch
-          git apply --reverse --check lindo-1.1.76-vi-translation.patch
-          git grep -q 'ReaderTranslateButton(' -- '*LinDoApp.kt'
-          git grep -q 'FeedTranslateButton(' -- '*LinDoApp.kt'
-          git grep -q 'TranslationLanguagePicker(' -- '*LinDoApp.kt'
-          git grep -q 'Kiểm tra lại' -- '*VpnBypassAssistantControls.kt'
-          git grep -q 'Nút đọc tập trung' -- '*CommunityCustomization.kt'
-          git grep -q 'Sao chép Markdown' -- '*PostFloorViews.kt'
-          sha256sum *.patch
-      - uses: actions/upload-artifact@v4
-        with:
-          name: translation-patch
-          path: lindo-1.1.76-vi-translation.patch
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh run download 51611200265 -n LinDo-vi
+          gh run download 51611388738 -n translation-patch
+          mv composeApp-release.apk LinDo-1.1.76-build231-arm64-VI.apk
+          sha256sum -c <<'SUMS'
+          3bd3a2f1053e9a81f1e8eeeffd08c4fa8a737b66704872fd64c30c94009a17ec  LinDo-1.1.76-build231-arm64-VI.apk
+          9bcc848f9d7cbdbc11bae1a355ea30ab137dc8588e90cd5afbd6718392df3132  lindo-1.1.76-vi-translation.patch
+          SUMS
+          unzip -tq LinDo-1.1.76-build231-arm64-VI.apk
+          aapt=$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)
+          "$aapt" dump badging LinDo-1.1.76-build231-arm64-VI.apk > info
+          grep -F "package: name='do_.linux.lindo' versionCode='231' versionName='1.1.76'" info
+          grep -F "native-code: 'arm64-v8a'" info
+          gh release create v1.1.76-vi.1 LinDo-1.1.76-build231-arm64-VI.apk lindo-1.1.76-vi-translation.patch --target 1357cf0a264a842db59b1e3b2c846b2c8992368d --title 'LinDo 1.1.76 (build 231) tiếng Việt' --notes 'Android ARM64. Giữ khóa ký VI, nút dịch trang chủ và trang đọc, chọn ngôn ngữ. Việt hóa chế độ đọc tập trung, thanh trượt, sao chép Markdown và hướng dẫn VPN. Kèm bản vá composeApp/src so với upstream v1.1.76. Đạt 18/18 kiểm thử dịch và cập nhật, kiểm tra bytecode và chữ ký. Chưa thử điện thoại thật. https://github.com/tuthansatthu1502-sudo/LinDo/actions/runs/51611200265'
