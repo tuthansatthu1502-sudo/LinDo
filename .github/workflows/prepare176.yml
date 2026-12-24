@@ -1,90 +1,32 @@
-name: Prepare VI 176
+name: LinDo 176 VI patch
 on:
   push:
     branches: [ci/prepare-vi176]
+    paths: [.github/workflows/prepare176.yml]
 permissions:
-  contents: write
+  contents: read
 jobs:
-  overlay:
+  patch:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: 1357cf0a264a842db59b1e3b2c846b2c8992368d
           fetch-depth: 0
       - run: |
-          git fetch https://github.com/lucaslus/LinDo.git refs/tags/v1.1.74:refs/tags/v1.1.74 refs/tags/v1.1.76:refs/tags/v1.1.76
-          test "$(git rev-parse v1.1.76^{commit})" = 7843543339b8be9c06046e0a9d30aebd9d63554e
-          git diff --binary v1.1.74 44763e81 -- composeApp scripts > /tmp/vi.patch
-          git switch --detach v1.1.76
-          git apply --3way /tmp/vi.patch || {
-            test "$(git diff --name-only --diff-filter=U)" = composeApp/src/commonMain/kotlin/do_/linux/lindo/core/model/PostReplyNavigation.kt
-            sed -i '/^<<<<<<< ours$/d; /^=======$/,/^>>>>>>> theirs$/d' composeApp/src/commonMain/kotlin/do_/linux/lindo/core/model/PostReplyNavigation.kt
-          }
-          python3 - <<'PYTHON'
-          from pathlib import Path
-          translations=dict(x.split('|') for x in """设置 → 网络 → 访问控制 → 黑名单勾选 Lindo 后重连|Cài đặt → Mạng → Kiểm soát truy cập → Thêm Lindo vào danh sách chặn rồi kết nối lại
-          工具 → 访问控制 → 黑名单勾选 Lindo 后重连|Công cụ → Kiểm soát truy cập → Thêm Lindo vào danh sách chặn rồi kết nối lại
-          设置 → 分应用代理 → 排除 Lindo 后重连|Cài đặt → Proxy theo ứng dụng → Loại trừ Lindo rồi kết nối lại
-          设置 → 分应用代理 → 绕过模式勾选 Lindo 后重连|Cài đặt → Proxy theo ứng dụng → Chọn Lindo ở chế độ bỏ qua rồi kết nối lại
-          设置 → 分应用代理 → Exclude 勾选 Lindo 后重连|Cài đặt → Proxy theo ứng dụng → Chọn Lindo trong Exclude rồi kết nối lại
-          设置 → VPN 设置 → 绕过列表勾选 Lindo 后重连|Cài đặt → Cài đặt VPN → Chọn Lindo trong danh sách bỏ qua rồi kết nối lại
-          编辑隧道 → 所有应用 → 排除 Lindo 后保存|Sửa đường hầm → Tất cả ứng dụng → Loại trừ Lindo rồi lưu
-          设置 → Split tunneling → 排除 Lindo|Cài đặt → Split tunneling → Loại trừ Lindo
-          快捷沉浸阅读|Nút đọc tập trung
-          在帖子右下角评论按钮左侧提供沉浸阅读快捷开关（共用同一胶囊按钮区），单手即可一键进入或退出；关闭后仍可在顶栏「更多」菜单中使用沉浸阅读。|Hiện nút bật/tắt chế độ đọc tập trung bên trái nút bình luận ở góc dưới bên phải. Khi ẩn nút, bạn vẫn có thể dùng mục Thêm trên thanh trên cùng.
-          默认沉浸阅读|Mặc định đọc tập trung
-          打开帖子时默认进入沉浸阅读模式，自动收折周边操作栏专注正文阅读；阅读过程中仍可随时退出。|Tự ẩn các thanh công cụ khi mở chủ đề để tập trung đọc. Bạn có thể thoát bất cứ lúc nào.
-          右侧纵向楼层滑块|Thanh trượt đến bài viết bên phải
-          在长帖阅读页右侧边缘提供纵向快速拖动滑块，松手即可直达目标楼层；已预留侧滑返回安全边距。|Kéo thanh trượt dọc bên phải chủ đề dài rồi thả để đến bài viết đã chọn. Mép màn hình vẫn có khoảng trống để vuốt quay lại.
-          退出沉浸阅读|Thoát chế độ đọc tập trung
-          沉浸阅读|Đọc tập trung
-          已复制本楼 Markdown|Đã sao chép bài viết dưới dạng Markdown
-          已复制本楼纯文本|Đã sao chép bài viết dưới dạng văn bản thuần
-          复制本楼内容|Sao chép nội dung bài viết
-          复制纯文本|Sao chép văn bản thuần
-          复制 Markdown|Sao chép Markdown
-          编辑书签|Sửa dấu trang
-          收藏本楼|Đánh dấu bài viết
-          已复制楼层链接|Đã sao chép liên kết bài viết
-          #$previewFloor 楼|Bài #$previewFloor
-          前往|Đến
-          直连已生效|Đã kết nối trực tiếp
-          仍被拦截，请放行并重连 VPN|Vẫn bị chặn, hãy cho phép rồi kết nối lại VPN
-          状态已更新|Đã cập nhật trạng thái
-          VPN / 代理绕过助手|Hướng dẫn loại trừ ứng dụng khỏi VPN / proxy
-          已绕过|Đã loại trừ
-          需放行|Cần cho phép
-          走代理|Qua proxy
-          收起|Thu gọn
-          展开|Mở rộng
-          直连已生效，无需配置|Đã kết nối trực tiếp, không cần cấu hình
-          直连被拦截，按步骤放行后点「重新检测」|Kết nối trực tiếp bị chặn. Làm theo hướng dẫn rồi nhấn “Kiểm tra lại”.
-          当前走代理模式，切回「内部默认」可直连|Đang dùng proxy. Chuyển về mặc định nội bộ để kết nối trực tiếp.
-          未开启 VPN · 包名 $pkg|VPN chưa bật · Tên gói $pkg
-          检测中…|Đang kiểm tra…
-          重新检测|Kiểm tra lại
-          仍被拦截|Vẫn bị chặn
-          复制包名|Sao chép tên gói
-          已复制包名：$pkg|Đã sao chép tên gói: $pkg
-          复制规则|Sao chép quy tắc
-          已复制分流规则|Đã sao chép quy tắc định tuyến
-          未检测到常见代理应用，可点击上方「复制包名」在代理软件的分应用代理（黑名单/绕过）中排除 Lindo。|Không tìm thấy ứng dụng proxy phổ biến. Nhấn “Sao chép tên gói” rồi loại trừ Lindo trong phần proxy theo ứng dụng.
-          已复制包名并打开 ${app.name}|Đã sao chép tên gói và mở ${app.name}
-          已复制包名（请手动打开 ${app.name}）|Đã sao chép tên gói (hãy tự mở ${app.name})
-          复制包名并打开 ${app.name}|Sao chép tên gói và mở ${app.name}""".splitlines())
-          for p in Path('composeApp/src/commonMain').rglob('*.kt'):
-              if p.stem not in 'VpnBypassAssistant VpnBypassAssistantControls CommunityCustomization LinDoApp PostFloorFooterBar PostFloorViews PostRichContent ReaderModeComponents SettingsControls TopicFloorNavigator VerticalFloorScrubber'.split(): continue
-              a=b=p.read_text()
-              for k,v in translations.items(): b=b.replace('"'+k+'"','"'+v+'"')
-              if a!=b: p.write_text(b)
-          PYTHON
-          git add composeApp
-          git diff --cached --check --diff-filter=U
-          ! git grep -n '^<<<<<<<' -- composeApp
-          git grep -n 'Translation' -- '*LinDoApp.kt' | head -10
-          git restore --source=44763e81 --staged --worktree .github/workflows
-          git reset --soft 44763e81
-          git config user.name github-actions[bot]
-          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
-          git commit -m 'Apply Android Vietnamese overlay to LinDo v1.1.76'
-          git push origin HEAD:refs/heads/stage/lindo176
+          git fetch https://github.com/lucaslus/LinDo.git refs/tags/v1.1.76
+          base=7843543339b8be9c06046e0a9d30aebd9d63554e
+          git diff --stat $base HEAD -- composeApp
+          git diff --binary $base HEAD -- composeApp/src > lindo-1.1.76-vi-translation.patch
+          git apply --reverse --check lindo-1.1.76-vi-translation.patch
+          git grep -q 'ReaderTranslateButton(' -- '*LinDoApp.kt'
+          git grep -q 'FeedTranslateButton(' -- '*LinDoApp.kt'
+          git grep -q 'TranslationLanguagePicker(' -- '*LinDoApp.kt'
+          git grep -q 'Kiểm tra lại' -- '*VpnBypassAssistantControls.kt'
+          git grep -q 'Nút đọc tập trung' -- '*CommunityCustomization.kt'
+          git grep -q 'Sao chép Markdown' -- '*PostFloorViews.kt'
+          sha256sum *.patch
+      - uses: actions/upload-artifact@v4
+        with:
+          name: translation-patch
+          path: lindo-1.1.76-vi-translation.patch
