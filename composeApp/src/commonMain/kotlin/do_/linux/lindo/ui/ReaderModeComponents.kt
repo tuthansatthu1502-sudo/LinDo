@@ -2,11 +2,16 @@ package do_.linux.lindo.ui
 import do_.linux.lindo.core.copy.platformCopy
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,9 +25,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
@@ -32,8 +41,13 @@ import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -41,11 +55,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import kotlin.math.roundToInt
 import do_.linux.lindo.core.copy.GuestGateScenario
+import do_.linux.lindo.core.copy.LinDoAuthCopy
 import do_.linux.lindo.core.copy.LinDoCommonCopy
 import do_.linux.lindo.core.copy.LinDoReaderCopy
 import do_.linux.lindo.core.copy.TopicNotificationLevel
@@ -177,7 +195,171 @@ internal fun applyImmersivePaperPalette(
             inkTertiary = Color(0xFF777E87),
             hairline = Color(0x24D5D8DC)
         )
-        else -> base
+        else -> if (!base.isDark) {
+            base.copy(
+                canvas = Color(0xFFF3EFE6),
+                groupedCanvas = Color(0xFFEDE8DC),
+                cardSurface = Color(0xFFFAF8F3),
+                feedSurface = Color(0xFFF3EFE6),
+                elevatedCardSurface = Color(0xFFFFFDFA),
+                subtleSurface = Color(0xFFEBE6DA),
+                tonalPill = Color(0xFFE2DCCD)
+            )
+        } else {
+            base.copy(
+                canvas = Color(0xFF15171A),
+                groupedCanvas = Color(0xFF15171A),
+                cardSurface = Color(0xFF1A1C20),
+                feedSurface = Color(0xFF15171A),
+                elevatedCardSurface = Color(0xFF23262B),
+                subtleSurface = Color(0xFF23262B),
+                inkBody = Color(0xFFDCE0E6)
+            )
+        }
+    }
+}
+
+/**
+ * Tracks whether mobile immersive floating chrome should stay visible based on scroll direction.
+ * Visible immediately upon entering immersive mode, near top of the topic, or while scrolling up.
+ */
+@Composable
+internal fun rememberImmersiveChromeVisible(
+    listState: LazyListState,
+    active: Boolean
+): Boolean {
+    var visible by remember(active, listState) { mutableStateOf(true) }
+    LaunchedEffect(active, listState) {
+        if (!active) {
+            visible = true
+            return@LaunchedEffect
+        }
+        visible = true
+        var lastIndex = listState.firstVisibleItemIndex
+        var lastOffset = listState.firstVisibleItemScrollOffset
+        snapshotFlow {
+            listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+        }.collect { (idx, off) ->
+            if (idx == 0 && off < 48) {
+                visible = true
+            } else if (idx > lastIndex || (idx == lastIndex && off > lastOffset + 24)) {
+                visible = false
+                lastIndex = idx
+                lastOffset = off
+                return@collect
+            } else if (idx < lastIndex || (idx == lastIndex && off < lastOffset - 16)) {
+                visible = true
+                lastIndex = idx
+                lastOffset = off
+                return@collect
+            }
+            if (idx != lastIndex) {
+                lastIndex = idx
+                lastOffset = off
+            }
+        }
+    }
+    return if (!active) true else visible
+}
+
+/**
+ * Automatically collapses the left feed pane when entering Immersive Reader Mode in split view,
+ * and restores it cleanly when exiting (or disposing) if this mode performed the collapse.
+ */
+@Composable
+internal fun ImmersiveFeedCollapseSyncEffect(
+    immersiveActive: Boolean,
+    showBackButton: Boolean,
+    isFeedPaneCollapsed: Boolean,
+    onToggleFeedPaneCollapse: (() -> Unit)?
+) {
+    var autoCollapsed by remember { mutableStateOf(false) }
+    var prevActive by remember { mutableStateOf(false) }
+    val latestCollapsed by rememberUpdatedState(isFeedPaneCollapsed)
+    val latestToggle by rememberUpdatedState(onToggleFeedPaneCollapse)
+    val latestShowBack by rememberUpdatedState(showBackButton)
+
+    LaunchedEffect(immersiveActive) {
+        val toggle = latestToggle
+        if (immersiveActive && !prevActive) {
+            if (!latestShowBack && !latestCollapsed && toggle != null) {
+                autoCollapsed = true
+                toggle()
+            }
+        } else if (!immersiveActive && prevActive) {
+            if (autoCollapsed && latestCollapsed && toggle != null) {
+                autoCollapsed = false
+                toggle()
+            } else {
+                autoCollapsed = false
+            }
+        }
+        prevActive = immersiveActive
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (autoCollapsed && latestCollapsed) {
+                latestToggle?.invoke()
+            }
+        }
+    }
+}
+
+/**
+ * Minimal single-row floating top bar rendered on mobile when Immersive Reader Mode is active.
+ */
+@Composable
+internal fun LindoImmersiveFloatingTopBar(
+    modifier: Modifier,
+    visible: Boolean,
+    showBackButton: Boolean,
+    horizontalCenterInset: Dp,
+    style: ImmersiveReaderStyle,
+    onBack: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onExitImmersive: () -> Unit,
+    onTopOverlayHeightPx: (Int) -> Unit
+) {
+    val palette = LocalPalette.current
+    AnimatedVisibility(visible = visible, modifier = modifier) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .onSizeChanged { onTopOverlayHeightPx(it.height) }
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(
+                    start = 12.dp + horizontalCenterInset,
+                    end = 12.dp + horizontalCenterInset,
+                    top = 6.dp,
+                    bottom = 6.dp
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (showBackButton) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .floatingGlass(palette, CircleShape)
+                ) {
+                    Icon(
+                        imageVector = LinDoIcons.ArrowLeft,
+                        contentDescription = LinDoCommonCopy.BACK.text,
+                        modifier = Modifier.size(18.dp),
+                        tint = palette.inkPrimary
+                    )
+                }
+            }
+            Box(modifier = Modifier.weight(1f)) {
+                LindoImmersiveReaderActiveBar(
+                    style = style,
+                    inFloatingGlass = true,
+                    onOpenSettings = onOpenSettings,
+                    onExitImmersive = onExitImmersive
+                )
+            }
+        }
     }
 }
 
@@ -237,7 +419,7 @@ internal fun LindoImmersiveReaderActiveBar(
     ) {
         Icon(LinDoIcons.BookOpen, null, Modifier.size(14.dp), tint = palette.brandGold)
         Text(
-            text = platformCopy("沉浸阅读", "Đọc tập trung"),
+            text = platformCopy("Đọc tập trung", "Đọc tập trung"),
             fontSize = 12.2.sp,
             fontWeight = FontWeight.SemiBold,
             color = palette.inkPrimary,
@@ -430,7 +612,7 @@ internal fun LindoImmersiveTypographySheet(
                         onExitImmersive()
                     }
                 ) {
-                    Text(platformCopy("退出沉浸阅读", "Thoát đọc tập trung"), fontSize = 12.8.sp, color = palette.inkTertiary)
+                    Text(platformCopy("Thoát chế độ đọc tập trung", "Thoát đọc tập trung"), fontSize = 12.8.sp, color = palette.inkTertiary)
                 }
                 Spacer(Modifier.width(8.dp))
                 TextButton(onClick = onDismiss) {
@@ -1027,7 +1209,9 @@ internal fun TopicReaderSecondaryStripsSection(
 ) {
     val palette = LocalPalette.current
     val requestGuestLogin = LocalRequestGuestLogin.current
-    openTopicsBar?.invoke(topicId)
+    if (!immersiveStyle.active) {
+        openTopicsBar?.invoke(topicId)
+    }
     val stripGlassShape = RoundedCornerShape(18.dp)
 
     if (immersiveStyle.active) {
@@ -1229,9 +1413,11 @@ private fun TopicReaderMoreMenuRow(
 ) {
     val palette = LocalPalette.current
     val moreActionChipMod = Modifier.pointerHoverIcon(PointerIcon.Hand)
-    Row(
+    @OptIn(ExperimentalLayoutApi::class)
+    FlowRow(
         modifier = Modifier
             .fillMaxWidth()
+            .testTag("topic_reader_more_menu_flow")
             .then(
                 if (inFloatingGlass) {
                     Modifier.floatingGlass(palette, shape = stripGlassShape).clip(stripGlassShape)
@@ -1239,10 +1425,10 @@ private fun TopicReaderMoreMenuRow(
                     Modifier.background(palette.subtleSurface)
                 }
             )
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 9.dp),
-        horizontalArrangement = Arrangement.spacedBy(18.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        itemVerticalAlignment = Alignment.CenterVertically
     ) {
         if (canQuickEditMainPost) {
             Row(
@@ -1302,7 +1488,7 @@ private fun TopicReaderMoreMenuRow(
                 tint = if (immersiveActive) palette.brandGold else palette.inkSecondary
             )
             Text(
-                text = if (immersiveActive) platformCopy("退出沉浸", "Thoát tập trung") else platformCopy("沉浸阅读", "Đọc tập trung"),
+                text = if (immersiveActive) platformCopy("退出沉浸", "Thoát tập trung") else platformCopy("Đọc tập trung", "Đọc tập trung"),
                 fontSize = 12.2.sp,
                 fontWeight = FontWeight.Medium,
                 color = if (immersiveActive) palette.brandGold else palette.inkPrimary
@@ -1577,10 +1763,11 @@ internal fun TopicReaderFirstFloorExtrasSection(
     onSelectFilterMode: (TopicRepliesFilterMode) -> Unit
 ) {
     val palette = LocalPalette.current
+    val immersiveActive = LocalImmersiveReaderStyle.current.active
     val onlyOpFilter = filterMode == TopicRepliesFilterMode.ONLY_OP
     val summaryFilter = filterMode == TopicRepliesFilterMode.SUMMARY
 
-    if (detail != null && detail.archetype != "private_message") {
+    if (!immersiveActive && detail != null && detail.archetype != "private_message") {
         LindoTopicMapCard(
             detail = detail,
             postCount = postCount,
@@ -1736,5 +1923,629 @@ private fun ReaderFilterTabChip(
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             color = if (selected) palette.activeChipText else palette.inkTertiary
         )
+    }
+}
+
+internal class ReaderTopBarExtraHeightHolder(var value: Int = 0)
+
+private class ReaderTopBarIntBox(var value: Int = 0)
+
+private class ReaderTopBarFloatBox(var value: Float = -1f)
+
+private fun lerpInt(start: Int, stop: Int, fraction: Float): Int =
+    (start + (stop - start) * fraction).roundToInt()
+
+private fun Modifier.blockPointerWhen(blocked: Boolean): Modifier {
+    if (!blocked) return this
+    return this.pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                event.changes.forEach { it.consume() }
+            }
+        }
+    }
+}
+
+/**
+ * Floating mobile/foldable topic reader top bar row with smooth right-retreat & full-width
+ * title expansion. Measures expanded multi-line text once at its target expanded width while
+ * `progress > 0f` so height transitions monotonically without intermediate reflow bounce.
+ */
+@Composable
+internal fun ExpandableFloatingReaderTopBarRow(
+    showCollapsedTitleInTopBar: Boolean,
+    expandTopBarTitle: Boolean,
+    resolvedTitle: String,
+    collapsedModeLabel: String,
+    retreatExtraOffset: Dp,
+    extraHeightHolder: ReaderTopBarExtraHeightHolder,
+    onTitlePillClick: () -> Unit,
+    leadingButton: (@Composable () -> Unit)?,
+    closeButton: (@Composable () -> Unit)?,
+    trailingCapsule: @Composable () -> Unit
+) {
+    val palette = LocalPalette.current
+    val isTitleExpanded = showCollapsedTitleInTopBar && expandTopBarTitle
+    val animateMotion = LocalLinDoAnimations.current && !palette.isLightweight
+    val rawProgress by animateFloatAsState(
+        targetValue = if (isTitleExpanded) 1f else 0f,
+        animationSpec = if (animateMotion) {
+            spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = 480f,
+                visibilityThreshold = 0.001f
+            )
+        } else {
+            snap()
+        },
+        label = "readerTopBarTitleExpandProgress"
+    )
+    val progress = rawProgress.coerceIn(0f, 1f)
+    val composeTrailing = !isTitleExpanded || progress < 0.999f
+    val composeClose = closeButton != null && (!isTitleExpanded || progress < 0.4f)
+
+    val lastTrailWidthPx = remember { ReaderTopBarIntBox(0) }
+    val singleLineHeightCache = remember(resolvedTitle) { ReaderTopBarIntBox(0) }
+    val textRightClipHolder = remember { ReaderTopBarFloatBox(-1f) }
+    val textBottomClipHolder = remember { ReaderTopBarFloatBox(-1f) }
+    val expandedPillWidthHolder = remember { ReaderTopBarIntBox(0) }
+
+    val pillShape = if (palette.isLightweight) {
+        RectangleShape
+    } else {
+        RoundedCornerShape(lerp(21.dp, 20.dp, progress))
+    }
+
+    Layout(
+        modifier = Modifier.fillMaxWidth(),
+        content = {
+            if (leadingButton != null) {
+                Box(modifier = Modifier.layoutId("leading")) {
+                    leadingButton()
+                }
+            }
+            val expandingText = showCollapsedTitleInTopBar && progress > 0f
+            val closeAlpha = (1f - progress / 0.25f).coerceIn(0f, 1f)
+            val hasCloseSlot = closeButton != null
+            Layout(
+                modifier = Modifier
+                    .layoutId("centerPill")
+                    .testTag("reader_top_title_pill")
+                    .floatingGlass(palette, shape = pillShape)
+                    .clip(pillShape)
+                    .clickable(onClick = onTitlePillClick),
+                content = {
+                    Box(
+                        modifier = Modifier
+                            .layoutId("titleText")
+                            .drawWithContent {
+                                val maxR = textRightClipHolder.value
+                                val maxB = textBottomClipHolder.value
+                                if (maxR >= 0f || maxB >= 0f) {
+                                    clipRect(
+                                        right = if (maxR >= 0f) maxR else size.width,
+                                        bottom = if (maxB >= 0f) maxB else size.height
+                                    ) {
+                                        this@drawWithContent.drawContent()
+                                    }
+                                } else {
+                                    drawContent()
+                                }
+                            }
+                    ) {
+                        if (showCollapsedTitleInTopBar) {
+                            Text(
+                                text = resolvedTitle,
+                                fontSize = 14.2.sp,
+                                lineHeight = 19.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.inkPrimary,
+                                maxLines = if (expandingText) 6 else 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else {
+                            Text(
+                                text = collapsedModeLabel,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.inkPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (composeClose) {
+                        Box(
+                            modifier = Modifier
+                                .layoutId("closeBtn")
+                                .graphicsLayer { alpha = closeAlpha }
+                                .blockPointerWhen(isTitleExpanded)
+                        ) {
+                            closeButton?.invoke()
+                        }
+                    }
+                }
+            ) { innerMeasurables, innerConstraints ->
+                val startPadPx = 14.dp.roundToPx()
+                val collapsedEndPadPx = if (hasCloseSlot) 6.dp.roundToPx() else startPadPx
+                val closeGapPx = 8.dp.roundToPx()
+                val minPillH = innerConstraints.minHeight
+                val currentPillW = innerConstraints.minWidth
+
+                val closeMeasurable = innerMeasurables.firstOrNull { it.layoutId == "closeBtn" }
+                val closePlaceable = closeMeasurable?.measure(Constraints())
+                val reservedCloseWidthPx = if (hasCloseSlot) {
+                    maxOf(closePlaceable?.width ?: 32.dp.roundToPx(), 32.dp.roundToPx())
+                } else {
+                    0
+                }
+                val collapsedEndInsetPx = if (hasCloseSlot) {
+                    collapsedEndPadPx + closeGapPx + reservedCloseWidthPx
+                } else {
+                    startPadPx
+                }
+
+                val textMeasurable = innerMeasurables.first { it.layoutId == "titleText" }
+                val expandedPillW = maxOf(expandedPillWidthHolder.value, currentPillW)
+
+                if (!expandingText) {
+                    val textMaxW = (currentPillW - startPadPx - collapsedEndInsetPx).coerceAtLeast(0)
+                    val textPlaceable = textMeasurable.measure(Constraints(maxWidth = textMaxW))
+                    if (showCollapsedTitleInTopBar) {
+                        singleLineHeightCache.value = textPlaceable.height
+                    }
+                    val collapsedPillH = maxOf(minPillH, textPlaceable.height + 12.dp.roundToPx())
+                    textRightClipHolder.value = -1f
+                    textBottomClipHolder.value = -1f
+                    layout(currentPillW, collapsedPillH) {
+                        textPlaceable.placeRelative(
+                            x = startPadPx,
+                            y = (collapsedPillH - textPlaceable.height) / 2
+                        )
+                        closePlaceable?.placeRelative(
+                            x = currentPillW - collapsedEndPadPx - closePlaceable.width,
+                            y = (collapsedPillH - closePlaceable.height) / 2
+                        )
+                    }
+                } else {
+                    val expandedTextMaxW = (expandedPillW - startPadPx * 2).coerceAtLeast(0)
+                    val textPlaceable = textMeasurable.measure(Constraints(maxWidth = expandedTextMaxW))
+                    val refSingleLineH = if (singleLineHeightCache.value > 0) {
+                        singleLineHeightCache.value
+                    } else {
+                        minOf(textPlaceable.height, 22.dp.roundToPx())
+                    }
+                    val collapsedPillH = maxOf(minPillH, refSingleLineH + 12.dp.roundToPx())
+                    val verticalPadPx = ((collapsedPillH - refSingleLineH) / 2).coerceAtLeast(6.dp.roundToPx())
+                    val expandedPillH = maxOf(collapsedPillH, textPlaceable.height + verticalPadPx * 2)
+                    val currentPillH = lerpInt(collapsedPillH, expandedPillH, progress)
+                    val endInsetProgress = ((progress - 0.25f) / 0.20f).coerceIn(0f, 1f)
+                    val currentEndInsetPx = lerpInt(collapsedEndInsetPx, startPadPx, endInsetProgress)
+                    textRightClipHolder.value = (currentPillW - startPadPx - currentEndInsetPx)
+                        .coerceAtLeast(0)
+                        .toFloat()
+                    textBottomClipHolder.value = if (progress >= 0.999f) {
+                        -1f
+                    } else {
+                        (currentPillH - verticalPadPx * 2).coerceAtLeast(refSingleLineH).toFloat()
+                    }
+                    layout(currentPillW, currentPillH) {
+                        textPlaceable.placeRelative(
+                            x = startPadPx,
+                            y = verticalPadPx
+                        )
+                        closePlaceable?.placeRelative(
+                            x = currentPillW - collapsedEndPadPx - closePlaceable.width,
+                            y = (collapsedPillH - closePlaceable.height) / 2
+                        )
+                    }
+                }
+            }
+            if (composeTrailing) {
+                Box(
+                    modifier = Modifier
+                        .layoutId("trailing")
+                        .testTag("reader_top_actions_capsule")
+                        .graphicsLayer { alpha = (1f - progress * 1.35f).coerceIn(0f, 1f) }
+                        .blockPointerWhen(isTitleExpanded)
+                ) {
+                    trailingCapsule()
+                }
+            }
+        }
+    ) { measurables, constraints ->
+        val maxRowW = constraints.maxWidth
+        val gapPx = 8.dp.roundToPx()
+        val retreatExtraPx = retreatExtraOffset.roundToPx()
+        val minBaseH = 42.dp.roundToPx()
+
+        val leadingMeasurable = measurables.firstOrNull { it.layoutId == "leading" }
+        val leadingPlaceable = leadingMeasurable?.measure(Constraints())
+        val leadW = leadingPlaceable?.width ?: 0
+        val leadH = leadingPlaceable?.height ?: 0
+
+        val trailingMeasurable = measurables.firstOrNull { it.layoutId == "trailing" }
+        val trailingPlaceable = trailingMeasurable?.measure(Constraints())
+        if (trailingPlaceable != null) {
+            lastTrailWidthPx.value = trailingPlaceable.width
+        }
+        val trailW = trailingPlaceable?.width ?: lastTrailWidthPx.value
+        val trailH = trailingPlaceable?.height ?: 0
+
+        val baseRowH = maxOf(minBaseH, leadH, trailH)
+        val leadSpan = if (leadW > 0) leadW + gapPx else 0
+        val trailSpan = if (trailW > 0) gapPx + trailW else 0
+        val pillW0 = (maxRowW - leadSpan - trailSpan).coerceAtLeast(0)
+        val pillW1 = (maxRowW - leadSpan).coerceAtLeast(0)
+        expandedPillWidthHolder.value = pillW1
+        val currentPillW = lerpInt(pillW0, pillW1, progress)
+
+        val centerMeasurable = measurables.first { it.layoutId == "centerPill" }
+        val centerPlaceable = centerMeasurable.measure(
+            Constraints(
+                minWidth = currentPillW,
+                maxWidth = pillW1.coerceAtLeast(currentPillW),
+                minHeight = baseRowH,
+                maxHeight = Constraints.Infinity
+            )
+        )
+        val rowHeight = maxOf(baseRowH, centerPlaceable.height)
+        extraHeightHolder.value = (rowHeight - baseRowH).coerceAtLeast(0)
+
+        layout(maxRowW, rowHeight) {
+            leadingPlaceable?.placeRelative(
+                x = 0,
+                y = (baseRowH - leadH) / 2
+            )
+            centerPlaceable.placeRelative(
+                x = leadSpan,
+                y = 0
+            )
+            trailingPlaceable?.placeRelative(
+                x = lerpInt(maxRowW - trailingPlaceable.width, maxRowW + retreatExtraPx, progress),
+                y = (baseRowH - trailH) / 2
+            )
+        }
+    }
+}
+
+/**
+ * Desktop/flat topic reader top bar row mirroring [ExpandableFloatingReaderTopBarRow]:
+ * right-side action buttons (including optional close button) retreat smoothly to the right
+ * while the clickable title expands across the full right-side width with zero reflow bounce.
+ */
+@Composable
+internal fun ExpandableDesktopReaderTopBarRow(
+    showCollapsedTitleInTopBar: Boolean,
+    expandTopBarTitle: Boolean,
+    resolvedTitle: String,
+    collapsedModeLabel: String,
+    leadingGap: Dp,
+    retreatExtraOffset: Dp,
+    onToggleExpandTitle: () -> Unit,
+    leadingButton: (@Composable () -> Unit)?,
+    trailingActions: @Composable () -> Unit
+) {
+    val palette = LocalPalette.current
+    val isTitleExpanded = showCollapsedTitleInTopBar && expandTopBarTitle
+    val animateMotion = LocalLinDoAnimations.current && !palette.isLightweight
+    val rawProgress by animateFloatAsState(
+        targetValue = if (isTitleExpanded) 1f else 0f,
+        animationSpec = if (animateMotion) {
+            spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = 480f,
+                visibilityThreshold = 0.001f
+            )
+        } else {
+            snap()
+        },
+        label = "readerDesktopTopBarTitleExpandProgress"
+    )
+    val progress = rawProgress.coerceIn(0f, 1f)
+    val composeTrailing = !isTitleExpanded || progress < 0.999f
+
+    val lastTrailWidthPx = remember { ReaderTopBarIntBox(0) }
+    val singleLineHeightCache = remember(resolvedTitle) { ReaderTopBarIntBox(0) }
+    val textRightClipHolder = remember { ReaderTopBarFloatBox(-1f) }
+    val textBottomClipHolder = remember { ReaderTopBarFloatBox(-1f) }
+    val expandedTitleWidthHolder = remember { ReaderTopBarIntBox(0) }
+
+    Layout(
+        modifier = Modifier.fillMaxWidth(),
+        content = {
+            if (leadingButton != null) {
+                Box(modifier = Modifier.layoutId("leading")) {
+                    leadingButton()
+                }
+            }
+            val expandingText = showCollapsedTitleInTopBar && progress > 0f
+            Layout(
+                modifier = Modifier
+                    .layoutId("centerTitle")
+                    .then(
+                        if (showCollapsedTitleInTopBar) {
+                            Modifier
+                                .testTag("reader_top_title_pill")
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(onClick = onToggleExpandTitle)
+                        } else {
+                            Modifier
+                        }
+                    ),
+                content = {
+                    Box(
+                        modifier = Modifier
+                            .layoutId("titleText")
+                            .drawWithContent {
+                                val maxR = textRightClipHolder.value
+                                val maxB = textBottomClipHolder.value
+                                if (maxR >= 0f || maxB >= 0f) {
+                                    clipRect(
+                                        right = if (maxR >= 0f) maxR else size.width,
+                                        bottom = if (maxB >= 0f) maxB else size.height
+                                    ) {
+                                        this@drawWithContent.drawContent()
+                                    }
+                                } else {
+                                    drawContent()
+                                }
+                            }
+                    ) {
+                        if (showCollapsedTitleInTopBar) {
+                            Text(
+                                text = resolvedTitle,
+                                fontSize = 14.8.sp,
+                                lineHeight = 20.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.inkPrimary,
+                                maxLines = if (expandingText) 6 else 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else {
+                            Text(
+                                text = collapsedModeLabel,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.inkPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            ) { innerMeasurables, innerConstraints ->
+                val minTitleH = innerConstraints.minHeight
+                val currentTitleW = innerConstraints.minWidth
+                val textMeasurable = innerMeasurables.first { it.layoutId == "titleText" }
+                val topPadPx = 6.dp.roundToPx()
+                val bottomPadPx = 4.dp.roundToPx()
+
+                if (!expandingText) {
+                    val textPlaceable = textMeasurable.measure(Constraints(maxWidth = currentTitleW))
+                    if (showCollapsedTitleInTopBar) {
+                        singleLineHeightCache.value = textPlaceable.height
+                        val boxH = maxOf(minTitleH, textPlaceable.height + topPadPx + bottomPadPx)
+                        textRightClipHolder.value = -1f
+                        textBottomClipHolder.value = -1f
+                        layout(currentTitleW, boxH) {
+                            textPlaceable.placeRelative(x = 0, y = topPadPx)
+                        }
+                    } else {
+                        textRightClipHolder.value = -1f
+                        textBottomClipHolder.value = -1f
+                        layout(currentTitleW, minTitleH) {
+                            textPlaceable.placeRelative(
+                                x = 0,
+                                y = (minTitleH - textPlaceable.height) / 2
+                            )
+                        }
+                    }
+                } else {
+                    val expandedMaxW = maxOf(expandedTitleWidthHolder.value, currentTitleW)
+                    val textPlaceable = textMeasurable.measure(Constraints(maxWidth = expandedMaxW))
+                    val refSingleLineH = if (singleLineHeightCache.value > 0) {
+                        singleLineHeightCache.value
+                    } else {
+                        minOf(textPlaceable.height, 22.dp.roundToPx())
+                    }
+                    val collapsedH = maxOf(minTitleH, refSingleLineH + topPadPx + bottomPadPx)
+                    val expandedH = maxOf(collapsedH, textPlaceable.height + topPadPx + bottomPadPx)
+                    val currentH = lerpInt(collapsedH, expandedH, progress)
+                    textRightClipHolder.value = currentTitleW.toFloat()
+                    textBottomClipHolder.value = if (progress >= 0.999f) {
+                        -1f
+                    } else {
+                        (currentH - topPadPx - bottomPadPx).coerceAtLeast(refSingleLineH).toFloat()
+                    }
+                    layout(currentTitleW, currentH) {
+                        textPlaceable.placeRelative(x = 0, y = topPadPx)
+                    }
+                }
+            }
+            if (composeTrailing) {
+                Box(
+                    modifier = Modifier
+                        .layoutId("trailing")
+                        .testTag("reader_top_actions_capsule")
+                        .graphicsLayer { alpha = (1f - progress * 1.35f).coerceIn(0f, 1f) }
+                        .blockPointerWhen(isTitleExpanded)
+                ) {
+                    trailingActions()
+                }
+            }
+        }
+    ) { measurables, constraints ->
+        val maxRowW = constraints.maxWidth
+        val leadGapPx = leadingGap.roundToPx()
+        val trailGapPx = 6.dp.roundToPx()
+        val retreatExtraPx = retreatExtraOffset.roundToPx()
+        val minBaseH = 36.dp.roundToPx()
+
+        val leadingMeasurable = measurables.firstOrNull { it.layoutId == "leading" }
+        val leadingPlaceable = leadingMeasurable?.measure(Constraints())
+        val leadW = leadingPlaceable?.width ?: 0
+        val leadH = leadingPlaceable?.height ?: 0
+
+        val trailingMeasurable = measurables.firstOrNull { it.layoutId == "trailing" }
+        val trailingPlaceable = trailingMeasurable?.measure(Constraints())
+        if (trailingPlaceable != null) {
+            lastTrailWidthPx.value = trailingPlaceable.width
+        }
+        val trailW = trailingPlaceable?.width ?: lastTrailWidthPx.value
+        val trailH = trailingPlaceable?.height ?: 0
+
+        val baseRowH = maxOf(minBaseH, leadH, trailH)
+        val leadSpan = if (leadW > 0) leadW + leadGapPx else 0
+        val trailSpan = if (trailW > 0) trailGapPx + trailW else 0
+        val titleW0 = (maxRowW - leadSpan - trailSpan).coerceAtLeast(0)
+        val titleW1 = (maxRowW - leadSpan).coerceAtLeast(0)
+        expandedTitleWidthHolder.value = titleW1
+        val currentTitleW = lerpInt(titleW0, titleW1, progress)
+
+        val centerMeasurable = measurables.first { it.layoutId == "centerTitle" }
+        val centerPlaceable = centerMeasurable.measure(
+            Constraints(
+                minWidth = currentTitleW,
+                maxWidth = titleW1.coerceAtLeast(currentTitleW),
+                minHeight = baseRowH,
+                maxHeight = Constraints.Infinity
+            )
+        )
+        val rowHeight = maxOf(baseRowH, centerPlaceable.height)
+
+        layout(maxRowW, rowHeight) {
+            leadingPlaceable?.placeRelative(
+                x = 0,
+                y = if (showCollapsedTitleInTopBar) 0 else (baseRowH - leadH) / 2
+            )
+            centerPlaceable.placeRelative(
+                x = leadSpan,
+                y = 0
+            )
+            trailingPlaceable?.placeRelative(
+                x = lerpInt(maxRowW - trailingPlaceable.width, maxRowW + retreatExtraPx, progress),
+                y = if (showCollapsedTitleInTopBar) 0 else (baseRowH - trailH) / 2
+            )
+        }
+    }
+}
+
+/**
+ * Unified floating liquid-glass capsule pairing the optional quick Immersive Reader toggle
+ * on the left with the reply / lottery-reply / locked-topic indicator on the right.
+ */
+@Composable
+internal fun TopicReaderFloatingReplyAndImmersiveCapsule(
+    showQuickImmersive: Boolean,
+    isDetailInitialLoading: Boolean,
+    isReplyLocked: Boolean,
+    isTopicArchived: Boolean,
+    readerAuthorized: Boolean,
+    lotteryReplyLabel: String?,
+    onToggleImmersiveReader: () -> Unit,
+    onOpenTopicReply: () -> Unit
+) {
+    if (!showQuickImmersive && isDetailInitialLoading) return
+    val palette = LocalPalette.current
+    val dividerColor = palette.hairline.copy(alpha = if (palette.isDark) 0.72f else 0.85f)
+    val hasRightSlot = !isDetailInitialLoading
+
+    Row(
+        modifier = Modifier
+            .height(48.dp)
+            .testTag("reader_bottom_action_capsule")
+            .floatingGlass(palette, CircleShape)
+            .clip(CircleShape),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (showQuickImmersive) {
+            Box(
+                modifier = Modifier
+                    .width(48.dp)
+                    .fillMaxHeight()
+                    .testTag("reader_quick_immersive_btn")
+                    .clickable(role = Role.Button, onClick = onToggleImmersiveReader),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = LinDoIcons.BookOpen,
+                    contentDescription = "Đọc tập trung",
+                    tint = palette.inkPrimary,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            if (hasRightSlot) {
+                Box(
+                    modifier = Modifier
+                        .width(0.5.dp)
+                        .height(18.dp)
+                        .background(dividerColor)
+                )
+            }
+        }
+        if (hasRightSlot) {
+            when {
+                isReplyLocked -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (isTopicArchived) LinDoReaderCopy.TOPIC_ARCHIVED.text else LinDoReaderCopy.TOPIC_CLOSED.text,
+                            color = palette.inkSecondary,
+                            fontSize = 13.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+                lotteryReplyLabel != null && readerAuthorized -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .testTag("reader_lottery_reply_pill")
+                            .clickable(role = Role.Button, onClick = onOpenTopicReply)
+                            .padding(start = if (showQuickImmersive) 11.dp else 14.dp, end = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            LinDoIcons.Edit,
+                            contentDescription = LinDoReaderCopy.REPLY_TOPIC_PLACEHOLDER.text,
+                            tint = palette.brandGold,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Text(
+                            text = lotteryReplyLabel,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.inkPrimary,
+                            maxLines = 1
+                        )
+                    }
+                }
+                else -> {
+                    Box(
+                        modifier = Modifier
+                            .width(48.dp)
+                            .fillMaxHeight()
+                            .testTag("reader_quick_reply_btn")
+                            .clickable(role = Role.Button, onClick = onOpenTopicReply),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            LinDoIcons.Edit,
+                            contentDescription = if (readerAuthorized) LinDoReaderCopy.REPLY_TOPIC_PLACEHOLDER.text
+                            else LinDoAuthCopy.GUEST_REPLY_TOPIC_TITLE.text,
+                            tint = palette.inkPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
     }
 }

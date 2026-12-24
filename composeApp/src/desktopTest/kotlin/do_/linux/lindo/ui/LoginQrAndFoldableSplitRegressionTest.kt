@@ -479,9 +479,19 @@ class LoginQrAndFoldableSplitRegressionTest {
                 onAllNodesWithTag("main_navigation_bar").assertCountEquals(0)
                 onNodeWithText(" / 2 楼", substring = true).performClick()
             }
-            waitForContentDescription("关闭楼层导航")
+            waitUntil(timeoutMillis = 15_000L) {
+                edt { onAllNodesWithTag("vertical_floor_nav_rail").fetchSemanticsNodes().isNotEmpty() }
+            }
             edt {
-                onNodeWithContentDescription("关闭楼层导航").performClick()
+                onNodeWithTag("vertical_floor_nav_input").assertIsDisplayed()
+                onNodeWithTag("vertical_floor_nav_total").assertIsDisplayed()
+                onNodeWithTag("vertical_floor_nav_backdrop")
+                    .performTouchInput { click(androidx.compose.ui.geometry.Offset(40f, 300f)) }
+            }
+            waitUntil(timeoutMillis = 15_000L) {
+                edt { onAllNodesWithTag("vertical_floor_nav_rail").fetchSemanticsNodes().isEmpty() }
+            }
+            edt {
                 onNodeWithContentDescription("回复话题").performClick()
             }
             waitForContentDescription("发送")

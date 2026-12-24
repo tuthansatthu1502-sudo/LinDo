@@ -559,6 +559,86 @@ describe("Cross-component desktop debounce, memoization & IME audit regressions"
     expect(prepareSpy).toHaveBeenCalledTimes(1);
   });
 
+  it("stretches Desktop PM composer editor and preview to full pane height and supports Cmd/Ctrl+Enter submit", async () => {
+    let sentPostPayload: any = null;
+    invokeMock.mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd === "site_request") {
+        if (args?.method === "POST" && String(args?.url ?? "").includes("/posts.json")) {
+          sentPostPayload = args;
+          return jsonResponse({ topic_id: 9876, id: 1001 });
+        }
+        return jsonResponse({ notifications: [], topic_list: { topics: [] } });
+      }
+      return jsonResponse({});
+    });
+
+    const onOpenNotificationTopic = vi.fn();
+    const el = mount(
+      React.createElement(MessagesView, {
+        isAuthorized: true,
+        currentUser: {
+          userId: 1,
+          username: "alice",
+          displayName: "Alice",
+          avatarTemplate: "",
+          trustLevel: 3,
+        },
+        selectedTopicId: null,
+        pmRefreshNonce: 0,
+        lastVerifiedAtMs: null,
+        onOpenAuth: vi.fn(),
+        onOpenNotificationTopic,
+        onOpenChat: vi.fn(),
+        onUnreadCleared: vi.fn(),
+        onTriggerVerify: vi.fn(),
+      })
+    );
+    await flushMicrotasks();
+
+    const pmTab = Array.from(el.querySelectorAll("button")).find((b) => b.textContent?.trim() === "私信")!;
+    act(() => pmTab.click());
+    await flushMicrotasks();
+    const composeBtn = el.querySelector<HTMLButtonElement>('button[aria-label="写私信"]')!;
+    act(() => composeBtn.click());
+
+    const container = el.querySelector<HTMLElement>('[data-testid="pm-compose-container"]')!;
+    const bodyRegion = el.querySelector<HTMLElement>('[data-testid="pm-compose-body-region"]')!;
+    const textarea = el.querySelector<HTMLTextAreaElement>('[data-testid="pm-compose-textarea"]')!;
+    expect(container.className).toContain("flex-1");
+    expect(container.className).toContain("min-h-0");
+    expect(container.className).toContain("flex-col");
+    expect(bodyRegion.className).toContain("flex-1");
+    expect(textarea.className).toContain("flex-1");
+    expect(textarea.getAttribute("rows")).toBeNull();
+
+    const recipientInput = el.querySelector<HTMLInputElement>('input[placeholder*="接收人"]')!;
+    const titleInput = el.querySelector<HTMLInputElement>('input[placeholder*="私信主题"]')!;
+    act(() => {
+      setControlValue(recipientInput, "bob");
+      setControlValue(titleInput, "鸿蒙内测邀请");
+      setControlValue(textarea, "## 欢迎测试\n\n详细内容");
+    });
+
+    const previewBtn = Array.from(el.querySelectorAll("button")).find((b) => b.textContent?.trim() === "预览")!;
+    act(() => previewBtn.click());
+    const preview = el.querySelector<HTMLElement>('[data-testid="pm-compose-preview"]')!;
+    expect(preview.className).toContain("flex-1");
+    expect(preview.className).toContain("overflow-y-auto");
+
+    const editBtn = Array.from(el.querySelectorAll("button")).find((b) => b.textContent?.trim() === "编辑")!;
+    act(() => editBtn.click());
+    const editTextarea = el.querySelector<HTMLTextAreaElement>('[data-testid="pm-compose-textarea"]')!;
+    await act(async () => {
+      editTextarea.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true })
+      );
+      await Promise.resolve();
+    });
+    await flushMicrotasks(8);
+    expect(sentPostPayload).toBeTruthy();
+    expect(onOpenNotificationTopic).toHaveBeenCalledWith(9876, "鸿蒙内测邀请", 1);
+  });
+
   it("guards SiteEmojiPicker against IME pinyin flash-empty while preserving instant committed filtering", () => {
     const items: CustomEmojiItem[] = [
       { name: "bili_057", url: "/bili.png", group: "B站" },

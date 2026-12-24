@@ -33,7 +33,6 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
@@ -499,7 +498,7 @@ class Wave2ParityUiRegressionTest {
             waitForTag("topic_toc_trigger")
 
             // 3. Plain-text in-topic find ignores raw HTML tag name ("strong") and finds visible text ("你好世界")
-            edt { onNodeWithTag("in_topic_find_trigger").performScrollTo().performClick() }
+            edt { onNodeWithTag("in_topic_find_trigger").assertIsDisplayed().performClick() }
             waitForTag("in_topic_find_input")
             edt { onNodeWithTag("in_topic_find_input").performTextInput("strong") }
             waitForText("0")
@@ -516,7 +515,7 @@ class Wave2ParityUiRegressionTest {
             // 4. 4-level notification picker opens dialog from top ⋯ menu and updates to TRACKING (level 2)
             edt { onNodeWithContentDescription(LinDoReaderCopy.MORE_ACTIONS_DESC.text).performClick() }
             waitForTag("topic_notification_level_trigger")
-            edt { onNodeWithTag("topic_notification_level_trigger").performScrollTo().performClick() }
+            edt { onNodeWithTag("topic_notification_level_trigger").assertIsDisplayed().performClick() }
             waitForTag("topic_notification_level_dialog")
             edt {
                 onNodeWithTag("topic_notif_level_watching").assertIsDisplayed()

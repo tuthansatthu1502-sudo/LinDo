@@ -1029,4 +1029,158 @@ class Round4StabilityAndBadgesRegressionTest {
         assertEquals(ApiFailureKind.PermissionDenied, memberForbiddenEx.kind)
         assertEquals("当前账号暂无访问权限", memberForbiddenEx.message)
     }
+
+    @Test
+    fun screenTrackPreservesQueueAcrossVerificationAndOfflineTransport() {
+        val t0 = 1_800_000_000_000L
+        ScreenTrackEngine.resetSessionState()
+        UserPresenceService.setAppForeground(true)
+
+        ScreenTrackEngine.onTopicEntered(9901, initialVisiblePosts = setOf(1, 2), nowMs = t0)
+        ScreenTrackEngine.tickAndEnqueue(nowMs = t0 + 2_000L)
+        ScreenTrackEngine.pauseAndDropForSiteVerification(nowMs = t0 + 2_500L)
+
+        // Verification pause MUST preserve queued Connect timings (never drop!)
+        assertEquals(1, ScreenTrackEngine.pendingBatchesCount)
+        assertNull(ScreenTrackEngine.popNextSendableBatch(nowMs = t0 + 30_000L))
+
+        val afterVerify = t0 + 93_000L
+        // Transport-offline failures (statusCode = null / 0) in foreground MUST NOT consume MAX_TOPIC_RETRIES
+        var clock = afterVerify
+        repeat(5) { idx ->
+            val batch = ScreenTrackEngine.popNextSendableBatch(nowMs = clock)
+            assertNotNull(batch, "离线/本地传输异常不应丢弃 Connect 阅读批次 (attempt=$idx)")
+            ScreenTrackEngine.onBatchSendResult(batch, statusCode = if (idx % 2 == 0) null else 0, nowMs = clock)
+            clock += 45_000L
+        }
+        assertEquals(1, ScreenTrackEngine.pendingBatchesCount)
+
+        // Resume settle deferral holds sending briefly without dropping
+        ScreenTrackEngine.deferSendingAfterResume(nowMs = clock, delayMs = 4_000L)
+        assertNull(ScreenTrackEngine.popNextSendableBatch(nowMs = clock + 2_000L))
+        val resumedBatch = ScreenTrackEngine.popNextSendableBatch(nowMs = clock + 4_100L)
+        assertNotNull(resumedBatch)
+        ScreenTrackEngine.onBatchSendResult(resumedBatch, statusCode = 200, nowMs = clock + 4_100L)
+        assertEquals(0, ScreenTrackEngine.pendingBatchesCount)
+    }
+
+    @Test
+    fun screenTrackPersistsPendingQueuePerAccountWithoutCrossAccountLeak() {
+        val persisted = LinkedHashMap<String, String>()
+        val prevOwner = ScreenTrackEngine.ownerUsernameProvider
+        val prevPersist = ScreenTrackEngine.onPersistPendingQueue
+        try {
+            ScreenTrackEngine.resetSessionState()
+            ScreenTrackEngine.ownerUsernameProvider = { "Alice" }
+            ScreenTrackEngine.onPersistPendingQueue = { key, json ->
+                if (json.isNullOrBlank()) persisted.remove(key) else persisted[key] = json
+            }
+
+            ScreenTrackEngine.consolidateBatch(7001, 4_500, mapOf(1 to 2_000, 2 to 2_500))
+            assertTrue(persisted.containsKey("alice"))
+            val rawAlice = persisted["alice"]
+            assertNotNull(rawAlice)
+
+            // Simulate process restart and account switch checks
+            ScreenTrackEngine.resetSessionState()
+            assertEquals(0, ScreenTrackEngine.restorePendingQueueJson(rawAlice, "bob"))
+            assertEquals(0, ScreenTrackEngine.pendingBatchesCount)
+
+            assertEquals(1, ScreenTrackEngine.restorePendingQueueJson(rawAlice, "alice"))
+            assertEquals(1, ScreenTrackEngine.pendingBatchesCount)
+
+            val batch = ScreenTrackEngine.popNextSendableBatch(nowMs = System.currentTimeMillis() + 1_000L)
+            assertNotNull(batch)
+            assertEquals(7001, batch.topicId)
+            assertEquals(4_500, batch.topicTimeMs)
+            assertEquals(mapOf(1 to 2_000, 2 to 2_500), batch.timingsMs)
+            ScreenTrackEngine.onBatchSendResult(batch, statusCode = 200)
+            assertFalse(persisted.containsKey("alice"))
+        } finally {
+            ScreenTrackEngine.ownerUsernameProvider = prevOwner
+            ScreenTrackEngine.onPersistPendingQueue = prevPersist
+            ScreenTrackEngine.resetSessionState()
+        }
+    }
+
+    @Test
+    fun replaceActiveSessionFlushesOutgoingScreenTrackAndPreservesReplyDeletePermissionFallback() = runTest {
+        val persisted = LinkedHashMap<String, String>()
+        val prevOwner = ScreenTrackEngine.ownerUsernameProvider
+        val prevPersist = ScreenTrackEngine.onPersistPendingQueue
+        val prevAuthChanged = UserApiKeyAuthManager.onAuthStateChanged
+        try {
+            ScreenTrackEngine.resetSessionState()
+            ScreenTrackEngine.ownerUsernameProvider = {
+                UserApiKeyAuthManager.currentUser?.username?.trim()?.takeIf { it.isNotEmpty() && it != "linuxdo_user" }
+            }
+            ScreenTrackEngine.onPersistPendingQueue = { key, json ->
+                if (json.isNullOrBlank()) persisted.remove(key) else persisted[key] = json
+            }
+
+            // Seed bob's pending Connect queue on disk before switching
+            ScreenTrackEngine.consolidateBatch(7102, 3_000, mapOf(1 to 3_000))
+            persisted["bob"] = ScreenTrackEngine.exportPendingQueueJson("bob")!!
+            ScreenTrackEngine.resetSessionState()
+
+            // Active user Alice opens topic 7101 and accumulates un-flushed in-topic dwell
+            UserApiKeyAuthManager.replaceActiveSession(
+                profile = AuthenticatedUserProfile(userId = 1, username = "alice", displayName = "Alice"),
+                apiKey = "k-alice",
+                cookies = null,
+                reads = null,
+                drafts = null
+            )
+            val t0 = 900_000L
+            ScreenTrackEngine.onTopicEntered(7101, initialVisiblePosts = setOf(1), nowMs = t0)
+            ScreenTrackEngine.tickAndEnqueue(t0 + 900L) // < 1s rush -> stays in currentTimingsMs (not yet in queue)
+
+            // Switch to Bob: onAuthStateChanged restores Bob's persisted queue (mirroring MainActivity)
+            UserApiKeyAuthManager.onAuthStateChanged = {
+                val active = UserApiKeyAuthManager.currentUser?.username?.lowercase()
+                if (active != null) {
+                    ScreenTrackEngine.restorePendingQueueJson(persisted[active], active)
+                }
+            }
+            UserApiKeyAuthManager.replaceActiveSession(
+                profile = AuthenticatedUserProfile(userId = 2, username = "bob", displayName = "Bob"),
+                apiKey = "k-bob",
+                cookies = null,
+                reads = null,
+                drafts = null
+            )
+
+            // Alice's un-flushed in-topic dwell MUST have been consolidated & persisted to "alice" before clearing
+            val rawAlice = persisted["alice"]
+            assertNotNull(rawAlice, "Outgoing account active dwell must be persisted before replaceActiveSession clears")
+            assertTrue(rawAlice.contains("7101"), "Expected topic 7101 in alice persisted queue, got=$rawAlice")
+
+            // Bob's restored batch MUST be intact in ScreenTrackEngine
+            assertEquals(1, ScreenTrackEngine.pendingBatchesCount)
+            val bobBatch = ScreenTrackEngine.popNextSendableBatch(nowMs = t0 + 10_000L)
+            assertNotNull(bobBatch)
+            assertEquals(7102, bobBatch.topicId)
+
+            // Also verify /posts/:id/replies.json parsing: missing can_delete falls back to yours for postNumber > 1,
+            // while explicit can_delete: false stays false.
+            UserApiKeyAuthManager.webViewHttpExecutor = { url, _, _, _ ->
+                if (url.contains("/posts/7101/replies.json")) {
+                    200 to """[
+                        {"id":8001,"topic_id":7101,"post_number":3,"username":"bob","cooked":"<p>mine</p>","yours":true},
+                        {"id":8002,"topic_id":7101,"post_number":4,"username":"bob","cooked":"<p>locked</p>","yours":true,"can_delete":false}
+                    ]"""
+                } else {
+                    404 to "{}"
+                }
+            }
+            val replies = LinuxDoRepository.fetchPostReplies(7101, 7101)
+            assertTrue(replies.first { it.id == 8001 }.canDelete, "Omitted can_delete on own reply must fall back to yours")
+            assertFalse(replies.first { it.id == 8002 }.canDelete, "Explicit can_delete=false must stay false")
+        } finally {
+            UserApiKeyAuthManager.onAuthStateChanged = prevAuthChanged
+            ScreenTrackEngine.ownerUsernameProvider = prevOwner
+            ScreenTrackEngine.onPersistPendingQueue = prevPersist
+            ScreenTrackEngine.resetSessionState()
+        }
+    }
 }

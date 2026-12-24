@@ -112,11 +112,16 @@ class TopicResumeFloorUiRegressionTest {
                 edt { onAllNodesWithText("第 1 楼主楼正文内容", substring = true).fetchSemanticsNodes().isNotEmpty() }
             }
 
-            // Use the reader floor navigator to jump directly to Floor #42
+            // Use the right-side vertical liquid-glass floor rail to jump directly to Floor #42
             edt { onNodeWithText("1 / 60 楼").performClick() }
-            edt { onNodeWithContentDescription("输入楼号").performClick() }
-            edt { onNodeWithContentDescription("楼号").performTextReplacement("42") }
-            edt { onNodeWithText("前往").performClick() }
+            waitUntil(timeoutMillis = 5_000L) {
+                edt { onAllNodesWithTag("vertical_floor_nav_input").fetchSemanticsNodes().isNotEmpty() }
+            }
+            edt { onNodeWithTag("vertical_floor_nav_input").performTextReplacement("42") }
+            waitUntil(timeoutMillis = 5_000L) {
+                edt { onAllNodesWithTag("vertical_floor_nav_go_btn").fetchSemanticsNodes().isNotEmpty() }
+            }
+            edt { onNodeWithTag("vertical_floor_nav_go_btn").performClick() }
 
             waitUntil(timeoutMillis = 10_000L) {
                 edt { onAllNodesWithText("第 42 楼核心讨论回复", substring = true).fetchSemanticsNodes().isNotEmpty() }

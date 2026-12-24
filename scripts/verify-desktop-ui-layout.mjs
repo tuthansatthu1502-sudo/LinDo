@@ -707,6 +707,48 @@ async function auditCurrentSurface(send, surfaceLabel, opts = {}) {
           }
         }
 
+        // Check inline control icon-text vertical alignment (catches chevrons wrapping beneath labels)
+        if (rect.height <= 36 && !cs.flexDirection.startsWith("column")) {
+          const textWalker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          let firstTextRect = null;
+          let firstTextNode;
+          while ((firstTextNode = textWalker.nextNode())) {
+            if (!firstTextNode.textContent || !firstTextNode.textContent.trim()) continue;
+            const tp = firstTextNode.parentElement;
+            if (!tp || !isVisible(tp)) continue;
+            if (hasPositionedAncestorInside(firstTextNode, el)) continue;
+            const r = document.createRange();
+            r.selectNodeContents(firstTextNode);
+            const rr = r.getBoundingClientRect();
+            if (rr.width > 0.5 && rr.height > 0.5) {
+              firstTextRect = rr;
+              break;
+            }
+          }
+          if (firstTextRect) {
+            const textCenterY = (firstTextRect.top + firstTextRect.bottom) / 2;
+            for (const svg of el.querySelectorAll("svg")) {
+              if (!isVisible(svg)) continue;
+              if (hasPositionedAncestorInside(svg, el)) continue;
+              const sr = svg.getBoundingClientRect();
+              if (sr.width <= 2 || sr.height <= 2) continue;
+              const svgCenterY = (sr.top + sr.bottom) / 2;
+              if (Math.abs(svgCenterY - textCenterY) > 6) {
+                issues.push({
+                  kind: "inline-icon-wrap",
+                  surface,
+                  vw,
+                  detail:
+                    describe(el) +
+                    " svg centerY=" + svgCenterY.toFixed(1) +
+                    " vs text centerY=" + textCenterY.toFixed(1) +
+                    " (delta=" + Math.abs(svgCenterY - textCenterY).toFixed(1) + "px)",
+                });
+              }
+            }
+          }
+        }
+
         // Collect for sibling overlap check
         const pos = cs.position;
         if (pos !== "absolute" && pos !== "fixed" && el.parentElement) {
@@ -769,6 +811,43 @@ async function auditCurrentSurface(send, surfaceLabel, opts = {}) {
                 " width=" + gr.width.toFixed(1) + "px inside " + tracks + "-col grid width=" + pr.width.toFixed(1) + "px with no row neighbor",
             });
           }
+        }
+      }
+
+      // 4b. Single-cell .lindo-tab-label misuse & home sort tab baseline alignment
+      for (const tabLabel of document.querySelectorAll(".lindo-tab-label")) {
+        if (!isVisible(tabLabel)) continue;
+        if (tabLabel.children.length > 1) {
+          issues.push({
+            kind: "tab-label-misuse",
+            surface,
+            vw,
+            detail: describe(tabLabel) + " has " + tabLabel.children.length + " children inside 1-cell inline-grid .lindo-tab-label",
+          });
+        }
+      }
+      const sortTabs = [...document.querySelectorAll('[data-testid="home-sort-row"] [data-testid^="feed-sort-tab-"]')]
+        .filter(isVisible);
+      if (sortTabs.length >= 2) {
+        const centers = sortTabs.map((tab) => {
+          const inner = tab.querySelector(".lindo-tab-label");
+          const r = (inner && isVisible(inner) ? inner : tab).getBoundingClientRect();
+          return { tab, centerY: (r.top + r.bottom) / 2 };
+        });
+        const minY = Math.min(...centers.map((c) => c.centerY));
+        const maxY = Math.max(...centers.map((c) => c.centerY));
+        if (maxY - minY > 2) {
+          issues.push({
+            kind: "tab-baseline-misaligned",
+            surface,
+            vw,
+            detail:
+              "home-sort-row tab label centers span " +
+              (maxY - minY).toFixed(1) +
+              "px (" +
+              centers.map((c) => c.tab.getAttribute("data-testid") + "=" + c.centerY.toFixed(1)).join(", ") +
+              ")",
+          });
         }
       }
 
@@ -881,6 +960,27 @@ async function runSurfaceMatrix(send, port) {
     allIssues.push(...(await runAuditStep(send, "home-dropdown", w, h)));
     await evalJs(send, `document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
     await sleep(120);
+    const clickedNewTab = await evalJs(
+      send,
+      `(() => {
+        const tab = document.querySelector('[data-testid="feed-sort-tab-new"]');
+        if (!tab || tab.getClientRects().length === 0) return false;
+        tab.click();
+        return true;
+      })()`
+    );
+    if (clickedNewTab) {
+      await sleep(160);
+      allIssues.push(...(await runAuditStep(send, "home-sort-new", w, h)));
+      await evalJs(
+        send,
+        `(() => {
+          const tab = document.querySelector('[data-testid="feed-sort-tab-latest"]');
+          if (tab) tab.click();
+        })()`
+      );
+      await sleep(120);
+    }
 
     // 2. 发现
     await clickNav(send, "发现");
@@ -1060,6 +1160,13 @@ async function runSelfTest(send, port) {
       dup.id = "__selftest_dup_connect";
       dup.textContent = "Connect 保级与成长";
       document.querySelector('[data-profile-container="1"]').appendChild(dup);
+
+      const badTabBtn = document.createElement("button");
+      badTabBtn.id = "__selftest_bad_tab";
+      badTabBtn.type = "button";
+      badTabBtn.style.cssText = "height:32px;display:inline-flex;align-items:center;justify-content:center;position:relative;";
+      badTabBtn.innerHTML = '<span class="lindo-tab-label" data-label="新帖"><span>新帖</span><svg width="12" height="12" viewBox="0 0 12 12"><path d="M2 4l4 4 4-4"/></svg></span>';
+      document.querySelector('[data-profile-container="1"]').appendChild(badTabBtn);
     })()`
   );
   await evalJs(send, "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))");
@@ -1077,8 +1184,15 @@ async function runSelfTest(send, port) {
     checkProfile: true,
     expectConnectLabel: "Connect",
   });
+  await evalJs(
+    send,
+    `(() => {
+      document.getElementById("__selftest_bad_tab")?.remove();
+      document.getElementById("__selftest_dup_connect")?.remove();
+    })()`
+  );
   const kinds = new Set(injected.map((i) => i.kind));
-  const required = ["grid-column-crush", "control-bleed", "sibling-overlap", "duplicate-connect-entry"];
+  const required = ["grid-column-crush", "control-bleed", "sibling-overlap", "duplicate-connect-entry", "tab-label-misuse", "inline-icon-wrap"];
   const missed = required.filter((k) => !kinds.has(k));
   if (missed.length > 0) {
     throw new Error(

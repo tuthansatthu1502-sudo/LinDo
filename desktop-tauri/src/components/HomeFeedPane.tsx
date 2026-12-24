@@ -1086,11 +1086,13 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                     fontWeight: selected ? 600 : 400,
                   }}
                 >
-                  <span className="lindo-tab-label inline-flex items-center gap-0.5 hover:opacity-90" data-label={tab.label}>
-                    <span>{tab.label}</span>
+                  <span className="inline-flex items-center gap-0.5 whitespace-nowrap hover:opacity-90">
+                    <span className="lindo-tab-label" data-label={tab.label}>
+                      <span>{tab.label}</span>
+                    </span>
                     {subBadgeSuffix && (
                       <span
-                        className="text-[11px] font-medium"
+                        className="shrink-0 whitespace-nowrap text-[11px] font-medium"
                         style={{ color: "var(--active-chip-text)" }}
                       >
                         {subBadgeSuffix}

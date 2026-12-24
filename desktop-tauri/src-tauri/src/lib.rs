@@ -10,6 +10,7 @@ mod macos_update;
 pub mod linux_webview_bridge;
 pub mod net_policy;
 pub mod platform_bridge;
+pub mod vpn_bypass;
 #[cfg(target_os = "windows")]
 pub mod win_webview_bridge;
 
@@ -682,6 +683,235 @@ fn create_win32_hicon_from_rgba(
     }
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn build_windows_ico_from_rgba(rgba: &[u8], src_w: u32, src_h: u32) -> Result<Vec<u8>, String> {
+    const ICON_DIMS: [u32; 6] = [16, 24, 32, 48, 64, 256];
+    let mut frames: Vec<(u32, Vec<u8>)> = Vec::with_capacity(ICON_DIMS.len());
+    for &dim in &ICON_DIMS {
+        let top_down_bgra = scale_rgba_icon_bgra(rgba, src_w, src_h, dim, dim)
+            .ok_or_else(|| format!("缩放 {dim}x{dim} Windows 图标帧失败"))?;
+        let row_bytes = (dim as usize) * 4;
+        let xor_len = row_bytes * (dim as usize);
+        let and_stride = (((dim + 31) / 32) * 4) as usize;
+        let and_len = and_stride * (dim as usize);
+        let mut frame = Vec::with_capacity(40 + xor_len + and_len);
+        // BITMAPINFOHEADER (40 bytes) — height is doubled because ICO DIB includes XOR + AND masks.
+        frame.extend_from_slice(&40u32.to_le_bytes());
+        frame.extend_from_slice(&(dim as i32).to_le_bytes());
+        frame.extend_from_slice(&((dim * 2) as i32).to_le_bytes());
+        frame.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
+        frame.extend_from_slice(&32u16.to_le_bytes()); // biBitCount
+        frame.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
+        frame.extend_from_slice(&((xor_len + and_len) as u32).to_le_bytes());
+        frame.extend_from_slice(&0i32.to_le_bytes()); // biXPelsPerMeter
+        frame.extend_from_slice(&0i32.to_le_bytes()); // biYPelsPerMeter
+        frame.extend_from_slice(&0u32.to_le_bytes()); // biClrUsed
+        frame.extend_from_slice(&0u32.to_le_bytes()); // biClrImportant
+        // Bottom-up 32-bit BGRA XOR mask.
+        for y in (0..dim as usize).rev() {
+            let start = y * row_bytes;
+            frame.extend_from_slice(&top_down_bgra[start..start + row_bytes]);
+        }
+        // 1-bpp AND mask (0 = use 32-bit alpha channel directly).
+        frame.resize(40 + xor_len + and_len, 0u8);
+        frames.push((dim, frame));
+    }
+
+    let count = frames.len();
+    let header_len = 6 + count * 16;
+    let total_len: usize = header_len + frames.iter().map(|(_, f)| f.len()).sum::<usize>();
+    let mut ico = Vec::with_capacity(total_len);
+    ico.extend_from_slice(&[0u8, 0u8, 1u8, 0u8]); // reserved=0, type=1 (ICO)
+    ico.extend_from_slice(&(count as u16).to_le_bytes());
+
+    let mut offset = header_len as u32;
+    for (dim, frame) in &frames {
+        let byte_dim = if *dim >= 256 { 0u8 } else { *dim as u8 };
+        ico.push(byte_dim); // bWidth
+        ico.push(byte_dim); // bHeight
+        ico.push(0u8); // bColorCount
+        ico.push(0u8); // bReserved
+        ico.extend_from_slice(&1u16.to_le_bytes()); // wPlanes
+        ico.extend_from_slice(&32u16.to_le_bytes()); // wBitCount
+        ico.extend_from_slice(&(frame.len() as u32).to_le_bytes()); // dwBytesInRes
+        ico.extend_from_slice(&offset.to_le_bytes()); // dwImageOffset
+        offset += frame.len() as u32;
+    }
+    for (_, frame) in &frames {
+        ico.extend_from_slice(frame);
+    }
+    Ok(ico)
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn resolve_windows_taskbar_app_user_model_props(
+    normalized_key: &str,
+    ico_path: Option<&Path>,
+    exe_path: &Path,
+) -> (String, String, String, String) {
+    let clean_key = normalized_key.trim().to_ascii_lowercase();
+    let exe_str = exe_path.display().to_string();
+    let relaunch_cmd = format!("\"{exe_str}\"");
+    if clean_key.is_empty() || clean_key == "classic_amber" {
+        return (
+            "do.linux.lindo".to_string(),
+            format!("{exe_str},0"),
+            relaunch_cmd,
+            "Lindo".to_string(),
+        );
+    }
+    let icon_resource = ico_path
+        .map(|p| format!("{},0", p.display()))
+        .unwrap_or_else(|| format!("{exe_str},0"));
+    (
+        format!("do.linux.lindo.icon.{clean_key}"),
+        icon_resource,
+        relaunch_cmd,
+        "Lindo".to_string(),
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn write_windows_app_icon_ico(normalized_key: &str, img: &tauri::image::Image<'_>) -> Option<PathBuf> {
+    let ico_bytes = build_windows_ico_from_rgba(img.rgba(), img.width(), img.height()).ok()?;
+    let path = legacy::lindo_home_dir()
+        .join("app-icons")
+        .join(format!("{normalized_key}.ico"));
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("ico.tmp");
+    if std::fs::write(&tmp, &ico_bytes).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+        return Some(path);
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn sync_windows_app_user_model_properties(
+    w: &tauri::WebviewWindow,
+    normalized_key: &str,
+    ico_path: Option<&Path>,
+) {
+    use core::ffi::c_void;
+
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    #[repr(C)]
+    struct PropertyKey {
+        fmtid: Guid,
+        pid: u32,
+    }
+
+    #[repr(C)]
+    struct PropVariant {
+        vt: u16,
+        w_reserved1: u16,
+        w_reserved2: u16,
+        w_reserved3: u16,
+        ptr: *mut c_void,
+        pad: usize,
+    }
+
+    #[repr(C)]
+    struct IPropertyStoreVtbl {
+        query_interface: unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32,
+        add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+        get_count: unsafe extern "system" fn(*mut c_void, *mut u32) -> i32,
+        get_at: unsafe extern "system" fn(*mut c_void, u32, *mut PropertyKey) -> i32,
+        get_value: unsafe extern "system" fn(*mut c_void, *const PropertyKey, *mut PropVariant) -> i32,
+        set_value: unsafe extern "system" fn(*mut c_void, *const PropertyKey, *const PropVariant) -> i32,
+        commit: unsafe extern "system" fn(*mut c_void) -> i32,
+    }
+
+    #[repr(C)]
+    struct IPropertyStore {
+        vtbl: *const IPropertyStoreVtbl,
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHGetPropertyStoreForWindow(
+            hwnd: *mut c_void,
+            riid: *const Guid,
+            ppv: *mut *mut c_void,
+        ) -> i32;
+    }
+
+    const IID_IPROPERTY_STORE: Guid = Guid {
+        data1: 0x886D_8EEB,
+        data2: 0x8CF2,
+        data3: 0x4446,
+        data4: [0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99],
+    };
+    const FMTID_APP_USER_MODEL: Guid = Guid {
+        data1: 0x9F4C_2855,
+        data2: 0x9F79,
+        data3: 0x4B39,
+        data4: [0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3],
+    };
+    const VT_LPWSTR: u16 = 31;
+
+    let Ok(hwnd) = w.hwnd() else {
+        return;
+    };
+    let Ok(exe_path) = std::env::current_exe() else {
+        return;
+    };
+    let (app_id, icon_res, relaunch_cmd, display_name) =
+        resolve_windows_taskbar_app_user_model_props(normalized_key, ico_path, &exe_path);
+
+    let set_str = |store: *mut IPropertyStore, pid: u32, val: &str| {
+        let mut wide: Vec<u16> = val.encode_utf16().chain(std::iter::once(0)).collect();
+        let pv = PropVariant {
+            vt: VT_LPWSTR,
+            w_reserved1: 0,
+            w_reserved2: 0,
+            w_reserved3: 0,
+            ptr: wide.as_mut_ptr() as *mut c_void,
+            pad: 0,
+        };
+        let key = PropertyKey {
+            fmtid: Guid {
+                data1: FMTID_APP_USER_MODEL.data1,
+                data2: FMTID_APP_USER_MODEL.data2,
+                data3: FMTID_APP_USER_MODEL.data3,
+                data4: FMTID_APP_USER_MODEL.data4,
+            },
+            pid,
+        };
+        unsafe {
+            let vtbl = &*(*store).vtbl;
+            let _ = (vtbl.set_value)(store as *mut c_void, &key, &pv);
+        }
+    };
+
+    unsafe {
+        let mut raw_store: *mut c_void = std::ptr::null_mut();
+        if SHGetPropertyStoreForWindow(hwnd.0 as *mut c_void, &IID_IPROPERTY_STORE, &mut raw_store) != 0
+            || raw_store.is_null()
+        {
+            return;
+        }
+        let store = raw_store as *mut IPropertyStore;
+        set_str(store, 5, &app_id); // PKEY_AppUserModel_ID
+        set_str(store, 2, &relaunch_cmd); // PKEY_AppUserModel_RelaunchCommand
+        set_str(store, 3, &icon_res); // PKEY_AppUserModel_RelaunchIconResource
+        set_str(store, 4, &display_name); // PKEY_AppUserModel_RelaunchDisplayNameResource
+        let vtbl = &*(*store).vtbl;
+        let _ = (vtbl.commit)(raw_store);
+        let _ = (vtbl.release)(raw_store);
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn sync_windows_taskbar_and_small_icon(w: &tauri::WebviewWindow, img: &tauri::image::Image<'_>) {
     use core::ffi::c_void;
@@ -763,7 +993,10 @@ fn apply_native_desktop_icon(app: &AppHandle, key: &str, png_bytes: Option<&[u8]
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.set_icon(default_icon.clone());
                     #[cfg(target_os = "windows")]
-                    sync_windows_taskbar_and_small_icon(&w, &default_icon);
+                    {
+                        sync_windows_taskbar_and_small_icon(&w, &default_icon);
+                        sync_windows_app_user_model_properties(&w, "classic_amber", None);
+                    }
                 }
                 if let Some(tray) = app.tray_by_id("main_tray") {
                     let _ = tray.set_icon(Some(default_icon));
@@ -797,7 +1030,11 @@ fn apply_native_desktop_icon(app: &AppHandle, key: &str, png_bytes: Option<&[u8]
         if let Some(w) = app.get_webview_window("main") {
             let _ = w.set_icon(img.clone());
             #[cfg(target_os = "windows")]
-            sync_windows_taskbar_and_small_icon(&w, &img);
+            {
+                sync_windows_taskbar_and_small_icon(&w, &img);
+                let ico_path = write_windows_app_icon_ico(&normalized, &img);
+                sync_windows_app_user_model_properties(&w, &normalized, ico_path.as_deref());
+            }
         }
         if let Some(tray) = app.tray_by_id("main_tray") {
             let _ = tray.set_icon(Some(img));
@@ -1316,6 +1553,7 @@ fn official_asset_url(tag: &str, name: &str, url: &str) -> bool {
 enum WindowsInstallKind {
     NsisExe,
     Msi,
+    PortableZip,
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -1364,11 +1602,15 @@ fn is_program_files_path(path: &Path) -> bool {
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn classify_windows_install_kind(
+fn classify_windows_install_kind_with_portable(
     exe_path: Option<&Path>,
+    has_portable_marker: bool,
     has_nsis_uninstaller: bool,
     has_msi_registry_match: bool,
 ) -> WindowsInstallKind {
+    if has_portable_marker {
+        return WindowsInstallKind::PortableZip;
+    }
     // An NSIS installation always places `uninstall.exe` next to the binary; honor that first
     // so an NSIS install running alongside a stale HKLM MSI record still updates via NSIS.
     if has_nsis_uninstaller {
@@ -1381,6 +1623,20 @@ fn classify_windows_install_kind(
         return WindowsInstallKind::Msi;
     }
     WindowsInstallKind::NsisExe
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn classify_windows_install_kind(
+    exe_path: Option<&Path>,
+    has_nsis_uninstaller: bool,
+    has_msi_registry_match: bool,
+) -> WindowsInstallKind {
+    classify_windows_install_kind_with_portable(
+        exe_path,
+        false,
+        has_nsis_uninstaller,
+        has_msi_registry_match,
+    )
 }
 
 #[cfg(target_os = "windows")]
@@ -1457,13 +1713,15 @@ fn detect_windows_install_kind() -> WindowsInstallKind {
     #[cfg(target_os = "windows")]
     {
         let exe_path = std::env::current_exe().ok();
+        let has_portable_marker = legacy::has_portable_mode_marker(exe_path.as_deref());
         let has_nsis_uninstaller = exe_path
             .as_ref()
             .and_then(|p| p.parent())
             .is_some_and(|dir| dir.join("uninstall.exe").is_file());
         let has_msi_registry_match = check_windows_msi_registry(exe_path.as_deref());
-        classify_windows_install_kind(
+        classify_windows_install_kind_with_portable(
             exe_path.as_deref(),
+            has_portable_marker,
             has_nsis_uninstaller,
             has_msi_registry_match,
         )
@@ -1652,6 +1910,15 @@ fn parse_github_release_for_desktop_channel(
                         // NSIS installations MUST upgrade via `.exe` and never hand users
                         // an `.msi` installer (even in the manual-download fallback).
                         if name.ends_with(".exe") && zip_url.is_empty() {
+                            zip_url = dl_url.to_string();
+                            dmg_url = dl_url.to_string();
+                            if !digest.is_empty() {
+                                sha256 = digest;
+                            }
+                        }
+                    }
+                    WindowsInstallKind::PortableZip => {
+                        if name.contains("windows") && name.ends_with("-portable.zip") && zip_url.is_empty() {
                             zip_url = dl_url.to_string();
                             dmg_url = dl_url.to_string();
                             if !digest.is_empty() {
@@ -2286,6 +2553,43 @@ fn synthesize_release_value_from_sums(tag: &str, sums_raw: &str) -> Option<serde
     }))
 }
 
+fn append_cache_buster_with_ts(url: &str, ts_ms: u128) -> String {
+    let sep = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{sep}_t={ts_ms}")
+}
+
+fn append_cache_buster(url: &str) -> String {
+    let ts_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    append_cache_buster_with_ts(url, ts_ms)
+}
+
+fn select_freshest_desktop_update_candidate(
+    candidates: Vec<DesktopUpdateInfo>,
+) -> Option<DesktopUpdateInfo> {
+    candidates.into_iter().max_by(|a, b| {
+        a.has_update
+            .cmp(&b.has_update)
+            .then_with(|| compare_semver(&a.latest_version, &b.latest_version))
+    })
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn windows_nsis_update_params() -> &'static str {
+    "/P /UPDATE /R"
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn windows_msi_update_args(pkg_path: &Path) -> Vec<String> {
+    vec![
+        "/i".to_string(),
+        pkg_path.display().to_string(),
+        "/passive".to_string(),
+    ]
+}
+
 async fn try_fetch_desktop_update_via_static_or_redirect(
     client: &reqwest::Client,
     current_version: &str,
@@ -2296,14 +2600,18 @@ async fn try_fetch_desktop_update_via_static_or_redirect(
     let manifest_urls: &[&str] = if beta_channel {
         &[PAGES_STATIC_UPDATE_MANIFEST_URL]
     } else {
+        // Release asset manifest updates atomically with the published GitHub Release;
+        // check it before the GitHub Pages mirror so a stale Pages CDN never hides a new release.
         &[
-            PAGES_STATIC_UPDATE_MANIFEST_URL,
             RELEASE_ASSET_STATIC_UPDATE_MANIFEST_URL,
+            PAGES_STATIC_UPDATE_MANIFEST_URL,
         ]
     };
+    let mut stale_candidates: Vec<DesktopUpdateInfo> = Vec::new();
     for &m_url in manifest_urls {
+        let req_url = append_cache_buster(m_url);
         if let Ok(resp) = client
-            .get(m_url)
+            .get(&req_url)
             .header("Cache-Control", "no-cache")
             .send()
             .await
@@ -2317,13 +2625,18 @@ async fn try_fetch_desktop_update_via_static_or_redirect(
                         arch,
                         beta_channel,
                     ) {
-                        return Some(parsed);
+                        if parsed.has_update {
+                            return Some(parsed);
+                        }
+                        stale_candidates.push(parsed);
                     }
                 }
             }
         }
     }
     if beta_channel {
+        // Never short-circuit beta checks on a stale Pages manifest reporting has_update=false;
+        // fall through to `/releases?per_page=20` ETag API check.
         return None;
     }
     let no_redir_builder = reqwest::Client::builder()
@@ -2331,15 +2644,19 @@ async fn try_fetch_desktop_update_via_static_or_redirect(
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(std::time::Duration::from_secs(8))
         .timeout(std::time::Duration::from_secs(8));
-    let no_redir_client = apply_desktop_system_proxy(no_redir_builder).build().ok()?;
-    let redir_resp = no_redir_client
+    let Ok(no_redir_client) = apply_desktop_system_proxy(no_redir_builder).build() else {
+        return select_freshest_desktop_update_candidate(stale_candidates);
+    };
+    let Ok(redir_resp) = no_redir_client
         .get(GITHUB_LATEST_RELEASE_REDIRECT_URL)
         .header("Accept", "text/html")
         .send()
         .await
-        .ok()?;
+    else {
+        return select_freshest_desktop_update_candidate(stale_candidates);
+    };
     if !redir_resp.status().is_redirection() {
-        return None;
+        return select_freshest_desktop_update_candidate(stale_candidates);
     }
     let loc = redir_resp
         .headers()
@@ -2710,6 +3027,31 @@ async fn get_ech_status(
         st.preferences.ech_routing_mode.clone()
     };
     Ok(ech_desktop::refresh_status_snapshot(&mode_pref))
+}
+
+#[tauri::command]
+async fn scan_vpn_bypass_clients() -> Result<vpn_bypass::VpnBypassScanReport, String> {
+    tauri::async_runtime::spawn_blocking(vpn_bypass::scan_clients)
+        .await
+        .map_err(|e| format!("检测 VPN 客户端失败：{e}"))
+}
+
+#[tauri::command]
+async fn recheck_ech_status(
+    app: AppHandle,
+    engine: State<'_, Arc<BridgeEngine>>,
+) -> Result<ech_desktop::EchDesktopSnapshot, String> {
+    let mode_pref = {
+        let st = engine.state.lock().unwrap();
+        st.preferences.ech_routing_mode.clone()
+    };
+    let snap = tauri::async_runtime::spawn_blocking(move || {
+        ech_desktop::reconcile_with_mode(ech_desktop::EchRoutingMode::from_pref(&mode_pref))
+    })
+    .await
+    .map_err(|e| format!("重新检测网络路由失败：{e}"))?;
+    ech_desktop::notify_ui_ech_updated(&app, &snap);
+    Ok(snap)
 }
 
 #[tauri::command]
@@ -3147,11 +3489,8 @@ async fn launch_windows_installer(pkg_path: &Path, is_msi: bool) -> Result<(), S
     let path_owned = pkg_path.to_path_buf();
     tokio::task::spawn_blocking(move || {
         if is_msi {
-            match std::process::Command::new("msiexec")
-                .arg("/i")
-                .arg(&path_owned)
-                .spawn()
-            {
+            let args = windows_msi_update_args(&path_owned);
+            match std::process::Command::new("msiexec").args(&args).spawn() {
                 Ok(_) => Ok(()),
                 Err(msi_err) => {
                     bridge::record_native_diag_ring(
@@ -3175,9 +3514,56 @@ async fn launch_windows_installer(pkg_path: &Path, is_msi: bool) -> Result<(), S
                 }
             }
         } else {
-            // Launch NSIS `.exe` via ShellExecuteExW (`tauri_plugin_opener::open_path`) so
-            // installers requesting UAC elevation cleanly prompt Windows UAC instead of failing
-            // with CreateProcessW OS Error 740 (`ERROR_ELEVATION_REQUIRED`).
+            // Pass `/P /UPDATE /R` to Tauri's NSIS installer via Win32 ShellExecuteW so in-app
+            // upgrades skip the uninstall/reinstall wizard, overwrite cleanly in place, and relaunch.
+            use core::ffi::c_void;
+            #[link(name = "shell32")]
+            extern "system" {
+                fn ShellExecuteW(
+                    hwnd: *mut c_void,
+                    lpOperation: *const u16,
+                    lpFile: *const u16,
+                    lpParameters: *const u16,
+                    lpDirectory: *const u16,
+                    nShowCmd: i32,
+                ) -> isize;
+            }
+            const SW_SHOWNORMAL: i32 = 1;
+            const SE_ERR_ACCESSDENIED: isize = 5;
+            let op_w: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+            let file_w: Vec<u16> = path_owned
+                .as_os_str()
+                .to_string_lossy()
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let params_w: Vec<u16> = windows_nsis_update_params()
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let rc = unsafe {
+                ShellExecuteW(
+                    std::ptr::null_mut(),
+                    op_w.as_ptr(),
+                    file_w.as_ptr(),
+                    params_w.as_ptr(),
+                    std::ptr::null(),
+                    SW_SHOWNORMAL,
+                )
+            };
+            if rc > 32 {
+                return Ok(());
+            }
+            if rc == SE_ERR_ACCESSDENIED {
+                return Err("已取消管理员授权，未启动 Windows 安装程序".to_string());
+            }
+            bridge::record_native_diag_ring(
+                "WARN",
+                "SYSTEM",
+                "Updater",
+                "ShellExecuteW(/P /UPDATE /R) 启动失败，回退普通启动",
+                Some(&format!("rc={rc}")),
+            );
             match tauri_plugin_opener::open_path(&path_owned, None::<&str>) {
                 Ok(()) => Ok(()),
                 Err(tauri_plugin_opener::Error::Io(io_err))
@@ -3186,14 +3572,8 @@ async fn launch_windows_installer(pkg_path: &Path, is_msi: bool) -> Result<(), S
                     Err("已取消管理员授权，未启动 Windows 安装程序".to_string())
                 }
                 Err(shell_err) => {
-                    bridge::record_native_diag_ring(
-                        "WARN",
-                        "SYSTEM",
-                        "Updater",
-                        "ShellExecute 启动安装程序失败，回退直接启动",
-                        Some(&shell_err.to_string()),
-                    );
                     std::process::Command::new(&path_owned)
+                        .args(["/P", "/UPDATE", "/R"])
                         .spawn()
                         .map(|_| ())
                         .map_err(|spawn_err| {
@@ -3236,11 +3616,7 @@ async fn download_and_install_update(
     let pkg_filename = build_unique_update_filename(target_url, &expected_version, 0, pid);
     let preserve_prefix = format!("Lindo-{expected_version}-");
 
-    let base_dir = dirs::home_dir()
-        .or_else(dirs::cache_dir)
-        .ok_or_else(|| "无法定位本地更新缓存目录".to_string())?
-        .join(".lindo")
-        .join("updates");
+    let base_dir = legacy::lindo_home_dir().join("updates");
     prepare_update_cache_dir_preserving(&base_dir, &preserve_prefix)?;
 
     let pkg_path = base_dir.join(&pkg_filename);
@@ -3313,6 +3689,30 @@ async fn download_and_install_update(
 
     #[cfg(target_os = "windows")]
     {
+        if lower_url.ends_with(".zip") {
+            let _ = app.emit(
+                "lindo://update-progress",
+                UpdateProgressEvent {
+                    stage: "installing".to_string(),
+                    downloaded_bytes,
+                    total_bytes: downloaded_bytes,
+                    percent: 100,
+                    message: "便携版压缩包校验通过，已在文件管理器中定位，请关闭程序后覆盖解压".to_string(),
+                },
+            );
+            let _ = std::process::Command::new("explorer.exe")
+                .arg(format!("/select,{}", pkg_path.display()))
+                .spawn();
+            bridge::emit_diag(
+                &app,
+                "INFO",
+                "SYSTEM",
+                "Updater",
+                "已下载并定位 Windows 便携版更新包",
+                Some(&format!("file={pkg_filename}")),
+            );
+            return Ok("revealed_portable_zip".to_string());
+        }
         let _ = app.emit(
             "lindo://update-progress",
             UpdateProgressEvent {
@@ -4457,9 +4857,83 @@ fn resolve_downloads_dir() -> Result<PathBuf, String> {
         .ok_or_else(|| "无法定位系统下载目录".to_string())
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn resolve_healthy_linux_tmpdir_with_probe<F>(
+    fallback_base: &Path,
+    primary_probe_ok: F,
+) -> Option<PathBuf>
+where
+    F: FnOnce() -> bool,
+{
+    if primary_probe_ok() {
+        return None;
+    }
+    let fallback_dir = fallback_base.join("runtime-tmp");
+    if std::fs::create_dir_all(&fallback_dir).is_ok() {
+        Some(fallback_dir)
+    } else {
+        None
+    }
+}
+
+fn cleanup_stale_files_in_dir(dir: &Path, max_age: std::time::Duration) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let is_stale = max_age.is_zero()
+            || entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| now.duration_since(t).ok())
+                .is_some_and(|age| age >= max_age);
+        if is_stale {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn ensure_healthy_linux_tmpdir_before_gtk() {
+    let primary = std::env::temp_dir();
+    let probe_ok = || {
+        let probe_path = primary.join(format!(".lindo-tmp-probe-{}", std::process::id()));
+        let res = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&probe_path)
+            .and_then(|mut f| {
+                use std::io::Write;
+                f.write_all(&[0u8; 64])?;
+                f.sync_all()
+            });
+        let _ = std::fs::remove_file(&probe_path);
+        res.is_ok()
+    };
+    let fallback_base = dirs::cache_dir()
+        .map(|d| d.join("lindo"))
+        .unwrap_or_else(legacy::lindo_home_dir);
+    if let Some(healthy_dir) = resolve_healthy_linux_tmpdir_with_probe(&fallback_base, probe_ok) {
+        std::env::set_var("TMPDIR", &healthy_dir);
+        cleanup_stale_files_in_dir(&healthy_dir, std::time::Duration::from_secs(6 * 3600));
+    }
+    cleanup_stale_files_in_dir(
+        &primary.join("lindo-download-stage"),
+        std::time::Duration::from_secs(24 * 3600),
+    );
+}
+
 fn resolve_attachment_stage_dir() -> Result<PathBuf, String> {
     let dir = std::env::temp_dir().join("lindo-download-stage");
     std::fs::create_dir_all(&dir).map_err(|e| format!("无法准备临时下载目录: {e}"))?;
+    cleanup_stale_files_in_dir(&dir, std::time::Duration::from_secs(24 * 3600));
     Ok(dir)
 }
 
@@ -4844,6 +5318,14 @@ async fn download_and_open_site_attachment(
     // macOS detaches WebKit before its gateway finishes draining.
     #[cfg(target_os = "macos")]
     let ech_active = ech_active && ech_desktop::current_snapshot().active;
+    // Windows: WebView2's `--proxy-server` is pinned at its first launch. Follow the route it was
+    // actually launched with, so `cf_clearance` minted by WebView2 is never replayed from another
+    // exit IP (see `ech_desktop::attachment_route_via_gateway`).
+    #[cfg(target_os = "windows")]
+    let ech_active = ech_desktop::attachment_route_via_gateway(
+        lindo_ech::current_gateway_port(),
+        ech_desktop::windows_webview_gateway_port(),
+    );
     let client = build_attachment_http_client(&snapshot.user_agent, ech_active)?;
 
     let lookup_app = &app;
@@ -5240,10 +5722,27 @@ pub fn run() {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 if let Some(eng) = handle.try_state::<Arc<BridgeEngine>>() {
-                    let (unread, saved_icon) = {
+                    let (unread, saved_icon, ech_mode_pref) = {
                         let st = eng.state.lock().unwrap();
-                        (message_badge(&st), normalize_app_icon(&st.preferences.app_icon))
+                        (
+                            message_badge(&st),
+                            normalize_app_icon(&st.preferences.app_icon),
+                            st.preferences.ech_routing_mode.clone(),
+                        )
                     };
+                    #[cfg(target_os = "macos")]
+                    {
+                        let mode = ech_desktop::EchRoutingMode::from_pref(&ech_mode_pref);
+                        if let Ok(snap) = tauri::async_runtime::spawn_blocking(move || {
+                            ech_desktop::reconcile_with_mode(mode)
+                        })
+                        .await
+                        {
+                            ech_desktop::notify_ui_ech_updated(&handle, &snap);
+                        }
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    let _ = ech_mode_pref;
                     if saved_icon != "classic_amber" {
                         if let Some(cached_png) = read_desktop_app_icon_cache(&saved_icon) {
                             let _ = apply_native_desktop_icon(&handle, &saved_icon, Some(&cached_png));
@@ -5343,6 +5842,8 @@ pub fn run() {
             clear_startup_log,
             get_diag_runtime_snapshot,
             get_ech_status,
+            recheck_ech_status,
+            scan_vpn_bypass_clients,
             clear_network_memory,
             dismiss_challenge_loop_hint,
             export_diagnostic_log,
@@ -7117,5 +7618,234 @@ mod tests {
         assert!(scale_rgba_icon_bgra(&src_2x2, 0, 2, 2, 2).is_none());
         assert!(scale_rgba_icon_bgra(&src_2x2, 2, 2, 0, 2).is_none());
         assert!(scale_rgba_icon_bgra(&src_2x2[..4], 2, 2, 2, 2).is_none());
+    }
+
+    #[test]
+    fn win11_taskbar_ico_embeds_six_bgra_dib_frames() {
+        let mut rgba = Vec::with_capacity(64 * 64 * 4);
+        for y in 0..64u8 {
+            for x in 0..64u8 {
+                rgba.extend_from_slice(&[x.wrapping_mul(4), y.wrapping_mul(4), 180, 255]);
+            }
+        }
+        let ico = build_windows_ico_from_rgba(&rgba, 64, 64).expect("valid multi-size ico");
+        assert_eq!(&ico[0..4], &[0, 0, 1, 0]);
+        let count = u16::from_le_bytes([ico[4], ico[5]]);
+        assert_eq!(count, 6);
+        let expected_sizes: [u32; 6] = [16, 24, 32, 48, 64, 256];
+        let mut expected_offset = 6 + 6 * 16;
+        for (idx, &dim) in expected_sizes.iter().enumerate() {
+            let entry = &ico[6 + idx * 16..6 + (idx + 1) * 16];
+            let byte_dim = if dim == 256 { 0u8 } else { dim as u8 };
+            assert_eq!(entry[0], byte_dim);
+            assert_eq!(entry[1], byte_dim);
+            assert_eq!(u16::from_le_bytes([entry[4], entry[5]]), 1);
+            assert_eq!(u16::from_le_bytes([entry[6], entry[7]]), 32);
+            let frame_len = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]) as usize;
+            let frame_off = u32::from_le_bytes([entry[12], entry[13], entry[14], entry[15]]) as usize;
+            let xor_len = (dim * dim * 4) as usize;
+            let and_stride = (((dim + 31) / 32) * 4) as usize;
+            let and_len = and_stride * dim as usize;
+            assert_eq!(frame_len, 40 + xor_len + and_len);
+            assert_eq!(frame_off, expected_offset);
+            let bmp = &ico[frame_off..frame_off + 40];
+            assert_eq!(u32::from_le_bytes([bmp[0], bmp[1], bmp[2], bmp[3]]), 40);
+            assert_eq!(i32::from_le_bytes([bmp[4], bmp[5], bmp[6], bmp[7]]), dim as i32);
+            assert_eq!(i32::from_le_bytes([bmp[8], bmp[9], bmp[10], bmp[11]]), (dim * 2) as i32);
+            assert_eq!(u16::from_le_bytes([bmp[12], bmp[13]]), 1);
+            assert_eq!(u16::from_le_bytes([bmp[14], bmp[15]]), 32);
+            expected_offset += frame_len;
+        }
+        assert_eq!(ico.len(), expected_offset);
+    }
+
+    #[test]
+    fn win11_taskbar_app_user_model_props_switch_and_reset_default() {
+        let exe = Path::new(r"C:\Users\demo\AppData\Local\Lindo\lindo-desktop.exe");
+        let ico = Path::new(r"C:\Users\demo\.lindo\app-icons\feather_white.ico");
+        let (custom_id, custom_icon, custom_cmd, custom_name) =
+            resolve_windows_taskbar_app_user_model_props("feather_white", Some(ico), exe);
+        assert_eq!(custom_id, "do.linux.lindo.icon.feather_white");
+        assert_eq!(custom_icon, format!("{},0", ico.display()));
+        assert_eq!(custom_cmd, format!("\"{}\"", exe.display()));
+        assert_eq!(custom_name, "Lindo");
+
+        let (def_id, def_icon, def_cmd, def_name) =
+            resolve_windows_taskbar_app_user_model_props("classic_amber", None, exe);
+        assert_eq!(def_id, "do.linux.lindo");
+        assert_eq!(def_icon, format!("{},0", exe.display()));
+        assert_eq!(def_cmd, format!("\"{}\"", exe.display()));
+        assert_eq!(def_name, "Lindo");
+    }
+
+    #[test]
+    fn static_manifest_candidates_do_not_short_circuit_on_stale_pages_cache() {
+        let stale_pages = DesktopUpdateInfo {
+            current_version: "1.1.73".to_string(),
+            latest_version: "1.1.73".to_string(),
+            has_update: false,
+            arch: "windows-x64".to_string(),
+            zip_url: String::new(),
+            dmg_url: GITHUB_RELEASES_PAGE.to_string(),
+            sha256: String::new(),
+            updated_at: "2026-12-19".to_string(),
+            notes: Vec::new(),
+        };
+        let fresh_release = DesktopUpdateInfo {
+            current_version: "1.1.73".to_string(),
+            latest_version: "1.1.74".to_string(),
+            has_update: true,
+            arch: "windows-x64".to_string(),
+            zip_url: "https://github.com/lucaslus/LinDo/releases/download/v1.1.74/Lindo-1.1.74-windows-x64-setup.exe".to_string(),
+            dmg_url: "https://github.com/lucaslus/LinDo/releases/download/v1.1.74/Lindo-1.1.74-windows-x64-setup.exe".to_string(),
+            sha256: "a".repeat(64),
+            updated_at: "2026-12-20".to_string(),
+            notes: vec!["fix".to_string()],
+        };
+        let picked = select_freshest_desktop_update_candidate(vec![stale_pages.clone(), fresh_release.clone()])
+            .expect("should pick freshest");
+        assert!(picked.has_update);
+        assert_eq!(picked.latest_version, "1.1.74");
+
+        // All stale -> still returns stale only if caller exhausted 302 redirect fallback.
+        let picked_stale = select_freshest_desktop_update_candidate(vec![stale_pages.clone()]).expect("stale fallback");
+        assert!(!picked_stale.has_update);
+        assert_eq!(picked_stale.latest_version, "1.1.73");
+    }
+
+    #[test]
+    fn with_cache_buster_appends_timestamp_query_cleanly() {
+        assert_eq!(
+            append_cache_buster_with_ts("https://example.com/update-manifest.json", 12345),
+            "https://example.com/update-manifest.json?_t=12345"
+        );
+        assert_eq!(
+            append_cache_buster_with_ts("https://example.com/update-manifest.json?channel=stable", 99),
+            "https://example.com/update-manifest.json?channel=stable&_t=99"
+        );
+    }
+
+    #[test]
+    fn windows_in_app_update_installer_arguments() {
+        assert_eq!(windows_nsis_update_params(), "/P /UPDATE /R");
+        let msi = Path::new(r"C:\tmp\Lindo-1.1.74-windows-x64.msi");
+        assert_eq!(
+            windows_msi_update_args(msi),
+            vec!["/i".to_string(), msi.display().to_string(), "/passive".to_string()]
+        );
+    }
+
+    #[test]
+    fn windows_portable_install_kind_matches_portable_zip_and_never_collides_with_nsis_or_msi() {
+        let exe = Path::new(r"D:\Tools\Lindo\lindo-desktop.exe");
+        assert_eq!(
+            classify_windows_install_kind_with_portable(Some(exe), true, true, true),
+            WindowsInstallKind::PortableZip
+        );
+        assert_eq!(
+            classify_windows_install_kind_with_portable(Some(exe), false, true, false),
+            WindowsInstallKind::NsisExe
+        );
+        assert_eq!(
+            classify_windows_install_kind_with_portable(Some(exe), false, false, true),
+            WindowsInstallKind::Msi
+        );
+
+        let sha_exe = "1".repeat(64);
+        let sha_msi = "2".repeat(64);
+        let sha_zip = "3".repeat(64);
+        let sha_arm = "4".repeat(64);
+        let sha_mac = "5".repeat(64);
+        let release = serde_json::json!({
+            "tag_name": "v1.1.75",
+            "prerelease": false,
+            "draft": false,
+            "published_at": "2026-12-20T12:00:00Z",
+            "assets": [
+                {
+                    "name": "Lindo-1.1.75-windows-x64-setup.exe",
+                    "browser_download_url": "https://github.com/lucaslus/LinDo/releases/download/v1.1.75/Lindo-1.1.75-windows-x64-setup.exe",
+                    "digest": format!("sha256:{sha_exe}")
+                },
+                {
+                    "name": "Lindo-1.1.75-windows-x64.msi",
+                    "browser_download_url": "https://github.com/lucaslus/LinDo/releases/download/v1.1.75/Lindo-1.1.75-windows-x64.msi",
+                    "digest": format!("sha256:{sha_msi}")
+                },
+                {
+                    "name": "Lindo-1.1.75-windows-x64-portable.zip",
+                    "browser_download_url": "https://github.com/lucaslus/LinDo/releases/download/v1.1.75/Lindo-1.1.75-windows-x64-portable.zip",
+                    "digest": format!("sha256:{sha_zip}")
+                },
+                {
+                    "name": "Lindo-1.1.75-windows-arm64-portable.zip",
+                    "browser_download_url": "https://github.com/lucaslus/LinDo/releases/download/v1.1.75/Lindo-1.1.75-windows-arm64-portable.zip",
+                    "digest": format!("sha256:{sha_arm}")
+                },
+                {
+                    "name": "Lindo-1.1.75-macos-x64.zip",
+                    "browser_download_url": "https://github.com/lucaslus/LinDo/releases/download/v1.1.75/Lindo-1.1.75-macos-x64.zip",
+                    "digest": format!("sha256:{sha_mac}")
+                }
+            ]
+        });
+
+        let nsis = parse_github_release_for_desktop_with_sums_and_kind(
+            &release, None, None, "1.1.74", "windows", "x64", WindowsInstallKind::NsisExe
+        );
+        assert!(nsis.zip_url.ends_with("Lindo-1.1.75-windows-x64-setup.exe"));
+        assert_eq!(nsis.sha256, sha_exe);
+
+        let msi = parse_github_release_for_desktop_with_sums_and_kind(
+            &release, None, None, "1.1.74", "windows", "x64", WindowsInstallKind::Msi
+        );
+        assert!(msi.zip_url.ends_with("Lindo-1.1.75-windows-x64.msi"));
+        assert_eq!(msi.sha256, sha_msi);
+
+        let portable = parse_github_release_for_desktop_with_sums_and_kind(
+            &release, None, None, "1.1.74", "windows", "x64", WindowsInstallKind::PortableZip
+        );
+        assert!(portable.has_update);
+        assert!(portable.zip_url.ends_with("Lindo-1.1.75-windows-x64-portable.zip"));
+        assert_eq!(portable.sha256, sha_zip);
+
+        let portable_arm = parse_github_release_for_desktop_with_sums_and_kind(
+            &release, None, None, "1.1.74", "windows", "arm64", WindowsInstallKind::PortableZip
+        );
+        assert!(portable_arm.has_update);
+        assert!(portable_arm.zip_url.ends_with("Lindo-1.1.75-windows-arm64-portable.zip"));
+        assert_eq!(portable_arm.sha256, sha_arm);
+    }
+
+    #[test]
+    fn resolve_healthy_linux_tmpdir_falls_back_when_primary_unwritable() {
+        let base = std::env::temp_dir().join(format!("lindo_tmpdir_test_{}", uuid::Uuid::new_v4().simple()));
+        let fallback_base = base.join("fallback_home");
+        std::fs::create_dir_all(&fallback_base).unwrap();
+
+        // When primary probe fails (simulating full /tmp tmpfs), create and return fallback runtime-tmp.
+        let picked = resolve_healthy_linux_tmpdir_with_probe(&fallback_base, || false);
+        assert_eq!(picked, Some(fallback_base.join("runtime-tmp")));
+        assert!(fallback_base.join("runtime-tmp").is_dir());
+
+        // When primary probe succeeds, return None so TMPDIR stays untouched.
+        assert_eq!(resolve_healthy_linux_tmpdir_with_probe(&fallback_base, || true), None);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cleanup_stale_stage_files_prunes_directory_safely() {
+        let base = std::env::temp_dir().join(format!("lindo_stage_prune_{}", uuid::Uuid::new_v4().simple()));
+        let stage = base.join("lindo-download-stage");
+        std::fs::create_dir_all(&stage).unwrap();
+        let file_path = stage.join("old.part");
+        std::fs::write(&file_path, b"stale").unwrap();
+        cleanup_stale_files_in_dir(&stage, std::time::Duration::from_secs(0));
+        assert!(!file_path.exists());
+
+        // Missing directory must not error or panic.
+        cleanup_stale_files_in_dir(&base.join("missing"), std::time::Duration::from_secs(0));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

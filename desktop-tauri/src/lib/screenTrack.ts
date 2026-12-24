@@ -14,9 +14,23 @@ export const FLUSH_INTERVAL_MS = 60_000;
 export const UNREAD_RUSH_MIN_MS = 1_000;
 const MIN_RUSH_FLUSH_GAP_MS = 6_000; // Same per-topic interval as Android ScreenTrackEngine.
 export const MAX_TOPIC_RETRIES = 3;
-export const MAX_RETRY_QUEUE_SIZE = 24;
+export const MAX_RETRY_QUEUE_SIZE = 200;
 export const MAX_POSTS_PER_BATCH = 25;
 export const BACKOFF_DELAYS_MS = [5_000, 10_000, 20_000, 40_000] as const;
+const PERSIST_KEY_PREFIX = "lindo_pending_timings_v1:";
+
+interface PersistedTimingBatchDto {
+  topicId: number;
+  topicTimeMs: number;
+  timings: Record<string, number>;
+  lastAccumulatedAtMs?: number;
+}
+
+interface PersistedTimingQueueDto {
+  version: number;
+  owner: string;
+  batches: PersistedTimingBatchDto[];
+}
 
 export interface TimingBatchPayload {
   topicId: number;
@@ -34,6 +48,7 @@ export interface ScreenTrackDeps {
   minSendIntervalMs?: number;
   postVerifyQuietMs?: number;
   startupQuietMs?: number;
+  autoDrain?: boolean;
 }
 
 interface QueuedTimingBatch {
@@ -71,9 +86,13 @@ export class ScreenTrackController {
   private queueGeneration = 0;
   private consecutiveFailures = 0;
   private blockSendingUntilMs = 0;
+  private readonly autoDrainEnabled: boolean;
+  private autoDrainTimer: ReturnType<typeof setTimeout> | null = null;
+  private accountOwnerKey: string | null = null;
 
   constructor(deps: ScreenTrackDeps) {
     this.nowFn = deps.now ?? (() => Date.now());
+    this.autoDrainEnabled = deps.autoDrain ?? !deps.now;
     this.sendBatch = deps.sendBatch;
     this.onConfirmed = deps.onConfirmed;
     this.minSendIntervalMs = Math.max(0, deps.minSendIntervalMs ?? 0);
@@ -82,8 +101,174 @@ export class ScreenTrackController {
     this.startupQuietUntilMs = startupQuiet > 0 ? this.nowFn() + startupQuiet : 0;
   }
 
+  private getStorage(): Storage | null {
+    try {
+      return typeof globalThis !== "undefined" && "localStorage" in globalThis && globalThis.localStorage
+        ? globalThis.localStorage
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private storageKeyFor(ownerKey: string): string {
+    return `${PERSIST_KEY_PREFIX}${ownerKey}`;
+  }
+
+  private normalizeOwnerKey(username: string | null | undefined): string | null {
+    const clean = String(username ?? "").trim().toLowerCase();
+    return clean && clean !== "linuxdo_user" ? clean : null;
+  }
+
+  private persistQueueToDisk(): void {
+    if (!this.accountOwnerKey) return;
+    const storage = this.getStorage();
+    if (!storage) return;
+    const key = this.storageKeyFor(this.accountOwnerKey);
+    try {
+      if (this.queue.length === 0) {
+        storage.removeItem(key);
+        return;
+      }
+      const payload: PersistedTimingQueueDto = {
+        version: 1,
+        owner: this.accountOwnerKey,
+        batches: this.queue.map((b) => {
+          const timings: Record<string, number> = {};
+          for (const [postNum, ms] of b.timings.entries()) {
+            if (postNum > 0 && ms > 0) timings[String(postNum)] = Math.round(ms);
+          }
+          return {
+            topicId: b.topicId,
+            topicTimeMs: Math.max(100, Math.round(b.topicTimeMs)),
+            timings,
+            lastAccumulatedAtMs: this.nowFn(),
+          };
+        }),
+      };
+      storage.setItem(key, JSON.stringify(payload));
+    } catch {
+      // Ignore quota/storage errors; keep in-memory queue intact.
+    }
+  }
+
+  setAccountScope(username: string | null | undefined): number {
+    const nextOwner = this.normalizeOwnerKey(username);
+    if (nextOwner === this.accountOwnerKey) return 0;
+    const nowMs = this.nowFn();
+    // Consolidate any active in-topic dwell and save current account's pending batches before detaching.
+    if (this.accountOwnerKey) {
+      this.consolidateCurrentTopicInMemory(nowMs);
+      this.persistQueueToDisk();
+    }
+    if (this.accountOwnerKey !== null && nextOwner !== this.accountOwnerKey) {
+      this.queueGeneration++;
+      this.clearAutoDrainTimer();
+      this.lastFlushMs = null;
+      this.lastSentAtMs = 0;
+      this.lastTickMs = nowMs;
+      this.lastActivityMs = nowMs;
+      this.accumulatedSinceFlushMs = 0;
+      this.currentTopicTimeMs = 0;
+      this.currentTimingsMs.clear();
+      this.totalTimingsMs.clear();
+      this.reportedReadPosts.clear();
+      this.queue = [];
+      this.consecutiveFailures = 0;
+      this.blockSendingUntilMs = 0;
+    }
+    this.accountOwnerKey = nextOwner;
+    if (!nextOwner) return 0;
+
+    const storage = this.getStorage();
+    if (!storage) return 0;
+    let restored = 0;
+    try {
+      const raw = storage.getItem(this.storageKeyFor(nextOwner));
+      if (!raw) return 0;
+      const dto = JSON.parse(raw) as Partial<PersistedTimingQueueDto> | null;
+      if (!dto || String(dto.owner ?? "").trim().toLowerCase() !== nextOwner || !Array.isArray(dto.batches)) {
+        return 0;
+      }
+      for (const item of dto.batches) {
+        if (!item || typeof item.topicId !== "number" || item.topicId <= 0) continue;
+        if (typeof item.topicTimeMs !== "number" || item.topicTimeMs <= 0) continue;
+        if (!item.timings || typeof item.timings !== "object") continue;
+        const timings = new Map<number, number>();
+        for (const [k, v] of Object.entries(item.timings)) {
+          const postNum = Number(k);
+          const ms = Number(v);
+          if (Number.isFinite(postNum) && postNum > 0 && Number.isFinite(ms) && ms > 0) {
+            timings.set(postNum, Math.min(MAX_TRACKING_TIME_PER_POST_MS, Math.round(ms)));
+            this.reportedReadPosts.add(`${item.topicId}:${postNum}`);
+          }
+        }
+        if (timings.size === 0) continue;
+        this.mergeBatchInMemory(
+          item.topicId,
+          Math.min(MAX_TRACKING_TIME_PER_POST_MS, Math.round(item.topicTimeMs)),
+          timings,
+          0
+        );
+        restored += 1;
+      }
+      if (restored > 0) {
+        this.persistQueueToDisk();
+        this.scheduleAutoDrain();
+      }
+    } catch {
+      // Ignore corrupt persisted entry.
+    }
+    return restored;
+  }
+
+  clearPersistedAccount(username: string | null | undefined): void {
+    const owner = this.normalizeOwnerKey(username);
+    if (!owner) return;
+    if (this.accountOwnerKey === owner) {
+      this.resetAll();
+      this.accountOwnerKey = null;
+    }
+    const storage = this.getStorage();
+    try {
+      storage?.removeItem(this.storageKeyFor(owner));
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  private clearAutoDrainTimer(): void {
+    if (this.autoDrainTimer !== null) {
+      clearTimeout(this.autoDrainTimer);
+      this.autoDrainTimer = null;
+    }
+  }
+
+  private scheduleAutoDrain(): void {
+    if (!this.autoDrainEnabled) return;
+    this.clearAutoDrainTimer();
+    if (this.pausedForVerify || this.inFlight || this.queue.length === 0) return;
+    const now = this.nowFn();
+    const minIntervalReady =
+      this.minSendIntervalMs > 0 && this.lastSentAtMs > 0
+        ? this.lastSentAtMs + this.minSendIntervalMs
+        : 0;
+    const nextReadyAt = Math.max(this.blockSendingUntilMs, this.startupQuietUntilMs, minIntervalReady);
+    const delayMs = Math.max(50, nextReadyAt - now + 25);
+    this.autoDrainTimer = setTimeout(() => {
+      this.autoDrainTimer = null;
+      if (!this.pausedForVerify && this.queue.length > 0) {
+        void this.drainQueue();
+      }
+    }, delayMs);
+  }
+
   getCurrentTopicId(): number | null {
     return this.currentTopicId;
+  }
+
+  getAccountScope(): string | null {
+    return this.accountOwnerKey;
   }
 
   getPendingQueueLength(): number {
@@ -287,11 +472,11 @@ export class ScreenTrackController {
 
   pauseAndDropPending(): void {
     this.queueGeneration++;
+    this.clearAutoDrainTimer();
     this.pausedForVerify = true;
-    this.currentTimingsMs.clear();
-    this.currentTopicTimeMs = 0;
-    this.accumulatedSinceFlushMs = 0;
-    this.queue = [];
+    this.consolidateCurrentTopicLocked(this.nowFn());
+    this.clearAutoDrainTimer();
+    this.persistQueueToDisk();
   }
 
   resumeAfterVerify(nowMs = this.nowFn()): void {
@@ -301,10 +486,12 @@ export class ScreenTrackController {
     if (this.postVerifyQuietMs > 0) {
       this.blockSendingUntilMs = Math.max(this.blockSendingUntilMs, nowMs + this.postVerifyQuietMs);
     }
+    this.scheduleAutoDrain();
   }
 
   resetAll(): void {
     this.queueGeneration++;
+    this.clearAutoDrainTimer();
     this.lastFlushMs = null;
     this.lastSentAtMs = 0;
     this.currentTopicId = null;
@@ -322,11 +509,11 @@ export class ScreenTrackController {
     this.pausedForVerify = false;
   }
 
-  private consolidateCurrentTopicLocked(nowMs: number): void {
+  private consolidateCurrentTopicInMemory(nowMs: number): boolean {
     if (this.currentTopicId === null || this.currentTimingsMs.size === 0) {
       this.accumulatedSinceFlushMs = 0;
       this.currentTopicTimeMs = 0;
-      return;
+      return false;
     }
     const topicId = this.currentTopicId;
     const copied = new Map<number, number>();
@@ -344,10 +531,18 @@ export class ScreenTrackController {
     this.currentTopicTimeMs = 0;
     this.accumulatedSinceFlushMs = 0;
     this.lastFlushMs = nowMs;
-    this.enqueueBatch(topicId, topicTimeMs, copied);
+    this.mergeBatchInMemory(topicId, topicTimeMs, copied);
+    return true;
   }
 
-  private enqueueBatch(topicId: number, topicTimeMs: number, timings: Map<number, number>, retries = 0): void {
+  private consolidateCurrentTopicLocked(nowMs: number): void {
+    if (this.consolidateCurrentTopicInMemory(nowMs)) {
+      this.persistQueueToDisk();
+      this.scheduleAutoDrain();
+    }
+  }
+
+  private mergeBatchInMemory(topicId: number, topicTimeMs: number, timings: Map<number, number>, retries = 0): void {
     const existing = this.queue.find((q) => q.topicId === topicId);
     if (existing) {
       existing.retries = Math.max(existing.retries, retries);
@@ -372,6 +567,12 @@ export class ScreenTrackController {
       timings,
       retries,
     });
+  }
+
+  private enqueueBatch(topicId: number, topicTimeMs: number, timings: Map<number, number>, retries = 0): void {
+    this.mergeBatchInMemory(topicId, topicTimeMs, timings, retries);
+    this.persistQueueToDisk();
+    this.scheduleAutoDrain();
   }
 
   private async drainQueue(nowMs = this.nowFn(), forceImmediate = false): Promise<void> {
@@ -482,10 +683,12 @@ export class ScreenTrackController {
           }
           break;
         }
-        // outcome === "drop" (401/403/404/challenge): do not requeue
+        // outcome === "drop" (401/non-challenge 403/404): do not requeue
       }
     } finally {
       this.inFlight = false;
+      this.persistQueueToDisk();
+      this.scheduleAutoDrain();
     }
   }
 }

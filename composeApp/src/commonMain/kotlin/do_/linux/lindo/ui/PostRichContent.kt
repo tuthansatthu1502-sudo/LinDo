@@ -137,8 +137,16 @@ internal fun RichPostText(rich: RichText, palette: LinDoThemePalette,
     val readerStyle = LocalImmersiveReaderStyle.current
     val resolvedBodyFontFamily = readerStyle.resolvedFontFamily
     val sizeDelta = readerStyle.fontSizeDeltaSp
-    val resolvedFontSize = ((if (heading) 17f else 16f) + sizeDelta).coerceIn(12f, 28f).sp
-    val resolvedLineHeight = (25f + sizeDelta * 1.55f).coerceIn(19f, 44f).sp
+    val resolvedFontSize = ((if (readerStyle.active) {
+        if (heading) 17.8f else 16.8f
+    } else {
+        if (heading) 17f else 16f
+    }) + sizeDelta).coerceIn(12f, 28f).sp
+    val resolvedLineHeight = (if (readerStyle.active) {
+        28.8f + sizeDelta * 1.65f
+    } else {
+        25f + sizeDelta * 1.55f
+    }).coerceIn(19f, 46f).sp
     val highlightBg = if (palette.isDark) Color(0x66FBBF24) else Color(0xAAFEF08A)
     val highlightFg = if (palette.isDark) Color(0xFFFFFFFF) else Color(0xFF1C1917)
     val baseTextColor = when {

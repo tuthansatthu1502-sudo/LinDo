@@ -2464,12 +2464,13 @@ html.lindo-reduce-motion .lindo-enhanced-flash {
 
 .lindo-accepted-floor {
   position: relative;
+  padding-left: 10px;
 }
 
 .lindo-accepted-floor::before {
   content: "";
   position: absolute;
-  left: -10px;
+  left: 0;
   top: 10px;
   bottom: 10px;
   width: 2.5px;
@@ -3172,6 +3173,27 @@ html.lindo-scrolling .lindo-post-signature *,
 /* ==================== LD-023: Immersive Reader Mode (Scoped strictly to TopicReaderPane) ==================== */
 [data-immersive-reader="true"] {
   transition: background-color 180ms ease, color 180ms ease;
+}
+
+[data-immersive-reader="true"][data-reader-paper="theme"] {
+  --canvas: #FAF8F3;
+  --card-surface: #FAF8F3;
+  --subtle-surface: #EFECE3;
+  --tonal-pill: #E6E2D6;
+  background-color: #FAF8F3;
+}
+
+.dark [data-immersive-reader="true"][data-reader-paper="theme"] {
+  --canvas: #1A1C20;
+  --card-surface: #1A1C20;
+  --subtle-surface: #23262B;
+  --tonal-pill: #2A2E34;
+  --ink-body: #DCE0E6;
+  background-color: #1A1C20;
+}
+
+[data-immersive-reader="true"] .lindo-cooked p {
+  margin-bottom: 0.95em;
 }
 
 [data-immersive-reader="true"] .lindo-topic-headline {

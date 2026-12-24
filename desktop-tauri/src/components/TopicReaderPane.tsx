@@ -1,4 +1,6 @@
 import type { GuestTarget } from "../lib/guestAndLinks";
+import { copyTextSafely } from "../lib/clipboard";
+import { cookedHtmlToMarkdown, cookedHtmlToPlainText } from "../lib/topicExporter";
 import { MascotIllustration } from "./MascotIllustration";
 import { useUiVisualMode } from "../lib/uiVisualMode";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -81,6 +83,7 @@ import {
   describeRepliesFilterBar,
 } from "../lib/topicTransition";
 import { mergeIncrementalTailPosts } from "../lib/topicTailRefresh";
+import { shouldHideInlinedChildFloor } from "../lib/enhancedReading";
 import {
   BookmarkReminderModal,
   extractPostHeadings,
@@ -114,6 +117,7 @@ import {
   InlineParentFloorCard,
   TopicExportModal,
   TopicMapCard,
+  VerticalFloorScrubber,
   clampReaderFontStep,
   normalizeReaderFontFamily,
   normalizeReaderPaperMode,
@@ -131,6 +135,9 @@ import {
 interface TopicReaderPaneProps {
   expandFloorRepliesByDefault?: boolean;
   flatPostStreamLayout?: boolean;
+  verticalFloorScrubber?: boolean;
+  quickImmersiveReader?: boolean;
+  defaultImmersiveReader?: boolean;
   quickSilentBookmark?: boolean;
   showPostSignatures?: boolean;
   playAnimatedSignatures?: boolean;
@@ -177,7 +184,7 @@ interface TopicReaderPaneProps {
   onToggleSummaryFilter?: () => void;
   onAppendPosts: (posts: PostItemModel[], position: "before" | "after" | "replace") => void;
   onUpdateDetail?: (updater: (prev: TopicDetailModel) => TopicDetailModel) => void;
-  onRemovePost?: (postId: number) => void;
+  onRemovePost?: (postId: number, parentFloor?: number) => void;
   onOpenComposer: (req: ComposerLaunchRequest) => void;
   onInspectUser: (username: string) => void;
   onInspectBadge?: (badge: GrantedBadge) => void;
@@ -289,8 +296,21 @@ export function middleGapsByNextPost(stream: number[], posts: PostItemModel[], o
 
 function mergeInlineReplies(local: PostItemModel[], fetched?: PostItemModel[]): PostItemModel[] {
   if (!fetched?.length) return local;
-  const byId = new Map(local.map(reply => [reply.id, reply]));
-  for (const reply of fetched) byId.set(reply.id, reply);
+  const byId = new Map(fetched.map(reply => [reply.id, reply]));
+  for (const reply of local) {
+    const prev = byId.get(reply.id);
+    byId.set(
+      reply.id,
+      prev
+        ? {
+            ...prev,
+            ...reply,
+            canEdit: Boolean(reply.canEdit || prev.canEdit),
+            canDelete: Boolean(reply.canDelete || prev.canDelete),
+          }
+        : reply
+    );
+  }
   return [...byId.values()].sort((a, b) => a.postNumber - b.postNumber);
 }
 
@@ -971,15 +991,23 @@ const MemoizedPostSignature = React.memo<{
     prev.onCookedClick === next.onCookedClick
 );
 
-function ToolbarTopicTitle({ title }: { title: string }) {
-  const [expanded, setExpanded] = useState(false);
+function ToolbarTopicTitle({
+  title,
+  expanded,
+  onToggle,
+}: {
+  title: string;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
   return (
     <button
       type="button"
+      data-testid="reader-top-title-expand-btn"
       aria-expanded={expanded}
-      title={title}
-      onClick={() => setExpanded(!expanded)}
-      className="min-w-0 max-w-full shrink text-left text-[13px] font-semibold leading-5 text-[var(--ink-primary)]"
+      title={expanded ? "点击收起完整标题 (Esc)" : `${title}\n（点击展开完整标题）`}
+      onClick={onToggle}
+      className="lindo-no-drag min-w-0 max-w-full shrink text-left text-[13px] font-semibold leading-5 text-[var(--ink-primary)] cursor-pointer"
     >
       <span className={expanded ? "line-clamp-6 whitespace-normal [overflow-wrap:anywhere] py-1" : "block truncate"}>
         {title}
@@ -991,6 +1019,9 @@ function ToolbarTopicTitle({ title }: { title: string }) {
 export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   expandFloorRepliesByDefault = false,
   flatPostStreamLayout = false,
+  verticalFloorScrubber = false,
+  quickImmersiveReader = true,
+  defaultImmersiveReader = false,
   quickSilentBookmark = false,
   showPostSignatures = true,
   playAnimatedSignatures = true,
@@ -1375,6 +1406,22 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   const [floorNavOpen, setFloorNavOpen] = useState(false);
   const floorNavButtonRef = useRef<HTMLButtonElement>(null);
   const [floorInputVal, setFloorInputVal] = useState("1");
+  const [verticalRailPreview, setVerticalRailPreview] = useState<number | null>(null);
+  const [verticalRailInputFocused, setVerticalRailInputFocused] = useState(false);
+  const [verticalRailInputDirty, setVerticalRailInputDirty] = useState(false);
+  const verticalRailTrackRef = useRef<HTMLDivElement | null>(null);
+  const verticalRailDragRef = useRef<{ active: boolean; lastFloor: number }>({
+    active: false,
+    lastFloor: 1,
+  });
+  useEffect(() => {
+    if (!floorNavOpen) {
+      setVerticalRailPreview(null);
+      setVerticalRailInputFocused(false);
+      setVerticalRailInputDirty(false);
+      verticalRailDragRef.current = { active: false, lastFloor: 1 };
+    }
+  }, [floorNavOpen]);
   const postCount = Math.max(1, detail?.postsCount ?? summary?.postsCount ?? 1);
   const lastFloor = useMemo(() => (detail?.posts ?? []).reduce(
     (highest, post) => Math.max(highest, post.postNumber),
@@ -1455,7 +1502,25 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     triggerFloorFlash,
   ]);
   const [activeReactionPickerPostId, setActiveReactionPickerPostId] = useState<number | null>(null);
+  const [activeFloorCopyPostId, setActiveFloorCopyPostId] = useState<number | null>(null);
   const [activeFloorMorePostId, setActiveFloorMorePostId] = useState<number | null>(null);
+  const floorPopoverAnchorRef = useRef<HTMLElement | null>(null);
+  const [floorPopoverAnchorRect, setFloorPopoverAnchorRect] = useState<DOMRect | null>(null);
+  const computeFloorPopoverStyle = useCallback(
+    (rect: DOMRect | null, maxWidth: number): React.CSSProperties => {
+      if (!rect || typeof window === "undefined") {
+        return { position: "fixed", right: 16, bottom: 80, zIndex: 60 };
+      }
+      const vw = window.innerWidth || 1024;
+      const vh = window.innerHeight || 768;
+      const openBelow = rect.top < 220;
+      const right = Math.max(8, Math.min(vw - rect.right, vw - Math.min(maxWidth, vw - 16) - 8));
+      return openBelow
+        ? { position: "fixed", right, top: Math.min(vh - 48, rect.bottom + 6), zIndex: 60 }
+        : { position: "fixed", right, bottom: Math.max(8, vh - rect.top + 6), zIndex: 60 };
+    },
+    []
+  );
   const pendingReactionPostsRef = useRef<Set<number>>(new Set());
   const [pendingReactionPostIds, setPendingReactionPostIds] = useState<Set<number>>(() => new Set());
   const [activeBoostComposerPostId, setActiveBoostComposerPostId] = useState<number | null>(null);
@@ -1511,7 +1576,9 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   const [expandedBoostId, setExpandedBoostId] = useState<number | null>(null);
   const [expandedStatusPostId, setExpandedStatusPostId] = useState<number | null>(null);
   const [copiedFloorId, setCopiedFloorId] = useState<number | null>(null);
+  const [copiedContentFloorId, setCopiedContentFloorId] = useState<number | null>(null);
   const [deletingPost, setDeletingPost] = useState<PostItemModel | null>(null);
+  const deletingParentFloorRef = useRef<number | undefined>(undefined);
   const [loadingOpEdit, setLoadingOpEdit] = useState(false);
   const activeTopicIdRef = useRef<number>(summary?.id ?? 0);
   activeTopicIdRef.current = summary?.id ?? 0;
@@ -1591,6 +1658,79 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     }
     return map;
   }, [detail?.posts]);
+
+  const hiddenInlinedChildPostIds = useMemo(() => {
+    const hidden = new Set<number>();
+    if (!detail || flatPostStreamLayout || onlyOpFilter || summaryFilter) return hidden;
+    const loadedParentByFloor = new Map<number, PostItemModel>();
+    const localChildCountByFloor = new Map<number, number>();
+    for (const p of detail.posts) {
+      if (p.postNumber > 0 && !p.isDeletedTombstone && !p.isSmallAction) {
+        loadedParentByFloor.set(p.postNumber, p);
+      }
+      const children = directChildRepliesByFloor.get(p.postNumber);
+      if (children && children.length > 0) {
+        localChildCountByFloor.set(p.postNumber, children.length);
+      }
+    }
+    const expandedParentPostIds = new Set<number>();
+    const renderedInlineIdsByParent = new Map<number, Set<number>>();
+    for (const p of detail.posts) {
+      const forcedInline =
+        targetInlineReply &&
+        targetInlineReply.topicId === detail.id &&
+        targetInlineReply.parentPostId === p.id &&
+        targetInlineReply.nonce !== lastHandledInlineJumpNonceRef.current
+          ? targetInlineReply.replyPost
+          : null;
+      const open = forcedInline ? true : (replyExpansion[p.id] ?? expandFloorRepliesByDefault);
+      if (!open) continue;
+      expandedParentPostIds.add(p.id);
+      const localKids = directChildRepliesByFloor.get(p.postNumber) ?? [];
+      const remoteKids = forcedInline
+        ? mergeInlineReplies(expandedRepliesMap[p.id] ?? [], [forcedInline])
+        : expandedRepliesMap[p.id];
+      const merged = mergeInlineReplies(localKids, remoteKids);
+      renderedInlineIdsByParent.set(
+        p.id,
+        new Set(merged.map((m) => m.id))
+      );
+    }
+    const activeJumpFloors = new Set<number>();
+    if (targetFloor && targetFloor > 0) activeJumpFloors.add(targetFloor);
+    if (flashTarget && flashTarget.topicId === detail.id && flashTarget.floor > 0) {
+      activeJumpFloors.add(flashTarget.floor);
+    }
+    for (const p of detail.posts) {
+      if (
+        shouldHideInlinedChildFloor({
+          post: p,
+          flatPostStreamLayout,
+          filtered: onlyOpFilter || summaryFilter,
+          loadedParentPostByFloor: loadedParentByFloor,
+          expandedParentPostIds,
+          localChildCountByFloor,
+          renderedInlineReplyIdsByParent: renderedInlineIdsByParent,
+          activeJumpFloors,
+        })
+      ) {
+        hidden.add(p.id);
+      }
+    }
+    return hidden;
+  }, [
+    detail,
+    flatPostStreamLayout,
+    onlyOpFilter,
+    summaryFilter,
+    directChildRepliesByFloor,
+    replyExpansion,
+    expandFloorRepliesByDefault,
+    expandedRepliesMap,
+    targetInlineReply,
+    targetFloor,
+    flashTarget,
+  ]);
 
   // Automatically resolve any unloaded parent `replyToPostNumber` floors in a single background batch
   // so every reply floor on PC always shows the parent floor's core content snippet!
@@ -1701,7 +1841,59 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   } | null>(null);
   const [tocOpen, setTocOpen] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
-  const [immersiveMode, setImmersiveMode] = useState(false);
+  const [titleDetailExpanded, setTitleDetailExpanded] = useState(false);
+  useEffect(() => {
+    setTitleDetailExpanded(false);
+  }, [summary?.id, headlineAboveToolbar]);
+  const defaultImmersiveRef = useRef(defaultImmersiveReader);
+  defaultImmersiveRef.current = defaultImmersiveReader;
+  const [immersiveMode, setImmersiveMode] = useState(() =>
+    Boolean(summary && defaultImmersiveReader)
+  );
+  const prevImmersiveTopicIdRef = useRef<number | null>(summary?.id ?? null);
+  useEffect(() => {
+    const nextTopicId = summary?.id ?? null;
+    if (nextTopicId !== prevImmersiveTopicIdRef.current) {
+      prevImmersiveTopicIdRef.current = nextTopicId;
+      const shouldStartImmersive = Boolean(nextTopicId !== null && defaultImmersiveRef.current);
+      setImmersiveMode(shouldStartImmersive);
+      if (!shouldStartImmersive) {
+        setImmersivePopoverOpen(false);
+      }
+    }
+  }, [summary?.id]);
+  const autoCollapsedFeedForImmersiveRef = useRef(false);
+  const prevImmersiveModeRef = useRef(false);
+  const feedCollapsedRef = useRef(feedCollapsed);
+  feedCollapsedRef.current = feedCollapsed;
+  const onToggleFeedCollapseRef = useRef(onToggleFeedCollapse);
+  onToggleFeedCollapseRef.current = onToggleFeedCollapse;
+  useEffect(() => {
+    const prev = prevImmersiveModeRef.current;
+    prevImmersiveModeRef.current = immersiveMode;
+    const toggle = onToggleFeedCollapseRef.current;
+    if (immersiveMode && !prev) {
+      if (!feedCollapsedRef.current && toggle) {
+        autoCollapsedFeedForImmersiveRef.current = true;
+        toggle();
+      }
+    } else if (!immersiveMode && prev) {
+      if (autoCollapsedFeedForImmersiveRef.current && feedCollapsedRef.current && toggle) {
+        autoCollapsedFeedForImmersiveRef.current = false;
+        toggle();
+      } else {
+        autoCollapsedFeedForImmersiveRef.current = false;
+      }
+    }
+  }, [immersiveMode]);
+  useEffect(() => {
+    return () => {
+      if (autoCollapsedFeedForImmersiveRef.current && feedCollapsedRef.current) {
+        autoCollapsedFeedForImmersiveRef.current = false;
+        onToggleFeedCollapseRef.current?.();
+      }
+    };
+  }, []);
   const [immersivePopoverOpen, setImmersivePopoverOpen] = useState(false);
   const [immersiveAnchorRect, setImmersiveAnchorRect] = useState<{
     top: number;
@@ -2147,7 +2339,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         e.preventDefault();
         const origLabel = copyBtn.textContent || "复制";
         const codeText = copyBtn.parentElement?.querySelector("code")?.textContent || "";
-        navigator.clipboard.writeText(codeText);
+        void copyTextSafely(codeText);
         copyBtn.textContent = "已复制";
         setTimeout(() => {
           copyBtn.textContent = origLabel;
@@ -2382,6 +2574,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     setFloorNavOpen(false);
     setSelectionQuote(null);
     setActiveReactionPickerPostId(null);
+    setActiveFloorCopyPostId(null);
     setActiveFloorMorePostId(null);
     setActiveBoostComposerPostId(null);
     setExpandedRepliesMap({});
@@ -2421,13 +2614,14 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   }, [detail?.id, detail?.posts, summary?.id, onlyOpFilter, summaryFilter, isFilterSwitching]);
 
   useEffect(() => {
-    if (activeFloorMorePostId === null && activeReactionPickerPostId === null && !aiSummaryOpen && !floorNavOpen) return;
+    if (activeFloorMorePostId === null && activeFloorCopyPostId === null && activeReactionPickerPostId === null && !aiSummaryOpen && !floorNavOpen && !titleDetailExpanded) return;
     const onDocDown = (ev: MouseEvent) => {
       const target = ev.target as HTMLElement | null;
       if (floorNavOpen && !target?.closest("[data-floor-navigation]")) setFloorNavOpen(false);
       if (target?.closest("[data-floor-popover]")) return;
       if (target?.closest("[data-ai-summary-popover]")) return;
       setActiveFloorMorePostId(null);
+      setActiveFloorCopyPostId(null);
       setActiveReactionPickerPostId(null);
       setAiSummaryOpen(false);
     };
@@ -2438,18 +2632,79 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           setFloorNavOpen(false);
           floorNavButtonRef.current?.focus();
         }
+        if (titleDetailExpanded) {
+          setTitleDetailExpanded(false);
+        }
         setActiveFloorMorePostId(null);
+        setActiveFloorCopyPostId(null);
         setActiveReactionPickerPostId(null);
         setAiSummaryOpen(false);
       }
     };
+    const onScrollOrResize = () => {
+      const anchor = floorPopoverAnchorRef.current;
+      if (!anchor || !anchor.isConnected) {
+        setActiveFloorMorePostId(null);
+        setActiveFloorCopyPostId(null);
+        setActiveReactionPickerPostId(null);
+        setFloorPopoverAnchorRect(null);
+        return;
+      }
+      const r = anchor.getBoundingClientRect();
+      const vh = window.innerHeight || 768;
+      if (r.bottom < 0 || r.top > vh) {
+        setActiveFloorMorePostId(null);
+        setActiveFloorCopyPostId(null);
+        setActiveReactionPickerPostId(null);
+        setFloorPopoverAnchorRect(null);
+      } else {
+        setFloorPopoverAnchorRect(r);
+      }
+    };
+    const scroller = scrollContainerRef.current;
     document.addEventListener("mousedown", onDocDown);
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", onScrollOrResize);
+    scroller?.addEventListener("scroll", onScrollOrResize, { passive: true });
     return () => {
       document.removeEventListener("mousedown", onDocDown);
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", onScrollOrResize);
+      scroller?.removeEventListener("scroll", onScrollOrResize);
     };
-  }, [activeFloorMorePostId, activeReactionPickerPostId, aiSummaryOpen, floorNavOpen]);
+  }, [activeFloorMorePostId, activeFloorCopyPostId, activeReactionPickerPostId, aiSummaryOpen, floorNavOpen, titleDetailExpanded]);
+
+  // Guard Linux WebKitGTK (and all desktops) against GTK's fatal image-missing.png loader when /tmp is full.
+  useEffect(() => {
+    const scroller = scrollContainerRef.current;
+    if (!scroller) return;
+    const BROKEN_IMG_SVG =
+      "data:image/svg+xml;utf8," +
+      encodeURIComponent(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="36" viewBox="0 0 48 36" fill="none">' +
+          '<rect x="1" y="1" width="46" height="34" rx="6" stroke="#9ca3af" stroke-opacity="0.45" stroke-width="1.5" fill="#9ca3af" fill-opacity="0.08"/>' +
+          '<circle cx="15" cy="12" r="3" fill="#9ca3af" fill-opacity="0.55"/>' +
+          '<path d="M8 28L18 18L25 25L31 19L40 28" stroke="#9ca3af" stroke-opacity="0.55" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>' +
+        "</svg>"
+      );
+    const onImgError = (ev: Event) => {
+      const target = ev.target;
+      if (!(target instanceof HTMLImageElement)) return;
+      if (!target.closest(".lindo-cooked")) return;
+      const rawSrc = (target.getAttribute("src") || "").trim();
+      if (target.dataset.brokenFallback === "1" || rawSrc.startsWith("data:image/svg+xml")) return;
+      // Only skip 1x1 transparent GIF placeholders still waiting on same-origin media bridge.
+      if (rawSrc.startsWith("data:image/gif") && target.dataset.lindoSrc) return;
+      if (target.classList.contains("emoji") || target.classList.contains("avatar")) return;
+      delete target.dataset.lindoLoading;
+      target.classList.remove("lindo-img-loading", "lindo-img-loading-fallback");
+      target.removeAttribute("srcset");
+      target.dataset.brokenFallback = "1";
+      target.src = BROKEN_IMG_SVG;
+    };
+    scroller.addEventListener("error", onImgError, true);
+    return () => scroller.removeEventListener("error", onImgError, true);
+  }, [Boolean(detail)]);
 
   const executeToggleReaction = useCallback(
     async (postId: number, reactionId: string, fallbackErrMsg: string) => {
@@ -3870,6 +4125,13 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     }
   };
 
+  const isTitleExpandedInHeader = Boolean(
+    headlineAboveToolbar &&
+      titleDetailExpanded &&
+      topicTitle &&
+      topicTitle !== `话题 #${summary.id}`
+  );
+
   const topBar = (
     <div
       ref={header.ref}
@@ -3877,7 +4139,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       className={`lindo-reader-top-scrim ${winCaptionInset ? "lindo-win-reader-header " : ""}sticky top-0 z-20`}
     >
       <header
-        className="lindo-reader-header-track flex items-center justify-between gap-2 px-3 py-1.5"
+        className="lindo-reader-header-track flex items-center justify-between gap-2 overflow-x-clip px-3 py-1.5"
         style={{ maxWidth: "940px" }}
       >
         <div className={`lindo-glass-pill flex min-h-9 min-w-0 ${onCloseTopic || headlineAboveToolbar ? "flex-1 " : "max-w-full "}items-center gap-2 px-3`} style={{ borderRadius: 18 }}>
@@ -3925,10 +4187,19 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
 
           <div
             data-reader-title-region="1"
-            className={`no-scrollbar flex min-w-0 flex-1 items-center gap-2 overflow-x-auto whitespace-nowrap${onCloseTopic || headlineAboveToolbar ? " pr-1" : ""}`}
+            className={
+              isTitleExpandedInHeader
+                ? "no-scrollbar flex min-w-0 flex-1 flex-wrap items-start gap-2 whitespace-normal py-0.5"
+                : `no-scrollbar flex min-w-0 flex-1 items-center gap-2 overflow-x-auto whitespace-nowrap${onCloseTopic || headlineAboveToolbar ? " pr-1" : ""}`
+            }
           >
             {headlineAboveToolbar && topicTitle && topicTitle !== `话题 #${summary.id}` ? (
-              <ToolbarTopicTitle key={summary.id} title={topicTitle} />
+              <ToolbarTopicTitle
+                key={summary.id}
+                title={topicTitle}
+                expanded={titleDetailExpanded}
+                onToggle={() => setTitleDetailExpanded((v) => !v)}
+              />
             ) : !onlyOpFilter && !(summaryFilter && onToggleSummaryFilter) && (
               <span className="inline-flex shrink-0 items-center gap-1.5 text-[13px] font-semibold text-[var(--ink-primary)]">
                 {isPrivateMessage && <LinDoIcons.Mail size={13.5} />}
@@ -3982,7 +4253,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
             )}
           </div>
 
-          {headlineAboveToolbar && (
+          {headlineAboveToolbar && !isTitleExpandedInHeader && (
             <button
               type="button"
               data-testid="reader-top-pill-back-to-top"
@@ -4000,7 +4271,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
             </button>
           )}
 
-          {onCloseTopic && (
+          {onCloseTopic && !isTitleExpandedInHeader && (
             <button
               type="button"
               aria-label="关闭当前帖子"
@@ -4013,7 +4284,16 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           )}
         </div>
 
-        <div className="lindo-glass-pill lindo-no-drag flex h-9 shrink-0 items-center gap-0.5 px-1" data-ai-summary-popover="1">
+        <div
+          data-testid="reader-top-actions-capsule"
+          aria-hidden={isTitleExpandedInHeader || undefined}
+          className={`lindo-glass-pill lindo-no-drag flex h-9 shrink-0 items-center gap-0.5 transition-[max-width,opacity,transform,padding,margin] duration-200 ease-out ${
+            isTitleExpandedInHeader
+              ? "pointer-events-none max-w-0 overflow-hidden px-0 -ml-2 opacity-0 translate-x-6 border-transparent"
+              : "px-1 opacity-100 translate-x-0"
+          }`}
+          data-ai-summary-popover="1"
+        >
           {post1Headings.length >= 3 && (
             <button
               type="button"
@@ -4455,15 +4735,21 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         </div>
       )}
 
-      {/* 二级更多操作条（no-scrollbar 绝无水平黑滚动槽！） */}
+      {/* 二级更多操作条（自适应多行换行，完整展示所有动作，无横向裁切） */}
       {moreMenuOpen && (
         <div
-          className="lindo-hairline-b no-scrollbar shrink-0 overflow-x-auto text-[12.2px] font-medium"
+          className="lindo-hairline-b shrink-0 text-[12.2px] font-medium"
           style={{ backgroundColor: "var(--subtle-surface)" }}
         >
           <div
-            className="lindo-reader-header-track flex items-center gap-3 px-4 py-2"
-            style={{ maxWidth: "940px" }}
+            data-testid="reader-more-toolbar-track"
+            className="lindo-reader-header-track mx-auto flex w-full flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2"
+            style={{
+              maxWidth:
+                effectiveReaderWidthMode === "full" && immersiveMode
+                  ? "100%"
+                  : "min(100%, 1120px)",
+            }}
           >
           {canQuickEditMainPost && (
             <button
@@ -4617,7 +4903,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           <button
             type="button"
             onClick={() => {
-              navigator.clipboard.writeText(`https://linux.do/t/topic/${summary.id}`);
+              void copyTextSafely(`https://linux.do/t/topic/${summary.id}`);
               setCopiedLink(true);
               setTimeout(() => setCopiedLink(false), 1800);
             }}
@@ -4974,6 +5260,10 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                   }} />
                 ) : null;
 
+              if (hiddenInlinedChildPostIds.has(post.id)) {
+                return <React.Fragment key={post.id}>{middleGapBanner}</React.Fragment>;
+              }
+
               if (post.isDeletedTombstone) {
                 return (
                   <React.Fragment key={post.id}>
@@ -5195,8 +5485,8 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                     avatarTemplate={post.avatarTemplate}
                     animatedAvatar={post.animatedAvatar}
                     primaryGroupName={post.primaryGroupName}
-                    flair={post.flair}
-                    sizePx={isReplyFloor ? 34 : 38}
+                    flair={immersiveMode ? null : post.flair}
+                    sizePx={immersiveMode ? 28 : isReplyFloor ? 34 : 38}
                   />
                 </button>
               );
@@ -5230,17 +5520,18 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                         </span>
                       )}
 
-                      {(post.authorBadges ?? []).map((ab) => (
-                        <OfficialBadgeIcon
-                          key={`ab_${post.id}_${ab.id}`}
-                          badge={ab}
-                          size={13}
-                          title={`${ab.name}（点击查看徽章详情）`}
-                          onClick={() => onInspectBadge?.(ab)}
-                        />
-                      ))}
+                      {!immersiveMode &&
+                        (post.authorBadges ?? []).map((ab) => (
+                          <OfficialBadgeIcon
+                            key={`ab_${post.id}_${ab.id}`}
+                            badge={ab}
+                            size={13}
+                            title={`${ab.name}（点击查看徽章详情）`}
+                            onClick={() => onInspectBadge?.(ab)}
+                          />
+                        ))}
 
-                      {post.userStatus?.emoji && (
+                      {!immersiveMode && post.userStatus?.emoji && (
                         <button
                           type="button"
                           title={post.userStatus.description || "查看个人状态"}
@@ -5326,7 +5617,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                   </div>
 
                   {/* 第二行：@handle + 社区头衔 +  Apple 设备机型 + 本楼首次解锁徽章 + 生辰/纪念日 */}
-                  {hasSubMetaRow && (
+                  {!immersiveMode && hasSubMetaRow && (
                     <div className="lindo-immersive-soft-meta mt-[1px] flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] leading-tight">
                       {showDistinctHandle && (
                         <span
@@ -5780,7 +6071,31 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                     />
                   )}
 
-                  {/* 底部操作栏：固定基线高度（0 表态与 >=1 表态高度 0px 跳动）+ 表情胶囊 + 展开子回复 + 点赞/表情/小火箭/更多/回复 */}
+                  {/* 底部操作栏：沉浸阅读下仅保留极简子回复折叠入口，隐藏社交互动按钮与表情条 */}
+                  {immersiveMode ? (
+                    effectiveReplyCount > 0 ? (
+                      <div className="mt-2 flex items-center">
+                        <button
+                          type="button"
+                          aria-expanded={repliesOpen}
+                          onClick={() => setReplyExpansion(prev => ({ ...prev, [post.id]: !repliesOpen }))}
+                          className="lindo-interactive inline-flex h-[24px] items-center gap-1 rounded-md px-1.5 text-[11.8px] font-medium leading-none"
+                          style={{
+                            color: repliesOpen ? "var(--brand-gold)" : "var(--ink-secondary)",
+                          }}
+                        >
+                          <span className="tabular-nums">
+                            {effectiveReplyCount} 条回复
+                          </span>
+                          {repliesOpen ? (
+                            <LinDoIcons.ChevronUp size={12} />
+                          ) : (
+                            <LinDoIcons.ChevronDown size={12} />
+                          )}
+                        </button>
+                      </div>
+                    ) : null
+                  ) : (
                   <div
                     data-floor-actions="1"
                     className={`relative flex min-h-[28px] flex-wrap items-center justify-between gap-2 select-none ${
@@ -5884,6 +6199,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                       const showReactionBar =
                         !isReactionBlocked && activeReactionPickerPostId === post.id;
                       const isReactionBusy = pendingReactionPostIds.has(post.id);
+                      const isCopyOpen = activeFloorCopyPostId === post.id;
                       const isMoreOpen = activeFloorMorePostId === post.id;
                       const btnHCls = isReplyFloor ? "h-[26px]" : "h-[28px]";
                       const btnSqCls = isReplyFloor ? "h-[26px] w-[26px]" : "h-[28px] w-[28px]";
@@ -6058,7 +6374,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                       type="button"
                                       disabled={isReactionBusy}
                                       title={customReactionId ? "切换或取消表情回应" : "选择表情回应"}
-                                      onClick={() => {
+                                      onClick={(e) => {
                                         if (!isAuthorized) {
                                           onRequestGuestLogin(
                                             "登录后表情回应",
@@ -6066,10 +6382,19 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                           );
                                           return;
                                         }
+                                        const btnEl = e.currentTarget;
                                         setActiveFloorMorePostId(null);
-                                        setActiveReactionPickerPostId((prev) =>
-                                          prev === post.id ? null : post.id
-                                        );
+                                        setActiveFloorCopyPostId(null);
+                                        setActiveReactionPickerPostId((prev) => {
+                                          if (prev === post.id) {
+                                            floorPopoverAnchorRef.current = null;
+                                            setFloorPopoverAnchorRect(null);
+                                            return null;
+                                          }
+                                          floorPopoverAnchorRef.current = btnEl;
+                                          setFloorPopoverAnchorRect(btnEl.getBoundingClientRect());
+                                          return post.id;
+                                        });
                                       }}
                                       className={`lindo-interactive flex ${btnSqCls} items-center justify-center rounded-full ${
                                         showReactionBar || customReactionId ? "" : mutedIdleCls
@@ -6097,10 +6422,13 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                               );
                             })()}
 
-                            {showReactionBar && (
+                            {showReactionBar && typeof document !== "undefined" && createPortal(
                               <div
-                                className="absolute bottom-9 right-0 z-30 w-max max-w-[300px] rounded-2xl p-2 shadow-xl"
+                                data-floor-popover="true"
+                                data-floor-reaction-popover={post.id}
+                                className="w-max max-w-[300px] rounded-2xl p-2 shadow-xl"
                                 style={{
+                                  ...computeFloorPopoverStyle(floorPopoverAnchorRect, 300),
                                   backgroundColor: "var(--subtle-surface)",
                                   border: "0.5px solid var(--hairline)",
                                 }}
@@ -6158,7 +6486,8 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                     );
                                   })}
                                 </div>
-                              </div>
+                              </div>,
+                              document.body
                             )}
                           </div>
 
@@ -6203,16 +6532,120 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                             </button>
                           )}
 
+                          {/* 2.5 快捷复制本楼内容（纯文本 / Markdown，保留原 CDN 图片链接） */}
+                          <div data-floor-popover="true" className="relative">
+                            <button
+                              type="button"
+                              data-post-copy-btn={post.postNumber}
+                              title="复制本楼内容"
+                              aria-label="复制本楼内容"
+                              aria-expanded={isCopyOpen}
+                              onClick={(e) => {
+                                const btnEl = e.currentTarget;
+                                setActiveReactionPickerPostId(null);
+                                setActiveFloorMorePostId(null);
+                                setActiveFloorCopyPostId((prev) => {
+                                  if (prev === post.id) {
+                                    floorPopoverAnchorRef.current = null;
+                                    setFloorPopoverAnchorRect(null);
+                                    return null;
+                                  }
+                                  floorPopoverAnchorRef.current = btnEl;
+                                  setFloorPopoverAnchorRect(btnEl.getBoundingClientRect());
+                                  return post.id;
+                                });
+                              }}
+                              className={`lindo-interactive flex ${btnSqCls} items-center justify-center rounded-full cursor-pointer ${
+                                isCopyOpen || copiedContentFloorId === post.id ? "" : mutedIdleCls
+                              }`}
+                              style={{
+                                color:
+                                  isCopyOpen || copiedContentFloorId === post.id
+                                    ? "var(--brand-gold)"
+                                    : "var(--ink-tertiary)",
+                              }}
+                            >
+                              {copiedContentFloorId === post.id ? (
+                                <LinDoIcons.Check size={14.5} />
+                              ) : (
+                                <LinDoIcons.Copy size={14.5} />
+                              )}
+                            </button>
+
+                            {isCopyOpen && typeof document !== "undefined" && createPortal(
+                              <div
+                                data-floor-popover="true"
+                                data-floor-copy-menu={post.id}
+                                className="w-[158px] rounded-xl p-1.5 shadow-2xl"
+                                style={{
+                                  ...computeFloorPopoverStyle(floorPopoverAnchorRect, 158),
+                                  height: "auto",
+                                  backgroundColor: "var(--card-surface)",
+                                  border: "0.5px solid var(--hairline)",
+                                }}
+                              >
+                                <button
+                                  type="button"
+                                  data-testid="floor-copy-plain-btn"
+                                  onClick={() => {
+                                    setActiveFloorCopyPostId(null);
+                                    void copyTextSafely(cookedHtmlToPlainText(post.cookedHtml));
+                                    setCopiedContentFloorId(post.id);
+                                    setToastMsg("已复制本楼纯文本");
+                                    setTimeout(() => setCopiedContentFloorId(null), 1500);
+                                  }}
+                                  className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.8px] cursor-pointer"
+                                  style={{ color: "var(--ink-primary)" }}
+                                >
+                                  <LinDoIcons.Copy
+                                    size={15}
+                                    style={{ color: "var(--ink-secondary)" }}
+                                  />
+                                  <span>复制纯文本</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid="floor-copy-markdown-btn"
+                                  onClick={() => {
+                                    setActiveFloorCopyPostId(null);
+                                    void copyTextSafely(cookedHtmlToMarkdown(post.cookedHtml));
+                                    setCopiedContentFloorId(post.id);
+                                    setToastMsg("已复制本楼 Markdown");
+                                    setTimeout(() => setCopiedContentFloorId(null), 1500);
+                                  }}
+                                  className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.8px] cursor-pointer"
+                                  style={{ color: "var(--ink-primary)" }}
+                                >
+                                  <LinDoIcons.FileText
+                                    size={15}
+                                    style={{ color: "var(--ink-secondary)" }}
+                                  />
+                                  <span>复制 Markdown</span>
+                                </button>
+                              </div>,
+                              document.body
+                            )}
+                          </div>
+
                           {/* 3. 更多操作 (`⋯`)：收纳表情回应、引用、收藏、复制链接、采纳、编辑、举报与删除 */}
                           <div data-floor-popover="true" className="relative">
                             <button
                               type="button"
                               title="更多楼层操作"
-                              onClick={() => {
+                              onClick={(e) => {
+                                const btnEl = e.currentTarget;
                                 setActiveReactionPickerPostId(null);
-                                setActiveFloorMorePostId((prev) =>
-                                  prev === post.id ? null : post.id
-                                );
+                                setActiveFloorCopyPostId(null);
+                                setActiveFloorMorePostId((prev) => {
+                                  if (prev === post.id) {
+                                    floorPopoverAnchorRef.current = null;
+                                    setFloorPopoverAnchorRect(null);
+                                    return null;
+                                  }
+                                  floorPopoverAnchorRef.current = btnEl;
+                                  setFloorPopoverAnchorRect(btnEl.getBoundingClientRect());
+                                  return post.id;
+                                });
                               }}
                               className={`lindo-interactive flex ${btnSqCls} items-center justify-center rounded-full ${
                                 isMoreOpen || copiedFloorId === post.id ? "" : mutedIdleCls
@@ -6231,10 +6664,13 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                               )}
                             </button>
 
-                            {isMoreOpen && (
+                            {isMoreOpen && typeof document !== "undefined" && createPortal(
                               <div
-                                className="absolute bottom-8 right-0 z-30 w-[164px] rounded-xl p-1.5 shadow-2xl"
+                                data-floor-popover="true"
+                                data-floor-more-menu={post.id}
+                                className="w-[164px] rounded-xl p-1.5 shadow-2xl"
                                 style={{
+                                  ...computeFloorPopoverStyle(floorPopoverAnchorRect, 164),
                                   backgroundColor: "var(--card-surface)",
                                   border: "0.5px solid var(--hairline)",
                                 }}
@@ -6335,7 +6771,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                   type="button"
                                   onClick={() => {
                                     setActiveFloorMorePostId(null);
-                                    navigator.clipboard.writeText(
+                                    void copyTextSafely(
                                       `https://linux.do/t/topic/${summary.id}/${post.postNumber}`
                                     );
                                     setCopiedFloorId(post.id);
@@ -6467,7 +6903,8 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                     <span>删除回复</span>
                                   </button>
                                 )}
-                              </div>
+                              </div>,
+                              document.body
                             )}
                           </div>
 
@@ -6514,6 +6951,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                       );
                     })()}
                   </div>
+                  )}
 
                   {/* 内联展开的本楼下属回复线程（左侧竖向导引线 + AvatarWithFlair + 紧凑间距） */}
                   {repliesOpen && includeRemoteReplies && !isFilterSwitching && inlineReplies.length < post.replyCount &&
@@ -6623,7 +7061,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                   className="lindo-cooked lindo-cooked-reply lindo-cooked-inline mt-1 text-[13.5px]"
                                 />
 
-                                <div className="mt-1.5 flex items-center justify-end gap-2">
+                                <div className="mt-1.5 flex items-center justify-end gap-1.5">
                                   {(() => {
                                     const repIsOwn = isPostOwnedByCurrentUser(rep, currentUser);
                                     const repReactionBlocked = isPostReactionBlocked({
@@ -6633,100 +7071,426 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                     });
                                     const repDisabled =
                                       repReactionBlocked || pendingReactionPostIds.has(rep.id);
-                                    return (
-                                      <button
-                                        type="button"
-                                        data-reply-like-btn={rep.id}
-                                        title={
-                                          repIsOwn
-                                            ? "不能给自己的回复点赞"
-                                            : repReactionBlocked
-                                              ? "当前回复暂不可点赞"
-                                              : rep.liked
-                                                ? "取消赞"
-                                                : "赞"
-                                        }
-                                        disabled={repDisabled}
-                                        aria-disabled={repDisabled}
-                                        onClick={async () => {
-                                          if (repReactionBlocked) return;
-                                          if (!isAuthorized) {
-                                            onRequestGuestLogin("登录后表达喜欢", "登录后即可为回复点赞");
-                                            return;
+                                    const repIsCopyOpen = activeFloorCopyPostId === rep.id;
+                                    const repIsMoreOpen = activeFloorMorePostId === rep.id;
+                                    const repCanDelete =
+                                      rep.postNumber > 1 &&
+                                      !rep.isDeletedTombstone &&
+                                      Boolean(rep.canDelete);
+                                    const repCanEdit =
+                                      !rep.isDeletedTombstone &&
+                                      Boolean((rep.canEdit || repIsOwn) && rep.canEdit);
+                                    const quoteThisInlineReply = () => {
+                                      const repMeta = extractPostReplyPreview(rep.id, rep.cookedHtml);
+                                      const plain = repMeta.snippet.slice(0, 180);
+                                      if (!isAuthorized) {
+                                        onRequestGuestLogin(
+                                          "登录后引用并回复",
+                                          "登录后回到原楼层",
+                                          {
+                                            kind: "reply",
+                                            topic: summary.id,
+                                            floor: rep.postNumber,
+                                            post: rep.id,
+                                            quote: plain,
                                           }
-                                          if (pendingReactionPostsRef.current.has(rep.id)) return;
-                                          pendingReactionPostsRef.current.add(rep.id);
-                                          setPendingReactionPostIds((prev) => new Set(prev).add(rep.id));
-                                          const prevLiked = rep.liked;
-                                          const nextLiked = !prevLiked;
-                                          const delta = nextLiked ? 1 : -1;
-                                          setExpandedRepliesMap((prev) => ({
-                                            ...prev,
-                                            [post.id]: mergeInlineReplies(localChildReplies, prev[post.id]).map((item) =>
-                                              item.id === rep.id
-                                                ? {
-                                                    ...item,
-                                                    liked: nextLiked,
-                                                    likeCount: Math.max(0, item.likeCount + delta),
-                                                  }
-                                                : item
-                                            ),
-                                          }));
-                                          try {
-                                            const updated = await togglePostReaction(rep.id, "heart");
-                                            if (updated) {
-                                              onAppendPosts([updated], "after");
-                                              setExpandedRepliesMap((prev) => ({
-                                                ...prev,
-                                                [post.id]: mergeInlineReplies(localChildReplies, prev[post.id]).map((item) =>
-                                                  item.id === rep.id ? updated : item
-                                                ),
-                                              }));
+                                        );
+                                        return;
+                                      }
+                                      onOpenComposer({
+                                        action: "REPLY",
+                                        topicId: summary.id,
+                                        topicTitle: detail?.title || summary.title,
+                                        replyToPostNumber: rep.postNumber,
+                                        replyToUsername: rep.username,
+                                        replyToDisplayName: rep.displayName,
+                                        replyToAvatarTemplate: rep.avatarTemplate,
+                                        replyToAnimatedAvatar: rep.animatedAvatar,
+                                        replyToSnippet: plain,
+                                        replyQuote: `[quote="${rep.username}, post:${rep.postNumber}, topic:${summary.id}"]\n${plain}\n[/quote]\n`,
+                                      });
+                                    };
+                                    const openInlineBookmarkEditor = () => {
+                                      setBookmarkModalTarget({
+                                        postId: rep.id,
+                                        postNumber: rep.postNumber,
+                                        bookmarkableType: "Post",
+                                        isTopicLevel: false,
+                                        isCurrentlyBookmarked: Boolean(rep.bookmarked),
+                                        existingBookmarkId: rep.bookmarkId,
+                                        initialName: rep.bookmarkName,
+                                        initialReminderAt: rep.bookmarkReminderAt,
+                                        postSnapshot: rep,
+                                      });
+                                    };
+                                    return (
+                                      <>
+                                        <button
+                                          type="button"
+                                          data-reply-like-btn={rep.id}
+                                          title={
+                                            repIsOwn
+                                              ? "不能给自己的回复点赞"
+                                              : repReactionBlocked
+                                                ? "当前回复暂不可点赞"
+                                                : rep.liked
+                                                  ? "取消赞"
+                                                  : "赞"
+                                          }
+                                          disabled={repDisabled}
+                                          aria-disabled={repDisabled}
+                                          onClick={async () => {
+                                            if (repReactionBlocked) return;
+                                            if (!isAuthorized) {
+                                              onRequestGuestLogin("登录后表达喜欢", "登录后即可为回复点赞");
+                                              return;
                                             }
-                                          } catch (err) {
+                                            if (pendingReactionPostsRef.current.has(rep.id)) return;
+                                            pendingReactionPostsRef.current.add(rep.id);
+                                            setPendingReactionPostIds((prev) => new Set(prev).add(rep.id));
+                                            const prevLiked = rep.liked;
+                                            const nextLiked = !prevLiked;
+                                            const delta = nextLiked ? 1 : -1;
                                             setExpandedRepliesMap((prev) => ({
                                               ...prev,
                                               [post.id]: mergeInlineReplies(localChildReplies, prev[post.id]).map((item) =>
                                                 item.id === rep.id
                                                   ? {
                                                       ...item,
-                                                      liked: prevLiked,
-                                                      likeCount: Math.max(0, item.likeCount - delta),
+                                                      liked: nextLiked,
+                                                      likeCount: Math.max(0, item.likeCount + delta),
                                                     }
                                                   : item
                                               ),
                                             }));
-                                            setToastMsg(
-                                              err instanceof Error ? err.message : "操作失败，请稍后重试"
-                                            );
-                                          } finally {
-                                            pendingReactionPostsRef.current.delete(rep.id);
-                                            setPendingReactionPostIds((prev) => {
-                                              const next = new Set(prev);
-                                              next.delete(rep.id);
-                                              return next;
-                                            });
-                                          }
-                                        }}
-                                        className={`inline-flex h-6 items-center gap-1 rounded-full px-1.5 text-[11.5px] tabular-nums ${
-                                          repReactionBlocked
-                                            ? "cursor-default opacity-35"
-                                            : "lindo-interactive cursor-pointer"
-                                        }`}
-                                        style={{
-                                          color:
-                                            rep.liked && !repReactionBlocked
-                                              ? "#F43F5E"
-                                              : "var(--ink-tertiary)",
-                                        }}
-                                      >
-                                        {rep.liked ? (
-                                          <LinDoIcons.HeartFilled size={13} />
-                                        ) : (
-                                          <LinDoIcons.Heart size={13} />
-                                        )}
-                                        {rep.likeCount > 0 && <span>{rep.likeCount}</span>}
-                                      </button>
+                                            try {
+                                              const updated = await togglePostReaction(rep.id, "heart");
+                                              if (updated) {
+                                                onAppendPosts([updated], "after");
+                                                setExpandedRepliesMap((prev) => ({
+                                                  ...prev,
+                                                  [post.id]: mergeInlineReplies(localChildReplies, prev[post.id]).map((item) =>
+                                                    item.id === rep.id ? updated : item
+                                                  ),
+                                                }));
+                                              }
+                                            } catch (err) {
+                                              setExpandedRepliesMap((prev) => ({
+                                                ...prev,
+                                                [post.id]: mergeInlineReplies(localChildReplies, prev[post.id]).map((item) =>
+                                                  item.id === rep.id
+                                                    ? {
+                                                        ...item,
+                                                        liked: prevLiked,
+                                                        likeCount: Math.max(0, item.likeCount - delta),
+                                                      }
+                                                    : item
+                                                ),
+                                              }));
+                                              setToastMsg(
+                                                err instanceof Error ? err.message : "操作失败，请稍后重试"
+                                              );
+                                            } finally {
+                                              pendingReactionPostsRef.current.delete(rep.id);
+                                              setPendingReactionPostIds((prev) => {
+                                                const next = new Set(prev);
+                                                next.delete(rep.id);
+                                                return next;
+                                              });
+                                            }
+                                          }}
+                                          className={`inline-flex h-6 items-center gap-1 rounded-full px-1.5 text-[11.5px] tabular-nums ${
+                                            repReactionBlocked
+                                              ? "cursor-default opacity-35"
+                                              : "lindo-interactive cursor-pointer"
+                                          }`}
+                                          style={{
+                                            color:
+                                              rep.liked && !repReactionBlocked
+                                                ? "#F43F5E"
+                                                : "var(--ink-tertiary)",
+                                          }}
+                                        >
+                                          {rep.liked ? (
+                                            <LinDoIcons.HeartFilled size={13} />
+                                          ) : (
+                                            <LinDoIcons.Heart size={13} />
+                                          )}
+                                          {rep.likeCount > 0 && <span>{rep.likeCount}</span>}
+                                        </button>
+
+                                        {/* 快捷复制此嵌套回复内容（纯文本 / Markdown） */}
+                                        <div data-floor-popover="true" className="relative">
+                                          <button
+                                            type="button"
+                                            data-inline-reply-copy-btn={rep.postNumber}
+                                            title="复制此回复内容"
+                                            aria-label="复制此回复内容"
+                                            aria-expanded={repIsCopyOpen}
+                                            onClick={(e) => {
+                                              const btnEl = e.currentTarget;
+                                              setActiveReactionPickerPostId(null);
+                                              setActiveFloorMorePostId(null);
+                                              setActiveFloorCopyPostId((prev) => {
+                                                if (prev === rep.id) {
+                                                  floorPopoverAnchorRef.current = null;
+                                                  setFloorPopoverAnchorRect(null);
+                                                  return null;
+                                                }
+                                                floorPopoverAnchorRef.current = btnEl;
+                                                setFloorPopoverAnchorRect(btnEl.getBoundingClientRect());
+                                                return rep.id;
+                                              });
+                                            }}
+                                            className="lindo-interactive inline-flex h-6 w-6 items-center justify-center rounded-full cursor-pointer"
+                                            style={{
+                                              color:
+                                                repIsCopyOpen || copiedContentFloorId === rep.id
+                                                  ? "var(--brand-gold)"
+                                                  : "var(--ink-tertiary)",
+                                            }}
+                                          >
+                                            {copiedContentFloorId === rep.id ? (
+                                              <LinDoIcons.Check size={13} />
+                                            ) : (
+                                              <LinDoIcons.Copy size={13} />
+                                            )}
+                                          </button>
+                                          {repIsCopyOpen && typeof document !== "undefined" && createPortal(
+                                            <div
+                                              data-floor-popover="true"
+                                              data-floor-copy-menu={rep.id}
+                                              className="w-[158px] rounded-xl p-1.5 shadow-2xl"
+                                              style={{
+                                                ...computeFloorPopoverStyle(floorPopoverAnchorRect, 158),
+                                                height: "auto",
+                                                backgroundColor: "var(--card-surface)",
+                                                border: "0.5px solid var(--hairline)",
+                                              }}
+                                            >
+                                              <button
+                                                type="button"
+                                                data-testid="floor-copy-plain-btn"
+                                                onClick={() => {
+                                                  setActiveFloorCopyPostId(null);
+                                                  void copyTextSafely(cookedHtmlToPlainText(rep.cookedHtml));
+                                                  setCopiedContentFloorId(rep.id);
+                                                  setToastMsg("已复制本楼纯文本");
+                                                  setTimeout(() => setCopiedContentFloorId(null), 1500);
+                                                }}
+                                                className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.8px] cursor-pointer"
+                                                style={{ color: "var(--ink-primary)" }}
+                                              >
+                                                <LinDoIcons.Copy size={15} style={{ color: "var(--ink-secondary)" }} />
+                                                <span>复制纯文本</span>
+                                              </button>
+                                              <button
+                                                type="button"
+                                                data-testid="floor-copy-markdown-btn"
+                                                onClick={() => {
+                                                  setActiveFloorCopyPostId(null);
+                                                  void copyTextSafely(cookedHtmlToMarkdown(rep.cookedHtml));
+                                                  setCopiedContentFloorId(rep.id);
+                                                  setToastMsg("已复制本楼 Markdown");
+                                                  setTimeout(() => setCopiedContentFloorId(null), 1500);
+                                                }}
+                                                className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.8px] cursor-pointer"
+                                                style={{ color: "var(--ink-primary)" }}
+                                              >
+                                                <LinDoIcons.FileText size={15} style={{ color: "var(--ink-secondary)" }} />
+                                                <span>复制 Markdown</span>
+                                              </button>
+                                            </div>,
+                                            document.body
+                                          )}
+                                        </div>
+
+                                        {/* 更多回复操作（`⋯`：引用 / 收藏 / 表态成员 / 复制链接 / 编辑 / 举报 / 删除） */}
+                                        <div data-floor-popover="true" className="relative">
+                                          <button
+                                            type="button"
+                                            data-inline-reply-more-btn={rep.postNumber}
+                                            title="更多回复操作"
+                                            aria-label="更多回复操作"
+                                            aria-expanded={repIsMoreOpen}
+                                            onClick={(e) => {
+                                              const btnEl = e.currentTarget;
+                                              setActiveReactionPickerPostId(null);
+                                              setActiveFloorCopyPostId(null);
+                                              setActiveFloorMorePostId((prev) => {
+                                                if (prev === rep.id) {
+                                                  floorPopoverAnchorRef.current = null;
+                                                  setFloorPopoverAnchorRect(null);
+                                                  return null;
+                                                }
+                                                floorPopoverAnchorRef.current = btnEl;
+                                                setFloorPopoverAnchorRect(btnEl.getBoundingClientRect());
+                                                return rep.id;
+                                              });
+                                            }}
+                                            className="lindo-interactive inline-flex h-6 w-6 items-center justify-center rounded-full cursor-pointer"
+                                            style={{
+                                              color:
+                                                repIsMoreOpen || copiedFloorId === rep.id
+                                                  ? "var(--brand-gold)"
+                                                  : "var(--ink-tertiary)",
+                                            }}
+                                          >
+                                            {copiedFloorId === rep.id ? (
+                                              <LinDoIcons.Check size={13.5} />
+                                            ) : (
+                                              <LinDoIcons.MoreHoriz size={14} />
+                                            )}
+                                          </button>
+                                          {repIsMoreOpen && typeof document !== "undefined" && createPortal(
+                                            <div
+                                              data-floor-popover="true"
+                                              data-floor-more-menu={rep.id}
+                                              className="w-[164px] rounded-xl p-1.5 shadow-2xl"
+                                              style={{
+                                                ...computeFloorPopoverStyle(floorPopoverAnchorRect, 164),
+                                                height: "auto",
+                                                backgroundColor: "var(--card-surface)",
+                                                border: "0.5px solid var(--hairline)",
+                                              }}
+                                            >
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setActiveFloorMorePostId(null);
+                                                  quoteThisInlineReply();
+                                                }}
+                                                className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.8px]"
+                                                style={{ color: "var(--ink-primary)" }}
+                                              >
+                                                <LinDoIcons.Quote size={15} style={{ color: "var(--ink-secondary)" }} />
+                                                <span>引用本楼</span>
+                                              </button>
+
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setActiveFloorMorePostId(null);
+                                                  if (!isAuthorized) {
+                                                    onRequestGuestLogin(
+                                                      "登录后收藏回复",
+                                                      "可在我的书签随时直达该楼层并设置提醒"
+                                                    );
+                                                    return;
+                                                  }
+                                                  openInlineBookmarkEditor();
+                                                }}
+                                                className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.8px]"
+                                                style={{ color: "var(--ink-primary)" }}
+                                              >
+                                                {rep.bookmarked ? (
+                                                  <LinDoIcons.BookmarkFilled size={15} style={{ color: "var(--brand-gold)" }} />
+                                                ) : (
+                                                  <LinDoIcons.Bookmark size={15} style={{ color: "var(--ink-secondary)" }} />
+                                                )}
+                                                <span>{rep.bookmarked ? "编辑书签提醒" : "收藏并设提醒"}</span>
+                                              </button>
+
+                                              {(rep.reactions.length > 0 || rep.likeCount > 0) && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    setActiveFloorMorePostId(null);
+                                                    setReactionUsersModal({
+                                                      postId: rep.id,
+                                                      initialReactionId: rep.reactions[0]?.id ?? "heart",
+                                                    });
+                                                  }}
+                                                  className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.8px]"
+                                                  style={{ color: "var(--ink-primary)" }}
+                                                >
+                                                  <LinDoIcons.Users size={15} style={{ color: "var(--ink-secondary)" }} />
+                                                  <span>查看表态成员</span>
+                                                </button>
+                                              )}
+
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setActiveFloorMorePostId(null);
+                                                  void copyTextSafely(
+                                                    `https://linux.do/t/topic/${summary.id}/${rep.postNumber}`
+                                                  );
+                                                  setCopiedFloorId(rep.id);
+                                                  setTimeout(() => setCopiedFloorId(null), 1500);
+                                                }}
+                                                className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.8px]"
+                                                style={{ color: "var(--ink-primary)" }}
+                                              >
+                                                <LinDoIcons.Link size={15} style={{ color: "var(--ink-secondary)" }} />
+                                                <span>复制链接</span>
+                                              </button>
+
+                                              {repCanEdit && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    setActiveFloorMorePostId(null);
+                                                    onOpenComposer({
+                                                      action: "EDIT",
+                                                      topicId: summary.id,
+                                                      topicTitle: detail?.title || summary.title,
+                                                      postId: rep.id,
+                                                      postNumber: rep.postNumber,
+                                                      initialCategoryId: detail?.categoryId ?? summary.categoryId,
+                                                      isPrivateMessage: detail?.archetype === "private_message",
+                                                    });
+                                                  }}
+                                                  className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.8px]"
+                                                  style={{ color: "var(--ink-primary)" }}
+                                                >
+                                                  <LinDoIcons.Edit size={15} style={{ color: "var(--ink-secondary)" }} />
+                                                  <span>编辑回复</span>
+                                                </button>
+                                              )}
+
+                                              {!repIsOwn && !rep.isDeletedTombstone && !rep.isSmallAction && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    setActiveFloorMorePostId(null);
+                                                    if (!isAuthorized) {
+                                                      onRequestGuestLogin(
+                                                        "登录后举报违规发言",
+                                                        "登录后可向社区版主反馈垃圾广告或不当内容"
+                                                      );
+                                                      return;
+                                                    }
+                                                    setFlaggingPost(rep);
+                                                  }}
+                                                  className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.8px]"
+                                                  style={{ color: "var(--ink-primary)" }}
+                                                >
+                                                  <LinDoIcons.Flag size={15} style={{ color: "var(--ink-secondary)" }} />
+                                                  <span>举报此楼</span>
+                                                </button>
+                                              )}
+
+                                              {repCanDelete && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    setActiveFloorMorePostId(null);
+                                                    deletingParentFloorRef.current = post.postNumber;
+                                                    setDeletingPost(rep);
+                                                  }}
+                                                  className="lindo-interactive flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.8px]"
+                                                  style={{ color: "#EF4444" }}
+                                                >
+                                                  <LinDoIcons.Trash size={15} style={{ color: "#EF4444" }} />
+                                                  <span>删除回复</span>
+                                                </button>
+                                              )}
+                                            </div>,
+                                            document.body
+                                          )}
+                                        </div>
+                                      </>
                                     );
                                   })()}
 
@@ -6852,11 +7616,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                     data-accepted-answer={post.acceptedAnswer ? "true" : undefined}
                     className={`${isReplyFloor ? "py-2.5 transition-opacity duration-150" : "py-3.5"}${
                       post.acceptedAnswer ? " lindo-accepted-floor" : ""
-                    }${
-                      Math.abs(post.postNumber - currentVisibleFloor) > 3
-                        ? " lindo-offscreen-floor"
-                        : ""
-                    }${
+                    } lindo-offscreen-floor${
                       flashTarget !== null &&
                       flashTarget.topicId === detail?.id &&
                       flashTarget.floor === post.postNumber
@@ -7329,7 +8089,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
             ↓ {liveNotice.count} 条新回复
           </button>
         )}
-        {showJumpToCommentsPill && (
+        {!immersiveMode && showJumpToCommentsPill && (
           <button
             type="button"
             data-testid="reader-jump-to-comments-pill"
@@ -7349,7 +8109,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
             <span>返回 #{returnFloor} 楼</span>
           </button>
         )}
-        {canQuickEditMainPost && !hideQuickReplyBar && (
+        {!immersiveMode && canQuickEditMainPost && !hideQuickReplyBar && (
           <button
             type="button"
             disabled={loadingOpEdit}
@@ -7366,7 +8126,9 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         <div
           data-floor-navigation=""
           data-testid="reader-floor-capsule"
-          className="lindo-reader-glass overflow-hidden p-0 text-[12px] font-medium tabular-nums whitespace-nowrap w-max select-none"
+          className={`lindo-reader-glass overflow-hidden p-0 text-[12px] font-medium tabular-nums whitespace-nowrap w-max select-none ${
+            immersiveMode ? "opacity-65 transition-opacity hover:opacity-100" : ""
+          }`}
           style={
             floorScrubPreview !== null
               ? { borderColor: "color-mix(in srgb, var(--brand-gold) 72%, transparent)" }
@@ -7547,139 +8309,377 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           )}
         </div>
 
-        {floorNavOpen && (
-          <div
-            data-floor-navigation=""
-            className="pointer-events-auto absolute bottom-[calc(100%+8px)] right-0 z-30 w-[264px] max-w-full rounded-[13px] p-3 shadow-2xl"
-            style={{
-              backgroundColor: "var(--card-surface)",
-              border: "0.5px solid var(--hairline)",
-            }}
-          >
+        {floorNavOpen && (() => {
+          const clampedFloorInput = Math.min(lastFloor, Math.max(1, Number(floorInputVal) || 1));
+          const displayFloor = verticalRailPreview ?? clampedFloorInput;
+          const fraction = lastFloor <= 1 ? 0 : Math.min(1, Math.max(0, (displayFloor - 1) / (lastFloor - 1)));
+          const validFloorTyped = Number.isSafeInteger(Number(floorInputVal)) && Number(floorInputVal) >= 1 && /^\d+$/.test(floorInputVal);
+          const resolveVerticalRailFloor = (clientY: number): number => {
+            const el = verticalRailTrackRef.current;
+            if (!el || lastFloor <= 1) return 1;
+            const rect = el.getBoundingClientRect();
+            const height = rect.height > 0 ? rect.height : 152;
+            const ratio = Math.min(1, Math.max(0, (clientY - rect.top) / height));
+            return Math.min(lastFloor, Math.max(1, 1 + Math.round(ratio * (lastFloor - 1))));
+          };
+          return (
             <div
-              className="flex items-center justify-between text-[12px] font-medium"
-              style={{ color: "var(--ink-secondary)" }}
+              data-floor-navigation=""
+              className="pointer-events-none absolute bottom-[calc(100%+10px)] right-0 z-30 flex items-center gap-2"
             >
-              <span>跳转至指定楼层</span>
-              <span className="font-semibold tabular-nums" style={{ color: "var(--brand-gold)" }}>
-                #{floorInputVal} / {lastFloor}
-              </span>
+              {verticalRailPreview !== null && (
+                <div
+                  data-testid="reader-vertical-floor-preview"
+                  className="pointer-events-none rounded-full px-2.5 py-1 text-[11.5px] font-bold tabular-nums whitespace-nowrap w-max"
+                  style={{
+                    backgroundColor: "color-mix(in srgb, var(--card-surface) 88%, transparent)",
+                    backdropFilter: "blur(16px) saturate(160%)",
+                    WebkitBackdropFilter: "blur(16px) saturate(160%)",
+                    border: "0.65px solid color-mix(in srgb, var(--brand-gold) 45%, transparent)",
+                    color: "var(--brand-gold)",
+                    boxShadow: "0 6px 18px rgba(0, 0, 0, 0.2)",
+                  }}
+                >
+                  #{verticalRailPreview} 楼
+                </div>
+              )}
+
+              <div
+                data-testid="reader-vertical-floor-rail"
+                data-floor-navigation=""
+                className="pointer-events-auto flex w-[64px] flex-col items-center gap-1.5 px-1.5 py-3 select-none"
+                style={{
+                  height: "auto",
+                  borderRadius: 32,
+                  backdropFilter: "blur(18px) saturate(165%)",
+                  WebkitBackdropFilter: "blur(18px) saturate(165%)",
+                  backgroundColor: "color-mix(in srgb, var(--card-surface) 84%, transparent)",
+                  border: "0.65px solid color-mix(in srgb, var(--ink-secondary) 22%, transparent)",
+                  boxShadow: "0 10px 28px rgba(0, 0, 0, 0.22)",
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => selectFloor(1)}
+                  className="lindo-interactive flex h-[26px] w-full min-w-0 items-center justify-center overflow-hidden rounded-full p-0 text-[11px] font-medium leading-none whitespace-nowrap cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--subtle-surface)",
+                    color: "var(--ink-secondary)",
+                  }}
+                >
+                  首楼
+                </button>
+
+                <div className="mt-0.5 flex w-full flex-col items-center">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    aria-label="楼层号"
+                    data-testid="reader-vertical-floor-input"
+                    value={floorInputVal}
+                    onFocus={(e) => {
+                      setVerticalRailInputFocused(true);
+                      e.currentTarget.select();
+                    }}
+                    onBlur={() => setVerticalRailInputFocused(false)}
+                    onChange={(e) => {
+                      const next = e.target.value.replace(/[^\d]/g, "").slice(0, 10);
+                      setFloorInputVal(next);
+                      setVerticalRailInputDirty(true);
+                    }}
+                    onKeyDown={(e) => {
+                      if (isImeComposingEvent(e)) return;
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        selectFloor(Number(e.currentTarget.value));
+                      } else if (e.key === "Escape") {
+                        e.preventDefault();
+                        setFloorNavOpen(false);
+                        floorNavButtonRef.current?.focus();
+                      }
+                    }}
+                    className={`h-[30px] w-full min-w-0 rounded-[10px] bg-transparent px-1 text-center font-bold leading-none tabular-nums outline-none ${
+                      floorInputVal.length >= 5
+                        ? "text-[10.5px]"
+                        : floorInputVal.length === 4
+                          ? "text-[11.5px]"
+                          : "text-[12.5px]"
+                    }`}
+                    style={{
+                      backgroundColor: verticalRailInputFocused
+                        ? "var(--card-surface)"
+                        : "color-mix(in srgb, var(--subtle-surface) 65%, transparent)",
+                      border: verticalRailInputFocused
+                        ? "0.65px solid var(--brand-gold)"
+                        : "0.5px solid var(--hairline)",
+                      color: "var(--ink-primary)",
+                    }}
+                  />
+                  <span
+                    className="mt-0.5 text-[10px] leading-[12px]"
+                    style={{ color: "var(--ink-tertiary)" }}
+                    aria-hidden="true"
+                  >
+                    /
+                  </span>
+                  <span
+                    data-testid="reader-vertical-floor-total"
+                    className={`${lastFloor >= 10000 ? "text-[10px]" : "text-[11px]"} leading-[14px] font-semibold tabular-nums whitespace-nowrap`}
+                    style={{ color: "var(--ink-secondary)" }}
+                  >
+                    {lastFloor}
+                  </span>
+                </div>
+
+                {(verticalRailInputFocused || verticalRailInputDirty) && (
+                  <button
+                    type="button"
+                    data-testid="reader-vertical-floor-go-btn"
+                    onClick={() => selectFloor(Number(floorInputVal))}
+                    disabled={!validFloorTyped}
+                    className="lindo-interactive flex h-[26px] w-full min-w-0 items-center justify-center overflow-hidden rounded-full p-0 text-[11.5px] font-bold leading-none whitespace-nowrap cursor-pointer disabled:opacity-45"
+                    style={{
+                      backgroundColor: "var(--active-chip-bg)",
+                      color: "var(--active-chip-text)",
+                    }}
+                  >
+                    前往
+                  </button>
+                )}
+
+                {lastFloor > 1 && (
+                  <>
+                    <div
+                      aria-hidden="true"
+                      className="my-1 h-[0.5px] w-6"
+                      style={{ backgroundColor: "var(--hairline)" }}
+                    />
+                    <div
+                      ref={verticalRailTrackRef}
+                      data-testid="reader-vertical-floor-track"
+                      onPointerDown={(e) => {
+                        if (e.button !== 0) return;
+                        e.preventDefault();
+                        const next = resolveVerticalRailFloor(e.clientY);
+                        verticalRailDragRef.current = { active: true, lastFloor: next };
+                        setVerticalRailPreview(next);
+                        setFloorInputVal(String(next));
+                        setVerticalRailInputDirty(false);
+                        try {
+                          e.currentTarget.setPointerCapture(e.pointerId);
+                        } catch {
+                          // ignore synthetic test events
+                        }
+                      }}
+                      onPointerMove={(e) => {
+                        if (!verticalRailDragRef.current.active) return;
+                        const next = resolveVerticalRailFloor(e.clientY);
+                        verticalRailDragRef.current.lastFloor = next;
+                        setVerticalRailPreview(next);
+                        setFloorInputVal(String(next));
+                      }}
+                      onPointerUp={(e) => {
+                        if (!verticalRailDragRef.current.active) return;
+                        const target = verticalRailDragRef.current.lastFloor;
+                        verticalRailDragRef.current.active = false;
+                        setVerticalRailPreview(null);
+                        try {
+                          if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                            e.currentTarget.releasePointerCapture(e.pointerId);
+                          }
+                        } catch {
+                          // ignore
+                        }
+                        const mode = target <= 1 ? "exact" : target >= lastFloor ? "last" : "nearest";
+                        selectFloor(target, mode);
+                      }}
+                      onPointerCancel={() => {
+                        verticalRailDragRef.current.active = false;
+                        setVerticalRailPreview(null);
+                      }}
+                      onWheel={(e) => {
+                        if (lastFloor <= 1) return;
+                        e.preventDefault();
+                        const cur = Math.min(lastFloor, Math.max(1, Number(floorInputVal) || currentVisibleFloor || 1));
+                        const step = Math.max(1, Math.round(lastFloor / 30));
+                        const next = Math.min(lastFloor, Math.max(1, cur + (e.deltaY > 0 ? step : -step)));
+                        setFloorInputVal(String(next));
+                        setVerticalRailInputDirty(true);
+                      }}
+                      className="relative flex h-[152px] w-9 cursor-pointer touch-none items-start justify-center"
+                    >
+                      <div
+                        className="relative h-full w-[5px] rounded-full"
+                        style={{
+                          backgroundColor: "color-mix(in srgb, var(--ink-tertiary) 24%, transparent)",
+                        }}
+                      >
+                        <div
+                          className="absolute left-0 right-0 top-0 rounded-full"
+                          style={{
+                            height: `${Math.round(fraction * 1000) / 10}%`,
+                            backgroundColor: "color-mix(in srgb, var(--brand-gold) 85%, transparent)",
+                          }}
+                        />
+                        <div
+                          className="absolute left-1/2 h-[18px] w-[18px] -translate-x-1/2 -translate-y-1/2 rounded-full shadow-md"
+                          style={{
+                            top: `${Math.round(fraction * 1000) / 10}%`,
+                            backgroundColor: "var(--brand-gold)",
+                            border: "1.5px solid var(--card-surface)",
+                          }}
+                        />
+                      </div>
+                    </div>
+                    <div className="sr-only">
+                      <input
+                        type="range"
+                        aria-label="选择楼层"
+                        min={1}
+                        max={lastFloor}
+                        value={clampedFloorInput}
+                        onChange={(e) => setFloorInputVal(e.target.value)}
+                        onPointerUp={(e) => selectFloor(Number(e.currentTarget.value), "nearest")}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            selectFloor(Number(e.currentTarget.value), "nearest");
+                          }
+                        }}
+                      />
+                    </div>
+                    <div
+                      aria-hidden="true"
+                      className="my-1 h-[0.5px] w-6"
+                      style={{ backgroundColor: "var(--hairline)" }}
+                    />
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => selectFloor(lastFloor, "last")}
+                  className="lindo-interactive flex h-[26px] w-full min-w-0 items-center justify-center overflow-hidden rounded-full p-0 text-[11px] font-medium leading-none whitespace-nowrap cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--subtle-surface)",
+                    color: "var(--ink-secondary)",
+                  }}
+                >
+                  末楼
+                </button>
+              </div>
             </div>
-            <input
-              type="range"
-              aria-label="选择楼层"
-              min={1}
-              max={lastFloor}
-              value={Number(floorInputVal) || 1}
-              onChange={(e) => setFloorInputVal(e.target.value)}
-              onPointerUp={(e) => selectFloor(e.currentTarget.valueAsNumber, "nearest")}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  selectFloor(e.currentTarget.valueAsNumber, "nearest");
-                }
-              }}
-              className="mt-2.5 w-full accent-amber-400 cursor-pointer"
-            />
-            <div className="mt-2.5 flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => selectFloor(1)}
-                className="lindo-interactive h-7 rounded-md px-2.5 text-[11.5px] font-medium cursor-pointer"
-                style={{
-                  backgroundColor: "var(--subtle-surface)",
-                  color: "var(--ink-secondary)",
-                }}
-              >
-                首楼
-              </button>
-              <input
-                type="number"
-                aria-label="楼层号"
-                min={1}
-                max={lastFloor}
-                value={floorInputVal}
-                onChange={(e) => setFloorInputVal(e.target.value)}
-                onKeyDown={(e) => {
-                  if (isImeComposingEvent(e)) return;
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    selectFloor(e.currentTarget.valueAsNumber);
-                  }
-                }}
-                className="h-7 min-w-0 flex-1 rounded-md bg-transparent px-2 text-center text-[12px] tabular-nums outline-none"
-                style={{
-                  border: "0.5px solid var(--hairline)",
-                  color: "var(--ink-primary)",
-                }}
-              />
-              <button
-                type="button"
-                onClick={() => selectFloor(Number(floorInputVal))}
-                disabled={!Number.isSafeInteger(Number(floorInputVal)) || Number(floorInputVal) < 1}
-                className="lindo-interactive h-7 rounded-md px-2.5 text-[11.5px] font-semibold cursor-pointer disabled:opacity-45"
-                style={{
-                  backgroundColor: "var(--active-chip-bg)",
-                  color: "var(--active-chip-text)",
-                }}
-              >
-                跳转
-              </button>
-              <button
-                type="button"
-                onClick={() => selectFloor(lastFloor, "last")}
-                className="lindo-interactive h-7 rounded-md px-2.5 text-[11.5px] font-medium cursor-pointer"
-                style={{
-                  backgroundColor: "var(--subtle-surface)",
-                  color: "var(--ink-secondary)",
-                }}
-              >
-                末楼
-              </button>
-            </div>
-          </div>
-        )}
-        {!hideQuickReplyBar && (
-          <button
-            type="button"
-            data-testid="reader-quick-reply-btn"
-            disabled={isReplyLocked}
-            onClick={() => {
-              if (!isAuthorized) {
-                onRequestGuestLogin("登录后回复话题", "登录后回到原帖", {kind:"reply",topic:summary.id});
-                return;
-              }
-              onOpenComposer({
-                action: "REPLY",
-                topicId: summary.id,
-                topicTitle: detail?.title || summary.title,
-                replyToUsername: resolvedTopicOp.username || undefined,
-                replyToDisplayName: resolvedTopicOp.displayName || undefined,
-                replyToAvatarTemplate: resolvedTopicOp.avatarTemplate || undefined,
-                replyToAnimatedAvatar: resolvedTopicOp.animatedAvatar,
-              });
-            }}
-            title={replyLabel}
-            aria-label={replyLabel}
-            className={
-              showLotteryQuickReplyPill
-                ? "lindo-reader-glass gap-1.5 px-3 text-[12px] font-medium whitespace-nowrap"
-                : "lindo-reader-glass aspect-square"
+          );
+        })()}
+        {!hideQuickReplyBar && (() => {
+          const openQuickReply = () => {
+            if (!isAuthorized) {
+              onRequestGuestLogin("登录后回复话题", "登录后回到原帖", { kind: "reply", topic: summary.id });
+              return;
             }
-          >
-            {isReplyLocked ? (
-              <LinDoIcons.Lock size={16} />
-            ) : showLotteryQuickReplyPill ? (
-              <>
-                <LinDoIcons.Edit size={15} />
-                <span>{lotteryQuickReplyBadge}</span>
-              </>
-            ) : (
-              <LinDoIcons.Edit size={18} />
-            )}
-          </button>
-        )}
+            onOpenComposer({
+              action: "REPLY",
+              topicId: summary.id,
+              topicTitle: detail?.title || summary.title,
+              replyToUsername: resolvedTopicOp.username || undefined,
+              replyToDisplayName: resolvedTopicOp.displayName || undefined,
+              replyToAvatarTemplate: resolvedTopicOp.avatarTemplate || undefined,
+              replyToAnimatedAvatar: resolvedTopicOp.animatedAvatar,
+            });
+          };
+          if (quickImmersiveReader) {
+            return (
+              <div
+                data-testid="reader-bottom-action-capsule"
+                className={`lindo-reader-glass pointer-events-auto overflow-hidden p-0 whitespace-nowrap w-max select-none ${
+                  immersiveMode ? "opacity-65 transition-opacity hover:opacity-100" : ""
+                }`}
+              >
+                <button
+                  type="button"
+                  data-testid="reader-quick-immersive-btn"
+                  aria-label={immersiveMode ? "退出沉浸阅读" : "沉浸阅读"}
+                  aria-pressed={immersiveMode}
+                  title={immersiveMode ? "退出沉浸阅读 (Ctrl+Alt+R)" : "沉浸阅读 (Ctrl+Alt+R)"}
+                  onClick={() => {
+                    const next = !immersiveMode;
+                    setImmersiveMode(next);
+                    if (!next) setImmersivePopoverOpen(false);
+                  }}
+                  className="lindo-interactive inline-flex h-full w-[36px] shrink-0 items-center justify-center overflow-hidden cursor-pointer"
+                  style={{
+                    color: immersiveMode ? "var(--brand-gold)" : "var(--ink-primary)",
+                  }}
+                >
+                  <LinDoIcons.BookOpen size={16.5} />
+                </button>
+                <span
+                  aria-hidden="true"
+                  className="h-[15px] w-[0.5px] shrink-0"
+                  style={{ backgroundColor: "var(--hairline)" }}
+                />
+                <button
+                  type="button"
+                  data-testid="reader-quick-reply-btn"
+                  disabled={isReplyLocked}
+                  onClick={openQuickReply}
+                  title={replyLabel}
+                  aria-label={replyLabel}
+                  className={
+                    showLotteryQuickReplyPill
+                      ? "lindo-interactive inline-flex h-full shrink-0 items-center gap-1.5 overflow-hidden px-3 text-[12px] font-medium whitespace-nowrap cursor-pointer disabled:opacity-45"
+                      : "lindo-interactive inline-flex h-full w-[38px] shrink-0 items-center justify-center overflow-hidden cursor-pointer disabled:opacity-45"
+                  }
+                >
+                  {isReplyLocked ? (
+                    <LinDoIcons.Lock size={16} />
+                  ) : showLotteryQuickReplyPill ? (
+                    <>
+                      <LinDoIcons.Edit size={15} />
+                      <span>{lotteryQuickReplyBadge}</span>
+                    </>
+                  ) : (
+                    <LinDoIcons.Edit size={17.5} />
+                  )}
+                </button>
+              </div>
+            );
+          }
+          return (
+            <button
+              type="button"
+              data-testid="reader-quick-reply-btn"
+              disabled={isReplyLocked}
+              onClick={openQuickReply}
+              title={replyLabel}
+              aria-label={replyLabel}
+              className={
+                showLotteryQuickReplyPill
+                  ? "lindo-reader-glass gap-1.5 px-3 text-[12px] font-medium whitespace-nowrap"
+                  : "lindo-reader-glass aspect-square"
+              }
+            >
+              {isReplyLocked ? (
+                <LinDoIcons.Lock size={16} />
+              ) : showLotteryQuickReplyPill ? (
+                <>
+                  <LinDoIcons.Edit size={15} />
+                  <span>{lotteryQuickReplyBadge}</span>
+                </>
+              ) : (
+                <LinDoIcons.Edit size={18} />
+              )}
+            </button>
+          );
+        })()}
       </div>
+
+      <VerticalFloorScrubber
+        enabled={Boolean(verticalFloorScrubber && !floorNavOpen && detail && !isLoading && lastFloor > 1)}
+        currentFloor={currentVisibleFloor}
+        totalFloors={lastFloor}
+        onJump={(target) => selectFloor(target, target <= 1 ? "exact" : target >= lastFloor ? "last" : "nearest")}
+      />
 
       {/* 删除回复二次确认 */}
       {deletingPost &&
@@ -7690,13 +8690,52 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
               detail="删除后将无法恢复该楼层内容。"
               confirmLabel="删除"
               destructive
-              onCancel={() => setDeletingPost(null)}
+              onCancel={() => {
+                deletingParentFloorRef.current = undefined;
+                setDeletingPost(null);
+              }}
               onConfirm={async () => {
                 const target = deletingPost;
+                const parentFloor =
+                  target.replyToPostNumber && target.replyToPostNumber > 0
+                    ? target.replyToPostNumber
+                    : deletingParentFloorRef.current;
+                deletingParentFloorRef.current = undefined;
                 setDeletingPost(null);
                 try {
                   await deletePostFloor(target.id);
-                  onRemovePost?.(target.id);
+                  const affectedParentIds = new Set<number>();
+                  setExpandedRepliesMap((prev) => {
+                    let changed = false;
+                    const next: Record<number, PostItemModel[]> = {};
+                    for (const [parentIdStr, list] of Object.entries(prev)) {
+                      const filtered = list.filter((item) => item.id !== target.id);
+                      if (filtered.length !== list.length) {
+                        changed = true;
+                        affectedParentIds.add(Number(parentIdStr));
+                      }
+                      next[Number(parentIdStr)] = filtered;
+                    }
+                    return changed ? next : prev;
+                  });
+                  if (parentFloor && parentFloor > 0) {
+                    const parentPost = detail?.posts.find((p) => p.postNumber === parentFloor);
+                    if (parentPost) affectedParentIds.add(parentPost.id);
+                  }
+                  if (affectedParentIds.size > 0) {
+                    setFetchedReplyCounts((prev) => {
+                      let changed = false;
+                      const next = { ...prev };
+                      for (const pid of affectedParentIds) {
+                        if (pid in next) {
+                          next[pid] = Math.max(0, next[pid] - 1);
+                          changed = true;
+                        }
+                      }
+                      return changed ? next : prev;
+                    });
+                  }
+                  onRemovePost?.(target.id, parentFloor);
                   setToastMsg("已删除该楼层");
                 } catch (e: any) {
                   setToastMsg(e?.message || "删除失败");
@@ -7854,18 +8893,30 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                 ? detail?.posts.find((p) => p.id === bookmarkModalTarget.postId) ?? null
                 : firstPost);
             if (snap) {
-              onAppendPosts(
-                [
-                  {
-                    ...snap,
-                    bookmarked: Boolean(id),
-                    bookmarkId: id,
-                    bookmarkName: name,
-                    bookmarkReminderAt: reminderAt,
-                  },
-                ],
-                "after"
-              );
+              const updatedSnap: PostItemModel = {
+                ...snap,
+                bookmarked: Boolean(id),
+                bookmarkId: id,
+                bookmarkName: name,
+                bookmarkReminderAt: reminderAt,
+              };
+              onAppendPosts([updatedSnap], "after");
+              setExpandedRepliesMap((prev) => {
+                let changed = false;
+                const next: Record<number, PostItemModel[]> = {};
+                for (const [parentIdStr, list] of Object.entries(prev)) {
+                  const hasTarget = list.some((item) => item.id === updatedSnap.id);
+                  if (hasTarget) {
+                    changed = true;
+                    next[Number(parentIdStr)] = list.map((item) =>
+                      item.id === updatedSnap.id ? updatedSnap : item
+                    );
+                  } else {
+                    next[Number(parentIdStr)] = list;
+                  }
+                }
+                return changed ? next : prev;
+              });
             }
             if (bookmarkModalTarget.isTopicLevel || bookmarkModalTarget.postNumber === 1) {
               onUpdateDetail?.((prev) => ({

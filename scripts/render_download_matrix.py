@@ -47,11 +47,17 @@ def resolve_asset_urls(
             and not is_arm64_name(n)
         ),
         "win_msi": url_for(lambda n: n.endswith(".msi") and not is_arm64_name(n)),
+        "win_portable": url_for(
+            lambda n: "windows" in n and n.endswith("-portable.zip") and not is_arm64_name(n)
+        ),
         "win_setup_arm64": url_for(
             lambda n: (n.endswith("-setup.exe") or (n.endswith(".exe") and "windows" in n))
             and is_arm64_name(n)
         ),
         "win_msi_arm64": url_for(lambda n: n.endswith(".msi") and is_arm64_name(n)),
+        "win_portable_arm64": url_for(
+            lambda n: "windows" in n and n.endswith("-portable.zip") and is_arm64_name(n)
+        ),
         "mac_arm64": url_for(lambda n: n.endswith(".dmg") and is_arm64_name(n)),
         "mac_x64": url_for(lambda n: n.endswith(".dmg") and ("x64" in n or "x86_64" in n)),
         "linux_appimage": url_for(lambda n: n.endswith(".appimage") and not is_arm64_name(n)),
@@ -76,8 +82,10 @@ def render_os_table(urls: dict[str, str], *, badges: bool = True) -> str:
             [
                 ("win_setup", "安装程序 · x64", "https://img.shields.io/badge/Setup-x64-0078D4"),
                 ("win_msi", "MSI · x64", "https://img.shields.io/badge/MSI-x64-4B9CD3"),
+                ("win_portable", "便携免安装 ZIP · x64", "https://img.shields.io/badge/Portable_ZIP-x64-0E7490"),
                 ("win_setup_arm64", "安装程序 · arm64", "https://img.shields.io/badge/Setup-ARM64-005A9E"),
                 ("win_msi_arm64", "MSI · arm64", "https://img.shields.io/badge/MSI-ARM64-3B82C4"),
+                ("win_portable_arm64", "便携免安装 ZIP · arm64", "https://img.shields.io/badge/Portable_ZIP-ARM64-0891B2"),
             ],
         ),
         (

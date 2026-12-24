@@ -20,6 +20,7 @@ import type {
   CustomTopOrder,
   DesktopUpdateInfo,
   EchDesktopSnapshot,
+  VpnBypassScanReport,
   FlairInfo,
   FollowUserEntry,
   GrantedBadge,
@@ -561,6 +562,7 @@ export async function logoutAccount(removeSaved = true): Promise<void> {
   resetNotificationReadState();
   if (removeSaved) {
     clearCachedConnectReport();
+    desktopScreenTrack.clearPersistedAccount(desktopScreenTrack.getAccountScope());
   }
   diagLog("INFO", "AUTH", "Logout", removeSaved ? "退出登录并移除本地凭据" : "退出当前会话（保留已保存账号）");
   return invoke("logout_account", { removeSaved });
@@ -568,6 +570,7 @@ export async function logoutAccount(removeSaved = true): Promise<void> {
 
 export async function removeSavedAccountInRust(username: string): Promise<void> {
   clearCachedConnectReport(username);
+  desktopScreenTrack.clearPersistedAccount(username);
   return invoke("remove_saved_account", { username });
 }
 
@@ -888,6 +891,14 @@ export async function clearNetworkMemory(): Promise<void> {
 
 export async function getEchStatus(): Promise<EchDesktopSnapshot> {
   return invoke<EchDesktopSnapshot>("get_ech_status");
+}
+
+export async function recheckEchStatus(): Promise<EchDesktopSnapshot> {
+  return invoke<EchDesktopSnapshot>("recheck_ech_status");
+}
+
+export async function scanVpnBypassClients(): Promise<VpnBypassScanReport> {
+  return invoke<VpnBypassScanReport>("scan_vpn_bypass_clients");
 }
 
 export async function switchToForceDirectAndRetrySiteWindow(): Promise<EchDesktopSnapshot> {
@@ -2765,7 +2776,10 @@ export function parsePostModel(
         : Number(p.version || 1) > 1,
     editReason: p.edit_reason ? String(p.edit_reason) : null,
     canEdit: Boolean(p.can_edit ?? p.yours),
-    canDelete: Boolean(p.can_delete),
+    canDelete:
+      p.can_delete !== undefined && p.can_delete !== null
+        ? Boolean(p.can_delete)
+        : postNumber > 1 && Boolean(yours),
     yours,
     canLike,
     isSmallAction,
@@ -4240,7 +4254,10 @@ export async function sendTopicTimingsBatch(
         (res.status === 429 && (local || !res.isChallenge || (res.rateLimitedMs ?? 0) > 0)))) {
       return { deferMs: Math.max(1_000, res.rateLimitedMs ?? 5_000), local };
     }
-    if (res.isChallenge || res.isUnauthenticated || res.status === 401 || res.status === 403 || res.status === 404) {
+    if (res.isChallenge && !res.isUnauthenticated) {
+      return { deferMs: Math.max(30_000, res.rateLimitedMs ?? 90_000), local: true };
+    }
+    if (res.isUnauthenticated || res.status === 401 || res.status === 403 || res.status === 404) {
       return "drop";
     }
     return "retryable";
@@ -4260,8 +4277,8 @@ export const desktopScreenTrack = new ScreenTrackController({
 });
 
 /**
- * Cloudflare 验证期间冻结并丢弃阻塞期未发出的阅读时长批次，
- * 避免过盾恢复瞬间积压的 `/topics/timings` 齐射把刚恢复的通道直接打成 429。
+ * Cloudflare 验证期间暂停发送阅读时长批次但完整保留队列（合并去重），
+ * 避免丢失任何 Connect 阅读统计，并在过盾后经静默窗口与节流间隔平滑补发。
  */
 export function pauseAndDropPendingTimings(): void {
   desktopScreenTrack.pauseAndDropPending();

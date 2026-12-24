@@ -226,6 +226,8 @@ pub struct UserPreferences {
     #[serde(default)]
     pub floating_refresh_button: bool,
     #[serde(default)]
+    pub vertical_floor_scrubber: bool,
+    #[serde(default)]
     pub show_sidebar_toggle_button: bool,
     #[serde(default)]
     pub show_top_header_toggle_button: bool,
@@ -431,6 +433,7 @@ impl Default for UserPreferences {
             reader_width_mode: default_reader_width_mode(),
             reader_paper_mode: default_reader_paper_mode(),
             floating_refresh_button: false,
+            vertical_floor_scrubber: false,
             show_sidebar_toggle_button: false,
             show_top_header_toggle_button: false,
             floating_refresh_edge: default_floating_refresh_edge(),
@@ -540,11 +543,41 @@ pub fn clear_pending_rsa() {
     let _ = fs::remove_file(pending_rsa_path());
 }
 
-pub fn lindo_home_dir() -> PathBuf {
-    let base = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+pub fn has_portable_mode_marker(exe_path: Option<&Path>) -> bool {
+    let Some(dir) = exe_path.and_then(|p| p.parent()) else {
+        return false;
+    };
+    if dir
+        .to_string_lossy()
+        .split(['\\', '/'])
+        .any(|seg| seg.eq_ignore_ascii_case("Program Files") || seg.eq_ignore_ascii_case("Program Files (x86)"))
+    {
+        return false;
+    }
+    dir.join("portable.txt").is_file() || dir.join(".portable").is_file()
+}
+
+pub fn resolve_lindo_home_dir_for_exe(exe_path: Option<&Path>, fallback_home: Option<&Path>) -> PathBuf {
+    if has_portable_mode_marker(exe_path) {
+        if let Some(dir) = exe_path.and_then(|p| p.parent()) {
+            let portable_data = dir.join("data");
+            if fs::create_dir_all(&portable_data).is_ok() {
+                return portable_data;
+            }
+        }
+    }
+    let base = fallback_home
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
     let dir = base.join(".lindo");
     let _ = fs::create_dir_all(&dir);
     dir
+}
+
+pub fn lindo_home_dir() -> PathBuf {
+    let exe_path = std::env::current_exe().ok();
+    let home = dirs::home_dir();
+    resolve_lindo_home_dir_for_exe(exe_path.as_deref(), home.as_deref())
 }
 
 pub fn tauri_state_path() -> PathBuf {
@@ -1263,6 +1296,7 @@ mod tests {
     fn floating_refresh_preferences_default_off_and_roundtrip() {
         let legacy_prefs: UserPreferences = serde_json::from_str(r#"{"appearance":"dark"}"#).unwrap();
         assert!(!legacy_prefs.floating_refresh_button);
+        assert!(!legacy_prefs.vertical_floor_scrubber);
         // 旧版状态文件没有 enhanceReading / colorSchemePreset 字段时，必须回退默认。
         assert!(!legacy_prefs.enhance_reading);
         assert_eq!(legacy_prefs.color_scheme_preset, "lindo_default");
@@ -1280,6 +1314,7 @@ mod tests {
         let path = dir.join("tauri_state.json");
         let mut st = PersistedState::default();
         st.preferences.floating_refresh_button = true;
+        st.preferences.vertical_floor_scrubber = true;
         st.preferences.enhance_reading = true;
         st.preferences.show_exact_post_time = true;
         st.preferences.expand_floor_replies_by_default = true;
@@ -1290,6 +1325,7 @@ mod tests {
 
         let raw = fs::read_to_string(&path).unwrap();
         assert!(raw.contains("\"floatingRefreshButton\""));
+        assert!(raw.contains("\"verticalFloorScrubber\""));
         assert!(raw.contains("\"enhanceReading\""));
         assert!(raw.contains("\"expandFloorRepliesByDefault\""));
         assert!(raw.contains("\"compactAdjacentReplyQuote\""));
@@ -1297,6 +1333,7 @@ mod tests {
         assert!(raw.contains("\"floatingRefreshYRatio\""));
         let reloaded: PersistedState = serde_json::from_str(&raw).unwrap();
         assert!(reloaded.preferences.floating_refresh_button);
+        assert!(reloaded.preferences.vertical_floor_scrubber);
         assert!(reloaded.preferences.enhance_reading);
         assert!(raw.contains("\"showExactPostTime\""));
         assert!(reloaded.preferences.show_exact_post_time);
@@ -1535,5 +1572,35 @@ mod tests {
             assert!(!migrate_default_direct_preference(&mut reloaded));
             assert_eq!(reloaded.ech_routing_mode, manual);
         }
+    }
+
+    #[test]
+    fn resolve_lindo_home_dir_honors_portable_marker_next_to_exe() {
+        let base = std::env::temp_dir().join(format!("lindo_portable_home_{}", uuid::Uuid::new_v4().simple()));
+        let portable_dir = base.join("portable_app");
+        let regular_dir = base.join("regular_app");
+        let fake_home = base.join("fake_home");
+        fs::create_dir_all(&portable_dir).unwrap();
+        fs::create_dir_all(&regular_dir).unwrap();
+        fs::create_dir_all(&fake_home).unwrap();
+
+        let portable_exe = portable_dir.join("lindo-desktop.exe");
+        fs::write(&portable_exe, b"").unwrap();
+        fs::write(portable_dir.join("portable.txt"), b"portable").unwrap();
+
+        let resolved_portable = resolve_lindo_home_dir_for_exe(Some(&portable_exe), Some(&fake_home));
+        assert_eq!(resolved_portable, portable_dir.join("data"));
+        assert!(resolved_portable.is_dir());
+
+        let regular_exe = regular_dir.join("lindo-desktop.exe");
+        fs::write(&regular_exe, b"").unwrap();
+        let resolved_regular = resolve_lindo_home_dir_for_exe(Some(&regular_exe), Some(&fake_home));
+        assert_eq!(resolved_regular, fake_home.join(".lindo"));
+
+        let pf_exe = PathBuf::from(r"C:\Program Files\Lindo\lindo-desktop.exe");
+        let resolved_pf = resolve_lindo_home_dir_for_exe(Some(&pf_exe), Some(&fake_home));
+        assert_eq!(resolved_pf, fake_home.join(".lindo"));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

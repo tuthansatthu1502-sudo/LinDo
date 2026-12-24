@@ -199,6 +199,7 @@ internal data class CustomizationPreferences(
     val floatingRefreshButton: Boolean = false,
     val floatingRefreshOnRight: Boolean = true,
     val floatingRefreshYRatio: Float = FLOATING_REFRESH_DEFAULT_Y_RATIO,
+    val verticalFloorScrubber: Boolean = false,
     val showExactPostTime: Boolean = false,
     val flatPostStreamLayout: Boolean = false,
     val quickSilentBookmark: Boolean = false,
@@ -212,7 +213,9 @@ internal data class CustomizationPreferences(
     val lockPhonePortrait: Boolean = false,
     val pendingFeedNewTopicsOnly: Boolean = false,
     val colorSchemePreset: LinDoColorSchemePreset = LinDoColorSchemePreset.LINDO_DEFAULT,
-    val defaultFeedSort: String = DefaultFeedSortOption.LATEST.prefKey
+    val defaultFeedSort: String = DefaultFeedSortOption.LATEST.prefKey,
+    val quickImmersiveReader: Boolean = true,
+    val defaultImmersiveReader: Boolean = false
 )
 
 internal object CommunityCustomization {
@@ -231,6 +234,7 @@ internal object CommunityCustomization {
         floatingRefreshButton: Boolean = false,
         floatingRefreshOnRight: Boolean = true,
         floatingRefreshYRatio: Float = FLOATING_REFRESH_DEFAULT_Y_RATIO,
+        verticalFloorScrubber: Boolean = false,
         expandFloorRepliesByDefault: Boolean = false,
         compactAdjacentReplyQuote: Boolean = true,
         showExactPostTime: Boolean = false,
@@ -246,7 +250,9 @@ internal object CommunityCustomization {
         lockPhonePortrait: Boolean = false,
         pendingFeedNewTopicsOnly: Boolean = false,
         colorSchemePreset: String? = null,
-        defaultFeedSort: String? = null
+        defaultFeedSort: String? = null,
+        quickImmersiveReader: Boolean = true,
+        defaultImmersiveReader: Boolean = false
     ) {
         preferences = CustomizationPreferences(
             showHomeMotto = showMotto,
@@ -262,6 +268,7 @@ internal object CommunityCustomization {
             floatingRefreshButton = floatingRefreshButton,
             floatingRefreshOnRight = floatingRefreshOnRight,
             floatingRefreshYRatio = clampFloatingRefreshYRatio(floatingRefreshYRatio),
+            verticalFloorScrubber = verticalFloorScrubber,
             flatPostStreamLayout = flatPostStreamLayout,
             quickSilentBookmark = quickSilentBookmark,
             showPostSignatures = showPostSignatures,
@@ -274,7 +281,9 @@ internal object CommunityCustomization {
             lockPhonePortrait = lockPhonePortrait,
             pendingFeedNewTopicsOnly = pendingFeedNewTopicsOnly,
             colorSchemePreset = LinDoColorSchemePreset.fromKey(colorSchemePreset),
-            defaultFeedSort = DefaultFeedSortOption.normalizeKey(defaultFeedSort)
+            defaultFeedSort = DefaultFeedSortOption.normalizeKey(defaultFeedSort),
+            quickImmersiveReader = quickImmersiveReader,
+            defaultImmersiveReader = defaultImmersiveReader
         )
     }
 
@@ -351,6 +360,24 @@ internal fun AppearanceMotionSwitchesSection(
 internal fun ReadingPreferencesSwitchesSection() {
     val prefs = CommunityCustomization.preferences
     val palette = LocalPalette.current
+
+    SettingsToggleRow(
+        icon = LinDoIcons.BookOpen,
+        title = "Nút đọc tập trung",
+        checked = prefs.quickImmersiveReader,
+        info = "Hiện nút bật/tắt chế độ đọc tập trung bên trái nút bình luận ở góc dưới bên phải. Khi ẩn nút, bạn vẫn có thể dùng mục Thêm trên thanh trên cùng."
+    ) {
+        CommunityCustomization.update(prefs.copy(quickImmersiveReader = it))
+    }
+
+    SettingsToggleRow(
+        icon = LinDoIcons.Sparkles,
+        title = "Mặc định đọc tập trung",
+        checked = prefs.defaultImmersiveReader,
+        info = "Tự ẩn các thanh công cụ khi mở chủ đề để tập trung đọc. Bạn có thể thoát bất cứ lúc nào."
+    ) {
+        CommunityCustomization.update(prefs.copy(defaultImmersiveReader = it))
+    }
 
     SettingsToggleRow(
         icon = LinDoIcons.LayoutCompact,
@@ -438,6 +465,15 @@ internal fun NavigationInteractionSettingsSection() {
         info = platformCopy("在屏幕边缘提供一个可自由上下拖动吸附的快捷刷新圆钮，单手浏览或长帖阅读时刷新更顺手。", "Cung cấp nút làm mới nhanh ở mép màn hình, kéo di chuyển tự do lên xuống, tiện làm mới khi cầm một tay hoặc đọc bài dài.")
     ) {
         CommunityCustomization.update(prefs.copy(floatingRefreshButton = it))
+    }
+
+    SettingsToggleRow(
+        icon = LinDoIcons.Layers,
+        title = "Thanh trượt đến bài viết bên phải",
+        checked = prefs.verticalFloorScrubber,
+        info = "Kéo thanh trượt dọc bên phải chủ đề dài rồi thả để đến bài viết đã chọn. Mép màn hình vẫn có khoảng trống để vuốt quay lại."
+    ) {
+        CommunityCustomization.update(prefs.copy(verticalFloorScrubber = it))
     }
 
     if (isAndroidRuntime) {

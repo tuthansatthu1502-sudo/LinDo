@@ -23,6 +23,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -41,6 +43,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsPropertyKey
@@ -48,6 +51,7 @@ import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.contentDescription
 import do_.linux.lindo.core.copy.isVerificationRecoverableError
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -65,6 +69,7 @@ import do_.linux.lindo.core.copy.LinDoReaderCopy
 import do_.linux.lindo.core.copy.SmallActionKind
 import do_.linux.lindo.core.copy.isSiteVerificationError
 import do_.linux.lindo.core.copy.shouldOfferChallenge429ManualVerifyAction
+import do_.linux.lindo.core.export.TopicExportEngine
 import do_.linux.lindo.core.model.BoostInputStats
 import do_.linux.lindo.core.model.PostItemModel
 import do_.linux.lindo.core.model.TopicDetailModel
@@ -77,6 +82,7 @@ import do_.linux.lindo.core.render.postPreviewText
 import do_.linux.lindo.core.render.inlineReplyPreview
 import do_.linux.lindo.core.site.LinuxDoEmojiCatalog
 import do_.linux.lindo.core.site.LinuxDoEmojiItem
+import do_.linux.lindo.core.site.LinuxDoSiteRules
 import do_.linux.lindo.ui.components.LinDoIcons
 import do_.linux.lindo.ui.components.LocalRequestGuestLogin
 import do_.linux.lindo.ui.components.SmartAvatar
@@ -745,7 +751,13 @@ internal fun PostInlineChildRepliesSection(
     onReplyFloor: (PostItemModel) -> Unit,
     onRequestLogin: () -> Unit,
     highlightedInlineReplyId: Int? = null,
-    forceExpandInlineReplies: Boolean = false
+    forceExpandInlineReplies: Boolean = false,
+    originalTopicUrl: String? = null,
+    onQuoteFloor: ((PostItemModel, String?) -> Unit)? = null,
+    onEditPost: ((PostItemModel) -> Unit)? = null,
+    onDeletePost: ((PostItemModel) -> Unit)? = null,
+    onOpenBookmarkReminder: ((PostItemModel) -> Unit)? = null,
+    onCopyFeedback: ((String) -> Unit)? = null
 ) {
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
@@ -949,7 +961,13 @@ internal fun PostInlineChildRepliesSection(
                     },
                     onJumpToFloorNumber = onJumpToFloorNumber,
                     onInspectUser = onInspectUser,
-                    onReplyFloor = onReplyFloor
+                    onReplyFloor = onReplyFloor,
+                    originalTopicUrl = originalTopicUrl,
+                    onQuoteFloor = onQuoteFloor,
+                    onEditPost = onEditPost,
+                    onDeletePost = onDeletePost,
+                    onOpenBookmarkReminder = onOpenBookmarkReminder,
+                    onCopyFeedback = onCopyFeedback
                 )
             }
         }
@@ -969,7 +987,13 @@ private fun PostInlineChildReplyRow(
     onToggleLike: (willLike: Boolean, prevOverride: Boolean?) -> Unit,
     onJumpToFloorNumber: (Int) -> Unit,
     onInspectUser: (String) -> Unit,
-    onReplyFloor: (PostItemModel) -> Unit
+    onReplyFloor: (PostItemModel) -> Unit,
+    originalTopicUrl: String? = null,
+    onQuoteFloor: ((PostItemModel, String?) -> Unit)? = null,
+    onEditPost: ((PostItemModel) -> Unit)? = null,
+    onDeletePost: ((PostItemModel) -> Unit)? = null,
+    onOpenBookmarkReminder: ((PostItemModel) -> Unit)? = null,
+    onCopyFeedback: ((String) -> Unit)? = null
 ) {
     val palette = LocalPalette.current
     val preview = remember(child.cookedHtml) { inlineReplyPreview(child.cookedHtml) }
@@ -1060,19 +1084,40 @@ private fun PostInlineChildReplyRow(
                     text = preview.text,
                     fontSize = 13.8.sp,
                     lineHeight = 20.5.sp,
-                    color = palette.inkPrimary.copy(alpha = 0.88f),
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
+                    color = palette.inkPrimary.copy(alpha = 0.88f)
                 )
             }
             if (preview.media.isNotEmpty()) InlineReplyMedia(preview, child.id)
+            val childIsOwn = isPostOwnedByAccount(child, accountId, accountUsername)
+            val canDeleteChild = !childDeleted && LinuxDoSiteRules.canDeletePost(
+                postNumber = child.postNumber,
+                isOwnPost = childIsOwn,
+                serverCanDelete = child.canDelete
+            )
+            val canEditChild = !childDeleted && childIsOwn && child.canEdit
+            val childFloorUrl = remember(child.topicId, child.postNumber, originalTopicUrl) {
+                when {
+                    child.topicId > 0 && child.postNumber > 0 ->
+                        "https://linux.do/t/topic/${child.topicId}/${child.postNumber}"
+                    !originalTopicUrl.isNullOrBlank() -> originalTopicUrl
+                    else -> null
+                }
+            }
             PostInlineChildReplyActions(
                 child = child,
                 childLiked = childLiked,
                 childReactionBlocked = childReactionBlocked,
                 displayLikes = displayLikes,
+                canEditChild = canEditChild,
+                canDeleteChild = canDeleteChild,
+                childFloorUrl = childFloorUrl,
                 onLikeClick = { onToggleLike(!childLiked, likedOverride) },
-                onReplyFloor = onReplyFloor
+                onReplyFloor = onReplyFloor,
+                onQuoteFloor = onQuoteFloor,
+                onEditPost = onEditPost,
+                onDeletePost = onDeletePost,
+                onOpenBookmarkReminder = onOpenBookmarkReminder,
+                onCopyFeedback = onCopyFeedback
             )
         }
     }
@@ -1146,8 +1191,16 @@ private fun PostInlineChildReplyActions(
     childLiked: Boolean,
     childReactionBlocked: Boolean,
     displayLikes: Int,
+    canEditChild: Boolean,
+    canDeleteChild: Boolean,
+    childFloorUrl: String?,
     onLikeClick: () -> Unit,
-    onReplyFloor: (PostItemModel) -> Unit
+    onReplyFloor: (PostItemModel) -> Unit,
+    onQuoteFloor: ((PostItemModel, String?) -> Unit)? = null,
+    onEditPost: ((PostItemModel) -> Unit)? = null,
+    onDeletePost: ((PostItemModel) -> Unit)? = null,
+    onOpenBookmarkReminder: ((PostItemModel) -> Unit)? = null,
+    onCopyFeedback: ((String) -> Unit)? = null
 ) {
     val palette = LocalPalette.current
     Row(
@@ -1200,6 +1253,146 @@ private fun PostInlineChildReplyActions(
                 tint = palette.inkTertiary
             )
             Text(platformCopy("回复", "Trả lời"), fontSize = 11.5.sp, color = palette.inkTertiary)
+        }
+        PostInlineChildReplyMoreButton(
+            child = child,
+            canEditChild = canEditChild,
+            canDeleteChild = canDeleteChild,
+            childFloorUrl = childFloorUrl,
+            onQuoteFloor = onQuoteFloor,
+            onEditPost = onEditPost,
+            onDeletePost = onDeletePost,
+            onOpenBookmarkReminder = onOpenBookmarkReminder,
+            onCopyFeedback = onCopyFeedback
+        )
+    }
+}
+
+@Composable
+private fun PostInlineChildReplyMoreButton(
+    child: PostItemModel,
+    canEditChild: Boolean,
+    canDeleteChild: Boolean,
+    childFloorUrl: String?,
+    onQuoteFloor: ((PostItemModel, String?) -> Unit)? = null,
+    onEditPost: ((PostItemModel) -> Unit)? = null,
+    onDeletePost: ((PostItemModel) -> Unit)? = null,
+    onOpenBookmarkReminder: ((PostItemModel) -> Unit)? = null,
+    onCopyFeedback: ((String) -> Unit)? = null
+) {
+    val palette = LocalPalette.current
+    @Suppress("DEPRECATION")
+    val clipboardManager = LocalClipboardManager.current
+    var menuExpanded by remember(child.id) { mutableStateOf(false) }
+
+    Box {
+        Row(
+            modifier = Modifier
+                .testTag("child_reply_more_btn_${child.id}")
+                .clip(RoundedCornerShape(6.dp))
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable { menuExpanded = true }
+                .padding(horizontal = 4.dp, vertical = 1.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = LinDoIcons.MoreHoriz,
+                contentDescription = LinDoReaderCopy.MORE_FLOOR_ACTIONS_DESC.text,
+                modifier = Modifier.size(14.5.dp),
+                tint = if (menuExpanded) palette.brandGold else palette.inkTertiary
+            )
+        }
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+            modifier = Modifier
+                .testTag("child_reply_more_menu_${child.id}")
+                .background(palette.cardSurface)
+        ) {
+            LinDoScaledPopupContent {
+                Column {
+                    DropdownMenuItem(
+                        modifier = Modifier.testTag("child_reply_copy_plain_${child.id}"),
+                        text = { Text("Sao chép văn bản thuần", fontSize = 13.5.sp, color = palette.inkPrimary) },
+                        leadingIcon = { Icon(LinDoIcons.Copy, null, Modifier.size(16.dp), tint = palette.inkSecondary) },
+                        onClick = {
+                            menuExpanded = false
+                            clipboardManager.setText(AnnotatedString(TopicExportEngine.cookedHtmlToPlainText(child.cookedHtml)))
+                            onCopyFeedback?.invoke("Đã sao chép bài viết dưới dạng văn bản thuần")
+                        }
+                    )
+                    DropdownMenuItem(
+                        modifier = Modifier.testTag("child_reply_copy_md_${child.id}"),
+                        text = { Text("Sao chép Markdown", fontSize = 13.5.sp, color = palette.inkPrimary) },
+                        leadingIcon = { Icon(LinDoIcons.FileText, null, Modifier.size(16.dp), tint = palette.inkSecondary) },
+                        onClick = {
+                            menuExpanded = false
+                            clipboardManager.setText(AnnotatedString(TopicExportEngine.cookedHtmlToMarkdown(child.cookedHtml)))
+                            onCopyFeedback?.invoke("Đã sao chép bài viết dưới dạng Markdown")
+                        }
+                    )
+                    if (onQuoteFloor != null) {
+                        DropdownMenuItem(
+                            text = { Text(LinDoReaderCopy.QUOTE_THIS_FLOOR_MENU.text, fontSize = 13.5.sp, color = palette.inkPrimary) },
+                            leadingIcon = { Icon(LinDoIcons.Quote, null, Modifier.size(16.dp), tint = palette.inkSecondary) },
+                            onClick = {
+                                menuExpanded = false
+                                onQuoteFloor(child, null)
+                            }
+                        )
+                    }
+                    if (onOpenBookmarkReminder != null) {
+                        DropdownMenuItem(
+                            text = { Text(if (child.bookmarkedByMe) "Sửa dấu trang" else "Đánh dấu bài viết", fontSize = 13.5.sp, color = palette.inkPrimary) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (child.bookmarkedByMe) LinDoIcons.BookmarkFilled else LinDoIcons.Bookmark,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = if (child.bookmarkedByMe) palette.brandGold else palette.inkSecondary
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenBookmarkReminder(child)
+                            }
+                        )
+                    }
+                    if (!childFloorUrl.isNullOrBlank()) {
+                        DropdownMenuItem(
+                            text = { Text(LinDoReaderCopy.COPY_FLOOR_LINK_MENU.text, fontSize = 13.5.sp, color = palette.inkPrimary) },
+                            leadingIcon = { Icon(LinDoIcons.Link, null, Modifier.size(16.dp), tint = palette.inkSecondary) },
+                            onClick = {
+                                menuExpanded = false
+                                clipboardManager.setText(AnnotatedString(childFloorUrl))
+                                onCopyFeedback?.invoke("Đã sao chép liên kết bài viết")
+                            }
+                        )
+                    }
+                    if (canEditChild && onEditPost != null) {
+                        DropdownMenuItem(
+                            modifier = Modifier.testTag("child_reply_edit_${child.id}"),
+                            text = { Text(LinDoReaderCopy.EDIT_COMMENT_MENU.text, fontSize = 13.5.sp, color = palette.inkPrimary) },
+                            leadingIcon = { Icon(LinDoIcons.Edit, null, Modifier.size(16.dp), tint = palette.inkSecondary) },
+                            onClick = {
+                                menuExpanded = false
+                                onEditPost(child)
+                            }
+                        )
+                    }
+                    if (canDeleteChild && onDeletePost != null) {
+                        DropdownMenuItem(
+                            modifier = Modifier.testTag("child_reply_delete_${child.id}"),
+                            text = { Text(LinDoReaderCopy.DELETE_COMMENT_MENU.text, fontSize = 13.5.sp, color = Color(0xFFEF4444)) },
+                            leadingIcon = { Icon(LinDoIcons.Trash, null, Modifier.size(16.dp), tint = Color(0xFFEF4444)) },
+                            onClick = {
+                                menuExpanded = false
+                                onDeletePost(child)
+                            }
+                        )
+                    }
+                }
+            }
         }
     }
 }

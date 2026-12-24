@@ -81,26 +81,19 @@ pub struct NetEnv {
 }
 
 impl NetEnv {
+    /// Change-detection signature (reconcile `env_changed`, `refresh_status_snapshot`,
+    /// `windows_route_change_pending`, Fake-IP probe reset).
+    /// On Windows/Linux `network_identity` comes from the neighbour table (`GetIpNetEntry2` /
+    /// `/proc/net/arp`), which ages out every few minutes. Counting that churn as a network change
+    /// aborted in-flight tunnels (including Turnstile) whenever the routing status was refreshed, so
+    /// there it matches the watcher's `route_watch_signature()`. The identity still keys network memory.
+    /// macOS reports a stable NWPath identity and keeps it in the signature.
     pub fn signature(&self) -> String {
-        let proxy_str = self
-            .upstream_proxy
-            .as_ref()
-            .map(|p| p.display_redacted())
-            .or_else(|| self.http_proxy.map(|a| a.to_string()))
-            .unwrap_or_default();
-        let pac_str = self.pac_url.as_deref().unwrap_or("");
-        format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
-            self.sys_proxy,
-            proxy_str,
-            pac_str,
-            self.proxy_bypass,
-            self.raw_proxy_server,
-            self.tun_active,
-            self.local_ip,
-            self.route_iface,
-            self.dns_configuration, self.network_identity
-        )
+        if cfg!(target_os = "macos") {
+            format!("{}|{}", self.route_watch_signature(), self.network_identity)
+        } else {
+            self.route_watch_signature()
+        }
     }
 
     /// Stable routing-change signature used by the background network watcher.
@@ -279,10 +272,17 @@ fn system_fake_ip(mode: EchRoutingMode, env: &NetEnv, wait_for_initial: bool) ->
     let signature = env.signature();
     if probe.signature != signature {
         probe.reset(signature.clone());
-        if !env.network_identity.is_empty() && !env.dns_configuration.is_empty() {
-            let memory = history().lock().unwrap();
-            let key = memory.key(&format!("{}|{}|{}", env.network_identity, env.route_iface, env.dns_configuration));
-            probe.provisional = memory.hint(&key, crate::network_memory::now());
+    }
+    // The neighbour-table identity is no longer part of the Windows/Linux signature, so it can
+    // appear (entry re-learned) or change (different router, same subnet/DNS) without a reset.
+    // Re-key network memory whenever a non-empty identity yields a different key; an identity that
+    // merely aged out (empty) keeps the current key.
+    if !env.network_identity.is_empty() && !env.dns_configuration.is_empty() {
+        let memory = history().lock().unwrap();
+        let key = memory.key(&format!("{}|{}|{}", env.network_identity, env.route_iface, env.dns_configuration));
+        if probe.memory_key.as_deref() != Some(key.as_str()) {
+            // A late key never overrides a probe that already confirmed the DNS classification.
+            probe.provisional = !probe.confirmed && memory.hint(&key, crate::network_memory::now());
             probe.memory_key = Some(key);
         }
     }
@@ -1192,6 +1192,29 @@ pub fn ensure_linux_ech_reconciled(initial_mode: &str) {
 
 #[cfg(target_os = "windows")]
 static WINDOWS_WEBVIEW_ARGS_LOCK: OnceLock<(String, std::path::PathBuf)> = OnceLock::new();
+/// Gateway port pinned into WebView2's `--proxy-server` at launch (0 = launched without the gateway).
+#[cfg(target_os = "windows")]
+static WINDOWS_WEBVIEW_GATEWAY_PORT: OnceLock<u16> = OnceLock::new();
+
+/// The route WebView2 was actually launched with: `None` before WebView2 started, `Some(0)` when it
+/// was launched on the system route (gateway not up yet), `Some(port)` when it goes through the
+/// local ECH gateway. Rust clients that replay WebView2's `cf_clearance` must use the same route.
+#[cfg(target_os = "windows")]
+pub fn windows_webview_gateway_port() -> Option<u16> {
+    WINDOWS_WEBVIEW_GATEWAY_PORT.get().copied()
+}
+
+/// Whether a Rust client that replays WebView2's cookies (attachments/media) should go through the
+/// local gateway. `webview_launch_port` is [`windows_webview_gateway_port`]: WebView2's
+/// `--proxy-server` is pinned at first launch, so when it was launched on the system route
+/// (`Some(0)`, gateway not up yet) the Rust client must stay on the system route too, otherwise
+/// `cf_clearance` minted by WebView2 is replayed from another exit IP. When WebView2 goes through
+/// the gateway, the gateway applies the same upstream route (ECH, proxy or PAC-resolved system
+/// route) to both, so always use it while it is running. Pure so it is testable on every OS.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn attachment_route_via_gateway(gateway_port: u16, webview_launch_port: Option<u16>) -> bool {
+    gateway_port > 0 && webview_launch_port != Some(0)
+}
 
 #[cfg(target_os = "windows")]
 pub fn windows_webview_proxy_args(initial_mode: &str) -> Option<(String, std::path::PathBuf)> {
@@ -1205,7 +1228,9 @@ pub fn windows_webview_proxy_args(initial_mode: &str) -> Option<(String, std::pa
         let spki = lindo_ech::current_ca_spki_sha256();
         let data_dir = legacy::lindo_home_dir().join("webview2-forum");
         let _ = fs::create_dir_all(&data_dir);
-        let args = if port > 0 && !spki.is_empty() {
+        let pinned_port = if port > 0 && !spki.is_empty() { port } else { 0 };
+        let _ = WINDOWS_WEBVIEW_GATEWAY_PORT.set(pinned_port);
+        let args = if pinned_port > 0 {
             format!(
                 "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
                  --proxy-server=http://127.0.0.1:{port} \
@@ -2033,6 +2058,18 @@ mod tests {
     }
 
     #[test]
+    fn attachment_route_follows_webview2_launch_route() {
+        // Gateway down: never through it.
+        assert!(!attachment_route_via_gateway(0, None));
+        assert!(!attachment_route_via_gateway(0, Some(9000)));
+        // WebView2 launched on the system route: stay off the gateway even after it came up later.
+        assert!(!attachment_route_via_gateway(9000, Some(0)));
+        // WebView2 launched through the gateway (or not launched yet): use the gateway.
+        assert!(attachment_route_via_gateway(9000, Some(9000)));
+        assert!(attachment_route_via_gateway(9000, None));
+    }
+
+    #[test]
     fn test_windows_dns_canonicalization_is_sorted_and_updates_net_env_signature() {
         let entries_a = vec![
             ("v4:{BBBB}".to_string(), "".to_string(), "192.168.1.1".to_string()),
@@ -2078,8 +2115,14 @@ mod tests {
             network_identity: String::new(),
             ..Default::default()
         };
-        assert_ne!(env_arp_a.signature(), env_arp_b.signature());
         assert_eq!(env_arp_a.route_watch_signature(), env_arp_b.route_watch_signature());
+        // Windows/Linux change detection (reconcile / refresh_status_snapshot) must ignore the same
+        // neighbour-table churn; macOS keeps its stable NWPath identity in the signature.
+        if cfg!(target_os = "macos") {
+            assert_ne!(env_arp_a.signature(), env_arp_b.signature());
+        } else {
+            assert_eq!(env_arp_a.signature(), env_arp_b.signature());
+        }
 
         // Windows TUN adapter detection covers Wintun/WireGuard/Tailscale/Sing-box/Clash/OpenVPN
         // without flagging standard Ethernet/Wi-Fi adapters.

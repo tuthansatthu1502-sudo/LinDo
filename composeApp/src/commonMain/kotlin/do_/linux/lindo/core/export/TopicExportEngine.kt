@@ -145,6 +145,22 @@ object TopicExportEngine {
             .trim()
     }
 
+    fun cookedHtmlToPlainText(html: String, baseOrigin: String = DEFAULT_BASE_ORIGIN): String {
+        if (html.isBlank()) return ""
+        val doc = Jsoup.parseBodyFragment(html, baseOrigin)
+        doc.outputSettings().prettyPrint(false)
+        doc.select("script, style, noscript, .lightbox-wrapper .meta, .cooked-selection-barrier, [data-copy-code]").remove()
+        doc.select("aside.quote .title img.avatar, aside.quote img.avatar").remove()
+        val out = StringBuilder()
+        renderChildrenPlainText(doc.body(), out, baseOrigin, listIndent = "")
+        return out.toString()
+            .replace("\r\n", "\n")
+            .lines()
+            .joinToString("\n") { it.trimEnd() }
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
+    }
+
     fun buildTopicMarkdown(
         detail: TopicDetailModel,
         scope: TopicExportScope,
@@ -663,10 +679,18 @@ object TopicExportEngine {
         }
     }
 
+    private fun resolveFullImageUrl(img: Element?, anchor: Element?, baseOrigin: String): String {
+        val raw = img?.attr("data-full-src")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: img?.attr("data-canonical-src")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: img?.attr("data-orig-src")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: anchor?.attr("href")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: img?.attr("src")?.trim().orEmpty()
+        return normalizeExportUrl(raw, baseOrigin)
+    }
+
     private fun renderLightboxAnchor(anchor: Element, out: StringBuilder, baseOrigin: String) {
         val img = anchor.selectFirst("img")
-        val rawUrl = anchor.attr("href").trim().ifEmpty { img?.attr("src").orEmpty() }
-        val resolvedUrl = normalizeExportUrl(rawUrl, baseOrigin)
+        val resolvedUrl = resolveFullImageUrl(img, anchor, baseOrigin)
         if (resolvedUrl.isEmpty()) return
         val rawAlt = img?.attr("alt")?.trim()?.takeIf { it.isNotEmpty() }
             ?: anchor.attr("title").trim().takeIf { it.isNotEmpty() }
@@ -687,13 +711,230 @@ object TopicExportEngine {
             out.append(resolvedEmoji)
             return
         }
-        val src = normalizeExportUrl(
-            img.attr("data-orig-src").trim().ifEmpty { img.attr("src") },
-            baseOrigin
-        )
+        val src = resolveFullImageUrl(img, null, baseOrigin)
         if (src.isEmpty()) return
         val cleanAlt = alt.replace(lightboxMetaDimRegex, "").trim().replace("]", "\\]")
         out.append("![").append(cleanAlt).append("](").append(src).append(')')
+    }
+
+    private fun renderChildrenPlainText(
+        parent: Element,
+        out: StringBuilder,
+        baseOrigin: String,
+        listIndent: String
+    ) {
+        for (child in parent.childNodes()) {
+            renderNodePlainText(child, out, baseOrigin, listIndent)
+        }
+    }
+
+    private fun renderNodePlainText(
+        node: Node,
+        out: StringBuilder,
+        baseOrigin: String,
+        listIndent: String
+    ) {
+        when (node) {
+            is TextNode -> {
+                val raw = node.wholeText
+                if (raw.isNotEmpty()) {
+                    val normalized = raw.replace(Regex("[ \\t\\r\\n]+"), " ")
+                    if (normalized == " " && (out.isEmpty() || out.last() == '\n' || out.last() == ' ')) {
+                        return
+                    }
+                    out.append(normalized)
+                }
+            }
+            is Element -> renderElementPlainText(node, out, baseOrigin, listIndent)
+        }
+    }
+
+    private fun renderElementPlainText(
+        el: Element,
+        out: StringBuilder,
+        baseOrigin: String,
+        listIndent: String
+    ) {
+        val tag = el.tagName().lowercase()
+        if (tag in setOf("script", "style", "noscript", "svg")) return
+        if (el.hasClass("meta") && el.parent()?.hasClass("lightbox") == true) return
+        if (el.hasClass("math")) {
+            val tex = extractMathTex(el)
+            if (tex.isNotBlank()) {
+                if (tag == "div" || el.hasClass("math-container") || '\n' in tex) {
+                    ensureBlankLine(out)
+                    out.append(tex.trim()).append("\n\n")
+                } else {
+                    out.append(tex.trim())
+                }
+                return
+            }
+        }
+        if (el.hasClass("lightbox-wrapper")) {
+            val anchor = el.selectFirst("a.lightbox") ?: el.selectFirst("a[href]")
+            val img = anchor?.selectFirst("img") ?: el.selectFirst("img")
+            val url = resolveFullImageUrl(img, anchor, baseOrigin)
+            if (url.isNotEmpty()) {
+                if (out.isNotEmpty() && out.last() != '\n' && out.last() != ' ') out.append(' ')
+                out.append(url)
+                ensureNewLine(out)
+            }
+            return
+        }
+        if (tag == "a" && el.hasClass("lightbox")) {
+            val url = resolveFullImageUrl(el.selectFirst("img"), el, baseOrigin)
+            if (url.isNotEmpty()) {
+                if (out.isNotEmpty() && out.last() != '\n' && out.last() != ' ') out.append(' ')
+                out.append(url)
+            }
+            return
+        }
+        if (tag == "aside" && el.hasClass("quote")) {
+            ensureBlankLine(out)
+            val qUser = el.attr("data-username").trim()
+            val qPost = el.attr("data-post").trim()
+            if (qUser.isNotEmpty()) {
+                val floorPart = if (qPost.isNotEmpty()) " (#$qPost)" else ""
+                out.append("@$qUser$floorPart:\n")
+            } else if (qPost.isNotEmpty()) {
+                out.append("#$qPost:\n")
+            }
+            val bodyEl = el.selectFirst("blockquote") ?: el
+            val bodyText = buildInlineBlockPlainText(bodyEl, baseOrigin)
+            if (bodyText.isNotBlank()) {
+                out.append(bodyText).append('\n')
+            }
+            out.append('\n')
+            return
+        }
+        when (tag) {
+            "h1", "h2", "h3", "h4", "h5", "h6", "p" -> {
+                val text = buildInlinePlainText(el, baseOrigin).trim()
+                if (text.isNotEmpty()) {
+                    ensureBlankLine(out)
+                    out.append(text).append("\n\n")
+                }
+            }
+            "br" -> out.append('\n')
+            "hr" -> {
+                ensureBlankLine(out)
+                out.append("---\n\n")
+            }
+            "pre" -> {
+                ensureBlankLine(out)
+                val clone = el.clone()
+                clone.select("button, [data-copy-code]").remove()
+                val rawCode = (clone.selectFirst("code") ?: clone).wholeText().trimEnd('\r', '\n')
+                if (rawCode.isNotEmpty()) {
+                    out.append(rawCode).append("\n\n")
+                }
+            }
+            "code" -> out.append(el.wholeText())
+            "blockquote" -> {
+                val inner = buildInlineBlockPlainText(el, baseOrigin)
+                if (inner.isNotBlank()) {
+                    ensureBlankLine(out)
+                    out.append(inner).append("\n\n")
+                }
+            }
+            "ul", "ol" -> {
+                if (listIndent.isEmpty()) ensureBlankLine(out) else ensureNewLine(out)
+                val ordered = tag == "ol"
+                val startNum = el.attr("start").toIntOrNull() ?: 1
+                var index = 0
+                for (li in el.children()) {
+                    if (!li.tagName().equals("li", ignoreCase = true)) continue
+                    val prefix = if (ordered) "${startNum + index}. " else "- "
+                    index++
+                    val clone = li.clone()
+                    val nestedLists = clone.children().filter {
+                        val t = it.tagName().lowercase()
+                        t == "ul" || t == "ol"
+                    }
+                    nestedLists.forEach { it.remove() }
+                    val itemText = buildInlineBlockPlainText(clone, baseOrigin)
+                        .lines()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .joinToString("\n$listIndent  ")
+                    out.append(listIndent).append(prefix).append(itemText).append('\n')
+                    for (nested in nestedLists) {
+                        renderElementPlainText(nested, out, baseOrigin, "$listIndent  ")
+                    }
+                }
+                if (listIndent.isEmpty()) out.append('\n')
+            }
+            "table" -> {
+                val rows = el.select("tr").mapNotNull { tr ->
+                    val cells = tr.children().filter {
+                        val t = it.tagName().lowercase()
+                        t == "th" || t == "td"
+                    }
+                    if (cells.isEmpty()) null else cells.joinToString("\t") { cell ->
+                        buildInlinePlainText(cell, baseOrigin).replace(Regex("\\s+"), " ").trim()
+                    }
+                }
+                if (rows.isNotEmpty()) {
+                    ensureBlankLine(out)
+                    out.append(rows.joinToString("\n")).append("\n\n")
+                }
+            }
+            "img" -> {
+                if (el.hasClass("avatar") && el.closest("aside.quote") != null) return
+                val alt = el.attr("alt").trim().ifEmpty { el.attr("title").trim() }
+                val isEmoji = el.hasClass("emoji") || (alt.startsWith(":") && alt.endsWith(":") && alt.length <= 40)
+                if (isEmoji && alt.isNotEmpty()) {
+                    val resolvedEmoji = if (alt.startsWith(":") && alt.endsWith(":")) {
+                        LinuxDoEmojiCatalog.shortcodeToUnicode(alt) ?: alt
+                    } else alt
+                    out.append(resolvedEmoji)
+                    return
+                }
+                val src = resolveFullImageUrl(el, null, baseOrigin)
+                if (src.isNotEmpty()) {
+                    if (out.isNotEmpty() && out.last() != '\n' && out.last() != ' ') out.append(' ')
+                    out.append(src)
+                }
+            }
+            "a" -> {
+                val label = buildInlinePlainText(el, baseOrigin).trim()
+                val href = normalizeExportUrl(el.attr("href"), baseOrigin)
+                val isExternal = href.startsWith("http://", ignoreCase = true) ||
+                    href.startsWith("https://", ignoreCase = true)
+                when {
+                    el.hasClass("anchor") && label.isEmpty() -> Unit
+                    label.isEmpty() && href.isNotEmpty() -> out.append(href)
+                    isExternal && !label.equals(href, ignoreCase = true) && !label.contains(href) ->
+                        out.append(label).append(" (").append(href).append(')')
+                    else -> out.append(label)
+                }
+            }
+            "div", "section", "article", "header", "footer", "details", "summary" -> {
+                val beforeLen = out.length
+                renderChildrenPlainText(el, out, baseOrigin, listIndent)
+                if (out.length > beforeLen && !out.endsWith("\n")) {
+                    out.append('\n')
+                }
+            }
+            else -> renderChildrenPlainText(el, out, baseOrigin, listIndent)
+        }
+    }
+
+    private fun buildInlinePlainText(el: Element, baseOrigin: String): String {
+        val sb = StringBuilder()
+        renderChildrenPlainText(el, sb, baseOrigin, listIndent = "")
+        return sb.toString()
+    }
+
+    private fun buildInlineBlockPlainText(el: Element, baseOrigin: String): String {
+        val sb = StringBuilder()
+        renderChildrenPlainText(el, sb, baseOrigin, listIndent = "")
+        return sb.toString()
+            .replace("\r\n", "\n")
+            .lines()
+            .joinToString("\n") { it.trimEnd() }
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
     }
 
     private fun extractMathTex(el: Element): String {

@@ -1147,6 +1147,31 @@ object LinDoIcons {
         }
     }
 
+    val Copy: ImageVector by lazy {
+        lucideIcon("Copy") {
+            strokePath(1.8f) {
+                moveTo(9f, 9f)
+                horizontalLineTo(19f)
+                curveTo(20.1f, 9f, 21f, 9.9f, 21f, 11f)
+                verticalLineTo(19f)
+                curveTo(21f, 20.1f, 20.1f, 21f, 19f, 21f)
+                horizontalLineTo(9f)
+                curveTo(7.9f, 21f, 7f, 20.1f, 7f, 19f)
+                verticalLineTo(11f)
+                curveTo(7f, 9.9f, 7.9f, 9f, 9f, 9f)
+                close()
+                moveTo(5f, 15f)
+                horizontalLineTo(4f)
+                curveTo(2.9f, 15f, 2f, 14.1f, 2f, 13f)
+                verticalLineTo(5f)
+                curveTo(2f, 3.9f, 2.9f, 3f, 4f, 3f)
+                horizontalLineTo(13f)
+                curveTo(14.1f, 3f, 15f, 3.9f, 15f, 5f)
+                verticalLineTo(6f)
+            }
+        }
+    }
+
     val FileText: ImageVector by lazy {
         lucideIcon("FileText") {
             strokePath(1.8f) {

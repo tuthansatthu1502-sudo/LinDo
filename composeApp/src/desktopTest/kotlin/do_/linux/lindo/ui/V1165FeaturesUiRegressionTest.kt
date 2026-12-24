@@ -647,4 +647,102 @@ class V1165FeaturesUiRegressionTest {
                 isAndroidRuntimeOverrideForTest = prevRuntime
             }
         }
+
+    @Test
+    fun beta3MoreMenuWrapsAndImmersiveModeAutoCollapsesFeedAndHidesFloorActions() =
+        runDesktopComposeUiTest(width = 430, height = 820) {
+            val prevRuntime = isAndroidRuntimeOverrideForTest
+            isAndroidRuntimeOverrideForTest = false
+            try {
+                val op = TopicUser(1, "op", "楼主")
+                val posts = listOf(
+                    PostItemModel(
+                        id = 9001,
+                        postNumber = 1,
+                        userId = 1,
+                        username = "op",
+                        displayName = "楼主",
+                        createdAtText = "1m",
+                        cookedHtml = "<p>主贴正文内容</p>"
+                    ),
+                    PostItemModel(
+                        id = 9002,
+                        postNumber = 2,
+                        userId = 2,
+                        username = "bob",
+                        displayName = "Bob",
+                        createdAtText = "2m",
+                        cookedHtml = "<p>回复内容</p>"
+                    )
+                )
+                val summary = TopicSummary(
+                    id = 709,
+                    title = "Beta3 沉浸阅读与多行更多菜单",
+                    postsCount = 2,
+                    replyCount = 1,
+                    originalPoster = op
+                )
+                val detail = TopicDetailModel(
+                    id = 709,
+                    title = summary.title,
+                    categoryName = "开发调优",
+                    categoryColorHex = "3498DB",
+                    tags = emptyList(),
+                    postsCount = 2,
+                    views = 55,
+                    likeCount = 2,
+                    originalPosterUsername = "op",
+                    streamIds = posts.map { it.id },
+                    posts = posts
+                )
+                var feedCollapsed by androidx.compose.runtime.mutableStateOf(false)
+                setContent {
+                    TestTheme {
+                        CommunityTopicReaderPane(
+                            summary = summary,
+                            detail = detail,
+                            isAuthorized = false,
+                            isLoading = false,
+                            enableAnimations = false,
+                            showBackButton = false,
+                            pauseLiveUpdates = true,
+                            isFeedPaneCollapsed = feedCollapsed,
+                            onToggleFeedPaneCollapse = { feedCollapsed = !feedCollapsed },
+                            onBack = {},
+                            onRefresh = {},
+                            onDetailUpdated = {},
+                            onInspectBadge = {},
+                            onInspectUser = {},
+                            onRequestLogin = {}
+                        )
+                    }
+                }
+                waitForIdle()
+
+                // 1. Open top "⋯" -> multi-row FlowRow renders cleanly without horizontal scroll
+                edt { onNodeWithContentDescription(LinDoReaderCopy.MORE_ACTIONS_DESC.text).performClick() }
+                waitForIdle()
+                onNodeWithTag("topic_reader_more_menu_flow").assertExists()
+                onNodeWithTag("immersive_reader_trigger").assertExists()
+                onNodeWithTag("post_copy_btn_1").assertExists()
+                onNodeWithTag("post_like_btn_1").assertExists()
+
+                // 2. Enter immersive mode -> auto-collapses feed pane and hides floor footer bar
+                edt { onNodeWithTag("immersive_reader_trigger").performClick() }
+                waitForIdle()
+                assertEquals(true, feedCollapsed, "entering immersive mode should auto-collapse split feed pane")
+                onNodeWithTag("immersive_reader_active_bar").assertExists()
+                onAllNodesWithTag("post_like_btn_1").assertCountEquals(0)
+                onAllNodesWithTag("post_copy_btn_1").assertCountEquals(0)
+
+                // 3. Exit immersive mode -> restores feed pane and floor actions
+                edt { onNodeWithTag("immersive_reader_exit_btn").performClick() }
+                waitForIdle()
+                assertEquals(false, feedCollapsed, "exiting immersive mode should restore split feed pane")
+                onNodeWithTag("post_copy_btn_1").assertExists()
+                onNodeWithTag("post_like_btn_1").assertExists()
+            } finally {
+                isAndroidRuntimeOverrideForTest = prevRuntime
+            }
+        }
 }

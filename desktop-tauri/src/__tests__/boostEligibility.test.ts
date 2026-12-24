@@ -334,7 +334,7 @@ describe("Boost eligibility & max-limit hiding", () => {
     const post = makePost({ id: 41, canBoost: true });
     vi.mocked(togglePostReaction).mockResolvedValueOnce({ ...post, currentUserReaction: "bili_057" });
     const { root } = mountPane(makeDetail([post]));
-    const buttons = () => Array.from(container.querySelectorAll("button"));
+    const buttons = () => Array.from(document.body.querySelectorAll("button"));
     const click = async (btn?: HTMLButtonElement) => {
       expect(btn).toBeDefined();
       await act(async () => btn!.click());

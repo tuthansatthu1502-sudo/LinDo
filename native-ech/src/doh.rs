@@ -35,6 +35,17 @@ pub const CURATED_CF_IPS: &[Ipv4Addr] = &[
 ];
 
 pub const DEGRADED_STICKY_IP_TTL: Duration = Duration::from_secs(120);
+/// Hard cap on how long an expired ECH bootstrap (config + sticky IP) may still be served while a
+/// background refresh retries. A stale ECHConfig is self-correcting: Cloudflare keeps older keys
+/// for a while and otherwise answers with authenticated `retry_configs` (`ECH_REJECTED`).
+pub const ECH_CACHE_MAX_STALE: Duration = Duration::from_secs(24 * 60 * 60);
+/// Minimum spacing between background ECH bootstrap refresh attempts, so a DoH outage while
+/// serving stale data does not turn every forum request into a fresh DoH fan-out.
+const ECH_BACKGROUND_REFRESH_MIN_INTERVAL: Duration = Duration::from_secs(15);
+/// Cache lifetime for a Cloudflare-zone tunnel answer whose plain-SNI TLS probes all failed.
+/// Re-probing every 15 s fired six non-browser ClientHellos at the very endpoint the WebView's
+/// Turnstile was trying to reach; failed tunnels still rotate/evict via `rotate_host_cache_ip`.
+const UNVERIFIED_CF_HOST_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 pub const CHALLENGE_DEGRADED_STICKY_IP_TTL: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Clone, Copy)]
@@ -130,6 +141,37 @@ pub struct DohResolver {
     last_sticky_ip: Mutex<Option<(u64, Ipv4Addr)>>,
     avoid_sticky_ip: Mutex<Option<Ipv4Addr>>,
     degraded_ips: Mutex<HashMap<Ipv4Addr, Instant>>,
+    /// Single-flight guard + throttle for stale-while-revalidate refreshes of `ech_cache`.
+    background_refresh: Mutex<BackgroundRefreshState>,
+}
+
+#[derive(Default)]
+struct BackgroundRefreshState {
+    in_flight: bool,
+    last_started: Option<Instant>,
+}
+
+/// How a cached `EchBootstrap` may be used right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EchCacheUse {
+    Fresh,
+    /// Past its DNS TTL but within `ECH_CACHE_MAX_STALE`: serve it and refresh in background.
+    Stale,
+    Unusable,
+}
+
+fn classify_ech_cache(cached: &EchBootstrap, cur_gen: u64) -> EchCacheUse {
+    if cached.network_gen != cur_gen || cached.ech_config_list.is_empty() {
+        return EchCacheUse::Unusable;
+    }
+    let age = cached.fetched_at.elapsed();
+    if age < cached.ttl {
+        EchCacheUse::Fresh
+    } else if age < ECH_CACHE_MAX_STALE {
+        EchCacheUse::Stale
+    } else {
+        EchCacheUse::Unusable
+    }
 }
 
 impl DohResolver {
@@ -156,6 +198,7 @@ impl DohResolver {
             last_sticky_ip: Mutex::new(None),
             avoid_sticky_ip: Mutex::new(None),
             degraded_ips: Mutex::new(HashMap::new()),
+            background_refresh: Mutex::new(BackgroundRefreshState::default()),
         }))
     }
 
@@ -174,15 +217,32 @@ impl DohResolver {
     /// Returns cached `(ech_config_list, sticky_ip)` or resolves `cloudflare-ech.com`
     /// over direct-IP DoH (`223.5.5.5` / `1.12.12.12`) bound to the physical network and pins a
     /// fast reachable Cloudflare Anycast IP for the current `network_gen`.
-    pub async fn get_ech_and_sticky_ip(&self) -> Result<(Vec<u8>, Ipv4Addr), String> {
+    ///
+    /// Stale-while-revalidate: once the DNS TTL has passed, the last good bootstrap for this
+    /// `network_gen` keeps being served immediately (up to `ECH_CACHE_MAX_STALE`) while a single
+    /// background task refreshes it, so a momentary DoH outage at expiry never blocks new forum
+    /// connections (or the per-host connect lock held by callers). Only a missing / foreign-network
+    /// / over-age entry makes the caller wait for DoH.
+    pub async fn get_ech_and_sticky_ip(self: &Arc<Self>) -> Result<(Vec<u8>, Ipv4Addr), String> {
         let cur_gen = net_bind::network_gen();
-        if let Some(ref cached) = *self.ech_cache.lock() {
-            if cached.network_gen == cur_gen
-                && cached.fetched_at.elapsed() < cached.ttl
-                && !cached.ech_config_list.is_empty()
-            {
-                return Ok((cached.ech_config_list.clone(), cached.sticky_ip));
+        let stale_hit = {
+            let guard = self.ech_cache.lock();
+            match guard.as_ref() {
+                Some(cached) => match classify_ech_cache(cached, cur_gen) {
+                    EchCacheUse::Fresh => {
+                        return Ok((cached.ech_config_list.clone(), cached.sticky_ip));
+                    }
+                    EchCacheUse::Stale => {
+                        Some((cached.ech_config_list.clone(), cached.sticky_ip))
+                    }
+                    EchCacheUse::Unusable => None,
+                },
+                None => None,
             }
+        };
+        if let Some(hit) = stale_hit {
+            self.spawn_background_refresh(cur_gen);
+            return Ok(hit);
         }
 
         let requested_at = Instant::now();
@@ -191,10 +251,7 @@ impl DohResolver {
             return Err("network changed while waiting for DoH bootstrap".into());
         }
         if let Some(ref cached) = *self.ech_cache.lock() {
-            if cached.network_gen == cur_gen
-                && cached.fetched_at.elapsed() < cached.ttl
-                && !cached.ech_config_list.is_empty()
-            {
+            if classify_ech_cache(cached, cur_gen) != EchCacheUse::Unusable {
                 return Ok((cached.ech_config_list.clone(), cached.sticky_ip));
             }
         }
@@ -214,6 +271,51 @@ impl DohResolver {
             error: error.clone(),
         });
         result
+    }
+
+    /// Starts at most one background bootstrap refresh at a time (and not more often than
+    /// `ECH_BACKGROUND_REFRESH_MIN_INTERVAL`). A failed refresh leaves the stale entry in place.
+    fn spawn_background_refresh(self: &Arc<Self>, cur_gen: u64) {
+        {
+            let mut state = self.background_refresh.lock();
+            if state.in_flight
+                || state
+                    .last_started
+                    .is_some_and(|at| at.elapsed() < ECH_BACKGROUND_REFRESH_MIN_INTERVAL)
+            {
+                return;
+            }
+            state.in_flight = true;
+            state.last_started = Some(Instant::now());
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            self.background_refresh.lock().in_flight = false;
+            return;
+        };
+        let this = Arc::clone(self);
+        rt.spawn(async move {
+            // Clears `in_flight` even if the task is cancelled (runtime shutdown).
+            struct InFlightReset(Arc<DohResolver>);
+            impl Drop for InFlightReset {
+                fn drop(&mut self) {
+                    self.0.background_refresh.lock().in_flight = false;
+                }
+            }
+            let _reset = InFlightReset(Arc::clone(&this));
+            // Shares `bootstrap_flight` with blocking callers so the two never run concurrently.
+            let _flight = this.bootstrap_flight.lock().await;
+            if net_bind::network_gen() != cur_gen {
+                return;
+            }
+            let still_stale = this
+                .ech_cache
+                .lock()
+                .as_ref()
+                .is_some_and(|cached| classify_ech_cache(cached, cur_gen) == EchCacheUse::Stale);
+            if still_stale {
+                let _ = this.resolve_bootstrap(cur_gen).await;
+            }
+        });
     }
 
     async fn resolve_bootstrap(&self, cur_gen: u64) -> Result<(Vec<u8>, Ipv4Addr), String> {
@@ -268,7 +370,18 @@ impl DohResolver {
             &healthy_candidates[..]
         };
 
-        let sticky_ip = race_fastest_cf_ip(race_pool).await.unwrap_or(race_pool[0]);
+        // A refresh must not re-pick the edge by whichever SYN-ACK happened to win this time:
+        // keep the current sticky IP while it is healthy and still a candidate, race otherwise.
+        let previous_sticky = self
+            .ech_cache
+            .lock()
+            .as_ref()
+            .filter(|cached| cached.network_gen == cur_gen)
+            .map(|cached| cached.sticky_ip);
+        let sticky_ip = match keep_previous_sticky_ip(previous_sticky, &candidates, &degraded_snapshot) {
+            Some(prev) => prev,
+            None => race_fastest_cf_ip(race_pool).await.unwrap_or(race_pool[0]),
+        };
         let ttl_secs = https.min_ttl_secs.clamp(60, 600);
         let mut guard = self.ech_cache.lock();
         if net_bind::network_gen() != cur_gen {
@@ -363,7 +476,7 @@ impl DohResolver {
     ) -> Option<Ipv4Addr> {
         let mut guard = self.ech_cache.lock();
         let cached = guard.as_mut()?;
-        if cached.ech_config_list.is_empty() || cached.fetched_at.elapsed() >= cached.ttl {
+        if cached.ech_config_list.is_empty() || cached.fetched_at.elapsed() >= ECH_CACHE_MAX_STALE {
             return None;
         }
         let prev = cached.sticky_ip;
@@ -377,13 +490,15 @@ impl DohResolver {
 
     /// Re-races candidate Cloudflare Anycast IPs (excluding degraded IPs whenever healthy
     /// candidates remain) or re-bootstraps DoH ECH config for the current `network_gen`.
-    pub async fn refresh_sticky_ip_after_rotation(&self) {
+    pub async fn refresh_sticky_ip_after_rotation(self: &Arc<Self>) {
         let target_gen = net_bind::network_gen();
         let degraded = self.snapshot_active_degraded_ips();
         let race_candidates = {
             let mut guard = self.ech_cache.lock();
             if let Some(ref mut cached) = *guard {
-                if !cached.ech_config_list.is_empty() && cached.fetched_at.elapsed() < cached.ttl {
+                if !cached.ech_config_list.is_empty()
+                    && cached.fetched_at.elapsed() < ECH_CACHE_MAX_STALE
+                {
                     if cached.network_gen != target_gen {
                         let _ = rotate_cached_sticky_ip(cached, &degraded);
                         cached.network_gen = target_gen;
@@ -464,17 +579,53 @@ impl DohResolver {
             })
     }
 
-    /// Promotes a faster backup Cloudflare Anycast IP to `sticky_ip` when a hedged backup handshake wins.
-    pub async fn promote_sticky_ip(&self, winner_ip: Ipv4Addr) {
+    /// Promotes a backup Cloudflare Anycast IP to `sticky_ip` after the hedged primary
+    /// `failed_primary` actually failed (error/timeout). A primary that was merely slower than the
+    /// backup is not a failure and must not be degraded. No-op when `sticky_ip` already moved off
+    /// `failed_primary` (another rotation won), so late verifications never clobber newer choices.
+    pub async fn promote_sticky_ip(&self, failed_primary: Ipv4Addr, winner_ip: Ipv4Addr) {
         let mut guard = self.ech_cache.lock();
         if let Some(ref mut cached) = *guard {
             let prev = cached.sticky_ip;
-            if prev != winner_ip {
+            if prev == failed_primary && prev != winner_ip {
                 self.mark_sticky_ip_degraded(prev);
                 cached.sticky_ip = winner_ip;
                 *self.last_sticky_ip.lock() = Some((cached.network_gen, winner_ip));
             }
         }
+    }
+
+    /// Whether `ip` is currently in the degraded set (pooled sessions to it should not be reused).
+    pub fn is_ip_degraded(&self, ip: Ipv4Addr) -> bool {
+        self.degraded_ips
+            .lock()
+            .get(&ip)
+            .is_some_and(|expires_at| *expires_at > Instant::now())
+    }
+
+    /// Rotates the current-network sticky IP away from the active edge (degrading it for `ttl`)
+    /// WITHOUT touching `NETWORK_GEN`: an edge rotation is not a network change and must not abort
+    /// unrelated in-flight handshakes, DoH lookups or Turnstile tunnel resolution.
+    /// Returns `(rotated_away_ip, new_sticky_ip)`.
+    pub fn rotate_current_sticky_ip_with_ttl_sync(
+        &self,
+        ttl: Duration,
+    ) -> Option<(Ipv4Addr, Ipv4Addr)> {
+        let cur_gen = net_bind::network_gen();
+        let mut guard = self.ech_cache.lock();
+        let cached = guard.as_mut()?;
+        if cached.network_gen != cur_gen
+            || cached.ech_config_list.is_empty()
+            || cached.fetched_at.elapsed() >= ECH_CACHE_MAX_STALE
+        {
+            return None;
+        }
+        let prev = cached.sticky_ip;
+        self.mark_sticky_ip_degraded_with_ttl(prev, ttl);
+        let degraded = self.snapshot_active_degraded_ips();
+        let next = rotate_cached_sticky_ip(cached, &degraded)?;
+        *self.last_sticky_ip.lock() = Some((cur_gen, next));
+        Some((prev, next))
     }
 
     pub async fn rotate_sticky_ip(&self, failed_ip: Ipv4Addr) -> Option<Ipv4Addr> {
@@ -671,7 +822,9 @@ impl DohResolver {
             let cache_ttl = if verified_any {
                 Duration::from_secs(min_ttl_secs.clamp(60, 600) as u64)
             } else {
-                Duration::from_secs(15)
+                // Negative probe result: keep the TCP-ordered answer (per-host single-flight via
+                // `host_flight_lock`) instead of re-probing every 15 s; see the constant's docs.
+                UNVERIFIED_CF_HOST_CACHE_TTL
             };
             (verified_ips, cache_ttl)
         } else {
@@ -735,6 +888,23 @@ impl DohResolver {
             fetched_at: Instant::now(),
             ttl: Duration::from_secs(300),
         });
+    }
+
+    /// Moves the cached bootstrap's `fetched_at` `age` into the past. Returns `false` when the
+    /// monotonic clock cannot represent that instant (very short uptime).
+    #[cfg(test)]
+    pub fn backdate_ech_cache_for_test(&self, age: Duration) -> bool {
+        let mut guard = self.ech_cache.lock();
+        let Some(cached) = guard.as_mut() else {
+            return false;
+        };
+        match Instant::now().checked_sub(age) {
+            Some(at) => {
+                cached.fetched_at = at;
+                true
+            }
+            None => false,
+        }
     }
 
     // HTTPS records can contain just hints or just ECH. Only cancel the other
@@ -1223,6 +1393,16 @@ pub(crate) fn order_candidates_by_diversity(
     ordered
 }
 
+/// Returns the previous sticky IP when a bootstrap refresh may keep it: it is still among the
+/// fresh candidates and is not currently degraded.
+fn keep_previous_sticky_ip(
+    previous: Option<Ipv4Addr>,
+    candidates: &[Ipv4Addr],
+    degraded: &HashMap<Ipv4Addr, Instant>,
+) -> Option<Ipv4Addr> {
+    previous.filter(|ip| candidates.contains(ip) && !degraded.contains_key(ip))
+}
+
 fn rotate_cached_sticky_ip(
     cached: &mut EchBootstrap,
     degraded: &HashMap<Ipv4Addr, Instant>,
@@ -1615,6 +1795,53 @@ mod resolver_tests {
         assert!(!fallback_verified);
         assert_eq!(fallback, vec![tcp_only_addr]);
         tcp_only_task.abort();
+    }
+
+    #[test]
+    fn ech_cache_classification_serves_stale_within_cap_only_on_same_network() {
+        let mk = |age: Duration, network_gen: u64, list: Vec<u8>| EchBootstrap {
+            ech_config_list: list,
+            sticky_ip: Ipv4Addr::new(104, 18, 10, 118),
+            candidates: vec![Ipv4Addr::new(104, 18, 10, 118)],
+            network_gen,
+            fetched_at: Instant::now().checked_sub(age).unwrap_or_else(Instant::now),
+            ttl: Duration::from_secs(300),
+        };
+        assert_eq!(classify_ech_cache(&mk(Duration::ZERO, 7, vec![1]), 7), EchCacheUse::Fresh);
+        if Instant::now().checked_sub(Duration::from_secs(301)).is_some() {
+            assert_eq!(
+                classify_ech_cache(&mk(Duration::from_secs(301), 7, vec![1]), 7),
+                EchCacheUse::Stale
+            );
+        }
+        if Instant::now().checked_sub(ECH_CACHE_MAX_STALE).is_some() {
+            assert_eq!(
+                classify_ech_cache(&mk(ECH_CACHE_MAX_STALE, 7, vec![1]), 7),
+                EchCacheUse::Unusable
+            );
+        }
+        // Another network generation or an empty config is never served, stale or not.
+        assert_eq!(classify_ech_cache(&mk(Duration::ZERO, 6, vec![1]), 7), EchCacheUse::Unusable);
+        assert_eq!(classify_ech_cache(&mk(Duration::ZERO, 7, Vec::new()), 7), EchCacheUse::Unusable);
+    }
+
+    #[test]
+    fn bootstrap_refresh_keeps_healthy_sticky_ip_still_in_answer_set() {
+        let a = Ipv4Addr::new(104, 18, 10, 118);
+        let b = Ipv4Addr::new(172, 66, 166, 61);
+        let gone = Ipv4Addr::new(104, 20, 16, 234);
+        let none = HashMap::new();
+        assert_eq!(keep_previous_sticky_ip(Some(a), &[b, a], &none), Some(a));
+        assert_eq!(keep_previous_sticky_ip(Some(gone), &[a, b], &none), None);
+        assert_eq!(keep_previous_sticky_ip(None, &[a, b], &none), None);
+        let mut degraded = HashMap::new();
+        degraded.insert(a, Instant::now() + Duration::from_secs(60));
+        assert_eq!(keep_previous_sticky_ip(Some(a), &[a, b], &degraded), None);
+    }
+
+    #[test]
+    fn unverified_cloudflare_probe_cache_outlives_old_15s_window() {
+        assert!(UNVERIFIED_CF_HOST_CACHE_TTL >= Duration::from_secs(5 * 60));
     }
 
     #[test]

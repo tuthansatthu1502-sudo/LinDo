@@ -100,6 +100,8 @@ class AndroidCommunityCustomizationPersistenceTest {
             ),
             CommunityCustomization.preferences.navOrder
         )
+        assertEquals(true, CommunityCustomization.preferences.quickImmersiveReader)
+        assertEquals(false, CommunityCustomization.preferences.defaultImmersiveReader)
     }
 
     @Test
@@ -140,7 +142,9 @@ class AndroidCommunityCustomizationPersistenceTest {
             openExternalLinksInAppTab = false,
             lockPhonePortrait = true,
             pendingFeedNewTopicsOnly = true,
-            colorSchemePreset = LinDoColorSchemePreset.LINUXDO_WEB
+            colorSchemePreset = LinDoColorSchemePreset.LINUXDO_WEB,
+            quickImmersiveReader = false,
+            defaultImmersiveReader = true
         )
 
         persistAndroidCommunityCustomization(prefs, persistedInput)
@@ -163,6 +167,8 @@ class AndroidCommunityCustomizationPersistenceTest {
         assertEquals(true, prefs.getBoolean("ui_lock_phone_portrait", false))
         assertEquals(true, prefs.getBoolean("ui_pending_feed_new_topics_only", false))
         assertEquals("linuxdo_web", prefs.getString("ui_color_scheme_preset", null))
+        assertEquals(false, prefs.getBoolean("ui_quick_immersive_reader", true))
+        assertEquals(true, prefs.getBoolean("ui_default_immersive_reader", false))
 
         // Reset in-memory state to defaults, then verify restore normalizes mobile keepOpenTopics to false
         CommunityCustomization.restore(false, false, null, false, true, null, false)

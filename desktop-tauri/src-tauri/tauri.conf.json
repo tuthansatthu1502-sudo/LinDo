@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Lindo",
-  "version": "1.1.74",
+  "version": "1.1.76",
   "identifier": "do.linux.lindo",
   "build": {
     "frontendDist": "../dist",
@@ -52,6 +52,10 @@
     "windows": {
       "wix": {
         "upgradeCode": "9a4e7c31-62b8-4d95-b7f2-8c1e3409a520"
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese", "English"]
       }
     },
     "linux": {

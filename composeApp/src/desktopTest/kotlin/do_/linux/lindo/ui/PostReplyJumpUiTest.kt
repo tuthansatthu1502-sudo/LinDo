@@ -1196,4 +1196,107 @@ class PostReplyJumpUiTest {
             )
         }
     }
+
+    @Test
+    fun nonFlatInlineChildReplySupportsMoreMenuAndDelete() {
+        val prevPrefs = CommunityCustomization.preferences
+        CommunityCustomization.update(
+            prevPrefs.copy(
+                flatPostStreamLayout = false,
+                expandFloorRepliesByDefault = true
+            )
+        )
+        try {
+            val topicId = 9199
+            val summary = makeSummary(topicId, "非平铺嵌套回复菜单与删除回归", postsCount = 3)
+            val initialDetail = TopicDetailModel(
+                id = topicId,
+                title = summary.title,
+                categoryName = summary.categoryName,
+                postsCount = 3,
+                highestPostNumber = 3,
+                posts = listOf(
+                    makePost(topicId = topicId, id = 1001, postNumber = 1, username = "alice", body = "主楼内容"),
+                    makePost(topicId = topicId, id = 1002, postNumber = 2, username = "bob", body = "二楼提问", replyCount = 1),
+                    makePost(
+                        topicId = topicId,
+                        id = 1003,
+                        postNumber = 3,
+                        username = "jedilus",
+                        body = "我的嵌套回复内容",
+                        replyToPostNumber = 2,
+                        replyCount = 0
+                    ).copy(userId = 88, canEdit = true, canDelete = true)
+                ),
+                streamIds = listOf(1001, 1002, 1003),
+                originalPosterUsername = "alice"
+            )
+            var detailState by mutableStateOf(initialDetail)
+            val deletedUrls = mutableListOf<String>()
+            UserApiKeyAuthManager.webViewHttpExecutor = { url, method, _, _ ->
+                if (method.equals("DELETE", ignoreCase = true) && url.contains("/posts/1003.json")) {
+                    deletedUrls += url
+                    200 to "{}"
+                } else {
+                    200 to "{}"
+                }
+            }
+
+            runDesktopComposeUiTest(width = 720, height = 900) {
+                setContent {
+                    val palette = buildLinDoPalette(isDark = false, option = BrandThemeOption.OFFICIAL_GOLD)
+                    CompositionLocalProvider(
+                        LocalPalette provides palette,
+                        LocalLinDoDarkTheme provides false,
+                        LocalLinDoAnimations provides false,
+                        LocalCurrentAccountUsername provides "jedilus"
+                    ) {
+                        MaterialTheme {
+                            CommunityTopicReaderPane(
+                                summary = summary,
+                                detail = detailState,
+                                isLoading = false,
+                                enableAnimations = false,
+                                showBackButton = false,
+                                onBack = {},
+                                onRefresh = {},
+                                onDetailUpdated = { detailState = it },
+                                onInspectBadge = {},
+                                onInspectUser = {},
+                                onRequestLogin = {},
+                                pauseLiveUpdates = true
+                            )
+                        }
+                    }
+                }
+
+                // In non-flat mode, #3 is deduplicated into #2's inline thread and exposes its own more button
+                waitUntil(timeoutMillis = 5_000L) {
+                    edt { onAllNodesWithTag("child_reply_more_btn_1003").fetchSemanticsNodes().isNotEmpty() }
+                }
+                assertEquals(0, edt { onAllNodesWithTag("post_floor_card_3").fetchSemanticsNodes().size })
+
+                edt { onNodeWithTag("child_reply_more_btn_1003").performClick() }
+                waitUntil(timeoutMillis = 5_000L) {
+                    edt { onAllNodesWithTag("child_reply_delete_1003").fetchSemanticsNodes().isNotEmpty() }
+                }
+                assertTrue(edt { onAllNodesWithTag("child_reply_edit_1003").fetchSemanticsNodes().isNotEmpty() })
+
+                edt { onNodeWithTag("child_reply_delete_1003").performClick() }
+                waitUntil(timeoutMillis = 5_000L) {
+                    edt { onAllNodesWithText("删除").fetchSemanticsNodes().isNotEmpty() }
+                }
+                edt { onNodeWithText("删除").performClick() }
+
+                waitUntil(timeoutMillis = 5_000L) {
+                    deletedUrls.isNotEmpty() && detailState.posts.none { it.id == 1003 }
+                }
+                assertEquals(1, deletedUrls.size)
+                assertEquals(0, detailState.posts.first { it.id == 1002 }.replyCount)
+                assertEquals(0, edt { onAllNodesWithTag("inline_reply_item_1003").fetchSemanticsNodes().size })
+            }
+        } finally {
+            CommunityCustomization.update(prevPrefs)
+        }
+    }
 }

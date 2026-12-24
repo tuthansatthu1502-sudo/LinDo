@@ -579,6 +579,8 @@ describe("P1-2: Real dwell-time ScreenTrack engine & official Discourse headers"
     invokeMock.mockResolvedValueOnce({ ...jsonResponse({}, 429), rateLimitedMs: 8000, isChallenge: true });
     expect(await sendTopicTimingsBatch(batch)).toEqual({ deferMs: 8000, local: false });
     invokeMock.mockResolvedValueOnce({ ...jsonResponse({}, 403), isChallenge: true });
+    expect(await sendTopicTimingsBatch(batch)).toEqual({ deferMs: 90_000, local: true });
+    invokeMock.mockResolvedValueOnce({ ...jsonResponse({}, 403), isChallenge: false });
     expect(await sendTopicTimingsBatch(batch)).toBe("drop");
   });
 
@@ -2023,5 +2025,133 @@ describe("Composer Link Picker default tab (引用社区帖子 default + recents
     expect(resolveConnectQuickChipLabel(3)).toBe("Connect");
     expect(resolveConnectQuickChipLabel(null)).toBe("Connect");
     expect(resolveConnectQuickChipLabel(undefined)).toBe("Connect");
+  });
+
+  it("flushes active dwell before account switch, isolates per-account read sets, restores in one write, and prevents logout resurrection", async () => {
+    const store = new Map<string, string>();
+    let setItemCalls = 0;
+    const origStorage = globalThis.localStorage;
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          setItemCalls += 1;
+          store.set(k, v);
+        },
+        removeItem: (k: string) => {
+          store.delete(k);
+        },
+      },
+    });
+    try {
+      let now = 500_000;
+      const sent: TimingBatchPayload[] = [];
+      const ctrl = new ScreenTrackController({
+        now: () => now,
+        sendBatch: async (payload) => {
+          sent.push(payload);
+          return "ok";
+        },
+      });
+
+      // Seed bob's 3 persisted batches before switching
+      store.set(
+        "lindo_pending_timings_v1:bob",
+        JSON.stringify({
+          version: 1,
+          owner: "bob",
+          batches: [
+            { topicId: 801, topicTimeMs: 2_000, timings: { "1": 2_000 } },
+            { topicId: 802, topicTimeMs: 3_000, timings: { "1": 3_000 } },
+            { topicId: 803, topicTimeMs: 4_000, timings: { "2": 4_000 } },
+          ],
+        })
+      );
+
+      // Alice opens topic 900, flushes floor #1, then accumulates un-flushed dwell on floor #2 inside the 6s rush gap
+      ctrl.setAccountScope("alice");
+      ctrl.onTopicEntered(900, [1], 0, now);
+      now += 1_500;
+      ctrl.tick(now);
+      await flushPromises();
+      expect(sent).toHaveLength(1);
+
+      // Accumulate 2s on floor #2 (within 6s rush gap -> still in currentTimingsMs, not yet flushed)
+      ctrl.updateVisiblePosts([2], 0);
+      now += 2_000;
+      ctrl.tick(now);
+      expect(ctrl.getCurrentTimingsSnapshot()[2]).toBe(2_000);
+
+      // Switch to bob: must consolidate & persist alice's active dwell on floor #2, clear reportedReadPosts,
+      // and restore bob's 3 batches with a SINGLE localStorage.setItem write for bob!
+      setItemCalls = 0;
+      const restored = ctrl.setAccountScope("bob");
+      expect(restored).toBe(3);
+      expect(ctrl.getPendingQueueLength()).toBe(3);
+      // 1 write for alice's consolidated queue + 1 write for bob's restored queue = 2 total (NOT 1 + 3 = 4)
+      expect(setItemCalls).toBe(2);
+      const savedAlice = JSON.parse(store.get("lindo_pending_timings_v1:alice") || "{}");
+      expect(savedAlice.batches).toHaveLength(1);
+      expect(savedAlice.batches[0].topicId).toBe(900);
+      expect(savedAlice.batches[0].timings["2"]).toBe(2_000);
+
+      // Because reportedReadPosts was cleared on account switch, bob reading topic 900 floor #1 still triggers 1s rush!
+      ctrl.onTopicEntered(900, [1], 0, now);
+      await flushPromises();
+      const beforeBobRush = sent.length;
+      now += 1_500;
+      ctrl.tick(now);
+      await flushPromises();
+      expect(sent.length).toBeGreaterThan(beforeBobRush);
+
+      // clearPersistedAccount("bob") must detach accountOwnerKey so a late onTopicExited cannot resurrect storage!
+      ctrl.clearPersistedAccount("bob");
+      expect(store.has("lindo_pending_timings_v1:bob")).toBe(false);
+      expect(ctrl.getAccountScope()).toBeNull();
+      ctrl.onTopicEntered(901, [1], 0, now);
+      now += 2_000;
+      ctrl.tick(now);
+      await ctrl.onTopicExited(901, now);
+      expect(store.has("lindo_pending_timings_v1:bob")).toBe(false);
+    } finally {
+      Object.defineProperty(globalThis, "localStorage", { configurable: true, value: origStorage });
+    }
+  });
+
+  it("exercises ScreenTrackController autoDrain timer wakeups after postVerifyQuietMs and minSendIntervalMs", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-21T04:00:00Z"));
+      const sent: TimingBatchPayload[] = [];
+      const ctrl = new ScreenTrackController({
+        now: () => Date.now(),
+        autoDrain: true,
+        minSendIntervalMs: 1_500,
+        postVerifyQuietMs: 2_000,
+        sendBatch: async (payload) => {
+          sent.push(payload);
+          return "ok";
+        },
+      });
+
+      ctrl.pauseAndDropPending();
+      ctrl.onTopicEntered(950, [1], 0, Date.now());
+      ctrl.resumeAfterVerify(Date.now());
+      ctrl.recordManualTimings(950, [1], 1_200, Date.now());
+      ctrl.recordManualTimings(951, [1], 1_200, Date.now());
+      expect(sent).toHaveLength(0);
+
+      // Advance past postVerifyQuietMs (2_000ms + 25ms cushion) -> first batch drains
+      await vi.advanceTimersByTimeAsync(2_100);
+      expect(sent.map((s) => s.topicId)).toEqual([950]);
+
+      // Advance past minSendIntervalMs (1_500ms + 25ms cushion) -> second batch drains automatically
+      await vi.advanceTimersByTimeAsync(1_600);
+      expect(sent.map((s) => s.topicId)).toEqual([950, 951]);
+      expect(ctrl.getPendingQueueLength()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

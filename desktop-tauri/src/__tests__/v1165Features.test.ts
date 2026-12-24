@@ -25,6 +25,7 @@ import {
   buildTopicMarkdownDocument,
   buildTopicPrintHtml,
   cookedHtmlToMarkdown,
+  cookedHtmlToPlainText,
   formatExportFloorRangeSummary,
   printTopicDocument,
   resolvePostsForTopicExport,
@@ -1659,5 +1660,100 @@ describe("LD-029 & LD-072: New-Topics-Only Pending Filter & Direct Jump-to-Comme
     expect(html).not.toContain("sizes=");
     expect(html).not.toContain("example@2x.png");
     expect(html).not.toContain("<source");
+  });
+
+  it("beta.3: cookedHtmlToPlainText preserves CDN image URLs and strips quote avatars and markdown markers", () => {
+    const html = [
+      "<h2>标题</h2>",
+      '<p>正文 <strong>加粗</strong> 与 <code>cmd</code> <img class="emoji" src="/e.png" alt=":rocket:"></p>',
+      '<aside class="quote" data-username="alice" data-post="4"><div class="title"><img class="avatar" src="https://cdn.example/a.png">alice:</div><blockquote><p>引用句</p></blockquote></aside>',
+      '<div class="lightbox-wrapper"><a class="lightbox" href="https://cdn.ldstatic.com/uploads/full.png"><img src="https://cdn.ldstatic.com/uploads/thumb.png" data-full-src="https://cdn.ldstatic.com/uploads/cdn-full.png" alt="图"><div class="meta">full.png 100x100</div></a></div>',
+      '<p><a href="https://example.org/guide">阅读指南</a></p>',
+      "<pre><code>const x = 1;</code></pre>",
+      "<ul><li>甲</li><li>乙</li></ul>",
+    ].join("");
+    const plain = cookedHtmlToPlainText(html);
+    expect(plain).toContain("标题");
+    expect(plain).toContain("正文 加粗 与 cmd");
+    expect(plain).toContain("https://cdn.ldstatic.com/uploads/cdn-full.png");
+    expect(plain).not.toContain("https://cdn.example/a.png");
+    expect(plain).not.toContain("full.png 100x100");
+    expect(plain).toContain("@alice (#4):\n引用句");
+    expect(plain).toContain("阅读指南 (https://example.org/guide)");
+    expect(plain).toContain("const x = 1;");
+    expect(plain).not.toContain("```");
+    expect(plain).not.toContain("**");
+    expect(plain).toContain("- 甲\n- 乙");
+  });
+
+  it("beta.3: floor quick copy menu, multi-row more toolbar, and immersive feed auto-collapse work", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const onToggleFeedCollapse = vi.fn();
+    const posts = [
+      makePost(1, {
+        cookedHtml:
+          '<p>第一段内容</p><div class="lightbox-wrapper"><a class="lightbox" href="https://cdn.ldstatic.com/uploads/p1.png"><img src="https://cdn.ldstatic.com/uploads/p1-thumb.png" data-full-src="https://cdn.ldstatic.com/uploads/p1-cdn.png" alt="示例图"></a></div>',
+      }),
+      makePost(2, { cookedHtml: "<p>二楼回复</p>" }),
+    ];
+    const el = mount(
+      React.createElement(
+        TopicReaderPane,
+        baseReaderProps({
+          detail: makeDetail(posts),
+          feedCollapsed: false,
+          onToggleFeedCollapse,
+        })
+      )
+    );
+    await flush(2);
+
+    // 1. Floor quick-copy menu opens portaled to document.body with height: auto
+    const copyBtn = el.querySelector<HTMLButtonElement>('[data-post-copy-btn="1"]')!;
+    expect(copyBtn).not.toBeNull();
+    await act(async () => {
+      copyBtn.click();
+    });
+    const copyMenu = document.body.querySelector<HTMLElement>('[data-floor-copy-menu="1001"]')!;
+    expect(copyMenu).not.toBeNull();
+    expect(copyMenu.style.height).toBe("auto");
+    await act(async () => {
+      copyMenu.querySelector<HTMLButtonElement>('[data-testid="floor-copy-plain-btn"]')!.click();
+    });
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining("https://cdn.ldstatic.com/uploads/p1-cdn.png"));
+
+    await act(async () => {
+      copyBtn.click();
+    });
+    const copyMenu2 = document.body.querySelector<HTMLElement>('[data-floor-copy-menu="1001"]')!;
+    await act(async () => {
+      copyMenu2.querySelector<HTMLButtonElement>('[data-testid="floor-copy-markdown-btn"]')!.click();
+    });
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining("![示例图](https://cdn.ldstatic.com/uploads/p1-cdn.png)"));
+
+    // 2. More toolbar wraps with flex-wrap and no horizontal scroll clipping
+    const moreBtn = el.querySelector<HTMLButtonElement>('button[title="更多操作"]')!;
+    expect(moreBtn).not.toBeNull();
+    await act(async () => {
+      moreBtn.click();
+    });
+    const moreTrack = el.querySelector<HTMLElement>('[data-testid="reader-more-toolbar-track"]')!;
+    expect(moreTrack).not.toBeNull();
+    expect(moreTrack.className).toContain("flex-wrap");
+    expect(moreTrack.parentElement!.className).not.toContain("overflow-x-auto");
+
+    // 3. Immersive mode auto-collapses feed pane and hides floor actions bar
+    expect(el.querySelector('[data-floor-actions="1"]')).not.toBeNull();
+    const immBtn = el.querySelector<HTMLButtonElement>('[data-testid="reader-immersive-toggle"]')!;
+    await act(async () => {
+      immBtn.click();
+    });
+    await flush(2);
+    expect(onToggleFeedCollapse).toHaveBeenCalledTimes(1);
+    expect(el.querySelector('[data-floor-actions="1"]')).toBeNull();
   });
 });

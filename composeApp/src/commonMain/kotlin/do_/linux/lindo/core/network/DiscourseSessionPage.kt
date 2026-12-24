@@ -27,7 +27,8 @@ internal fun syncEnabledReactionsFromPreloadedData(data: JsonObject) {
 }
 
 internal fun readDiscourseSessionPage(status: Int, body: String): DiscourseSessionPage {
-    if (status != 200 || looksLikeCloudflareChallenge(body)) return DiscourseSessionPage.Unknown
+    // F2: a 200 page is a challenge only when cf-mitigated tagged; a real challenge page has no data-preloaded anyway.
+    if (status != 200 || looksLikeCloudflareChallengeResponse(status, body)) return DiscourseSessionPage.Unknown
     return runCatching {
         val doc = Jsoup.parse(body)
         val preload = doc.getElementById("data-preloaded") ?: return DiscourseSessionPage.Unknown

@@ -26,6 +26,15 @@ use crate::doh::DohResolver;
 use crate::net_bind;
 use crate::tls_upstream::{BoxRespBody, UpstreamPool};
 
+/// Strip transport-level downgrade/pinning headers (`Strict-Transport-Security`, `Alt-Svc`)
+/// before delivering a local TLS MITM response to WebKit / WebView so the embedded engine
+/// never persists HSTS entries (which trigger RFC 6797 `-1200` aborts against the local MITM
+/// CA on macOS WebKit) or HTTP/3 `Alt-Svc` bypass hints.
+pub(crate) fn sanitize_local_mitm_response_headers(headers: &mut http::HeaderMap) {
+    headers.remove(http::header::STRICT_TRANSPORT_SECURITY);
+    headers.remove(http::header::ALT_SVC);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UpstreamProxyScheme {
     Http,
@@ -741,14 +750,43 @@ impl GatewayServer {
         let epoch_clone = Arc::clone(&route_epoch);
 
         rt.spawn(async move {
+            // Bounded concurrency: each client holds one permit for its whole lifetime, so at the cap
+            // we simply stop calling accept() and let the kernel backlog absorb the burst instead of
+            // spawning unbounded tasks (each tunnel costs 2 fds; macOS GUI apps default to 256).
+            let permits = Arc::new(tokio::sync::Semaphore::new(MAX_ACTIVE_PROXY_CLIENTS));
+            let mut accept_backoff = ACCEPT_ERROR_BACKOFF_MIN;
             loop {
+                let permit = tokio::select! {
+                    _ = &mut rx => {
+                        break;
+                    }
+                    permit = Arc::clone(&permits).acquire_owned() => match permit {
+                        Ok(permit) => permit,
+                        Err(_) => break,
+                    },
+                };
                 tokio::select! {
                     _ = &mut rx => {
                         break;
                     }
                     accept_res = listener.accept() => {
-                        let Ok((client_stream, _peer)) = accept_res else {
-                            continue;
+                        let (client_stream, _peer) = match accept_res {
+                            Ok(pair) => {
+                                accept_backoff = ACCEPT_ERROR_BACKOFF_MIN;
+                                pair
+                            }
+                            Err(_) => {
+                                // EMFILE/ENFILE/ENOBUFS return immediately while the connection stays
+                                // queued; retrying at once would hot-spin a runtime worker. Back off
+                                // (50ms doubling to 1s) and keep listening for shutdown meanwhile.
+                                drop(permit);
+                                tokio::select! {
+                                    _ = &mut rx => break,
+                                    _ = tokio::time::sleep(accept_backoff) => {}
+                                }
+                                accept_backoff = next_accept_backoff(accept_backoff);
+                                continue;
+                            }
                         };
                         let _ = client_stream.set_nodelay(true);
                         let ca_req = Arc::clone(&ca_clone);
@@ -757,6 +795,7 @@ impl GatewayServer {
                         let mode_req = Arc::clone(&mode_clone);
                         let route_rx = epoch_clone.subscribe();
                         tokio::spawn(async move {
+                            let _permit = permit;
                             let _ = handle_proxy_client(
                                 client_stream,
                                 ca_req,
@@ -818,6 +857,17 @@ const PROXY_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_PROXY_LINE_BYTES: usize = 8192;
 const MAX_PROXY_HEADER_COUNT: usize = 128;
 const MAX_PROXY_TOTAL_HEADER_BYTES: usize = 65_536;
+/// Upper bound on concurrently served local proxy clients (tunnels + local MITM sessions).
+const MAX_ACTIVE_PROXY_CLIENTS: usize = 512;
+/// A client that CONNECTs to a forum host and never finishes the local TLS handshake must not pin
+/// a task, an fd and a client permit forever.
+const LOCAL_TLS_ACCEPT_TIMEOUT: Duration = Duration::from_secs(15);
+const ACCEPT_ERROR_BACKOFF_MIN: Duration = Duration::from_millis(50);
+const ACCEPT_ERROR_BACKOFF_MAX: Duration = Duration::from_secs(1);
+
+fn next_accept_backoff(current: Duration) -> Duration {
+    (current * 2).min(ACCEPT_ERROR_BACKOFF_MAX)
+}
 
 #[derive(Debug, PartialEq, Eq)]
 enum ProxyHeaderReadError {
@@ -1044,9 +1094,9 @@ async fn handle_proxy_client(
         let acceptor = acceptor_builder.build();
         let ssl = Ssl::new(acceptor.context()).map_err(|e| format!("server ssl new: {e}"))?;
         let mut tls = SslStream::new(ssl, client_stream).map_err(|e| format!("server wrap: {e}"))?;
-        Pin::new(&mut tls)
-            .accept()
+        timeout(LOCAL_TLS_ACCEPT_TIMEOUT, Pin::new(&mut tls).accept())
             .await
+            .map_err(|_| format!("local tls accept timeout ({host})"))?
             .map_err(|e| format!("local tls accept ({host}): {e}"))?;
 
         let host_arc: Arc<str> = Arc::from(host.as_str());
@@ -1077,7 +1127,10 @@ async fn handle_proxy_client(
                     crate::session_evidence::observe(sent, response.status().as_u16(), response.headers());
                 }
                 let res = match send_res {
-                    Ok(resp) => resp,
+                    Ok(mut resp) => {
+                        sanitize_local_mitm_response_headers(resp.headers_mut());
+                        resp
+                    }
                     Err(err_msg) => {
                         let body: BoxRespBody = Full::new(Bytes::from(err_msg))
                             .map_err(|never| match never {})
@@ -2100,12 +2153,30 @@ async fn race_tunnel_tcp_candidates(
     Err(last_err)
 }
 
+/// Hosts whose EchDirect tunnels must share the forum's egress path: the forum origins/CDNs
+/// themselves (non-443 ports reach the tunnel; 443 is MITM'd) and Cloudflare challenge/zone hosts
+/// (`challenges.cloudflare.com`, ...), so `cf_clearance` is minted for the same NIC + egress IP that
+/// carries the ECH forum traffic. Only these get physical-NIC binding under `bypass_vpn` and clean
+/// domestic DoH resolution.
+pub(crate) fn tunnel_requires_forum_egress(host: &str) -> bool {
+    let clean = normalize_host(host);
+    should_mitm_host(&clean) || crate::doh::is_cloudflare_zone_host(&clean)
+}
+
 async fn connect_tunnel_target(
     doh: &DohResolver,
     host: &str,
     port: u16,
 ) -> Result<Result<TcpStream, String>, String> {
     let bypass = net_bind::bypass_vpn();
+    // Third-party hosts (embeds, external images, pages opened in the in-app browser) have nothing
+    // to do with linux.do's clearance. Give them the OS route (unbound socket, so a VPN/TUN the user
+    // installed still carries them) and OS DNS, keeping Fake-IP (198.18.0.0/15) answers because the
+    // TUN / soft-router owns those flows. IP literals are left on the fail-closed path below: they
+    // cannot be classified, and a Fake-IP literal is meaningless outside the OS resolver anyway.
+    if host.parse::<IpAddr>().is_err() && !tunnel_requires_forum_egress(host) {
+        return Ok(connect_direct_tcp(host, port).await);
+    }
     if let Ok(ip) = host.parse::<IpAddr>() {
         if bypass && !ip.is_loopback() {
             if let IpAddr::V4(v4) = ip {
@@ -2237,6 +2308,48 @@ mod tests {
         assert!(host_matches_bypass("meta.linux.do", 443, &raw_upper));
         assert!(host_matches_bypass("fe80::1", 443, &raw_upper));
         assert!(host_matches_bypass("intranet", 80, &raw_upper));
+    }
+
+    #[test]
+    fn forum_egress_classification_covers_forum_and_cloudflare_challenge_hosts_only() {
+        for host in [
+            "linux.do",
+            "LINUX.DO.",
+            "connect.linux.do",
+            "cdn.ldstatic.com",
+            "ldstatic.com",
+            "idcflare.com",
+            "challenges.cloudflare.com",
+            "cloudflareinsights.com",
+            "static.cloudflareinsights.com",
+        ] {
+            assert!(tunnel_requires_forum_egress(host), "{host} must keep forum egress");
+        }
+        for host in [
+            "www.youtube.com",
+            "i.imgur.com",
+            "raw.githubusercontent.com",
+            "notlinux.do",
+            "linux.do.evil.example",
+            "cloudflare.com.evil.example",
+        ] {
+            assert!(!tunnel_requires_forum_egress(host), "{host} must use the OS route");
+        }
+    }
+
+    #[test]
+    fn accept_error_backoff_doubles_from_50ms_and_caps_at_1s() {
+        let mut d = ACCEPT_ERROR_BACKOFF_MIN;
+        let mut seen = vec![d];
+        for _ in 0..8 {
+            d = next_accept_backoff(d);
+            seen.push(d);
+        }
+        assert_eq!(seen[0], Duration::from_millis(50));
+        assert_eq!(seen[1], Duration::from_millis(100));
+        assert_eq!(seen[4], Duration::from_millis(800));
+        assert_eq!(seen[5], Duration::from_secs(1));
+        assert_eq!(*seen.last().unwrap(), Duration::from_secs(1));
     }
 
     #[test]

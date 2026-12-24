@@ -57,6 +57,7 @@ class PostFloorFooterNarrowUiTest {
             var dark by mutableStateOf(true)
             var style by mutableStateOf(LinDoVisualStyle.STANDARD)
             var expanded by mutableStateOf(false)
+            val copyFeedbacks = mutableListOf<String>()
 
             setContent {
                 val palette = buildLinDoPalette(isDark = dark, visualStyle = style)
@@ -94,7 +95,8 @@ class PostFloorFooterNarrowUiTest {
                                 onReplyFloor = {},
                                 onQuoteFloor = { _, _ -> },
                                 onEditPost = {},
-                                onDeletePost = {}
+                                onDeletePost = {},
+                                onCopyFeedback = { copyFeedbacks.add(it) }
                             )
                         }
                     }
@@ -108,7 +110,7 @@ class PostFloorFooterNarrowUiTest {
                 assertTrue(toggleNode.boundsInRoot.left >= 0f, "reply toggle left=${toggleNode.boundsInRoot.left}")
                 assertTrue(toggleNode.boundsInRoot.width >= 64f, "reply toggle must not be clipped: width=${toggleNode.boundsInRoot.width}")
 
-                for (tag in listOf("post_like_btn_2", "post_boost_btn_2", "post_more_btn_2", "post_reply_btn_2")) {
+                for (tag in listOf("post_like_btn_2", "post_boost_btn_2", "post_copy_btn_2", "post_more_btn_2", "post_reply_btn_2")) {
                     val btn = onNodeWithTag(tag).assertIsDisplayed().fetchSemanticsNode()
                     assertTrue(btn.boundsInRoot.width >= 44f && btn.boundsInRoot.height >= 44f, "$tag touch area=${btn.boundsInRoot}")
                     assertTrue(btn.boundsInRoot.right <= 360.5f, "$tag must stay inside 360dp viewport: ${btn.boundsInRoot}")
@@ -122,6 +124,20 @@ class PostFloorFooterNarrowUiTest {
             onNodeWithTag("post_child_replies_toggle_2").performClick()
             waitForIdle()
             assertTrue(expanded)
+
+            // Quick copy menu: plain text & markdown
+            onNodeWithTag("post_copy_btn_2").performClick()
+            waitForIdle()
+            onNodeWithTag("post_copy_menu_2").assertIsDisplayed()
+            onNodeWithTag("post_copy_plain_2").performClick()
+            waitForIdle()
+            assertTrue(copyFeedbacks.contains("已复制本楼纯文本"))
+
+            onNodeWithTag("post_copy_btn_2").performClick()
+            waitForIdle()
+            onNodeWithTag("post_copy_markdown_2").performClick()
+            waitForIdle()
+            assertTrue(copyFeedbacks.contains("已复制本楼 Markdown"))
 
             // 2. Light standard theme
             runOnIdle { dark = false }

@@ -185,8 +185,32 @@ object ScreenTrackEngine {
     private const val FLUSH_INTERVAL_MS = 60_000L
     private const val MIN_RUSH_FLUSH_GAP_MS = 6_000L
     private const val MAX_TOPIC_RETRIES = 3
+    internal const val MAX_PENDING_TOPICS = 200
     private const val MAX_TRACKED_READ_POSTS = 2_000
     private val BACKOFF_DELAYS_MS = longArrayOf(5_000L, 10_000L, 20_000L, 40_000L)
+    private val VERIFICATION_BLOCK_BACKOFF_MS = longArrayOf(90_000L, 90_000L, 90_000L, 180_000L, 360_000L, 600_000L)
+    private val persistJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    @Serializable
+    internal data class PersistedTimingBatchDto(
+        val topicId: Int,
+        val topicTimeMs: Int,
+        val timings: Map<Int, Int>,
+        val lastAccumulatedAtMs: Long = 0L
+    )
+
+    @Serializable
+    internal data class PersistedTimingQueueDto(
+        val version: Int = 1,
+        val owner: String,
+        val batches: List<PersistedTimingBatchDto>
+    )
+
+    var ownerUsernameProvider: (() -> String?)? = null
+    var onPersistPendingQueue: ((ownerKey: String, json: String?) -> Unit)? = null
+
+    internal fun verificationBlockDelayMsForStreak(streak: Int): Long =
+        VERIFICATION_BLOCK_BACKOFF_MS[(streak - 1).coerceIn(0, VERIFICATION_BLOCK_BACKOFF_MS.lastIndex)]
     private val lock = Any()
     private val flushSignal = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
 
@@ -278,6 +302,7 @@ object ScreenTrackEngine {
 
     private var onscreenPosts: Set<Int> = emptySet()
     private var consecutiveFailures: Int = 0
+    private var consecutiveVerificationBlocks: Int = 0
     private var blockSendingUntilEpochMs: Long = 0L
     private var lastPacedDispatchMs: Long? = null
 
@@ -474,11 +499,16 @@ object ScreenTrackEngine {
     /**
      * 每秒调用一次，累加当前屏幕可见楼层的阅读毫秒数；若达到上报条件，直接入队唤醒发送器（不做出队再回塞）
      */
-    fun tickAndEnqueue(nowMs: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {
-        if (accumulateTickAndCheckFlushLocked(nowMs)) {
-            return enqueueCurrentTopicTimingsLocked(nowMs)
+    fun tickAndEnqueue(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val enqueued = synchronized(lock) {
+            if (accumulateTickAndCheckFlushLocked(nowMs)) {
+                enqueueCurrentTopicTimingsLocked(nowMs)
+            } else {
+                false
+            }
         }
-        return false
+        if (enqueued) flushPendingPersist()
+        return enqueued
     }
 
     /**
@@ -496,8 +526,11 @@ object ScreenTrackEngine {
         flushCurrentTopicLocked(nowMs)
     }
 
-    internal fun enqueueCurrentTopic(nowMs: Long = System.currentTimeMillis()) = synchronized(lock) {
-        enqueueCurrentTopicTimingsLocked(nowMs)
+    internal fun enqueueCurrentTopic(nowMs: Long = System.currentTimeMillis()) {
+        val enqueued = synchronized(lock) {
+            enqueueCurrentTopicTimingsLocked(nowMs)
+        }
+        if (enqueued) flushPendingPersist()
     }
 
     private fun enqueueCurrentTopicTimingsLocked(nowMs: Long = System.currentTimeMillis()): Boolean {
@@ -536,8 +569,11 @@ object ScreenTrackEngine {
         return popNextSendableBatchLocked(nowMs)
     }
 
-    fun onTopicExited(topicId: Int, nowMs: Long = System.currentTimeMillis()) = synchronized(lock) {
-        onTopicExitedLocked(topicId, nowMs)
+    fun onTopicExited(topicId: Int, nowMs: Long = System.currentTimeMillis()) {
+        synchronized(lock) {
+            onTopicExitedLocked(topicId, nowMs)
+        }
+        flushPendingPersist()
     }
 
     private fun onTopicExitedLocked(topicId: Int, nowMs: Long) {
@@ -573,8 +609,11 @@ object ScreenTrackEngine {
         onscreenPosts = emptySet()
     }
 
-    fun consolidateBatch(topicId: Int, topicTimeMs: Int, timingsMs: Map<Int, Int>) = synchronized(lock) {
-        consolidateBatchLocked(topicId, topicTimeMs, timingsMs)
+    fun consolidateBatch(topicId: Int, topicTimeMs: Int, timingsMs: Map<Int, Int>) {
+        synchronized(lock) {
+            consolidateBatchLocked(topicId, topicTimeMs, timingsMs)
+        }
+        flushPendingPersist()
     }
 
     private fun consolidateBatchLocked(
@@ -596,6 +635,10 @@ object ScreenTrackEngine {
                 consolidatedQueue.add(existing)
             }
         } else {
+            if (consolidatedQueue.size >= MAX_PENDING_TOPICS) {
+                val dropped = consolidatedQueue.removeAt(0)
+                retryCounts.remove(dropped.topicId)
+            }
             consolidatedQueue.add(
                 ConsolidatedTimingBatch(
                     topicId = topicId,
@@ -652,78 +695,163 @@ object ScreenTrackEngine {
     fun clearSendBlock() = synchronized(lock) {
         blockSendingUntilEpochMs = 0L
         consecutiveFailures = 0
+        consecutiveVerificationBlocks = 0
     }
 
     /**
-     * Cloudflare 验证期间冻结并丢弃阻塞期未发出的旧 timings 批次（防止过盾瞬间齐射引发 429），
-     * 同时保留 `readPostsSet` 避免每秒 tick 误判未读触发风暴。
+     * Cloudflare 验证期间仅暂停发送阅读时长批次（保留并合并未确认队列，严禁丢弃 Connect 阅读数据），
+     * 恢复后通过静默窗口与 `readingTimingsMinSpacingMs` 节流平滑补发，同时保留 `readPostsSet` 避免每秒 tick 触发风暴。
      */
-    fun pauseAndDropForSiteVerification(nowMs: Long = System.currentTimeMillis()) = synchronized(lock) {
-        blockSendingUntilEpochMs = maxOf(blockSendingUntilEpochMs, nowMs + 90_000L)
+    fun pauseAndDropForSiteVerification(nowMs: Long = System.currentTimeMillis()) {
+        val enqueued = synchronized(lock) {
+            val didEnqueue = enqueueCurrentTopicTimingsLocked(nowMs)
+            blockSendingUntilEpochMs = maxOf(blockSendingUntilEpochMs, nowMs + 90_000L)
+            didEnqueue
+        }
+        if (enqueued) flushPendingPersist()
+    }
+
+    fun deferSendingAfterResume(
+        nowMs: Long = System.currentTimeMillis(),
+        delayMs: Long = 4_000L
+    ) = synchronized(lock) {
         if (consolidatedQueue.isNotEmpty()) {
-            consolidatedQueue.clear()
-            runUiSafeStateWrite {
-                pendingBatchesCount = 0
-            }
+            blockSendingUntilEpochMs = maxOf(blockSendingUntilEpochMs, nowMs + delayMs.coerceAtLeast(0L))
         }
     }
 
-    fun onBatchSendResult(batch: ConsolidatedTimingBatch, statusCode: Int?, nowMs: Long = System.currentTimeMillis()) = synchronized(lock) {
-        when (TimingBatchOutcome.classify(statusCode)) {
-            TimingBatchOutcome.CONFIRMED -> {
-                consecutiveFailures = 0
-                blockSendingUntilEpochMs = 0L
-                retryCounts.remove(batch.topicId)
-                var added = false
-                for (postNum in batch.timingsMs.keys) {
-                    if (addBoundedReadPostLocked(serverConfirmedReadPosts, batch.topicId to postNum)) {
-                        added = true
-                    }
+    private fun exportPendingQueueJsonLocked(owner: String): String? {
+        val cleanOwner = owner.trim().lowercase()
+        if (cleanOwner.isEmpty() || consolidatedQueue.isEmpty()) return null
+        val dto = PersistedTimingQueueDto(
+            version = 1,
+            owner = cleanOwner,
+            batches = consolidatedQueue.map { batch ->
+                PersistedTimingBatchDto(
+                    topicId = batch.topicId,
+                    topicTimeMs = batch.topicTimeMs.coerceAtLeast(100),
+                    timings = batch.timingsMs.filter { (k, v) -> k > 0 && v > 0 }
+                )
+            }.filter { it.topicId > 0 && it.timings.isNotEmpty() }
+        )
+        if (dto.batches.isEmpty()) return null
+        return runCatching { persistJson.encodeToString(dto) }.getOrNull()
+    }
+
+    fun exportPendingQueueJson(owner: String): String? = synchronized(lock) {
+        exportPendingQueueJsonLocked(owner)
+    }
+
+    fun restorePendingQueueJson(raw: String?, expectedOwner: String): Int {
+        val cleanExpected = expectedOwner.trim().lowercase()
+        if (raw.isNullOrBlank() || cleanExpected.isEmpty()) return 0
+        val dto = runCatching { persistJson.decodeFromString<PersistedTimingQueueDto>(raw) }.getOrNull() ?: return 0
+        if (!dto.owner.trim().equals(cleanExpected, ignoreCase = true)) return 0
+        var restored = 0
+        synchronized(lock) {
+            for (batch in dto.batches) {
+                if (batch.topicId <= 0 || batch.topicTimeMs <= 0 || batch.timings.isEmpty()) continue
+                val cleanTimings = batch.timings.filter { (k, v) -> k > 0 && v > 0 }
+                if (cleanTimings.isEmpty()) continue
+                consolidateBatchLocked(batch.topicId, batch.topicTimeMs, cleanTimings)
+                for (postNum in cleanTimings.keys) {
+                    addBoundedReadPostLocked(readPostsSet, batch.topicId to postNum)
                 }
-                if (added) {
-                    runUiSafeStateWrite {
-                        serverConfirmedReadVersion += 1L
-                    }
-                }
+                restored += 1
             }
-            TimingBatchOutcome.LOCALLY_DEFERRED -> {
-                // A gate closed between dequeue and dispatch. No packet left this client.
-                blockSendingUntilEpochMs = maxOf(blockSendingUntilEpochMs, nowMs + 1_000L)
-                consolidateBatchLocked(batch.topicId, batch.topicTimeMs, batch.timingsMs, moveToTail = true)
-            }
-            TimingBatchOutcome.SITE_VERIFICATION_BLOCKED -> {
-                // 遭遇 Cloudflare 站点验证挑战：挂起后台 timings 发送 90s（或直至用户完成验证手动恢复），
-                // 严禁清空 readPostsSet（否则每秒 tick 触发 hasUnreadRush 进入 1s 无限风暴）！
-                blockSendingUntilEpochMs = maxOf(blockSendingUntilEpochMs, nowMs + 90_000L)
-                consolidateBatchLocked(batch.topicId, batch.topicTimeMs, batch.timingsMs, moveToTail = true)
-            }
-            TimingBatchOutcome.PERMANENT_DROP -> {
-                retryCounts.remove(batch.topicId)
-                releaseUnconfirmedFloorTrackingLocked(batch)
-            }
-            TimingBatchOutcome.RETRYABLE_FAILURE -> {
-                if (!UserPresenceService.isForeground) {
-                    blockSendingUntilEpochMs = nowMs + 15_000L
-                    consolidateBatchLocked(batch.topicId, batch.topicTimeMs, batch.timingsMs, moveToTail = true)
-                } else {
-                    val retries = (retryCounts[batch.topicId] ?: 0) + 1
-                    if (retries >= MAX_TOPIC_RETRIES) {
-                        retryCounts.remove(batch.topicId)
-                        if (currentTopicId == batch.topicId) {
-                            blockSendingUntilEpochMs = maxOf(blockSendingUntilEpochMs, nowMs + 30_000L)
+        }
+        return restored
+    }
+
+    fun flushPendingPersist() {
+        val cb = onPersistPendingQueue ?: return
+        val owner = ownerUsernameProvider?.invoke()?.trim()?.takeIf { it.isNotEmpty() && it != "linuxdo_user" } ?: return
+        val payload = synchronized(lock) { exportPendingQueueJsonLocked(owner) }
+        cb(owner.lowercase(), payload)
+    }
+
+    fun clearPersistedQueueForAccount(owner: String?) {
+        val clean = owner?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it != "linuxdo_user" } ?: return
+        onPersistPendingQueue?.invoke(clean, null)
+    }
+
+    fun onBatchSendResult(batch: ConsolidatedTimingBatch, statusCode: Int?, nowMs: Long = System.currentTimeMillis()) {
+        val shouldPersist = synchronized(lock) {
+            when (TimingBatchOutcome.classify(statusCode)) {
+                TimingBatchOutcome.CONFIRMED -> {
+                    consecutiveFailures = 0
+                    consecutiveVerificationBlocks = 0
+                    blockSendingUntilEpochMs = 0L
+                    retryCounts.remove(batch.topicId)
+                    var added = false
+                    for (postNum in batch.timingsMs.keys) {
+                        if (addBoundedReadPostLocked(serverConfirmedReadPosts, batch.topicId to postNum)) {
+                            added = true
                         }
-                        releaseUnconfirmedFloorTrackingLocked(batch)
-                    } else {
-                        retryCounts[batch.topicId] = retries
-                        val delayIdx = consecutiveFailures.coerceIn(0, BACKOFF_DELAYS_MS.lastIndex)
-                        consecutiveFailures += 1
-                        blockSendingUntilEpochMs = nowMs + BACKOFF_DELAYS_MS[delayIdx]
-                        // 失败不丢数据：重新合并回队列尾部等待退避后重发（FIFO 不阻塞其他话题）
+                    }
+                    if (added) {
+                        runUiSafeStateWrite {
+                            serverConfirmedReadVersion += 1L
+                        }
+                    }
+                    true
+                }
+                TimingBatchOutcome.LOCALLY_DEFERRED -> {
+                    // A gate closed between dequeue and dispatch. No packet left this client.
+                    blockSendingUntilEpochMs = maxOf(blockSendingUntilEpochMs, nowMs + 1_000L)
+                    consolidateBatchLocked(batch.topicId, batch.topicTimeMs, batch.timingsMs, moveToTail = true)
+                    false
+                }
+                TimingBatchOutcome.SITE_VERIFICATION_BLOCKED -> {
+                    // 遭遇 Cloudflare 站点验证挑战：按指数退避（90s×3 -> 3m -> 6m -> 10m）挂起后台 timings 发送，
+                    // 严禁清空 readPostsSet（否则每秒 tick 触发 hasUnreadRush 进入 1s 无限风暴）！
+                    consecutiveVerificationBlocks += 1
+                    val blockDelayMs = verificationBlockDelayMsForStreak(consecutiveVerificationBlocks)
+                    blockSendingUntilEpochMs = maxOf(blockSendingUntilEpochMs, nowMs + blockDelayMs)
+                    consolidateBatchLocked(batch.topicId, batch.topicTimeMs, batch.timingsMs, moveToTail = true)
+                    true
+                }
+                TimingBatchOutcome.PERMANENT_DROP -> {
+                    retryCounts.remove(batch.topicId)
+                    releaseUnconfirmedFloorTrackingLocked(batch)
+                    true
+                }
+                TimingBatchOutcome.RETRYABLE_FAILURE -> {
+                    val isTransportOffline = statusCode == null || statusCode == 0
+                    if (!UserPresenceService.isForeground || isTransportOffline) {
+                        val delayMs = if (!UserPresenceService.isForeground) {
+                            15_000L
+                        } else {
+                            val delayIdx = consecutiveFailures.coerceIn(0, BACKOFF_DELAYS_MS.lastIndex)
+                            consecutiveFailures += 1
+                            BACKOFF_DELAYS_MS[delayIdx]
+                        }
+                        blockSendingUntilEpochMs = maxOf(blockSendingUntilEpochMs, nowMs + delayMs)
                         consolidateBatchLocked(batch.topicId, batch.topicTimeMs, batch.timingsMs, moveToTail = true)
+                        false
+                    } else {
+                        val retries = (retryCounts[batch.topicId] ?: 0) + 1
+                        if (retries >= MAX_TOPIC_RETRIES) {
+                            retryCounts.remove(batch.topicId)
+                            if (currentTopicId == batch.topicId) {
+                                blockSendingUntilEpochMs = maxOf(blockSendingUntilEpochMs, nowMs + 30_000L)
+                            }
+                            releaseUnconfirmedFloorTrackingLocked(batch)
+                            true
+                        } else {
+                            retryCounts[batch.topicId] = retries
+                            val delayIdx = consecutiveFailures.coerceIn(0, BACKOFF_DELAYS_MS.lastIndex)
+                            consecutiveFailures += 1
+                            blockSendingUntilEpochMs = nowMs + BACKOFF_DELAYS_MS[delayIdx]
+                            // 失败不丢数据：重新合并回队列尾部等待退避后重发（FIFO 不阻塞其他话题）
+                            consolidateBatchLocked(batch.topicId, batch.topicTimeMs, batch.timingsMs, moveToTail = true)
+                            false
+                        }
                     }
                 }
             }
         }
+        if (shouldPersist) flushPendingPersist()
     }
 
     private fun resetCurrentTopicStateLocked(nowMs: Long) {
@@ -764,6 +892,7 @@ object ScreenTrackEngine {
         onscreenPosts = emptySet()
         sessionReadingMilliseconds = 0L
         consecutiveFailures = 0
+        consecutiveVerificationBlocks = 0
         blockSendingUntilEpochMs = 0L
         lastPacedDispatchMs = null
         runUiSafeStateWrite {
@@ -799,6 +928,7 @@ object ScreenTrackEngine {
         onscreenPosts = emptySet()
         sessionReadingMilliseconds = 0L
         consecutiveFailures = 0
+        consecutiveVerificationBlocks = 0
         blockSendingUntilEpochMs = 0L
         lastPacedDispatchMs = null
         runUiSafeStateWrite {

@@ -317,13 +317,7 @@ function serializeList(listEl: Element, ordered: boolean, ctx: WalkContext): str
 
 function serializeLightboxAnchor(anchor: Element, ctx: WalkContext): string {
   const img = anchor.querySelector("img");
-  const rawHref =
-    anchor.getAttribute("href") ||
-    img?.getAttribute("data-full-src") ||
-    img?.getAttribute("data-canonical-src") ||
-    img?.getAttribute("src") ||
-    "";
-  const fullUrl = normalizeExportUrl(rawHref, ctx.baseOrigin);
+  const fullUrl = resolveFullPlainImageUrl(img, anchor, ctx.baseOrigin);
   if (!fullUrl) return "";
   const rawAlt = (
     img?.getAttribute("alt") ||
@@ -582,6 +576,259 @@ export function cookedHtmlToMarkdown(
   });
   return converted
     .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function resolveFullPlainImageUrl(
+  img: Element | null,
+  anchor: Element | null,
+  baseOrigin: string
+): string {
+  const raw =
+    img?.getAttribute("data-full-src") ||
+    img?.getAttribute("data-canonical-src") ||
+    img?.getAttribute("data-orig-src") ||
+    anchor?.getAttribute("href") ||
+    img?.getAttribute("src") ||
+    "";
+  return normalizeExportUrl(raw, baseOrigin);
+}
+
+function serializePlainChildren(parent: Node, ctx: WalkContext): string {
+  let out = "";
+  for (const child of Array.from(parent.childNodes)) {
+    out += serializePlainNode(child, ctx);
+  }
+  return out;
+}
+
+function serializePlainList(el: Element, ordered: boolean, ctx: WalkContext): string {
+  const items = Array.from(el.children).filter((c) => c.tagName.toUpperCase() === "LI");
+  if (items.length === 0) return "";
+  const startAttr = ordered ? Number.parseInt(el.getAttribute("start") || "1", 10) : 1;
+  const baseStart = Number.isFinite(startAttr) ? startAttr : 1;
+  const childIndent = `${ctx.listIndent}  `;
+  const lines: string[] = [];
+
+  items.forEach((li, idx) => {
+    const marker = ordered ? `${baseStart + idx}. ` : "- ";
+    const parts: string[] = [];
+    for (const node of Array.from(li.childNodes)) {
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        const t = (node as HTMLElement).tagName.toUpperCase();
+        if (t === "UL" || t === "OL") {
+          const nested = serializePlainList(node as Element, t === "OL", {
+            ...ctx,
+            listIndent: childIndent,
+          }).replace(/^\n+|\n+$/g, "");
+          if (nested) parts.push(`\n${nested}`);
+          continue;
+        }
+      }
+      parts.push(serializePlainNode(node, { ...ctx, listIndent: childIndent }));
+    }
+    const joined = parts
+      .join("")
+      .replace(/^\s+/, "")
+      .replace(/\n{3,}/g, "\n\n")
+      .trimEnd();
+    const formatted = joined.split("\n");
+    const first = `${ctx.listIndent}${marker}${formatted[0] || ""}`;
+    const rest = formatted.slice(1).map((line) => {
+      if (!line.trim()) return "";
+      return line.startsWith(childIndent) ? line : `${childIndent}${line}`;
+    });
+    lines.push([first, ...rest].join("\n"));
+  });
+
+  return ctx.listIndent ? `\n${lines.join("\n")}\n` : `\n\n${lines.join("\n")}\n\n`;
+}
+
+function serializePlainNode(node: Node, ctx: WalkContext): string {
+  if (node.nodeType === Node.TEXT_NODE) {
+    const val = node.nodeValue ?? "";
+    return ctx.inTable ? val.replace(/\s+/g, " ") : val.replace(/[ \t\r\n]+/g, " ");
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return "";
+  const el = node as HTMLElement;
+  const tag = el.tagName.toUpperCase();
+
+  if (
+    tag === "SCRIPT" ||
+    tag === "STYLE" ||
+    tag === "NOSCRIPT" ||
+    tag === "SVG" ||
+    el.hasAttribute("data-copy-code") ||
+    el.classList.contains("cooked-selection-barrier")
+  ) {
+    return "";
+  }
+  if (el.classList.contains("meta") && el.closest(".lightbox-wrapper, a.lightbox")) {
+    return "";
+  }
+  if (el.classList.contains("math") || el.hasAttribute("data-math")) {
+    const tex = extractMathTex(el);
+    if (!tex) return "";
+    return tag === "DIV" || el.classList.contains("math-container") || el.classList.contains("block-math")
+      ? `\n\n${tex}\n\n`
+      : tex;
+  }
+  if (el.classList.contains("katex-display")) {
+    const tex = extractMathTex(el);
+    return tex ? `\n\n${tex}\n\n` : "";
+  }
+  if (el.classList.contains("katex")) {
+    const tex = extractMathTex(el);
+    return tex || "";
+  }
+  if (el.classList.contains("lightbox-wrapper")) {
+    const anchor = el.querySelector("a.lightbox") || el.querySelector("a[href]");
+    const img = anchor?.querySelector("img") || el.querySelector("img");
+    const url = resolveFullPlainImageUrl(img, anchor, ctx.baseOrigin);
+    return url ? `\n\n${url}\n\n` : "";
+  }
+  if (tag === "A" && el.classList.contains("lightbox")) {
+    const url = resolveFullPlainImageUrl(el.querySelector("img"), el, ctx.baseOrigin);
+    return url ? ` ${url} ` : "";
+  }
+  if (/^H[1-6]$/.test(tag) || tag === "P") {
+    const text = serializePlainChildren(el, ctx).trim();
+    if (!text) return "";
+    return ctx.inTable ? text : `\n\n${text}\n\n`;
+  }
+  if (tag === "BR") return ctx.inTable ? " " : "\n";
+  if (tag === "HR") return "\n\n---\n\n";
+  if (tag === "CODE" && el.parentElement?.tagName.toUpperCase() !== "PRE") {
+    return el.textContent ?? "";
+  }
+  if (tag === "PRE") {
+    const clone = el.cloneNode(true) as HTMLElement;
+    clone.querySelectorAll("button, [data-copy-code]").forEach((b) => b.remove());
+    const codeEl = clone.querySelector("code");
+    const rawCode = ((codeEl ? codeEl.textContent : clone.textContent) ?? "")
+      .replace(/\r\n?/g, "\n")
+      .replace(/\n$/, "");
+    return rawCode ? `\n\n${rawCode}\n\n` : "";
+  }
+  if (tag === "TABLE") {
+    const rows: string[] = [];
+    el.querySelectorAll("tr").forEach((tr) => {
+      const cells = Array.from(tr.children).filter((c) => {
+        const t = c.tagName.toUpperCase();
+        return t === "TH" || t === "TD";
+      });
+      if (cells.length === 0) return;
+      rows.push(
+        cells
+          .map((cell) =>
+            serializePlainChildren(cell, { ...ctx, inTable: true })
+              .replace(/\s+/g, " ")
+              .trim()
+          )
+          .join("\t")
+      );
+    });
+    return rows.length > 0 ? `\n\n${rows.join("\n")}\n\n` : "";
+  }
+  if (tag === "UL" || tag === "OL") {
+    return serializePlainList(el, tag === "OL", ctx);
+  }
+  if (tag === "ASIDE" && el.classList.contains("quote")) {
+    const rawUser = (el.getAttribute("data-username") || "").trim();
+    const postNum = (el.getAttribute("data-post") || "").trim();
+    const header = rawUser
+      ? postNum
+        ? `@${rawUser} (#${postNum}):`
+        : `@${rawUser}:`
+      : postNum
+        ? `#${postNum}:`
+        : "";
+    const bq = el.querySelector("blockquote");
+    const body = bq ? serializePlainChildren(bq, ctx).trim() : "";
+    const combined = [header, body].filter(Boolean).join("\n");
+    return combined ? `\n\n${combined}\n\n` : "";
+  }
+  if (tag === "ASIDE" && el.classList.contains("onebox")) {
+    const obHref =
+      el.getAttribute("data-internal-onebox-href") ||
+      el.getAttribute("data-onebox-href") ||
+      el.querySelector("header a[href], h3 a[href], h4 a[href], a[href]")?.getAttribute("href") ||
+      "";
+    const obTitle = (
+      el.querySelector("h3, h4")?.textContent ||
+      el.querySelector("header a")?.textContent ||
+      obHref
+    )
+      .replace(/\s+/g, " ")
+      .trim();
+    if (obHref) {
+      const full = normalizeExportUrl(obHref, ctx.baseOrigin);
+      return obTitle && obTitle !== full ? `\n\n${obTitle} (${full})\n\n` : `\n\n${full}\n\n`;
+    }
+  }
+  if (tag === "BLOCKQUOTE") {
+    const inner = serializePlainChildren(el, ctx).trim();
+    return inner ? `\n\n${inner}\n\n` : "";
+  }
+  if (tag === "IMG") {
+    if (el.classList.contains("emoji")) {
+      return el.getAttribute("alt") || el.getAttribute("title") || "";
+    }
+    if (el.classList.contains("avatar") && el.closest("aside.quote")) {
+      return "";
+    }
+    const url = resolveFullPlainImageUrl(el, null, ctx.baseOrigin);
+    return url ? ` ${url} ` : "";
+  }
+  if (tag === "A") {
+    const label = serializePlainChildren(el, ctx).trim();
+    if (el.classList.contains("anchor") && !label) return "";
+    const rawHref = (el.getAttribute("href") || "").trim();
+    if (!rawHref) return label;
+    const fullUrl = normalizeExportUrl(rawHref, ctx.baseOrigin);
+    const isExternal = /^https?:\/\//i.test(fullUrl);
+    if (!label) return fullUrl;
+    if (
+      isExternal &&
+      label.toLowerCase() !== fullUrl.toLowerCase() &&
+      !label.includes(fullUrl)
+    ) {
+      return `${label} (${fullUrl})`;
+    }
+    return label;
+  }
+  if (tag === "DIV" || tag === "SECTION" || tag === "ARTICLE" || tag === "DETAILS" || tag === "SUMMARY") {
+    const inner = serializePlainChildren(el, ctx).trim();
+    if (!inner) return "";
+    return ctx.inTable ? inner : `\n\n${inner}\n\n`;
+  }
+  return serializePlainChildren(el, ctx);
+}
+
+export function cookedHtmlToPlainText(
+  html: string,
+  baseOrigin = DEFAULT_BASE_ORIGIN
+): string {
+  const raw = (html || "").trim();
+  if (!raw) return "";
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(raw, "text/html");
+  doc
+    .querySelectorAll(
+      "script, style, noscript, .lightbox-wrapper .meta, .cooked-selection-barrier, [data-copy-code], aside.quote .title img.avatar, aside.quote img.avatar"
+    )
+    .forEach((el) => el.remove());
+  const converted = serializePlainChildren(doc.body, {
+    baseOrigin,
+    listIndent: "",
+    inTable: false,
+  });
+  return converted
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/[ \t]{2,}/g, " ").trimEnd())
+    .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }

@@ -483,3 +483,30 @@ fun mergeInlineReplyPosts(
         .associateBy { it.id }
         .values
         .sortedBy { it.postNumber }
+
+/**
+ * Determines whether a leaf reply floor should be hidden from the top-level post stream
+ * because its loaded parent floor (#2+) currently displays it inside an expanded inline-reply block.
+ */
+fun shouldHideInlinedChildFloor(
+    post: PostItemModel,
+    flatPostStreamLayout: Boolean,
+    filtered: Boolean,
+    expandedParentIds: Set<Int>,
+    parentPostByFloor: Map<Int, PostItemModel>,
+    localChildCountByFloor: Map<Int, Int>,
+    renderedInlineReplyIdsByParent: Map<Int, Set<Int>>,
+    activeJumpFloors: Set<Int>
+): Boolean {
+    if (flatPostStreamLayout || filtered) return false
+    if (post.isSmallAction) return false
+    val parentFloor = post.replyToPostNumber ?: return false
+    if (parentFloor <= 1) return false
+    if (post.replyCount > 0 || (localChildCountByFloor[post.postNumber] ?: 0) > 0) return false
+    if (post.postNumber in activeJumpFloors) return false
+    val parent = parentPostByFloor[parentFloor] ?: return false
+    if (parent.id !in expandedParentIds) return false
+    val inlineIds = renderedInlineReplyIdsByParent[parent.id] ?: return false
+    return post.id in inlineIds
+}
+

@@ -1,4 +1,5 @@
 import { DiagnosticTimeRange } from "./DiagnosticTimeRange";
+import { copyTextSafely } from "../lib/clipboard";
 import { DiagnosticSendError, LINDO_AUTHOR_USERNAME, sendDiagnosticReport } from "../lib/api";
 import {useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode} from "react";
 import {createPortal} from "react-dom";
@@ -76,8 +77,8 @@ export function CopyFeature({id}:{id: Destination["id"]}) {
   const trigger=useRef<HTMLButtonElement>(null);
   useEffect(()=>{if(copied){const t=setTimeout(()=>setCopied(0),1600);return ()=>clearTimeout(t);}},[copied]);
   async function copy(text:string){
-    try{await navigator.clipboard.writeText(text);setCopied(count=>count+1);show(false);trigger.current?.focus();}
-    catch{setFallback(text);}
+    if (await copyTextSafely(text)) {setCopied(count=>count+1);show(false);trigger.current?.focus();}
+    else {setFallback(text);}
   }
   return <>
     <button ref={trigger} type="button" title={"复制页面链接 · "+item.path+"（右键复制为 Markdown）"} aria-label={(copied ? "已复制 · " : "复制页面链接 · ")+item.path}

@@ -303,7 +303,7 @@ object AppUpdateManager {
         try {
             val info = withContext(Dispatchers.IO) {
                 if (apiEndpointOverride == null) {
-                    tryFetchBetaViaStaticManifest()?.let { return@withContext it }
+                    tryFetchBetaViaStaticManifest()?.takeIf { it.hasUpdate }?.let { return@withContext it }
                 }
                 val baseEndpoint = apiEndpointOverride ?: GITHUB_RELEASES_LIST_API
                 releaseChecks.check(baseEndpoint)
@@ -683,12 +683,32 @@ object AppUpdateManager {
         }
     }.getOrNull()
 
-    private fun tryFetchStableViaStaticManifestOrRedirect(): MobileUpdateInfo? {
-        for (manifestUrl in listOf(PAGES_STATIC_UPDATE_MANIFEST_URL, RELEASE_ASSET_STATIC_UPDATE_MANIFEST_URL)) {
-            val raw = fetchOptionalText(manifestUrl) ?: continue
-            parseStaticManifestChannel(raw, betaChannel = false)?.let { return it }
+    internal fun withCacheBustQuery(
+        url: String,
+        timestampMs: Long = System.currentTimeMillis()
+    ): String {
+        val sep = if (url.contains('?')) '&' else '?'
+        return "$url${sep}_t=$timestampMs"
+    }
+
+    internal fun pickFreshestUpdateCandidate(candidates: List<MobileUpdateInfo>): MobileUpdateInfo? {
+        return candidates.maxWithOrNull { a, b ->
+            val updCmp = a.hasUpdate.compareTo(b.hasUpdate)
+            if (updCmp != 0) updCmp else compareSemver(a.latestVersionName, b.latestVersionName)
         }
-        val tag = resolveLatestTagVia302Redirect() ?: return null
+    }
+
+    private fun tryFetchStableViaStaticManifestOrRedirect(): MobileUpdateInfo? {
+        val staleCandidates = mutableListOf<MobileUpdateInfo>()
+        // Release asset manifest updates atomically with the published GitHub Release;
+        // check it before the Pages CDN mirror so a stale Pages cache never hides a new release.
+        for (manifestUrl in listOf(RELEASE_ASSET_STATIC_UPDATE_MANIFEST_URL, PAGES_STATIC_UPDATE_MANIFEST_URL)) {
+            val raw = fetchOptionalText(withCacheBustQuery(manifestUrl)) ?: continue
+            val parsed = parseStaticManifestChannel(raw, betaChannel = false) ?: continue
+            if (parsed.hasUpdate) return parsed
+            staleCandidates.add(parsed)
+        }
+        val tag = resolveLatestTagVia302Redirect() ?: return pickFreshestUpdateCandidate(staleCandidates)
         val remoteSemver = tag.removePrefix("v").removePrefix("V").trim()
         val currentSemver = LinDoDiagnosticLogger.APP_VERSION_NAME
         if (remoteSemver.isNotEmpty() && compareSemver(remoteSemver, currentSemver) <= 0) {
@@ -720,7 +740,7 @@ object AppUpdateManager {
     }
 
     private fun tryFetchBetaViaStaticManifest(): MobileUpdateInfo? {
-        val raw = fetchOptionalText(PAGES_STATIC_UPDATE_MANIFEST_URL) ?: return null
+        val raw = fetchOptionalText(withCacheBustQuery(PAGES_STATIC_UPDATE_MANIFEST_URL)) ?: return null
         return parseStaticManifestChannel(raw, betaChannel = true)
     }
 

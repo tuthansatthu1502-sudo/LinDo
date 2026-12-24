@@ -21,6 +21,17 @@
         <intent>
             <action android:name="android.support.customtabs.action.CustomTabsService" />
         </intent>
+        <!-- Allowlist mainstream VPN/proxy clients for Lindo VPN bypass assistant (no QUERY_ALL_PACKAGES). -->
+        <package android:name="com.github.metacubex.clash.meta" />
+        <package android:name="com.github.kr328.clash" />
+        <package android:name="com.follow.clash" />
+        <package android:name="com.nebula.clashmi" />
+        <package android:name="com.v2ray.ang" />
+        <package android:name="io.nekohasekai.sfa" />
+        <package android:name="moe.nb4a" />
+        <package android:name="com.getsurfboard" />
+        <package android:name="com.wireguard.android" />
+        <package android:name="com.mullvad.mullvadvpn" />
     </queries>
 
     <application

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { prepareCookedHtmlCached } from "../lib/cooked";
 import { formatCompactCount, formatPostTime, formatRelativeTime } from "../lib/palette";
@@ -1073,4 +1073,134 @@ export const TopicExportModal: React.FC<{
   );
 
   return typeof document !== "undefined" ? createPortal(dialog, document.body) : dialog;
+};
+
+/* ==================== GitHub #29 可选右侧纵向楼层滑块 ==================== */
+
+export function verticalScrubberFractionForFloor(floor: number, totalFloors: number): number {
+  if (!Number.isFinite(totalFloors) || totalFloors <= 1) return 0;
+  const raw = (floor - 1) / (totalFloors - 1);
+  return Math.max(0, Math.min(1, raw));
+}
+
+export function floorForVerticalScrubberFraction(fraction: number, totalFloors: number): number {
+  if (!Number.isFinite(totalFloors) || totalFloors <= 1) return 1;
+  const clamped = Math.max(0, Math.min(1, Number.isFinite(fraction) ? fraction : 0));
+  const floor = 1 + Math.round(clamped * (totalFloors - 1));
+  return Math.max(1, Math.min(totalFloors, floor));
+}
+
+export const VerticalFloorScrubber: React.FC<{
+  enabled: boolean;
+  currentFloor: number;
+  totalFloors: number;
+  onJump: (floor: number) => void;
+}> = ({ enabled, currentFloor, totalFloors, onJump }) => {
+  const dragRef = useRef<{ active: boolean; preview: number | null }>({
+    active: false,
+    preview: null,
+  });
+  const [previewFloor, setPreviewFloor] = useState<number | null>(null);
+
+  if (!enabled || totalFloors <= 1) return null;
+
+  const displayFloor = previewFloor ?? Math.max(1, Math.min(totalFloors, currentFloor || 1));
+  const fraction = verticalScrubberFractionForFloor(displayFloor, totalFloors);
+  const trackHeight = 172;
+  const thumbHeight = 22;
+  const thumbTop = Math.round(fraction * (trackHeight - thumbHeight));
+
+  const floorFromClientY = (el: HTMLElement, clientY: number) => {
+    const rect = el.getBoundingClientRect();
+    const h = Math.max(1, rect.height);
+    return floorForVerticalScrubberFraction((clientY - rect.top) / h, totalFloors);
+  };
+
+  return (
+    <div
+      className="pointer-events-none absolute right-2.5 top-1/2 z-20 flex -translate-y-1/2 items-center gap-2 select-none"
+      aria-label="右侧纵向楼层滑块"
+    >
+      {previewFloor !== null && (
+        <div
+          data-testid="vertical-floor-scrubber-bubble"
+          className="whitespace-nowrap w-max rounded-full px-2.5 py-1 text-[12px] font-semibold tabular-nums shadow-lg"
+          style={{
+            backgroundColor: "color-mix(in srgb, var(--card-surface) 96%, transparent)",
+            border: "0.5px solid color-mix(in srgb, var(--brand-gold) 55%, var(--hairline))",
+            color: "var(--brand-gold)",
+          }}
+        >
+          #{previewFloor} / {totalFloors}
+        </div>
+      )}
+      <div
+        role="slider"
+        tabIndex={0}
+        aria-label="拖动快速切换楼层"
+        aria-valuemin={1}
+        aria-valuemax={totalFloors}
+        aria-valuenow={displayFloor}
+        data-testid="vertical-floor-scrubber"
+        onPointerDown={(e) => {
+          const target = floorFromClientY(e.currentTarget, e.clientY);
+          dragRef.current = { active: true, preview: target };
+          setPreviewFloor(target);
+          try {
+            e.currentTarget.setPointerCapture?.(e.pointerId);
+          } catch {
+            // ignore in synthetic/jsdom environments
+          }
+        }}
+        onPointerMove={(e) => {
+          if (!dragRef.current.active) return;
+          const target = floorFromClientY(e.currentTarget, e.clientY);
+          dragRef.current.preview = target;
+          setPreviewFloor(target);
+        }}
+        onPointerUp={(e) => {
+          if (!dragRef.current.active) return;
+          const target = dragRef.current.preview ?? floorFromClientY(e.currentTarget, e.clientY);
+          dragRef.current = { active: false, preview: null };
+          setPreviewFloor(null);
+          try {
+            if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+              e.currentTarget.releasePointerCapture(e.pointerId);
+            }
+          } catch {
+            // ignore
+          }
+          onJump(target);
+        }}
+        onPointerCancel={() => {
+          dragRef.current = { active: false, preview: null };
+          setPreviewFloor(null);
+        }}
+        className="pointer-events-auto relative flex w-6 cursor-ns-resize justify-center touch-none"
+        style={{ height: `${trackHeight}px` }}
+      >
+        <div
+          className="h-full w-1 rounded-full transition-colors"
+          style={{
+            backgroundColor:
+              previewFloor !== null
+                ? "color-mix(in srgb, var(--ink-tertiary) 32%, transparent)"
+                : "color-mix(in srgb, var(--ink-tertiary) 18%, transparent)",
+          }}
+        />
+        <div
+          className="absolute left-1/2 w-2.5 -translate-x-1/2 rounded-full transition-colors"
+          style={{
+            top: `${thumbTop}px`,
+            height: `${thumbHeight}px`,
+            backgroundColor:
+              previewFloor !== null
+                ? "var(--brand-gold)"
+                : "color-mix(in srgb, var(--ink-secondary) 62%, transparent)",
+            border: "0.5px solid color-mix(in srgb, var(--card-surface) 70%, transparent)",
+          }}
+        />
+      </div>
+    </div>
+  );
 };

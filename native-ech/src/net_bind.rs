@@ -264,7 +264,9 @@ pub async fn connect_tcp(addr: SocketAddr, timeout_dur: Duration) -> io::Result<
     }
 
     let (stream, _) = connect_with_handle(addr, timeout_dur, None).await?;
-    LAST_BOUND_PHYSICAL.store(false, Ordering::Relaxed);
+    if !addr.ip().is_loopback() {
+        LAST_BOUND_PHYSICAL.store(false, Ordering::Relaxed);
+    }
     Ok((stream, false))
 }
 
@@ -385,4 +387,28 @@ async fn connect_with_handle(
         .with_interval(Duration::from_secs(10));
     let _ = socket2::SockRef::from(&stream).set_tcp_keepalive(&keepalive);
     Ok((stream, bound))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn loopback_connect_does_not_clobber_last_bound_physical() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _accept = tokio::spawn(async move {
+            let _ = listener.accept().await;
+        });
+
+        let prev_bypass = BYPASS_VPN.swap(false, Ordering::SeqCst);
+        LAST_BOUND_PHYSICAL.store(true, Ordering::Relaxed);
+        let res = connect_tcp(addr, Duration::from_secs(1)).await;
+        let after = last_bound_physical();
+        BYPASS_VPN.store(prev_bypass, Ordering::SeqCst);
+
+        assert!(res.is_ok());
+        assert!(after, "loopback connect must not clear LAST_BOUND_PHYSICAL");
+    }
 }

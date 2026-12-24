@@ -171,6 +171,8 @@ internal class ProfileActivityList {
     val profileBadges = mutableStateOf<List<GrantedBadge>?>(null)
     val activeTab = mutableStateOf(PublicUserCardTab.ALL_ACTIVITY)
     val showProfileStats = mutableStateOf(false)
+    val isFollowingUser = mutableStateOf(false)
+    var followCheckedForUser: String? = null
     var loaded = false
 }
 

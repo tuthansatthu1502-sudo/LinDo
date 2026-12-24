@@ -72,7 +72,7 @@ internal fun ExpandableSetting(
             Modifier.fillMaxWidth().heightIn(min = LinDoTokens.SettingRowHeight)
                 .semantics { stateDescription = if (expanded) platformCopy("已展开", "Đã mở rộng") else platformCopy("已收起", "Đã thu gọn") }
                 .pointerHoverIcon(PointerIcon.Hand)
-                .rowClickable(role = Role.Button, onClickLabel = if (expanded) platformCopy("收起", "Thu gọn") else platformCopy("展开", "Mở rộng")) { expanded = !expanded }
+                .rowClickable(role = Role.Button, onClickLabel = if (expanded) platformCopy("Thu gọn", "Thu gọn") else platformCopy("Mở rộng", "Mở rộng")) { expanded = !expanded }
                 .padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -455,6 +455,7 @@ internal fun NetworkRoutingSetting(
                 test = { if (state == RouteAction.CONFIRM) state = RouteAction.IDLE else runAction(false) },
                 erase = { if (state == RouteAction.CONFIRM) runAction(true) else state = RouteAction.CONFIRM }
             )
+            VpnBypassAssistantCard()
             VerificationFaqCollapsibleCard()
         }
     }

@@ -120,6 +120,27 @@ internal fun looksLikeCloudflareChallenge(rawBody: String?): Boolean {
         (lower.contains("请稍候") && lower.contains("cloudflare"))
 }
 
+/**
+ * HTTP statuses Cloudflare uses for interstitial challenge pages (managed / JS challenge = 403 / 503,
+ * challenge-429). A body is only ever a challenge page when it arrives with one of these.
+ */
+internal val CLOUDFLARE_CHALLENGE_STATUSES: Set<Int> = setOf(403, 429, 503)
+
+/**
+ * Status-aware variant of [looksLikeCloudflareChallenge] (audit F2).
+ *
+ * A body tagged with [CF_MITIGATED_CHALLENGE_PREFIX] (the `cf-mitigated: challenge` header was seen, or a local
+ * synthetic verify pause) is always a challenge. Otherwise the text heuristic only applies to 403/429/503: a 2xx
+ * (or any other status) is never a challenge just because its body mentions `challenges.cloudflare.com`,
+ * `cf-turnstile`, etc. — e.g. a `/raw/{topic}/{post}` markdown post quoting a Turnstile snippet. Treating such a
+ * 2xx as a challenge used to falsify a healthy cf_clearance and force a needless Turnstile.
+ */
+internal fun looksLikeCloudflareChallengeResponse(status: Int, rawBody: String?): Boolean {
+    if (rawBody.isNullOrBlank()) return false
+    if (rawBody.startsWith(CF_MITIGATED_CHALLENGE_PREFIX)) return true
+    return status in CLOUDFLARE_CHALLENGE_STATUSES && looksLikeCloudflareChallenge(rawBody)
+}
+
 class ApiReadException(
     val kind: ApiFailureKind,
     cause: Throwable? = null,
