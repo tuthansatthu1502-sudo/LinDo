@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only --ui-tests CoreDomainBddContractTest
 
 package do_.linux.lindo.core.cf
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.core.network.*
 import do_.linux.lindo.core.policy.*
@@ -381,9 +382,9 @@ internal object AndroidVerificationEnginePolicy {
         canForceDirectEch: Boolean = false,
         vpnLockdownYielded: Boolean = false
     ): String = if (vpnLockdownYielded) {
-        "验证码加载受阻，可切换代理为全局模式重试"
+        platformCopy("验证码加载受阻，可切换代理为全局模式重试", "Mã xác minh tải bị chặn, có thể chuyển proxy sang chế độ toàn cục rồi thử lại")
     } else {
-        "验证码加载受阻"
+        platformCopy("验证码加载受阻", "Mã xác minh tải bị chặn")
     }
 
     const val CHALLENGE_LOOP_MIN_RESPONSES = 3
@@ -405,8 +406,8 @@ internal object AndroidVerificationEnginePolicy {
         canSwitchForceDirect: Boolean = false,
         vpnLockdownYielded: Boolean = false
     ): String = when {
-        vpnLockdownYielded -> "验证反复跳转，可切换代理为全局模式重试"
-        canSwitchForceDirect -> "验证反复跳转，可切换内置直连重试"
-        else -> "验证反复跳转"
+        vpnLockdownYielded -> platformCopy("验证反复跳转，可切换代理为全局模式重试", "Xác minh lặp lại liên tục, có thể chuyển proxy sang chế độ toàn cục rồi thử lại")
+        canSwitchForceDirect -> platformCopy("验证反复跳转，可切换内置直连重试", "Xác minh lặp lại liên tục, có thể chuyển sang kết nối trực tiếp tích hợp rồi thử lại")
+        else -> platformCopy("验证反复跳转", "Xác minh lặp lại liên tục")
     }
 }

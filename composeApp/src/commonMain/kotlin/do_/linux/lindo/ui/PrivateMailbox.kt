@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.home.*
 import do_.linux.lindo.ui.navigation.LinDoRefreshActionIcon
@@ -68,7 +69,7 @@ internal fun PrivateMessageActions(
         IconButton(onClick = onRefresh, enabled = !isRefreshing) {
             LinDoRefreshActionIcon(
                 isRefreshing = isRefreshing,
-                contentDescription = "刷新私信",
+                contentDescription = platformCopy("刷新私信", "Làm mới tin nhắn riêng tư"),
                 size = 18.dp,
                 tint = if (!isRefreshing) palette.inkSecondary else palette.inkTertiary,
                 refreshingTint = palette.brandGold,
@@ -129,7 +130,7 @@ internal fun PrivateMessageRow(
     ) {
         Row(
             Modifier.weight(1f).testTag("pm_open_${message.id}").pointerHoverIcon(PointerIcon.Hand)
-                .semantics { if (unread) stateDescription = "未读" }
+                .semantics { if (unread) stateDescription = platformCopy("未读", "Chưa đọc") }
                 .clickable(role = Role.Button, onClick = onOpen)
                 .padding(start = 16.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -153,12 +154,12 @@ internal fun PrivateMessageRow(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        if (recipients.size > 1) "$contactName 等 ${recipients.size} 人" else contactName,
+                        if (recipients.size > 1) platformCopy("$contactName 等 ${recipients.size} 人", "$contactName và ${recipients.size - 1} người khác") else contactName,
                         Modifier.weight(1f), color = palette.inkSecondary, fontSize = 12.5.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        listOfNotNull(message.postsCount.takeIf { it > 1 }?.let { "$it 条" },
+                        listOfNotNull(message.postsCount.takeIf { it > 1 }?.let { platformCopy("$it 条", "$it tin") },
                             message.lastPostedAt.takeIf { it.isNotBlank() }).joinToString(" · "),
                         color = palette.inkTertiary, fontSize = 12.sp, maxLines = 1
                     )
@@ -169,7 +170,7 @@ internal fun PrivateMessageRow(
             IconButton(onClick = onMove, modifier = Modifier.testTag("pm_move_${message.id}")) {
                 Icon(
                     if (archived) LinDoIcons.Inbox else LinDoIcons.Archive,
-                    if (archived) "移回收件箱" else "归档私信",
+                    if (archived) platformCopy("移回收件箱", "Chuyển về hộp thư đến") else platformCopy("归档私信", "Lưu trữ tin nhắn riêng"),
                     Modifier.size(19.dp), palette.inkSecondary
                 )
             }

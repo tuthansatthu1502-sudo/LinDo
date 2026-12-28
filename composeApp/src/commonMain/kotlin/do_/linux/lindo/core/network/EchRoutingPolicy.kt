@@ -1,4 +1,5 @@
 package do_.linux.lindo.core.network
+import do_.linux.lindo.core.copy.platformCopy
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,18 +61,18 @@ enum class EchRoutingMode(
 ) {
     SMART_AUTO(
         prefValue = "smart_auto",
-        labelZh = "代理优先",
-        descZh = "开启代理或 VPN 时优先使用代理通道，无代理时自动启用内置 ECH 直连；切换实时生效，无需重启"
+        labelZh = platformCopy("代理优先", "Ưu tiên proxy"),
+        descZh = platformCopy("开启代理或 VPN 时优先使用代理通道，无代理时自动启用内置 ECH 直连；切换实时生效，无需重启", "Khi bật proxy hoặc VPN sẽ ưu tiên dùng kênh proxy, khi không có proxy sẽ tự bật kết nối trực tiếp ECH tích hợp; áp dụng ngay, không cần khởi động lại")
     ),
     FORCE_DIRECT(
         prefValue = "ech_force_direct",
-        labelZh = "内部默认",
-        descZh = "默认启用内置 DoH + ECH 物理直连（开启代理或 VPN 时仍自动绕过异常代理分流）；切换实时生效，无需重启"
+        labelZh = platformCopy("内部默认", "Mặc định tích hợp"),
+        descZh = platformCopy("默认启用内置 DoH + ECH 物理直连（开启代理或 VPN 时仍自动绕过异常代理分流）；切换实时生效，无需重启", "Mặc định bật kết nối vật lý trực tiếp DoH + ECH tích hợp (khi bật proxy hoặc VPN vẫn tự động bỏ qua định tuyến proxy bất thường); áp dụng ngay, không cần khởi động lại")
     ),
     SYSTEM_DEFAULT(
         prefValue = "system_default",
-        labelZh = "跟随系统网络",
-        descZh = "关闭内置 ECH 直连，完全沿用系统默认 DNS 与网络栈；切换实时生效，无需重启"
+        labelZh = platformCopy("跟随系统网络", "Theo mạng hệ thống"),
+        descZh = platformCopy("关闭内置 ECH 直连，完全沿用系统默认 DNS 与网络栈；切换实时生效，无需重启", "Tắt kết nối trực tiếp ECH tích hợp, dùng hoàn toàn DNS và ngăn xếp mạng mặc định của hệ thống; áp dụng ngay, không cần khởi động lại")
     );
 
     companion object {
@@ -608,38 +609,38 @@ object EchRoutingPolicy {
 
     fun statusSubtitle(): String {
         val snap = snapshot
-        if (!snap.supported) return "当前平台不适用"
+        if (!snap.supported) return platformCopy("当前平台不适用", "Không áp dụng cho nền tảng này")
         if (snap.lastError.isNotBlank() && !snap.active) {
-            return "网关异常：${snap.lastError.take(48)}"
+            return platformCopy("网关异常：${snap.lastError.take(48)}", "Lỗi cổng: ${snap.lastError.take(48)}")
         }
         if (snap.mode == EchRoutingMode.SYSTEM_DEFAULT) {
-            return "已关闭 · 使用系统默认网络"
+            return platformCopy("已关闭 · 使用系统默认网络", "Đã tắt · Dùng mạng mặc định của hệ thống")
         }
         if (snap.mode == EchRoutingMode.FORCE_DIRECT && snap.vpnLockdownYielded && !snap.active) {
-            return "当前 VPN 禁止绕过 · 已回退代理通道（可将代理切为全局模式或对 Lindo 分应用放行）"
+            return platformCopy("当前 VPN 禁止绕过 · 已回退代理通道（可将代理切为全局模式或对 Lindo 分应用放行）", "VPN hiện tại chặn bỏ qua · Đã quay lại kênh proxy (có thể chuyển proxy sang chế độ toàn cục hoặc cho phép riêng Lindo)")
         }
         if (snap.mode == EchRoutingMode.SMART_AUTO &&
             (snap.vpnActive || snap.upstreamFakeIpDetected || snap.vpnLockdownYielded) &&
             !snap.active
         ) {
-            return "检测到代理/VPN · 已自动使用代理通道（关闭代理后自动启用直连）"
+            return platformCopy("检测到代理/VPN · 已自动使用代理通道（关闭代理后自动启用直连）", "Phát hiện proxy/VPN · Đã tự dùng kênh proxy (tắt proxy sẽ tự bật kết nối trực tiếp)")
         }
         if ((snap.mode == EchRoutingMode.SMART_AUTO || snap.mode == EchRoutingMode.FORCE_DIRECT) &&
             !snap.hasIpv4Route && !snap.active
         ) {
-            return "当前没有 IPv4 出站路由 · 跟随系统网络"
+            return platformCopy("当前没有 IPv4 出站路由 · 跟随系统网络", "Hiện không có tuyến IPv4 ra ngoài · Theo mạng hệ thống")
         }
         if (!snap.active) {
-            return "正在初始化 ECH 通道…"
+            return platformCopy("正在初始化 ECH 通道…", "Đang khởi tạo kênh ECH…")
         }
         val netPart = when {
             snap.bypassVpnRequested && snap.vpnActive && snap.physicalIface.isNotBlank() ->
-                "穿透 ${snap.physicalIface}"
+                platformCopy("穿透 ${snap.physicalIface}", "Xuyên qua ${snap.physicalIface}")
             snap.physicalIface.isNotBlank() -> snap.physicalIface
-            else -> "直连"
+            else -> platformCopy("直连", "Trực tiếp")
         }
-        val ipPart = if (snap.stickyIp.isNotBlank()) " · 固定边缘 ${snap.stickyIp}" else ""
-        return "已开启直连 ($netPart$ipPart)"
+        val ipPart = if (snap.stickyIp.isNotBlank()) platformCopy(" · 固定边缘 ${snap.stickyIp}", " · Edge cố định ${snap.stickyIp}") else ""
+        return platformCopy("已开启直连 ($netPart$ipPart)", "Đã bật kết nối trực tiếp ($netPart$ipPart)")
     }
 
     fun toDiagnosticLine(): String {

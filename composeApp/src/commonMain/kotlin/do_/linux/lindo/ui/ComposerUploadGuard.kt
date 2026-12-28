@@ -1,33 +1,34 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import kotlinx.coroutines.Job
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
 private val UNFINISHED_UPLOAD_PLACEHOLDER_RE = Regex(
-    """!?\[正在上传[^\]]*\]\((?:uploading-[a-zA-Z0-9_-]+|uploading://pending-[a-zA-Z0-9_-]+)\)|!?\[Uploading:\s*[^\]]+\]\(\)""",
+    ""platformCopy("!?\[正在上传[^\]]*\]\((?:uploading-[a-zA-Z0-9_-]+|uploading://pending-[a-zA-Z0-9_-]+)\)|!?\[Uploading:\s*[^\]]+\]\(\)", "!?\\[Đang tải lên[^\\]]*\\]\\((?:uploading-[a-zA-Z0-9_-]+|uploading://pending-[a-zA-Z0-9_-]+)\\)|!?\\[Đang tải lên:\\s*[^\\]]+\\]\\(\\)")"",
     RegexOption.IGNORE_CASE
 )
 
 private val UNFINISHED_UPLOAD_PLACEHOLDER_STRIP_RE = Regex(
-    """\n?!?\[正在上传[^\]]*\]\((?:uploading-[a-zA-Z0-9_-]+|uploading://pending-[a-zA-Z0-9_-]+)\)\n?|\n?!?\[Uploading:\s*[^\]]+\]\(\)\n?""",
+    ""platformCopy("\n?!?\[正在上传[^\]]*\]\((?:uploading-[a-zA-Z0-9_-]+|uploading://pending-[a-zA-Z0-9_-]+)\)\n?|\n?!?\[Uploading:\s*[^\]]+\]\(\)\n?", "\\n?!?\\[Đang tải lên[^\\]]*\\]\\((?:uploading-[a-zA-Z0-9_-]+|uploading://pending-[a-zA-Z0-9_-]+)\\)\\n?|\\n?!?\\[Đang tải lên:\\s*[^\\]]+\\]\\(\\)\\n?")"",
     RegexOption.IGNORE_CASE
 )
 
 internal const val UPLOAD_IN_PROGRESS_SUBMIT_BLOCK_HINT =
-    "附件仍在上传，请等待完成或取消上传后再发送"
+    platformCopy("附件仍在上传，请等待完成或取消上传后再发送", "Tệp đính kèm vẫn đang tải lên. Hãy chờ xong hoặc hủy tải lên rồi gửi")
 
 internal const val UPLOAD_ABORT_CONFIRM_TITLE =
-    "中止正在上传的附件？"
+    platformCopy("中止正在上传的附件？", "Dừng tải lên tệp đính kèm?")
 
 internal const val UPLOAD_ABORT_CONFIRM_DETAIL =
-    "图片/附件正在上传，返回将中止本次上传（已输入的文字草稿会保留）。"
+    platformCopy("图片/附件正在上传，返回将中止本次上传（已输入的文字草稿会保留）。", "Ảnh/tệp đính kèm đang tải lên. Quay lại sẽ dừng lần tải này (bản nháp văn bản đã nhập vẫn được giữ).")
 
 internal const val UPLOAD_ABORT_CONFIRM_BUTTON =
-    "中止上传并返回"
+    platformCopy("中止上传并返回", "Dừng tải lên và quay lại")
 
 internal const val UPLOAD_ABORT_WAIT_BUTTON =
-    "继续等待"
+    platformCopy("继续等待", "Tiếp tục chờ")
 
 internal fun hasUnfinishedUploadPlaceholder(raw: String): Boolean =
     raw.isNotEmpty() && UNFINISHED_UPLOAD_PLACEHOLDER_RE.containsMatchIn(raw)

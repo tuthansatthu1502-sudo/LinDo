@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo.ui.navigation
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.*
 import do_.linux.lindo.ui.theme.*
@@ -478,7 +479,7 @@ internal fun LinearPulseLoadingFooter(
             text = when {
                 isError -> errorText
                 isLoadingMore -> LinDoCommonCopy.LOADING.text
-                isRefreshingAtEnd -> "正在检查新回复…"
+                isRefreshingAtEnd -> platformCopy("正在检查新回复…", "Đang kiểm tra trả lời mới…")
                 !hasMore -> endStatusText?.takeIf { it.isNotBlank() } ?: doneText
                 else -> LinDoCommonCopy.LOAD_MORE.text
             },
@@ -498,14 +499,14 @@ internal fun LinearPulseLoadingFooter(
                     .border(0.5.dp, palette.hairline, CircleShape)
                     .clickable(
                         enabled = !isRefreshingAtEnd,
-                        onClickLabel = "刷新后续评论",
+                        onClickLabel = platformCopy("刷新后续评论", "Làm mới các bình luận tiếp theo"),
                         onClick = onRefreshAtEnd
                     ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = LinDoIcons.Refresh,
-                    contentDescription = "刷新后续评论",
+                    contentDescription = platformCopy("刷新后续评论", "Làm mới các bình luận tiếp theo"),
                     tint = palette.inkSecondary,
                     modifier = Modifier
                         .size(13.dp)

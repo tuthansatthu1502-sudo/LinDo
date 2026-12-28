@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.components.*
 import do_.linux.lindo.ui.navigation.*
@@ -150,7 +151,7 @@ internal fun UserMyTopicsSheet(
             containerColor = palette.cardSurface
         ) {
             LinDoPageTopBar(
-                title = "我的帖子",
+                title = platformCopy("我的帖子", "Bài viết của tôi"),
                 onBack = onDismiss,
                 trailingContent = {
                     IconButton(
@@ -194,7 +195,7 @@ internal fun UserMyTopicsSheet(
 
                 items.isEmpty() -> {
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        LinDoEmptyState(message = "暂未发布过话题", showMascot = true)
+                        LinDoEmptyState(message = platformCopy("暂未发布过话题", "Chưa đăng chủ đề nào"), showMascot = true)
                     }
                 }
 
@@ -303,9 +304,9 @@ internal fun LazyListScope.publicUserProfileInPlaceSkeletonItems() {
                     fontWeight = FontWeight.SemiBold,
                     color = palette.inkSecondary
                 )
-                Text("主题", fontSize = 13.sp, color = palette.inkTertiary)
-                Text("回复", fontSize = 13.sp, color = palette.inkTertiary)
-                Text("徽章", fontSize = 13.sp, color = palette.inkTertiary)
+                Text(platformCopy("主题", "Chủ đề"), fontSize = 13.sp, color = palette.inkTertiary)
+                Text(platformCopy("回复", "Trả lời"), fontSize = 13.sp, color = palette.inkTertiary)
+                Text(platformCopy("徽章", "Huy hiệu"), fontSize = 13.sp, color = palette.inkTertiary)
             }
             HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
 

@@ -1,5 +1,6 @@
 // LinDoApp root coordinator: shared app state, navigation, and feed/reader wiring; screens split to ui/{theme,navigation,state,home,reader,discover,messages,profile,auth,composer,search,dialogs,overlays}/*.kt.
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.auth.*
 import do_.linux.lindo.ui.components.*
@@ -484,7 +485,7 @@ internal fun LinDoApp(
     LaunchedEffect(overlays.verificationFeedbackNotice, overlays.verificationFeedbackNonce) {
         val notice = overlays.verificationFeedbackNotice
         if (notice != null) {
-            val durationMs = if (notice.startsWith("已复制") || notice.startsWith("已保存")) 2_200L else 3_200L
+            val durationMs = if (notice.startsWith(platformCopy("已复制", "Đã sao chép")) || notice.startsWith(platformCopy("已保存", "đã lưu"))) 2_200L else 3_200L
             kotlinx.coroutines.delay(durationMs)
             overlays.verificationFeedbackNotice = null
         }
@@ -709,7 +710,7 @@ internal fun LinDoApp(
         overlays.embeddedPageGeneration++
         if (url.endsWith("#lindo-verify", ignoreCase = true)) {
             LinDoDiagnosticLogger.recordBreadcrumb("UI", "sheet=SiteVerify")
-            LinDoDiagnosticLogger.info(DiagnosticCategory.NETWORK, "SiteVerify", "请求打开站点确认窗口")
+            LinDoDiagnosticLogger.info(DiagnosticCategory.NETWORK, "SiteVerify", platformCopy("请求打开站点确认窗口", "Yêu cầu mở cửa sổ xác nhận trang web"))
         }
         overlays.activeWebLoginUrl = url
     }
@@ -744,7 +745,7 @@ internal fun LinDoApp(
                 val started = kotlin.time.TimeSource.Monotonic.markNow()
                 val ready = check(explicitRetry)
                 if (generation != UserApiKeyAuthManager.sessionGeneration) return@launch
-                LinDoDiagnosticLogger.info(DiagnosticCategory.NETWORK, "ForumRecovery", "论坛连接检查完成 (ready=$ready, checkMs=${started.elapsedNow().inWholeMilliseconds})")
+                LinDoDiagnosticLogger.info(DiagnosticCategory.NETWORK, "ForumRecovery", platformCopy("论坛连接检查完成 (ready=$ready, checkMs=${started.elapsedNow().inWholeMilliseconds})", "Kiểm tra kết nối diễn đàn đã hoàn tất (ready=$ready, checkMs=${started.elapsedNow().inWholeMilliseconds})"))
                 result = if (ready) VerificationDialogResult.Passed else VerificationDialogResult.Unavailable
                 if (ready) {
                     do_.linux.lindo.core.network.NetworkPolicyEngine.clearVerifyAttentionAndSnooze()
@@ -754,7 +755,7 @@ internal fun LinDoApp(
                     LinuxDoRepository.clearLocalChallengeRateLimitCooldown()
                     LinuxDoRepository.armPostVerifyBackgroundQuietWindow()
                     PlatformSessionRecovery.verifyPillVisible = false
-                    overlays.verificationFeedbackNotice = "论坛连接已恢复"
+                    overlays.verificationFeedbackNotice = platformCopy("论坛连接已恢复", "Đã khôi phục kết nối diễn đàn")
                     siteVerificationRestoreVersion++
                 }
             } finally {
@@ -886,13 +887,13 @@ internal fun LinDoApp(
         // Keep the current login choices mounted until a verified callback takes over.
         val retainOptions = hasEmbeddedWebLogin && UserApiKeyAuthManager.openAuthTabLauncher != null
         overlays.showAuthSheet = retainOptions && (overlays.showAuthSheet || isGuestMode)
-        overlays.authStatusHint = if (retainOptions) "系统浏览器使用自己的网络。授权页打不开时，可在这里登录或扫码。" else null
+        overlays.authStatusHint = if (retainOptions) platformCopy("系统浏览器使用自己的网络。授权页打不开时，可在这里登录或扫码。", "Trình duyệt hệ thống dùng mạng riêng. Nếu không mở được trang ủy quyền, hãy đăng nhập hoặc quét mã tại đây.") else null
         try {
             val url = UserApiKeyAuthManager.startBrowserOneClickAuth()
             if (UserApiKeyAuthManager.openAuthTabLauncher == null &&
                 UserApiKeyAuthManager.openExternalUrlLauncher == null && hasEmbeddedWebLogin) openWebPage(url)
         } catch (_: Exception) {
-            overlays.authStatusHint = "无法打开系统浏览器，请检查默认浏览器设置或使用站内登录。"
+            overlays.authStatusHint = platformCopy("无法打开系统浏览器，请检查默认浏览器设置或使用站内登录。", "Không mở được trình duyệt hệ thống. Hãy kiểm tra trình duyệt mặc định hoặc đăng nhập trong ứng dụng.")
             overlays.showAuthSheet = true
         }
     }
@@ -925,14 +926,14 @@ internal fun LinDoApp(
                         } else {
                             if (SavedAccounts.adding) SavedAccounts.cancelAdd()
                             overlays.authStatusHint = PlatformSessionRecovery.verificationMessage
-                                ?: "登录尚未完成，请重试。"
+                                ?: platformCopy("登录尚未完成，请重试。", "Chưa đăng nhập xong, vui lòng thử lại.")
                             overlays.showAuthSheet = true
                         }
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
                         if (SavedAccounts.adding) runCatching { SavedAccounts.cancelAdd() }
-                        overlays.authStatusHint = "暂时无法打开登录，请重试或使用系统浏览器授权。"
+                        overlays.authStatusHint = platformCopy("暂时无法打开登录，请重试或使用系统浏览器授权。", "Tạm thời không mở được trang đăng nhập. Hãy thử lại hoặc ủy quyền qua trình duyệt hệ thống.")
                         overlays.showAuthSheet = true
                     } finally {
                         primaryLoginRunning = false
@@ -949,7 +950,7 @@ internal fun LinDoApp(
                 if (!browser && !SavedAccounts.adding) SavedAccounts.beginAdd()
                 if (browser) triggerBrowserOneClickLogin() else triggerPrimaryLogin()
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) { overlays.authStatusHint = "暂时无法添加账号，请重试"; overlays.showAuthSheet = true }
+            catch (_: Exception) { overlays.authStatusHint = platformCopy("暂时无法添加账号，请重试", "Tạm thời không thêm được tài khoản, vui lòng thử lại"); overlays.showAuthSheet = true }
         }
     }
 
@@ -962,10 +963,10 @@ internal fun LinDoApp(
                 } else if (isAuthorized) {
                     addAccount()
                 } else {
-                    requestGuestLogin("重新登录 LINUX DO", "该账号需要重新登录，请选择登录方式。")
+                    requestGuestLogin(platformCopy("重新登录 LINUX DO", "Đăng nhập lại LINUX DO"), platformCopy("该账号需要重新登录，请选择登录方式。", "Tài khoản này cần đăng nhập lại, hãy chọn cách đăng nhập."))
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) { overlays.authStatusHint = "切换未完成，账号仍保存在列表中，请重试"; overlays.showAuthSheet = true }
+            catch (_: Exception) { overlays.authStatusHint = platformCopy("切换未完成，账号仍保存在列表中，请重试", "Chưa chuyển xong, tài khoản vẫn được lưu trong danh sách, vui lòng thử lại"); overlays.showAuthSheet = true }
         }
     }
 
@@ -2284,7 +2285,7 @@ internal fun LinDoApp(
                     val segment = java.net.URLEncoder.encode(otp, "UTF-8").replace("+", "%20")
                     openWebPage("https://linux.do/session/otp/$segment")
                     overlays.windowOtp = otp
-                    LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "BrowserAuth", "已打开站点的一次性授权确认页")
+                    LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "BrowserAuth", platformCopy("已打开站点的一次性授权确认页", "Trang xác nhận ủy quyền một lần của trang web đã được mở"))
                     return@collect
                 }
                 var sessionAccepted = false
@@ -2340,12 +2341,12 @@ internal fun LinDoApp(
                     networkRestoreVersion++
                 } else if (otpRejected) {
                     if (SavedAccounts.adding) runCatching { SavedAccounts.cancelAdd() }
-                    overlays.authStatusHint = "授权令牌无效或已过期，请重新点击浏览器授权。"
+                    overlays.authStatusHint = platformCopy("授权令牌无效或已过期，请重新点击浏览器授权。", "Mã ủy quyền không hợp lệ hoặc đã hết hạn, hãy bấm ủy quyền qua trình duyệt lại.")
                     overlays.showAuthSheet = true
                 } else if (sessionAccepted) {
                     // OTP 已被服务端接受，但会话同步未完成：绝不回放一次性 /session/otp
                     if (SavedAccounts.adding) runCatching { SavedAccounts.cancelAdd() }
-                    overlays.authStatusHint = "授权已完成，但登录状态同步未完成，请再点一次登录。"
+                    overlays.authStatusHint = platformCopy("授权已完成，但登录状态同步未完成，请再点一次登录。", "Đã ủy quyền nhưng chưa đồng bộ trạng thái đăng nhập, hãy bấm đăng nhập lần nữa.")
                     overlays.showAuthSheet = true
                 } else if (needsLoginVerification && hasEmbeddedWebLogin && !verifyAttemptedAndFailed && verifyHandler == null && !LinuxDoRepository.isRateLimitedNow()) {
                     val segment = java.net.URLEncoder.encode(otp, "UTF-8").replace("+", "%20")
@@ -2354,9 +2355,9 @@ internal fun LinDoApp(
                 } else {
                     if (SavedAccounts.adding) runCatching { SavedAccounts.cancelAdd() }
                     overlays.authStatusHint = when {
-                        LinuxDoRepository.isRateLimitedNow() -> "站点暂时限流，请稍后重新授权。"
-                        challenged -> PlatformSessionRecovery.verificationMessage ?: "站点仍需安全确认，请稍后重新授权。"
-                        else -> "未能确认登录结果，请检查连接后重新授权。"
+                        LinuxDoRepository.isRateLimitedNow() -> platformCopy("站点暂时限流，请稍后重新授权。", "Trang đang tạm giới hạn truy cập, vui lòng ủy quyền lại sau.")
+                        challenged -> PlatformSessionRecovery.verificationMessage ?: platformCopy("站点仍需安全确认，请稍后重新授权。", "Trang vẫn cần xác minh bảo mật, vui lòng ủy quyền lại sau.")
+                        else -> platformCopy("未能确认登录结果，请检查连接后重新授权。", "Không xác nhận được kết quả đăng nhập, hãy kiểm tra kết nối rồi ủy quyền lại.")
                     }
                     overlays.showAuthSheet = true
                 }
@@ -2364,7 +2365,7 @@ internal fun LinDoApp(
                 throw cancelled
             } catch (_: Exception) {
                 if (SavedAccounts.adding) runCatching { SavedAccounts.cancelAdd() }
-                overlays.authStatusHint = "无法准备登录会话，请重新授权。"
+                overlays.authStatusHint = platformCopy("无法准备登录会话，请重新授权。", "Không chuẩn bị được phiên đăng nhập, vui lòng ủy quyền lại.")
                 overlays.showAuthSheet = true
             } finally {
                 if (overlays.windowOtp != otp) QrLoginManager.dismiss(otp)
@@ -2666,7 +2667,7 @@ internal fun LinDoApp(
         PlatformWebLoginHost.armOneShotForceRefresh(false)
         if (closedUrl?.let(::webPagePurpose) == WebPagePurpose.LOGIN) {
             if (!UserApiKeyAuthManager.isAuthorized()) guestReturn.clear()
-            LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "WebLogin", "用户关闭了登录页")
+            LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "WebLogin", platformCopy("用户关闭了登录页", "Người dùng đã đóng trang đăng nhập"))
         }
         if (closedUrl != null && do_.linux.lindo.core.network.webPagePurpose(closedUrl) == do_.linux.lindo.core.network.WebPagePurpose.VERIFICATION) {
             do_.linux.lindo.core.network.NetworkPolicyEngine.recordUserDismissedVerify()
@@ -2679,7 +2680,7 @@ internal fun LinDoApp(
         if (SavedAccounts.adding) {
             scope.launch {
                 runCatching { SavedAccounts.cancelAdd() }.onFailure {
-                    overlays.authStatusHint = "暂时无法返回原账号，可从已登录账号列表重试"
+                    overlays.authStatusHint = platformCopy("暂时无法返回原账号，可从已登录账号列表重试", "Tạm thời không quay lại được tài khoản cũ, hãy thử lại từ danh sách tài khoản đã đăng nhập")
                     overlays.showAuthSheet = true
                 }
             }
@@ -3730,7 +3731,7 @@ internal fun LinDoApp(
                                 onOpenFeedbackTopic = {
                                     openTopicById(
                                         topicId = LINDO_FEEDBACK_TOPIC_ID,
-                                        fallbackTitle = "Lindo 社区主贴与更新日志",
+                                        fallbackTitle = platformCopy("Lindo 社区主贴与更新日志", "Bài chính cộng đồng Lindo và nhật ký cập nhật"),
                                         forceRefresh = false
                                     )
                                 },
@@ -4129,8 +4130,8 @@ internal fun LinDoApp(
                                                             onSelectTopPeriod = { period ->
                                                                 if (period == TopPeriodFilter.CUSTOM && !isAuthorized) {
                                                                     requestGuestLogin(
-                                                                        title = "登录后使用自定义热榜区间",
-                                                                        subtitle = "自定义时间范围与排序热榜基于社区搜索接口，登录账号后即可使用。"
+                                                                        title = platformCopy("登录后使用自定义热榜区间", "Đăng nhập để dùng khoảng thời gian nổi bật tùy chỉnh"),
+                                                                        subtitle = platformCopy("自定义时间范围与排序热榜基于社区搜索接口，登录账号后即可使用。", "Bảng nổi bật theo khoảng thời gian và cách sắp xếp tùy chỉnh dựa trên API tìm kiếm của cộng đồng; đăng nhập là dùng được.")
                                                                     )
                                                                 } else {
                                                                     feed.currentTopPeriod = period
@@ -4454,8 +4455,8 @@ internal fun LinDoApp(
                                                 onSelectTopPeriod = { period ->
                                                     if (period == TopPeriodFilter.CUSTOM && !isAuthorized) {
                                                         requestGuestLogin(
-                                                            title = "登录后使用自定义热榜区间",
-                                                            subtitle = "自定义时间范围与排序热榜基于社区搜索接口，登录账号后即可使用。"
+                                                            title = platformCopy("登录后使用自定义热榜区间", "Đăng nhập để dùng khoảng thời gian nổi bật tùy chỉnh"),
+                                                            subtitle = platformCopy("自定义时间范围与排序热榜基于社区搜索接口，登录账号后即可使用。", "Bảng nổi bật theo khoảng thời gian và cách sắp xếp tùy chỉnh dựa trên API tìm kiếm của cộng đồng; đăng nhập là dùng được.")
                                                         )
                                                     } else {
                                                         feed.currentTopPeriod = period

@@ -1,4 +1,5 @@
 package do_.linux.lindo
+import do_.linux.lindo.core.copy.platformCopy
 
 import android.content.ComponentName
 import android.graphics.Bitmap
@@ -24,15 +25,15 @@ fun InstalledIconPreview(component: ComponentName) {
             val bitmap = Bitmap.createBitmap(432, 432, Bitmap.Config.ARGB_8888)
             drawable.setBounds(0, 0, 432, 432)
             drawable.draw(Canvas(bitmap))
-            IconProbe(bitmap, "系统图标加载成功：${drawable.javaClass.simpleName}")
+            IconProbe(bitmap, platformCopy("系统图标加载成功：${drawable.javaClass.simpleName}", "Biểu tượng hệ thống được tải thành công: ${drawable.javaClass.simpleName}"))
         } catch (error: Exception) {
             val reason = generateSequence(error as Throwable) { it.cause }
                 .joinToString(" / ") { "${it.javaClass.simpleName}: ${it.message}" }
-            IconProbe(null, "系统图标错误：$reason")
+            IconProbe(null, platformCopy("系统图标错误：$reason", "Lỗi biểu tượng hệ thống: $reason"))
         }
     }
     Column(Modifier.fillMaxSize().padding(32.dp)) {
         Text(result.message)
-        result.bitmap?.let { Image(it.asImageBitmap(), "已安装的应用图标", Modifier.size(108.dp)) }
+        result.bitmap?.let { Image(it.asImageBitmap(), platformCopy("已安装的应用图标", "Biểu tượng ứng dụng đã cài đặt"), Modifier.size(108.dp)) }
     }
 }

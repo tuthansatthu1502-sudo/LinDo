@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.navigation.*
 import do_.linux.lindo.ui.theme.*
@@ -65,7 +66,7 @@ internal fun EarlierRepliesControl(enabled: Boolean, needsVerification: Boolean,
             Icon(LinDoIcons.ChevronUp, null, Modifier.size(16.dp), tint = palette.inkSecondary)
             Spacer(Modifier.width(7.dp))
             Text(
-                text = if (needsVerification) "验证后继续" else "点击重试",
+                text = if (needsVerification) platformCopy("验证后继续", "Xác minh rồi tiếp tục") else platformCopy("点击重试", "Nhấn để thử lại"),
                 color = palette.inkSecondary,
                 fontSize = 13.sp
             )

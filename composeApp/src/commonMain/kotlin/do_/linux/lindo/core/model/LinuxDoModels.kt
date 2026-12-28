@@ -1,4 +1,5 @@
 package do_.linux.lindo.core.model
+import do_.linux.lindo.core.copy.platformCopy
 
 import androidx.compose.runtime.Immutable
 import do_.linux.lindo.core.copy.DiscourseNotificationKind
@@ -639,7 +640,7 @@ data class UserNotificationItem(
 
     companion object {
         internal val CONSOLIDATED_NOTIFICATION_ACTOR_REGEX = Regex(
-            """^\d+\s*(?:个|条|位|次)?\s*(?:新)?(?:回复|消息|用户|人|发言|赞|replies|users|messages|notifications).*$""",
+            ""platformCopy("^\d+\s*(?:个|条|位|次)?\s*(?:新)?(?:回复|消息|用户|人|发言|赞|replies|users|messages|notifications).*$", "^\\d+\\s*(?: Pieces|articles|bits|times)?\\s*(?:new)?(?:replies|messages|users|people|speaks|like|replies|users|messages|thông báo).*$")"",
             RegexOption.IGNORE_CASE
         )
     }

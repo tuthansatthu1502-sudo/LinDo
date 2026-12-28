@@ -1,11 +1,12 @@
 package do_.linux.lindo.core.model
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.core.network.LindoDiscourseClient
 
 fun isLotteryTopicTags(tags: List<String>): Boolean =
     tags.any { raw ->
         val t = raw.trim()
-        t == "抽奖" || t.equals("lottery", ignoreCase = true)
+        t == platformCopy("抽奖", "Xổ số") || t.equals("lottery", ignoreCase = true)
     }
 
 /**
@@ -50,10 +51,10 @@ fun resolveLotteryReplyButtonLabel(
     val isLottery = isLotteryTopicTags(tags)
     if (!isLottery && replyCost <= 0) return null
     return when {
-        viewerParticipated && replyCost > 0 -> "✓ 已参与 · 继续回复 (-$replyCost 点)"
-        viewerParticipated -> "✓ 已参与 · 继续回复"
-        replyCost > 0 -> "回复参与 (-$replyCost 点)"
-        else -> "回复参与抽奖"
+        viewerParticipated && replyCost > 0 -> platformCopy("✓ 已参与 · 继续回复 (-$replyCost 点)", "✓ Đã tham gia · Trả lời tiếp (-$replyCost điểm)")
+        viewerParticipated -> platformCopy("✓ 已参与 · 继续回复", "✓ Đã tham gia · Trả lời tiếp")
+        replyCost > 0 -> platformCopy("回复参与 (-$replyCost 点)", "Trả lời để tham gia (-$replyCost điểm)")
+        else -> platformCopy("回复参与抽奖", "Trả lời để tham gia rút thăm")
     }
 }
 
@@ -68,12 +69,12 @@ fun resolveLotteryReplyBannerText(
     val isLottery = isLotteryTopicTags(tags)
     return when {
         replyCost > 0 -> buildString {
-            append("🎁 回复本帖将自动消耗 $replyCost 社区点数")
-            if (viewerParticipated) append(" · 你已参与过本帖")
+            append(platformCopy("🎁 回复本帖将自动消耗 $replyCost 社区点数", "🎁 Trả lời chủ đề này sẽ tự động trừ $replyCost điểm cộng đồng"))
+            if (viewerParticipated) append(platformCopy(" · 你已参与过本帖", " · Bạn đã tham gia chủ đề này"))
         }
         isLottery -> buildString {
-            append("🎁 抽奖话题 · 回复即可参与楼层抽奖")
-            if (viewerParticipated) append(" · ✓ 已参与")
+            append(platformCopy("🎁 抽奖话题 · 回复即可参与楼层抽奖", "🎁 Chủ đề rút thăm · Trả lời để tham gia rút thăm theo tầng"))
+            if (viewerParticipated) append(platformCopy(" · ✓ 已参与", " · ✓ Đã tham gia"))
         }
         else -> null
     }
@@ -88,8 +89,8 @@ fun resolveLotteryPostReplyToast(
 ): String? {
     val isLottery = isLotteryTopicTags(tags)
     return when {
-        replyCost > 0 -> "已回复参与（消耗 $replyCost 社区点数）"
-        isLottery -> "已回复参与抽奖"
+        replyCost > 0 -> platformCopy("已回复参与（消耗 $replyCost 社区点数）", "Đã trả lời để tham gia (trừ $replyCost điểm cộng đồng)")
+        isLottery -> platformCopy("已回复参与抽奖", "Đã trả lời để tham gia rút thăm")
         else -> null
     }
 }

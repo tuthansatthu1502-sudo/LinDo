@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo.ui.composer
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.*
 import do_.linux.lindo.ui.components.*
@@ -154,7 +155,7 @@ internal enum class WorkbenchSubPanel(val titleCopy: LinDoComposerCopy?) {
     WRAP(LinDoComposerCopy.APPLY_WRAP),
     QUOTE_POST(LinDoComposerCopy.QUOTE_WHOLE_POST);
 
-    val title: String get() = if (this == FEATURE) "插入功能链接" else titleCopy?.text.orEmpty()
+    val title: String get() = if (this == FEATURE) platformCopy("插入功能链接", "Chèn liên kết tính năng") else titleCopy?.text.orEmpty()
 }
 
 internal data class WorkbenchDrawerToolItem(
@@ -503,14 +504,14 @@ internal fun LinDoMarkdownWorkbench(
         val batchItems = files.mapIndexed { idx, file ->
             val token = "${System.currentTimeMillis()}_$idx"
             val safeName = file.fileName.replace("[", "").replace("]", "").ifBlank { "image_${idx + 1}.png" }
-            val placeholder = "![正在上传 $safeName…](uploading://pending-$token)"
+            val placeholder = platformCopy("![正在上传 $safeName…](uploading://pending-$token)", "![Đang tải lên $safeName…](uploading://pending-$token)")
             Triple(file, placeholder, safeName)
         }
         val combinedPlaceholders = batchItems.joinToString("\n") { it.second }
         insertAtCursor("\n$combinedPlaceholders\n")
         recentBatchUploads.clear()
         batchItems.forEach { (_, placeholder, safeName) ->
-            recentBatchUploads.add(placeholder to "上传中 · $safeName")
+            recentBatchUploads.add(placeholder to platformCopy("上传中 · $safeName", "Đang tải lên · $safeName"))
         }
         activeUploadCount += batchItems.size
         onUploadingChange(true)
@@ -518,7 +519,7 @@ internal fun LinDoMarkdownWorkbench(
         uploadStatusText = if (batchItems.size == 1) {
             LinDoComposerCopy.UPLOADING_FILE.format(batchItems.first().third)
         } else {
-            "正在并发上传 ${batchItems.size} 个文件…"
+            platformCopy("正在并发上传 ${batchItems.size} 个文件…", "Đang tải lên đồng thời ${batchItems.size} tệp…")
         }
 
         val epochAtStart = uploadController?.currentEpoch() ?: 0
@@ -555,14 +556,14 @@ internal fun LinDoMarkdownWorkbench(
                         tag = "AttachmentUpload",
                         message = "Upload failed (mime=${file.mimeType.take(40)}, bytes=${file.bytes.size}, err=${uploadErrMsg?.take(140) ?: "null_result"})"
                     )
-                    if (entryIdx >= 0) recentBatchUploads[entryIdx] = placeholder to "失败 · $safeName"
+                    if (entryIdx >= 0) recentBatchUploads[entryIdx] = placeholder to platformCopy("失败 · $safeName", "Lỗi · $safeName")
                     val current = tfvState.value
                     val cleaned = current.text.replace("\n$placeholder\n", "\n").replace(placeholder, "")
                     updateTfv(current.copy(text = cleaned, selection = TextRange(cleaned.length.coerceAtMost(current.selection.min))), recordHistory = false)
                     uploadStatusIsError = true
                     uploadStatusText = uploadErrMsg?.takeIf { it.isNotBlank() } ?: LinDoComposerCopy.UPLOAD_FAILED_RETRY.text
                 } else {
-                    if (entryIdx >= 0) recentBatchUploads[entryIdx] = placeholder to "已上传 · ${result.originalFilename}"
+                    if (entryIdx >= 0) recentBatchUploads[entryIdx] = placeholder to platformCopy("已上传 · ${result.originalFilename}", "Đã tải lên · ${result.originalFilename}")
                     lastUploadedImage = result.takeIf { it.isImage }
                     val current = tfvState.value
                     val replaced = if (current.text.contains(placeholder)) {
@@ -811,8 +812,8 @@ internal fun LinDoMarkdownWorkbench(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 recentBatchUploads.forEach { (_, statusLabel) ->
-                    val isErr = statusLabel.startsWith("失败")
-                    val isDone = statusLabel.startsWith("已上传")
+                    val isErr = statusLabel.startsWith(platformCopy("失败", "Lỗi"))
+                    val isDone = statusLabel.startsWith(platformCopy("已上传", "Đã tải lên"))
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
@@ -1467,13 +1468,13 @@ internal fun WorkbenchDrawerContent(
                         tool(LinDoComposerCopy.PANEL_CREATE_POLL.text, LinDoIcons.BarChartPoll) { onNavigateSubPanel(WorkbenchSubPanel.POLL) }
                         tool(WorkbenchSubPanel.AI_CONTENT.title, LinDoIcons.Sparkles) { onNavigateSubPanel(WorkbenchSubPanel.AI_CONTENT) }
                         if (forumContext.firstPost) tool(LinDoComposerCopy.TOOL_AUTO_TOC.text, LinDoIcons.BookOpen) { onForumMarkup(ForumMarkup.Toc) }
-                        tool("插入滚动内容", LinDoIcons.FileText) { onForumMarkup(ForumMarkup.Scroll) }
+                        tool(platformCopy("插入滚动内容", "Chèn nội dung cuộn"), LinDoIcons.FileText) { onForumMarkup(ForumMarkup.Scroll) }
                         tool(LinDoComposerCopy.TOOL_MATH_FORMULA.text, LinDoIcons.Bolt) { onWrapSelection("\n$$\n", "\n$$\n") }
-                        tool("Mermaid 图表", LinDoIcons.KanbanBoard) { onForumMarkup(ForumMarkup.Mermaid) }
-                        tool("Graphviz 图表", LinDoIcons.KanbanBoard) { onForumMarkup(ForumMarkup.Graphviz) }
+                        tool(platformCopy("Mermaid 图表", "Biểu đồ Mermaid"), LinDoIcons.KanbanBoard) { onForumMarkup(ForumMarkup.Mermaid) }
+                        tool(platformCopy("Graphviz 图表", "Biểu đồ Graphviz"), LinDoIcons.KanbanBoard) { onForumMarkup(ForumMarkup.Graphviz) }
                         tool(WorkbenchSubPanel.CHART.title, LinDoIcons.BarChartPoll) { onNavigateSubPanel(WorkbenchSubPanel.CHART) }
                         tool(WorkbenchSubPanel.DATE_TIME.title, LinDoIcons.Calendar) { onNavigateSubPanel(WorkbenchSubPanel.DATE_TIME) }
-                        tool("添加脚注", LinDoIcons.Edit) { onForumMarkup(ForumMarkup.Footnote) }
+                        tool(platformCopy("添加脚注", "Thêm chú thích cuối"), LinDoIcons.Edit) { onForumMarkup(ForumMarkup.Footnote) }
                         tool(WorkbenchSubPanel.WRAP.title, LinDoIcons.Layers) { onNavigateSubPanel(WorkbenchSubPanel.WRAP) }
                     }
 
@@ -2082,10 +2083,10 @@ internal fun WorkbenchDrawerContent(
                             label = LinDoComposerCopy.INSERT_TABLE_DIM_BTN.format(rows, cols),
                             icon = LinDoIcons.Table,
                             onClick = {
-                                val header = (1..cols).joinToString(" | ", prefix = "| ", postfix = " |") { "列 $it" }
+                                val header = (1..cols).joinToString(" | ", prefix = "| ", postfix = " |") { platformCopy("列 $it", "Cột $it") }
                                 val divider = (1..cols).joinToString(" | ", prefix = "| ", postfix = " |") { "---" }
                                 val body = (1..rows).joinToString("\n") { r ->
-                                    (1..cols).joinToString(" | ", prefix = "| ", postfix = " |") { c -> "内容 ${r}-${c}" }
+                                    (1..cols).joinToString(" | ", prefix = "| ", postfix = " |") { c -> platformCopy("内容 ${r}-${c}", "Nội dung ${r}-${c}") }
                                 }
                                 onInsertSnippet("\n$header\n$divider\n$body\n")
                             }

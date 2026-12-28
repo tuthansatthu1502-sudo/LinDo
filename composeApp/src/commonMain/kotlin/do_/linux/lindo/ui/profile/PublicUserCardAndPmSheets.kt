@@ -13,6 +13,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo.ui.profile
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.*
 import do_.linux.lindo.ui.components.*
@@ -470,9 +471,9 @@ internal fun UserPrivateMessagesSheet(
                                     LinDoEmptyState(
                                         message = when (viewMode) {
                                             PrivateMessagesViewMode.ARCHIVE -> LinDoMessagesCopy.PM_EMPTY_ARCHIVED.text
-                                            PrivateMessagesViewMode.NEW -> "暂无新私信"
-                                            PrivateMessagesViewMode.UNREAD -> "暂无未读私信"
-                                            PrivateMessagesViewMode.SENT -> "暂无已发送私信"
+                                            PrivateMessagesViewMode.NEW -> platformCopy("暂无新私信", "Chưa có tin nhắn riêng mới")
+                                            PrivateMessagesViewMode.UNREAD -> platformCopy("暂无未读私信", "Không có tin nhắn riêng chưa đọc")
+                                            PrivateMessagesViewMode.SENT -> platformCopy("暂无已发送私信", "Chưa gửi tin nhắn riêng nào")
                                             else -> LinDoMessagesCopy.EMPTY_PRIVATE_MESSAGES.text
                                         }
                                     )
@@ -925,11 +926,11 @@ internal fun PublicUserCardSheet(
                                         .weight(1f, fill = false)
                                         .testTag("public_user_handle_copy")
                                         .clip(RoundedCornerShape(4.dp))
-                                        .clickable(onClickLabel = "复制人员 ID @$username") {
+                                        .clickable(onClickLabel = platformCopy("复制人员 ID @$username", "Sao chép ID người @$username")) {
                                             val cleanHandle = username.trim().removePrefix("@").trim()
                                             if (cleanHandle.isNotEmpty()) {
                                                 clipboard.setText(androidx.compose.ui.text.AnnotatedString(cleanHandle))
-                                                val toastText = "已复制 @$cleanHandle"
+                                                val toastText = platformCopy("已复制 @$cleanHandle", "Đã sao chép @$cleanHandle")
                                                 if (onShowToast != null) {
                                                     onShowToast(toastText)
                                                 } else {
@@ -1075,7 +1076,7 @@ internal fun PublicUserCardSheet(
                                                 scope.launch {
                                                     try {
                                                         onStartDirectChat(username).onFailure { err ->
-                                                            followActionError = err.message ?: "无法向该用户发起聊天"
+                                                            followActionError = err.message ?: platformCopy("无法向该用户发起聊天", "Không thể bắt đầu trò chuyện với người dùng này")
                                                         }
                                                     } finally {
                                                         isStartingChat = false
@@ -1086,7 +1087,7 @@ internal fun PublicUserCardSheet(
                                     ) {
                                         Icon(
                                             imageVector = LinDoIcons.MessageCircle,
-                                            contentDescription = "发起聊天",
+                                            contentDescription = platformCopy("发起聊天", "Bắt đầu trò chuyện"),
                                             modifier = Modifier.size(15.dp),
                                             tint = if (isStartingChat) palette.inkTertiary else palette.inkPrimary
                                         )
@@ -1202,7 +1203,7 @@ internal fun PublicUserCardSheet(
                                                     .testTag("public_user_website_link")
                                                     .clip(RoundedCornerShape(4.dp))
                                                     .pointerHoverIcon(PointerIcon.Hand)
-                                                    .clickable(onClickLabel = "打开网站 $displayWebsite") {
+                                                    .clickable(onClickLabel = platformCopy("打开网站 $displayWebsite", "Mở trang web $displayWebsite")) {
                                                         onOpenWebUrl(p.websiteUrl)
                                                     },
                                                 verticalAlignment = Alignment.CenterVertically,

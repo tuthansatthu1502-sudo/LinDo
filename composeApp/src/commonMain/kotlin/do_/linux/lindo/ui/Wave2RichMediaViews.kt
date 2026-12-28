@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -316,7 +317,7 @@ internal fun buildRevisionDiffAnnotatedString(
         var addedSection = false
         if (!titleChangesHtml.isNullOrBlank()) {
             pushStyle(SpanStyle(color = baseColor.copy(alpha = 0.7f), fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp))
-            append("标题变更\n")
+            append(platformCopy("标题变更\n", "Thay đổi tiêu đề\\n"))
             pop()
             appendDiffHtml(titleChangesHtml)
             addedSection = true
@@ -324,14 +325,14 @@ internal fun buildRevisionDiffAnnotatedString(
         if (!bodyChangesHtml.isNullOrBlank()) {
             if (addedSection) append("\n")
             pushStyle(SpanStyle(color = baseColor.copy(alpha = 0.7f), fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp))
-            append("正文变更\n")
+            append(platformCopy("正文变更\n", "Thay đổi nội dung\\n"))
             pop()
             appendDiffHtml(bodyChangesHtml)
             addedSection = true
         }
         if (!addedSection) {
             pushStyle(SpanStyle(color = baseColor.copy(alpha = 0.7f)))
-            append("无正文变更详情")
+            append(platformCopy("无正文变更详情", "Không có chi tiết thay đổi nội dung"))
             pop()
         }
     }
@@ -367,7 +368,7 @@ internal fun extractFootnotesFromHtml(cookedHtml: String): Map<String, FootnoteD
         val body = clone.text().trim()
         if (body.isNotEmpty()) {
             val num = Regex("""(\d+)$""").find(rawId)?.groupValues?.getOrNull(1) ?: (idx + 1).toString()
-            val def = FootnoteDefinition(id = rawId, label = "脚注 [$num]", text = body)
+            val def = FootnoteDefinition(id = rawId, label = platformCopy("脚注 [$num]", "Chú thích [$num]"), text = body)
             map[rawId.lowercase()] = def
             map["fn$num"] = def
             map["fn-$num"] = def
@@ -422,7 +423,7 @@ internal fun FootnotePopoverDialog(
                     modifier = Modifier.weight(1f)
                 )
                 IconButton(modifier = Modifier.size(30.dp), onClick = onDismiss) {
-                    Icon(LinDoIcons.Close, "关闭脚注", Modifier.size(16.dp), tint = palette.inkSecondary)
+                    Icon(LinDoIcons.Close, platformCopy("关闭脚注", "Đóng chú thích"), Modifier.size(16.dp), tint = palette.inkSecondary)
                 }
             }
             HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
@@ -649,16 +650,16 @@ internal fun AcademicPreviewDialog(
                     modifier = Modifier.weight(1f)
                 )
                 TextButton(onClick = { showRaw = !showRaw }) {
-                    Text(if (showRaw) "渲染视图" else "源码", fontSize = 12.sp, color = palette.inkSecondary)
+                    Text(if (showRaw) platformCopy("渲染视图", "Bản hiển thị") else platformCopy("源码", "Mã nguồn"), fontSize = 12.sp, color = palette.inkSecondary)
                 }
                 TextButton(onClick = {
                     clipboard.setText(AnnotatedString(source))
                     copied = true
                 }) {
-                    Text(if (copied) LinDoCommonCopy.COPIED.text else "复制", fontSize = 12.sp, color = palette.activeChipText)
+                    Text(if (copied) LinDoCommonCopy.COPIED.text else platformCopy("复制", "Sao chép"), fontSize = 12.sp, color = palette.activeChipText)
                 }
                 IconButton(modifier = Modifier.size(30.dp), onClick = onDismiss) {
-                    Icon(LinDoIcons.Close, "关闭", Modifier.size(16.dp), tint = palette.inkSecondary)
+                    Icon(LinDoIcons.Close, platformCopy("关闭", "Đóng"), Modifier.size(16.dp), tint = palette.inkSecondary)
                 }
             }
             HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
@@ -828,7 +829,7 @@ internal fun InlineAudioPlayerBar(
             }
             Column(Modifier.weight(1f)) {
                 Text(
-                    text = label.ifBlank { "音频附件" },
+                    text = label.ifBlank { platformCopy("音频附件", "Tệp âm thanh đính kèm") },
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.inkPrimary,
@@ -839,9 +840,9 @@ internal fun InlineAudioPlayerBar(
                     text = if (playState.durationMs > 0L) {
                         "${formatMediaDurationMs(playState.positionMs)} / ${formatMediaDurationMs(playState.durationMs)}"
                     } else if (playState.isPlaying) {
-                        "正在播放…"
+                        platformCopy("正在播放…", "Đang phát…")
                     } else {
-                        "点击播放音频"
+                        platformCopy("点击播放音频", "Nhấn để phát âm thanh")
                     },
                     fontSize = 11.2.sp,
                     color = palette.inkTertiary
@@ -854,7 +855,7 @@ internal fun InlineAudioPlayerBar(
                 ) {
                     Icon(
                         imageVector = LinDoIcons.ExternalLink,
-                        contentDescription = "外部打开音频",
+                        contentDescription = platformCopy("外部打开音频", "Mở âm thanh bằng ứng dụng khác"),
                         modifier = Modifier.size(15.dp),
                         tint = palette.inkSecondary
                     )
@@ -933,10 +934,10 @@ internal fun InlineVideoPlayerCard(
     val durationLabel = remember(previewMeta?.durationMs) { formatVideoDurationLabel(previewMeta?.durationMs) }
     val previewAspectRatio = (previewMeta?.aspectRatio ?: (16f / 9f)).coerceIn(0.85f, 2.2f)
     val footerLabel = when {
-        playingInline -> "正在内嵌播放"
-        durationLabel != null -> "视频 · $durationLabel"
+        playingInline -> platformCopy("正在内嵌播放", "Đang phát trong trang")
+        durationLabel != null -> platformCopy("视频 · $durationLabel", "Video · $durationLabel")
         label.isNotBlank() && label != LinDoReaderCopy.AST_VIDEO_OR_EMBED.text -> label
-        else -> "视频预览"
+        else -> platformCopy("视频预览", "Xem trước video")
     }
 
     BoxWithConstraints(
@@ -974,7 +975,7 @@ internal fun InlineVideoPlayerCard(
                 if (effectivePosterUrl != null) {
                     AsyncImage(
                         model = effectivePosterUrl,
-                        contentDescription = label.ifBlank { "视频封面" },
+                        contentDescription = label.ifBlank { platformCopy("视频封面", "Ảnh bìa video") },
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                         onSuccess = { posterLoaded = true },
@@ -987,7 +988,7 @@ internal fun InlineVideoPlayerCard(
                     previewMeta?.thumbnail?.let { frameBitmap ->
                         Image(
                             bitmap = frameBitmap,
-                            contentDescription = label.ifBlank { "视频首帧预览" },
+                            contentDescription = label.ifBlank { platformCopy("视频首帧预览", "Xem trước khung hình đầu") },
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
@@ -1040,10 +1041,10 @@ internal fun InlineVideoPlayerCard(
                     }
                     if (!hasVisualPreview) {
                         val fallbackCaption = when {
-                            loadingPreview -> "正在加载视频首帧…"
+                            loadingPreview -> platformCopy("正在加载视频首帧…", "Đang tải khung hình đầu…")
                             label.isNotBlank() && label != LinDoReaderCopy.AST_VIDEO_OR_EMBED.text -> label
-                            isDirectVideo -> "点击播放视频"
-                            else -> label.ifBlank { "视频内容" }
+                            isDirectVideo -> platformCopy("点击播放视频", "Nhấn để phát video")
+                            else -> label.ifBlank { platformCopy("视频内容", "Nội dung video") }
                         }
                         Text(
                             text = fallbackCaption,
@@ -1095,7 +1096,7 @@ internal fun InlineVideoPlayerCard(
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                     onClick = { onOpenExternal(targetUrl) }
                 ) {
-                    Text("全屏 / 外部播放", fontSize = 12.sp, color = palette.activeChipText)
+                    Text(platformCopy("全屏 / 外部播放", "Toàn màn hình / Phát bằng ứng dụng khác"), fontSize = 12.sp, color = palette.activeChipText)
                 }
             }
         }
@@ -1126,14 +1127,14 @@ internal fun TopicNotificationLevelDialog(
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "话题通知级别",
+                    text = platformCopy("话题通知级别", "Mức thông báo chủ đề"),
                     fontSize = 15.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = palette.inkPrimary,
                     modifier = Modifier.weight(1f)
                 )
                 IconButton(modifier = Modifier.size(30.dp), onClick = onDismiss) {
-                    Icon(LinDoIcons.Close, "关闭", Modifier.size(16.dp), tint = palette.inkSecondary)
+                    Icon(LinDoIcons.Close, platformCopy("关闭", "Đóng"), Modifier.size(16.dp), tint = palette.inkSecondary)
                 }
             }
             TopicNotificationLevel.entries.forEach { level ->
@@ -1180,7 +1181,7 @@ internal fun TopicNotificationLevelDialog(
                     if (selected) {
                         Icon(
                             imageVector = LinDoIcons.Check,
-                            contentDescription = "已选中",
+                            contentDescription = platformCopy("已选中", "đã chọn"),
                             modifier = Modifier.size(16.dp),
                             tint = palette.activeChipText
                         )

@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo.ui.profile
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.*
 import do_.linux.lindo.ui.auth.*
@@ -286,9 +287,9 @@ internal fun CommunityProfileScreen(
             val accountSummary = if (isAuthorized) {
                 currentUser?.username?.let { "@$it" }.orEmpty()
             } else if (SavedAccounts.accounts.isNotEmpty()) {
-                "已保存 ${SavedAccounts.accounts.size} 个账号"
+                platformCopy("已保存 ${SavedAccounts.accounts.size} 个账号", "Đã lưu ${SavedAccounts.accounts.size} tài khoản")
             } else {
-                "未登录"
+                platformCopy("未登录", "Chưa đăng nhập")
             }
             ProfileSettingsSubPage(
                 group = group,
@@ -514,7 +515,7 @@ internal fun CommunityProfileScreen(
                             }
 
                             val topActions = listOf(
-                                Triple("我的帖子", LinDoIcons.BookOpen) {
+                                Triple(platformCopy("我的帖子", "Bài viết của tôi"), LinDoIcons.BookOpen) {
                                     if (isAuthorized) onOpenMyTopics()
                                     else promptGuest(GuestGateScenario.ACTIVITIES)
                                 },
@@ -592,10 +593,10 @@ internal fun CommunityProfileScreen(
                         ProfileAssetQuickRow(
                             onOpenConnect = { promptGuest(GuestGateScenario.CONNECT) },
                             onOpenCredit = {
-                                onRequestGuestLogin("登录后查看 Credit 积分", "登录 LINUX DO 账号后可访问 Credit 积分中心")
+                                onRequestGuestLogin(platformCopy("登录后查看 Credit 积分", "Đăng nhập để xem điểm Credit"), platformCopy("登录 LINUX DO 账号后可访问 Credit 积分中心", "Đăng nhập tài khoản LINUX DO để truy cập trung tâm điểm Credit"))
                             },
                             onOpenCdk = {
-                                onRequestGuestLogin("登录后访问 CDK 分发", "登录 LINUX DO 账号后可发布与领取社区福利")
+                                onRequestGuestLogin(platformCopy("登录后访问 CDK 分发", "Đăng nhập để truy cập phân phát CDK"), platformCopy("登录 LINUX DO 账号后可发布与领取社区福利", "Đăng nhập tài khoản LINUX DO để đăng và nhận phúc lợi cộng đồng"))
                             }
                         )
                     }
@@ -739,11 +740,11 @@ private fun ProfileBadgesAllPill(
             .background(palette.subtleSurface)
             .border(0.5.dp, palette.hairline, pillShape)
             .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(role = Role.Button, onClickLabel = "查看全部徽章") { onOpenBadgesCenter() }
+            .clickable(role = Role.Button, onClickLabel = platformCopy("查看全部徽章", "Xem tất cả huy hiệu")) { onOpenBadgesCenter() }
             .padding(horizontal = 8.dp, vertical = 5.dp)
     ) {
         Text(
-            text = if (totalCount > 0) LinDoMessagesCopy.ALL_BADGES_COUNT.format(totalCount) else "徽章",
+            text = if (totalCount > 0) LinDoMessagesCopy.ALL_BADGES_COUNT.format(totalCount) else platformCopy("徽章", "Huy hiệu"),
             fontSize = 11.5.sp,
             fontWeight = FontWeight.SemiBold,
             color = palette.inkSecondary,
@@ -1101,7 +1102,7 @@ internal fun ProfileBadgesTwoRowSkeleton() {
             .fillMaxWidth()
             .clipToBounds()
             .testTag("profile_badges_skeleton")
-            .semantics { contentDescription = "正在加载徽章" }
+            .semantics { contentDescription = platformCopy("正在加载徽章", "Đang tải huy hiệu") }
     ) {
         Column(
             modifier = Modifier

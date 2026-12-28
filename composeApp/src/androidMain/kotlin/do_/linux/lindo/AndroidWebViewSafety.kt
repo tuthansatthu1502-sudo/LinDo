@@ -1,4 +1,5 @@
 package do_.linux.lindo
+import do_.linux.lindo.core.copy.platformCopy
 
 import android.app.Activity
 import android.app.AlertDialog
@@ -309,7 +310,7 @@ internal class SafeModalJsDialogPresenter(
         val shown = runCatching {
             val dlg = AlertDialog.Builder(activity)
                 .setMessage(message.orEmpty())
-                .setPositiveButton("确定") { _, _ -> settleConfirm() }
+                .setPositiveButton(platformCopy("确定", "Xác nhận")) { _, _ -> settleConfirm() }
                 .setOnCancelListener { settleConfirm() }
                 .setOnDismissListener {
                     if (activeDialog === it) activeDialog = null
@@ -345,8 +346,8 @@ internal class SafeModalJsDialogPresenter(
         val shown = runCatching {
             val dlg = AlertDialog.Builder(activity)
                 .setMessage(message.orEmpty())
-                .setPositiveButton("确定") { _, _ -> settle(true) }
-                .setNegativeButton("取消") { _, _ -> settle(false) }
+                .setPositiveButton(platformCopy("确定", "Xác nhận")) { _, _ -> settle(true) }
+                .setNegativeButton(platformCopy("取消", "Hủy bỏ")) { _, _ -> settle(false) }
                 .setOnCancelListener { settle(false) }
                 .setOnDismissListener {
                     if (activeDialog === it) activeDialog = null
@@ -393,8 +394,8 @@ internal class SafeModalJsDialogPresenter(
             val dlg = AlertDialog.Builder(activity)
                 .setMessage(message.orEmpty())
                 .setView(input)
-                .setPositiveButton("确定") { _, _ -> settleConfirm(input.text?.toString().orEmpty()) }
-                .setNegativeButton("取消") { _, _ -> settleCancel() }
+                .setPositiveButton(platformCopy("确定", "Xác nhận")) { _, _ -> settleConfirm(input.text?.toString().orEmpty()) }
+                .setNegativeButton(platformCopy("取消", "Hủy bỏ")) { _, _ -> settleCancel() }
                 .setOnCancelListener { settleCancel() }
                 .setOnDismissListener {
                     if (activeDialog === it) activeDialog = null

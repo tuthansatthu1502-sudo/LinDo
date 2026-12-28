@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo.ui.home
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.*
 import do_.linux.lindo.ui.components.*
@@ -640,7 +641,7 @@ internal fun HomeTopPinnedTopicsButton(onClick: () -> Unit) {
         ) {
             Icon(
                 imageVector = LinDoIcons.Pin,
-                contentDescription = "固定帖子",
+                contentDescription = platformCopy("固定帖子", "Chủ đề đã ghim"),
                 modifier = Modifier.size(17.5.dp),
                 tint = if (hasPinned) {
                     androidx.compose.ui.graphics.lerp(palette.inkSecondary, palette.brandGold, 0.34f)
@@ -1411,8 +1412,8 @@ internal fun CommunityHomeFeedPane(
                             onApply = onApplyCustomTopRange,
                             onRequireLogin = {
                                 guestLoginGate?.invoke(
-                                    "登录后使用自定义热榜区间",
-                                    "自定义时间范围与排序热榜基于社区搜索接口，登录账号后即可使用。"
+                                    platformCopy("登录后使用自定义热榜区间", "Đăng nhập để dùng khoảng thời gian nổi bật tùy chỉnh"),
+                                    platformCopy("自定义时间范围与排序热榜基于社区搜索接口，登录账号后即可使用。", "Bảng nổi bật theo khoảng thời gian và cách sắp xếp tùy chỉnh dựa trên API tìm kiếm của cộng đồng; đăng nhập là dùng được.")
                                 ) ?: onRequestLogin()
                             }
                         )
@@ -1489,13 +1490,13 @@ internal fun CommunityHomeFeedPane(
                                 message = when {
                                     loadMoreError -> loadMoreErrorMessage
                                     isMutedCategoryNewOrUnread ->
-                                        "该版块可能未纳入「${if (currentSort == FeedSortFilter.NEW) "新帖" else "未读"}」提醒，暂无符合条件的话题"
+                                        platformCopy("该版块可能未纳入「${if (currentSort == FeedSortFilter.NEW) ", "Phần này có thể không bao gồm '${if (currentSort == FeedSortFilter.NEW)")新帖" else "未读platformCopy("}」提醒，暂无符合条件的话题", "}\" Nhắc nhở, hiện tại không có chủ đề nào đáp ứng tiêu chí.")
                                     else -> LinDoFeedCopy.EMPTY_TOPICS.text
                                 },
                                 actionLabel = when {
                                     loadMoreError -> LinDoCommonCopy.RETRY.text
-                                    isMutedCategoryNewOrUnread -> "按最新发布查看该版块"
-                                    else -> "继续加载"
+                                    isMutedCategoryNewOrUnread -> platformCopy("按最新发布查看该版块", "Xem phần này theo phiên bản mới nhất")
+                                    else -> platformCopy("继续加载", "Tải thêm")
                                 },
                                 onAction = when {
                                     isMutedCategoryNewOrUnread -> ({
@@ -1585,17 +1586,17 @@ internal fun CommunityHomeFeedPane(
                                         rateLimitRemainSecs >= 3600 -> {
                                             val hours = rateLimitRemainSecs / 3600
                                             val mins = (rateLimitRemainSecs % 3600) / 60
-                                            if (mins > 0) "${hours} 小时 ${mins} 分" else "${hours} 小时"
+                                            if (mins > 0) platformCopy("${hours} 小时 ${mins} 分", "${hours} giờ ${mins} phút") else platformCopy("${hours} 小时", "${hours} giờ")
                                         }
                                         rateLimitRemainSecs >= 60 -> {
                                             val mins = rateLimitRemainSecs / 60
                                             val secs = rateLimitRemainSecs % 60
-                                            if (secs > 0) "${mins} 分 ${secs} 秒" else "${mins} 分钟"
+                                            if (secs > 0) platformCopy("${mins} 分 ${secs} 秒", "${mins} phút ${secs} giây") else platformCopy("${mins} 分钟", "${mins} phút")
                                         }
-                                        else -> "${rateLimitRemainSecs} 秒"
+                                        else -> platformCopy("${rateLimitRemainSecs} 秒", "${rateLimitRemainSecs} giây")
                                     }
                                     Text(
-                                        text = "站点要求等待，${formattedWait}后可重试",
+                                        text = platformCopy("站点要求等待，${formattedWait}后可重试", "Trang yêu cầu chờ, có thể thử lại sau ${formattedWait}"),
                                         fontSize = 12.2.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = amber,
@@ -1760,7 +1761,7 @@ internal fun CommunityHomeFeedPane(
                                                 ) {
                                                     Icon(
                                                         imageVector = LinDoIcons.ChevronDown,
-                                                        contentDescription = "展开全部置顶",
+                                                        contentDescription = platformCopy("展开全部置顶", "Hiện tất cả bài ghim"),
                                                         modifier = Modifier.size(14.dp),
                                                         tint = palette.inkTertiary
                                                     )
@@ -1882,7 +1883,7 @@ internal fun CommunityHomeFeedPane(
                                                     }
                                                     Spacer(modifier = Modifier.width(8.dp))
                                                     Text(
-                                                        text = "${formatCompactNumber(pinnedReplies)} 回复",
+                                                        text = platformCopy("${formatCompactNumber(pinnedReplies)} 回复", "${formatCompactNumber(pinnedReplies)} trả lời"),
                                                         fontSize = 11.5.sp,
                                                         color = palette.inkTertiary,
                                                         maxLines = 1,
@@ -1903,13 +1904,13 @@ internal fun CommunityHomeFeedPane(
                                             ) {
                                                 Icon(
                                                     imageVector = LinDoIcons.ChevronUp,
-                                                    contentDescription = "收起置顶",
+                                                    contentDescription = platformCopy("收起置顶", "Thu gọn bài ghim"),
                                                     modifier = Modifier.size(13.5.dp),
                                                     tint = palette.inkTertiary
                                                 )
                                                 Spacer(modifier = Modifier.width(4.dp))
                                                 Text(
-                                                    text = "收起置顶",
+                                                    text = platformCopy("收起置顶", "Thu gọn bài ghim"),
                                                     fontSize = 11.5.sp,
                                                     color = palette.inkTertiary,
                                                     maxLines = 1
@@ -1998,7 +1999,7 @@ internal fun CommunityHomeFeedPane(
                         isLoading -> LinDoFeedCopy.PULL_REFRESHING.text
                         showPullOverlay && ready -> LinDoFeedCopy.PULL_RELEASE_TO_REFRESH.text
                         showPullOverlay -> LinDoFeedCopy.PULL_DOWN_TO_REFRESH.text
-                        showRefreshFailure -> "刷新失败，已保留原列表"
+                        showRefreshFailure -> platformCopy("刷新失败，已保留原列表", "Làm mới thất bại, đã giữ danh sách cũ")
                         else -> LinDoFeedCopy.PULL_UP_TO_DATE.text
                     }
                     Box(
@@ -2343,7 +2344,7 @@ internal fun EmojiGroupOfficialIcon(
                     .background(Color(0xFFFF2442)),
                 contentAlignment = Alignment.Center
             ) {
-                Text("红", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                Text(platformCopy("红", "màu đỏ"), color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
             }
         }
 
@@ -2606,7 +2607,7 @@ internal fun CommunityTopicItem(
             ) {
                 Icon(
                     imageVector = LinDoIcons.Lock,
-                    contentDescription = if (topic.archived) "已归档" else "已关闭",
+                    contentDescription = if (topic.archived) platformCopy("已归档", "Đã lưu trữ") else platformCopy("已关闭", "Đã đóng"),
                     tint = palette.inkTertiary,
                     modifier = Modifier.size(12.5.dp)
                 )
@@ -2699,7 +2700,7 @@ internal fun CommunityTopicItem(
                         ) {
                             Icon(
                                 imageVector = LinDoIcons.Check,
-                                contentDescription = "已解答",
+                                contentDescription = platformCopy("已解答", "Đã có lời giải"),
                                 tint = rowBgColor,
                                 modifier = Modifier.size(8.5.dp)
                             )
@@ -2825,7 +2826,7 @@ internal fun CommunityTopicItem(
                         ) {
                             Icon(
                                 imageVector = LinDoIcons.Check,
-                                contentDescription = "已解答",
+                                contentDescription = platformCopy("已解答", "Đã có lời giải"),
                                 tint = rowBgColor,
                                 modifier = Modifier.size(8.5.dp)
                             )

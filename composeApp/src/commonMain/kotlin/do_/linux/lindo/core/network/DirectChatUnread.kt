@@ -1,4 +1,5 @@
 package do_.linux.lindo.core.network
+import do_.linux.lindo.core.copy.platformCopy
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
@@ -67,7 +68,7 @@ internal fun chatAttachment(
     val thumb = thumbnailUrl?.let(::normalizeChatUploadUrl)
     val extImage = extension?.trim()?.trimStart('.')?.lowercase() in chatImageExtensions
     val imageHint = isImageHint || extImage || (width > 0 && height > 0)
-    return ChatAttachment(id, filename.take(160).ifBlank { "附件" }, url, thumb, imageHint)
+    return ChatAttachment(id, filename.take(160).ifBlank { platformCopy("附件", "Tệp đính kèm") }, url, thumb, imageHint)
 }
 
 private fun JsonObject.attachments() = (this["uploads"] as? JsonArray)?.mapNotNull { element ->
@@ -103,7 +104,7 @@ internal data class ChatMessage(
     val avatar: String? = null, val quote: ChatQuote? = null,
     val attachments: List<ChatAttachment> = emptyList()
 ) {
-    fun asQuote() = ChatQuote(id, author, text.take(180).ifBlank { attachments.firstOrNull()?.name ?: "附件" })
+    fun asQuote() = ChatQuote(id, author, text.take(180).ifBlank { attachments.firstOrNull()?.name ?: platformCopy("附件", "Tệp đính kèm") })
 }
 
 // Don't turn an untrusted message field into an arbitrary image request.
@@ -122,12 +123,12 @@ private fun parseChatMessage(row: JsonObject, channel: Int): ChatMessage? {
         val target = original.string("id").toLongOrNull()?.takeIf { it in 1 until id } ?: return@let null
         if (original.string("deleted_at").isNotBlank() ||
             ("chat_channel_id" in original && original.string("chat_channel_id").toIntOrNull() != channel)) return@let null
-        ChatQuote(target, (original["user"] as? JsonObject)?.string("username").orEmpty().ifBlank { "原消息" },
-            original.string("excerpt").take(180).ifBlank { "查看原消息" })
+        ChatQuote(target, (original["user"] as? JsonObject)?.string("username").orEmpty().ifBlank { platformCopy("原消息", "Tin nhắn gốc") },
+            original.string("excerpt").take(180).ifBlank { platformCopy("查看原消息", "Xem tin nhắn gốc") })
     }
     val files = row.attachments()
-    return ChatMessage(id, user?.string("username").orEmpty().ifBlank { "系统" },
-        row.string("message").ifBlank { if (files.isEmpty()) "请在网页版查看附件或卡片" else "" },
+    return ChatMessage(id, user?.string("username").orEmpty().ifBlank { platformCopy("系统", "Hệ thống") },
+        row.string("message").ifBlank { if (files.isEmpty()) platformCopy("请在网页版查看附件或卡片", "Hãy xem tệp đính kèm hoặc thẻ trên bản web") else "" },
         row.string("created_at"), user?.avatar(), quote, files)
 }
 
@@ -135,7 +136,7 @@ private fun parseTypedChatMessage(row: JsonObject): ChatMessage? {
     val id = (row["id"] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0L } ?: return null
     val quote = (row["quote"] as? JsonObject)?.let { q ->
         val qid = (q["id"] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0L } ?: return@let null
-        ChatQuote(qid, q.string("author").ifBlank { "原消息" }, q.string("text").ifBlank { "查看原消息" })
+        ChatQuote(qid, q.string("author").ifBlank { platformCopy("原消息", "Tin nhắn gốc") }, q.string("text").ifBlank { platformCopy("查看原消息", "Xem tin nhắn gốc") })
     }
     val files = (row["attachments"] as? JsonArray)?.mapNotNull { elem ->
         val a = elem as? JsonObject ?: return@mapNotNull null
@@ -143,7 +144,7 @@ private fun parseTypedChatMessage(row: JsonObject): ChatMessage? {
         val url = a.string("url").takeIf(String::isNotBlank) ?: return@mapNotNull null
         ChatAttachment(
             id = aid,
-            name = a.string("name").ifBlank { "附件" },
+            name = a.string("name").ifBlank { platformCopy("附件", "Tệp đính kèm") },
             url = url,
             thumbnailUrl = a.string("thumbnailUrl").takeIf(String::isNotBlank),
             isImageHint = (a["isImage"] as? JsonPrimitive)?.booleanOrNull == true
@@ -151,7 +152,7 @@ private fun parseTypedChatMessage(row: JsonObject): ChatMessage? {
     }.orEmpty()
     return ChatMessage(
         id = id,
-        author = row.string("author").ifBlank { "系统" },
+        author = row.string("author").ifBlank { platformCopy("系统", "Hệ thống") },
         text = row.string("text"),
         date = row.string("date"),
         avatar = row.string("avatar").takeIf(String::isNotBlank),
@@ -173,9 +174,9 @@ internal fun parseChatMessages(root: JsonObject, channel: Int): List<ChatMessage
 }
 
 internal val communityOptionLabels = mapOf(
-    "email_level" to listOf("通知邮件", "始终", "仅离线时", "从不"),
-    "email_messages_level" to listOf("私信邮件", "始终", "仅离线时", "从不"),
-    "like_notification_frequency" to listOf("点赞通知", "每次", "首次和每日", "仅首次", "从不")
+    "email_level" to listOf(platformCopy("通知邮件", "Email thông báo"), platformCopy("始终", "Luôn luôn"), platformCopy("仅离线时", "Chỉ khi ngoại tuyến"), platformCopy("从不", "Không bao giờ")),
+    "email_messages_level" to listOf(platformCopy("私信邮件", "Email tin nhắn riêng"), platformCopy("始终", "Luôn luôn"), platformCopy("仅离线时", "Chỉ khi ngoại tuyến"), platformCopy("从不", "Không bao giờ")),
+    "like_notification_frequency" to listOf(platformCopy("点赞通知", "Thông báo lượt thích"), platformCopy("每次", "Mỗi lần"), platformCopy("首次和每日", "Lần đầu và hằng ngày"), platformCopy("仅首次", "Chỉ lần đầu"), platformCopy("从不", "Không bao giờ"))
 )
 
 internal fun communityOptions(source: JsonObject?): Map<String, Int> = buildMap {
@@ -226,7 +227,7 @@ internal fun parseDirectChatSnapshot(root: JsonObject, userId: Int): DirectChatS
                 val peer = people.singleOrNull()?.takeIf { direct }
                 val title = channel.string("title").trim().ifBlank {
                     people.mapNotNull { it.string("username").takeIf(String::isNotBlank) }
-                        .joinToString("、").ifBlank { "会话 $id" }
+                        .joinToString("、").ifBlank { platformCopy("会话 $id", "Cuộc trò chuyện $id") }
                 }
                 val last = channel["lastMessage"] as? JsonObject
                 val preview = last?.string("preview").orEmpty().take(160).replace('\n', ' ').trim()
@@ -289,7 +290,7 @@ internal fun parseDirectChatSnapshot(root: JsonObject, userId: Int): DirectChatS
             val peer = people.singleOrNull()?.takeIf { direct }
             val title = channel.string("title").trim().ifBlank {
                 people.mapNotNull { it.string("username").takeIf(String::isNotBlank) }
-                    .joinToString("、").ifBlank { "会话 $id" }
+                    .joinToString("、").ifBlank { platformCopy("会话 $id", "Cuộc trò chuyện $id") }
             }
             val last = (channel["last_message"] as? JsonObject)?.takeIf {
                 it.string("deleted_at").isBlank() &&

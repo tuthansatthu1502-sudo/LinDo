@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo.core.discourse
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.core.network.*
 import do_.linux.lindo.core.session.*
@@ -129,7 +130,7 @@ suspend fun LinuxDoRepository.updateUserProfileInfoResultImpl(
     }
     val validatedOpts = LinkedHashMap<String, Int>().apply {
         for ((key, value) in options) {
-            val labels = communityOptionLabels[key] ?: error("不支持的偏好")
+            val labels = communityOptionLabels[key] ?: error(platformCopy("不支持的偏好", "Tùy chọn không được hỗ trợ"))
             require(value in 0 until labels.lastIndex)
             put(key, value)
         }
@@ -202,7 +203,7 @@ suspend fun LinuxDoRepository.requestUserArchiveImpl(): Unit = withContext(Dispa
         if (f?.status == 429 && f.isChallenge) f.rateLimitedMs?.takeIf { it > 0L }?.let { noteRateLimitHit(it) }
         val msg = when {
             f?.isChallenge == true && f.status != 429 -> LinDoNetworkCopy.SITE_VERIFICATION_REQUIRED.text
-            else -> f?.messageZh?.ifBlank { "请求导出数据失败" } ?: (err.message ?: "请求导出数据失败")
+            else -> f?.messageZh?.ifBlank { platformCopy("请求导出数据失败", "Yêu cầu xuất dữ liệu không thành công") } ?: (err.message ?: platformCopy("请求导出数据失败", "Yêu cầu xuất dữ liệu không thành công"))
         }
         throw ApiMutationException(msg)
     }
@@ -658,10 +659,10 @@ suspend fun LinuxDoRepository.fetchPollVotersImpl(
  */
 internal suspend fun LinuxDoRepository.openOrCreateDirectChatChannelImpl(targetUsername: String): ChatChannel = withContext(Dispatchers.IO) {
     val clean = targetUsername.trim().removePrefix("@").removePrefix("＠").trim()
-    if (clean.isEmpty()) throw ApiMutationException("目标用户名无效")
+    if (clean.isEmpty()) throw ApiMutationException(platformCopy("目标用户名无效", "Tên người dùng đích không hợp lệ"))
     val selfUser = UserApiKeyAuthManager.currentUser
     if (selfUser != null && selfUser.username.equals(clean, ignoreCase = true)) {
-        throw ApiMutationException("不能向自己发起一对一聊天")
+        throw ApiMutationException(platformCopy("不能向自己发起一对一聊天", "Không thể tự trò chuyện riêng với chính mình"))
     }
     val res = callDiscourse(
         "open_direct_chat_channel",
@@ -673,11 +674,11 @@ internal suspend fun LinuxDoRepository.openOrCreateDirectChatChannelImpl(targetU
     val root = res.getOrElse { err ->
         val f = err as? LindoDiscourseClient.DiscourseCallFailure
         if (f != null && f.isUnauthenticated) onAuthenticationInvalidated?.invoke()
-        throw ApiMutationException(f?.messageZh?.ifBlank { "无法向该用户发起聊天" } ?: (err.message ?: "无法向该用户发起聊天"))
-    } as? JsonObject ?: throw ApiMutationException("无法创建或打开聊天会话")
-    val channelObj = root["channel"] as? JsonObject ?: throw ApiMutationException("无法创建或打开聊天会话")
+        throw ApiMutationException(f?.messageZh?.ifBlank { platformCopy("无法向该用户发起聊天", "Không thể bắt đầu trò chuyện với người dùng này") } ?: (err.message ?: platformCopy("无法向该用户发起聊天", "Không thể bắt đầu trò chuyện với người dùng này")))
+    } as? JsonObject ?: throw ApiMutationException(platformCopy("无法创建或打开聊天会话", "Không thể tạo hoặc mở cuộc trò chuyện"))
+    val channelObj = root["channel"] as? JsonObject ?: throw ApiMutationException(platformCopy("无法创建或打开聊天会话", "Không thể tạo hoặc mở cuộc trò chuyện"))
     val id = root["id"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
-        ?: throw ApiMutationException("无法获取聊天频道编号")
+        ?: throw ApiMutationException(platformCopy("无法获取聊天频道编号", "Không lấy được mã kênh trò chuyện"))
     val currentUserId = selfUser?.userId ?: 0
     val syntheticRoot = buildJsonObject {
         put("direct_message_channels", buildJsonArray { add(channelObj) })
@@ -843,7 +844,7 @@ suspend fun LinuxDoRepository.revokeUserApiKeySilentlyImpl(apiKey: String): Bool
 suspend fun LinuxDoRepository.createCrossDeviceQrLoginUriImpl(): Result<Pair<String, QrLoginPayload>> = withContext(Dispatchers.IO) {
     try {
         if (!UserApiKeyAuthManager.isAuthorized()) {
-            return@withContext Result.failure(IllegalStateException("当前未登录，请先登录账号后再生成登录二维码"))
+            return@withContext Result.failure(IllegalStateException(platformCopy("当前未登录，请先登录账号后再生成登录二维码", "Bạn chưa đăng nhập, hãy đăng nhập trước khi tạo mã QR đăng nhập")))
         }
         val kpg = java.security.KeyPairGenerator.getInstance("RSA")
         kpg.initialize(2048)
@@ -871,7 +872,7 @@ suspend fun LinuxDoRepository.createCrossDeviceQrLoginUriImpl(): Result<Pair<Str
         val root = readApiObject(res)
         val redirectUrl = root["redirect_url"]?.jsonPrimitive?.contentOrNull?.trim()
             ?.takeIf { it.isNotEmpty() }
-            ?: return@withContext Result.failure(IllegalStateException("服务端未返回授权结果，请先确认登录状态"))
+            ?: return@withContext Result.failure(IllegalStateException(platformCopy("服务端未返回授权结果，请先确认登录状态", "Máy chủ không trả về kết quả ủy quyền, hãy kiểm tra trạng thái đăng nhập")))
         val redirectUri = java.net.URI(redirectUrl)
         val queryParams = redirectUri.rawQuery.orEmpty().split('&').mapNotNull { entry ->
             val eq = entry.indexOf('=')
@@ -883,22 +884,22 @@ suspend fun LinuxDoRepository.createCrossDeviceQrLoginUriImpl(): Result<Pair<Str
             }
         }.toMap()
         val rawPayload = queryParams["payload"]?.takeIf { it.isNotBlank() }
-            ?: return@withContext Result.failure(IllegalStateException("授权响应缺少加密载荷"))
+            ?: return@withContext Result.failure(IllegalStateException(platformCopy("授权响应缺少加密载荷", "Phản hồi ủy quyền thiếu dữ liệu mã hóa")))
         val rawOtp = (queryParams["oneTimePassword"] ?: queryParams["one_time_password"])?.takeIf { it.isNotBlank() }
         val payloadJson = UserApiKeyAuthManager.decryptRsaBase64(rawPayload, kp.private)
-            ?: return@withContext Result.failure(IllegalStateException("授权载荷解密失败"))
+            ?: return@withContext Result.failure(IllegalStateException(platformCopy("授权载荷解密失败", "Giải mã dữ liệu ủy quyền thất bại")))
         val payloadObj = json.parseToJsonElement(payloadJson).jsonObject
         val returnedNonce = payloadObj["nonce"]?.jsonPrimitive?.contentOrNull.orEmpty()
         if (!java.security.MessageDigest.isEqual(returnedNonce.toByteArray(), nonce.toByteArray())) {
-            return@withContext Result.failure(IllegalStateException("授权校验随机数不匹配"))
+            return@withContext Result.failure(IllegalStateException(platformCopy("授权校验随机数不匹配", "Số ngẫu nhiên xác minh ủy quyền không khớp")))
         }
         val apiKey = payloadObj["key"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-            ?: return@withContext Result.failure(IllegalStateException("授权响应缺少 API Key"))
+            ?: return@withContext Result.failure(IllegalStateException(platformCopy("授权响应缺少 API Key", "Phản hồi ủy quyền thiếu API Key")))
         val otp = if (rawOtp != null) {
             UserApiKeyAuthManager.decryptRsaBase64(rawOtp, kp.private)?.trim()?.takeIf { it.isNotEmpty() }
         } else {
             payloadObj["one_time_password"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-        } ?: return@withContext Result.failure(IllegalStateException("一次性登录令牌解密失败"))
+        } ?: return@withContext Result.failure(IllegalStateException(platformCopy("一次性登录令牌解密失败", "Giải mã mã đăng nhập một lần thất bại")))
         val username = UserApiKeyAuthManager.currentUser?.username
             ?.takeIf { it.isNotBlank() && it != "linuxdo_user" }
             .orEmpty()
@@ -926,14 +927,14 @@ suspend fun LinuxDoRepository.createCrossDeviceQrLoginUriImpl(): Result<Pair<Str
         throw ce
     } catch (e: ApiReadException) {
         val msg = when {
-            e.kind == ApiFailureKind.Verification || e.isChallenge429 -> "需要先完成站点安全确认后才能生成登录二维码"
-            e.kind == ApiFailureKind.Authentication -> "登录状态已失效，请重新登录后再试"
-            e.kind == ApiFailureKind.RateLimited -> "操作过于频繁，请稍后再试"
-            else -> "生成二维码失败，请检查网络连接"
+            e.kind == ApiFailureKind.Verification || e.isChallenge429 -> platformCopy("需要先完成站点安全确认后才能生成登录二维码", "Cần hoàn tất xác minh bảo mật của trang trước khi tạo mã QR đăng nhập")
+            e.kind == ApiFailureKind.Authentication -> platformCopy("登录状态已失效，请重新登录后再试", "Trạng thái đăng nhập đã hết hạn, vui lòng đăng nhập lại rồi thử lại")
+            e.kind == ApiFailureKind.RateLimited -> platformCopy("操作过于频繁，请稍后再试", "Thao tác quá thường xuyên, hãy thử lại sau")
+            else -> platformCopy("生成二维码失败，请检查网络连接", "Tạo mã QR thất bại, hãy kiểm tra kết nối mạng")
         }
         Result.failure(ApiReadException(e.kind, cause = e, customMessage = msg, isChallenge429 = e.isChallenge429))
     } catch (t: Throwable) {
-        Result.failure(IllegalStateException(t.message ?: "生成二维码失败，请重试", t))
+        Result.failure(IllegalStateException(t.message ?: platformCopy("生成二维码失败，请重试", "Tạo mã QR thất bại, vui lòng thử lại"), t))
     }
 }
 

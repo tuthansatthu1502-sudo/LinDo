@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.components.*
 import do_.linux.lindo.ui.navigation.*
@@ -72,9 +73,9 @@ internal object AppLibrary {
 }
 
 internal enum class CommunityPage(val title: String, val web: String) {
-    CHAT("社区聊天", "https://linux.do/chat"),
-    APPS("应用广场", "https://linux.do/apps"),
-    WIKI("社区 Wiki", "https://wiki.linux.do/")
+    CHAT(platformCopy("社区聊天", "Trò chuyện cộng đồng"), "https://linux.do/chat"),
+    APPS(platformCopy("应用广场", "Kho ứng dụng"), "https://linux.do/apps"),
+    WIKI(platformCopy("社区 Wiki", "Wiki cộng đồng"), "https://wiki.linux.do/")
 }
 
 internal data class EditProfileRequest(val snapshot: UserAccountPreferencesSnapshot? = null)
@@ -89,7 +90,7 @@ internal class CommunityPanelState(val owner: String) {
     var lookingUp by mutableStateOf(false)
     var retryList by mutableStateOf<(suspend () -> Unit)?>(null)
     var search by mutableStateOf("")
-    var filter by mutableStateOf("全部")
+    var filter by mutableStateOf(platformCopy("全部", "Tất cả"))
     private var lastSnapshot: DirectChatSnapshot? = null
     private var lastSnapshotAtMs: Long = 0L
     fun cachedFreshSnapshot(
@@ -325,29 +326,29 @@ internal fun CommunityPanel(
     }
     LinDoFullScreenPage(onBack = state::back) {
         LinDoPageTopBar(title = page.title, onBack = state::back) {
-            TextButton(onClick = { web(page.web) }) { Text("网页版") }
+            TextButton(onClick = { web(page.web) }) { Text(platformCopy("网页版", "Bản web")) }
         }
         key(state.owner, page) { WikiDirectory(state, page, web) }
     }
 }
 
 internal val wikiEntries = listOf(
-    "社区文化" to "LinuxDo/culture", "社区守则" to "LinuxDo/rules",
-    "信任等级" to "LinuxDo/trustlevel", "管理者组" to "LinuxDo/administrator",
-    "社区邮箱" to "Community/LinuxDoWebMail", "社区抽奖指南" to "Community/LinuxDoLottery",
-    "社区元宇宙" to "Community/LinuxDoMetaverse", "VPS" to "Encyclopedia/Cant/VPS"
+    platformCopy("社区文化", "văn hóa cộng đồng") to "LinuxDo/culture", platformCopy("社区守则", "Nguyên tắc cộng đồng") to "LinuxDo/rules",
+    platformCopy("信任等级", "mức độ tin cậy") to "LinuxDo/trustlevel", platformCopy("管理者组", "Nhóm quản lý") to "LinuxDo/administrator",
+    platformCopy("社区邮箱", "Hộp thư cộng đồng") to "Community/LinuxDoWebMail", platformCopy("社区抽奖指南", "Hướng dẫn rút thăm trúng thưởng cộng đồng") to "Community/LinuxDoLottery",
+    platformCopy("社区元宇宙", "Metaverse cộng đồng") to "Community/LinuxDoMetaverse", "VPS" to "Encyclopedia/Cant/VPS"
 )
 
 @Composable
 private fun WikiDirectory(state: CommunityPanelState, page: CommunityPage, web: (String) -> Unit) {
     var query by remember { mutableStateOf("") }
-    OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text("搜索常用指南") },
+    OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text(platformCopy("搜索常用指南", "Tìm hướng dẫn thường dùng")) },
         modifier = Modifier.padding(16.dp).fillMaxWidth())
     val filter = query.trim()
     var library by remember { mutableStateOf(AppLibrary.load(state.owner)) }
     val guides = wikiEntries.filter { (it.first + it.second).contains(filter, true) }
     LazyColumn {
-        if (guides.isEmpty()) item { AccountDetailRow("未找到指南") }
+        if (guides.isEmpty()) item { AccountDetailRow(platformCopy("未找到指南", "Không tìm thấy hướng dẫn")) }
         items(guides) { (title, slug) ->
             val url = page.web + slug
             val saved = library.find { it.url == url } ?: SavedApp(url, title, opened = false)
@@ -359,7 +360,7 @@ private fun WikiDirectory(state: CommunityPanelState, page: CommunityPage, web: 
                     AccountDetailRow(title, web = true) { update(saved.copy(opened = true), launch = true); web(url) }
                 }
                 TextButton(onClick = { update(saved.copy(favorite = !saved.favorite)) }) {
-                    Text(if (saved.favorite) "取消收藏" else "收藏")
+                    Text(if (saved.favorite) platformCopy("取消收藏", "Bỏ lưu") else platformCopy("收藏", "Đã lưu"))
                 }
             }
         }

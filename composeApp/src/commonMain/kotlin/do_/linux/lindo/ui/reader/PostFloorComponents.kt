@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo.ui.reader
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.*
 import do_.linux.lindo.ui.dialogs.*
@@ -161,7 +162,7 @@ internal fun CommunityPostFloor(
         ?.userId?.takeIf { it > 0 }
     val isOwnPost = isPostOwnedByAccount(post, accountId, accountUsername)
     val isDeletedPost = remember(post.cookedHtml) {
-        post.cookedHtml.contains("帖子已被作者删除") ||
+        post.cookedHtml.contains(platformCopy("帖子已被作者删除", "Bài viết đã bị tác giả xóa")) ||
             post.cookedHtml.contains("(post deleted by author)", ignoreCase = true)
     }
 
@@ -732,7 +733,7 @@ internal fun CommunityPostFloor(
                                     )
                                 }
                                 Text(
-                                    text = "最佳解答",
+                                    text = platformCopy("最佳解答", "Lời giải tốt nhất"),
                                     fontSize = 12.sp,
                                     lineHeight = 14.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -758,7 +759,7 @@ internal fun CommunityPostFloor(
                                     .clip(RoundedCornerShape(4.dp))
                                     .background(palette.subtleSurface)
                                     .pointerHoverIcon(PointerIcon.Hand)
-                                    .clickable(onClickLabel = "查看编辑历史") {
+                                    .clickable(onClickLabel = platformCopy("查看编辑历史", "Xem lịch sử chỉnh sửa")) {
                                         onInspectRevisions(post.id)
                                     }
                                     .padding(horizontal = 4.5.dp, vertical = 1.dp),
@@ -1395,7 +1396,7 @@ internal fun CommunityPostContent(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text("回复", color = palette.inkSecondary, fontSize = 12.sp)
+                            Text(platformCopy("回复", "Trả lời"), color = palette.inkSecondary, fontSize = 12.sp)
                             Text(
                                 effectiveParentDisplayName,
                                 modifier = Modifier.weight(1f),
@@ -1415,7 +1416,7 @@ internal fun CommunityPostContent(
                         if (loadingReplyTarget || loadingUnloadedParent || repliedSnippet.isNotBlank()) {
                             Text(
                                 text = when {
-                                    loadingReplyTarget || loadingUnloadedParent -> "加载中…"
+                                    loadingReplyTarget || loadingUnloadedParent -> platformCopy("加载中…", "Đang tải…")
                                     else -> repliedSnippet
                                 },
                                 fontSize = 12.8.sp,

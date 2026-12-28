@@ -1,4 +1,5 @@
 package do_.linux.lindo.core.network
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.core.session.*
 import do_.linux.lindo.core.NativeLindoCoreBridge
@@ -78,8 +79,8 @@ internal fun requireMutationObject(response: Pair<Int, String>?): JsonObject {
         throw ApiMutationException(org.jsoup.Jsoup.parse(messages.joinToString("；")).text().take(400))
     }
     if (status == 409) throw ApiMutationException(LinDoNetworkCopy.DRAFT_CONFLICT_409.text)
-    if (status == 413) throw ApiMutationException("文件过大，超出社区上传大小限制（HTTP 413），请压缩或更换较小的文件")
-    if (status == 415) throw ApiMutationException("不支持该文件格式（HTTP 415），请更换社区允许的图片或附件类型")
+    if (status == 413) throw ApiMutationException(platformCopy("文件过大，超出社区上传大小限制（HTTP 413），请压缩或更换较小的文件", "Tệp quá lớn, vượt giới hạn tải lên của cộng đồng (HTTP 413). Hãy nén hoặc chọn tệp nhỏ hơn"))
+    if (status == 415) throw ApiMutationException(platformCopy("不支持该文件格式（HTTP 415），请更换社区允许的图片或附件类型", "Không hỗ trợ định dạng tệp này (HTTP 415). Hãy dùng loại ảnh hoặc tệp đính kèm mà cộng đồng cho phép"))
     return readApiObject(response)
 }
 
@@ -169,9 +170,9 @@ private fun normalizeGuestAuthMessage(serverMsg: String?): String? {
     val trimmed = serverMsg?.trim().orEmpty()
     if (trimmed.isEmpty()) return LinDoNetworkCopy.GUEST_CONTENT_LOGIN_REQUIRED.text
     val parsedErrorType = DiscourseErrorType.fromRaw(trimmed)
-    val isGenericDiscourseDenial = trimmed.contains("您无权查看") ||
-        trimmed.contains("您需要登录") ||
-        trimmed.contains("需要登录") ||
+    val isGenericDiscourseDenial = trimmed.contains(platformCopy("您无权查看", "Bạn không có quyền xem")) ||
+        trimmed.contains(platformCopy("您需要登录", "Bạn cần đăng nhập")) ||
+        trimmed.contains(platformCopy("需要登录", "Yêu cầu đăng nhập")) ||
         trimmed.contains("you need to be logged in", ignoreCase = true) ||
         trimmed.contains("not logged in", ignoreCase = true) ||
         parsedErrorType == DiscourseErrorType.NOT_LOGGED_IN ||
@@ -184,8 +185,8 @@ private fun normalizeAuthenticationMessage(serverMsg: String?): String? {
     val trimmed = serverMsg?.trim().orEmpty()
     if (trimmed.isEmpty()) return LinDoNetworkCopy.AUTH_EXPIRED_RELOGIN_RETRY.text
     val parsedErrorType = DiscourseErrorType.fromRaw(trimmed)
-    val isGenericLoginRequired = trimmed.contains("您需要登录") ||
-        trimmed.contains("需要登录") ||
+    val isGenericLoginRequired = trimmed.contains(platformCopy("您需要登录", "Bạn cần đăng nhập")) ||
+        trimmed.contains(platformCopy("需要登录", "Yêu cầu đăng nhập")) ||
         trimmed.contains("you need to be logged in", ignoreCase = true) ||
         trimmed.contains("not logged in", ignoreCase = true) ||
         parsedErrorType == DiscourseErrorType.NOT_LOGGED_IN
@@ -216,7 +217,7 @@ internal fun requiresExternalStickyRotateForLocal502(status: Int, rawBody: Strin
 
 internal fun checkedApiBody(response: Pair<Int, String>?, retryAfterHeader: String? = null): String {
     if (response == LinuxDoRepository.localSessionCheck) {
-        throw ApiReadException(ApiFailureKind.Authentication, customMessage = "登录状态待确认，请稍后重试")
+        throw ApiReadException(ApiFailureKind.Authentication, customMessage = platformCopy("登录状态待确认，请稍后重试", "Trạng thái đăng nhập đang được xác nhận, vui lòng thử lại sau"))
     }
     if (response == null || response.first == 0) throw ApiReadException(ApiFailureKind.Connection)
     val (status, rawBody) = response

@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.navigation.*
 import do_.linux.lindo.ui.theme.*
@@ -151,7 +152,7 @@ internal fun LinDoFloatingRefreshButton(
     isRefreshing: Boolean,
     failed: Boolean = false,
     resetKey: Any? = Unit,
-    targetLabel: String = "刷新当前页面",
+    targetLabel: String = platformCopy("刷新当前页面", "Làm mới trang hiện tại"),
     buttonSize: Dp = 44.dp,
     onRefresh: () -> Unit,
     onPositionChange: (onRight: Boolean, yRatio: Float) -> Unit

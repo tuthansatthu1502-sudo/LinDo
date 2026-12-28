@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.home.*
 import do_.linux.lindo.ui.navigation.*
@@ -64,8 +65,8 @@ internal fun MessageUnreadCountBadge(
             .background(badgeColor, shape)
             .padding(horizontal = if (count < 10) 4.dp else 4.5.dp)
             .semantics {
-                contentDescription = "有未读$label"
-                stateDescription = "$valueText 条未读"
+                contentDescription = platformCopy("有未读$label", "Có $label chưa đọc")
+                stateDescription = platformCopy("$valueText 条未读", "$valueText chưa đọc")
             },
         contentAlignment = Alignment.Center
     ) {
@@ -128,7 +129,7 @@ internal fun BoxScope.MessagesPendingNewPill(
                 tint = palette.brandGold
             )
             Text(
-                text = "有新消息",
+                text = platformCopy("有新消息", "Có tin nhắn mới"),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 color = palette.brandGold,

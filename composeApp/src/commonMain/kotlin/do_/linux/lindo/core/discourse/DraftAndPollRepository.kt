@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo.core.discourse
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.core.cf.*
 import do_.linux.lindo.core.network.*
@@ -62,7 +63,7 @@ suspend fun LinuxDoRepository.deleteCloudDraftImpl(
         if (f != null && (f.isChallenge || f.isUnauthenticated || f.status == 0)) {
             throw discourseFailureToApiReadException(f, isBackground = background)
         }
-        throw ApiMutationException(f?.messageZh?.ifBlank { "删除云端草稿失败" } ?: (err.message ?: "删除云端草稿失败"))
+        throw ApiMutationException(f?.messageZh?.ifBlank { platformCopy("删除云端草稿失败", "Không xóa được bản nháp trên đám mây") } ?: (err.message ?: platformCopy("删除云端草稿失败", "Không xóa được bản nháp trên đám mây")))
     } as? JsonObject ?: return@withContext false
     obj["deleted"]?.jsonPrimitive?.booleanOrNull == true
 }
@@ -364,7 +365,7 @@ suspend fun LinuxDoRepository.saveCloudDraftImpl(
         if (f != null && (f.isChallenge || f.isUnauthenticated || f.code == "invalid_payload" || f.status == 0)) {
             throw discourseFailureToApiReadException(f, isBackground = true)
         }
-        throw ApiMutationException(f?.messageZh?.ifBlank { "保存云端草稿失败" } ?: (err.message ?: "保存云端草稿失败"))
+        throw ApiMutationException(f?.messageZh?.ifBlank { platformCopy("保存云端草稿失败", "Không lưu được bản nháp trên đám mây") } ?: (err.message ?: platformCopy("保存云端草稿失败", "Không lưu được bản nháp trên đám mây")))
     } as? JsonObject ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
     root["draftSequence"]?.jsonPrimitive?.intOrNull ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
 }

@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.background
@@ -474,7 +475,7 @@ private fun logSignatureFailure(url: String?, reason: String) {
         loggedSignatureFailures.size < 12 && loggedSignatureFailures.add(key)
     }
     if (firstFailure) {
-        LinDoDiagnosticLogger.info(DiagnosticCategory.NETWORK, "SignatureImage", "签名图片加载失败 · $key")
+        LinDoDiagnosticLogger.info(DiagnosticCategory.NETWORK, "SignatureImage", platformCopy("签名图片加载失败 · $key", "Không tải được hình ảnh chữ ký · $key"))
     }
 }
 
@@ -490,7 +491,7 @@ internal fun PostSignatureSection(
     if (!prefs.showPostSignatures) return
     if (post.isSmallAction || !post.actionCode.isNullOrBlank()) return
     if (
-        post.cookedHtml.contains("帖子已被作者删除") ||
+        post.cookedHtml.contains(platformCopy("帖子已被作者删除", "Bài viết đã bị tác giả xóa")) ||
         post.cookedHtml.contains("(post deleted by author)", ignoreCase = true)
     ) {
         return
@@ -637,7 +638,7 @@ private fun StaticOrRasterSignatureContent(
             }
             AsyncImage(
                 model = req,
-                contentDescription = "个人签名",
+                contentDescription = platformCopy("个人签名", "Chữ ký cá nhân"),
                 onError = { onImageFailed(it.result.throwable) },
                 onSuccess = { state ->
                     (state.result.image as? SignatureSvgSource)?.let { onAnimatedSvg(it.svgDataUrl) }

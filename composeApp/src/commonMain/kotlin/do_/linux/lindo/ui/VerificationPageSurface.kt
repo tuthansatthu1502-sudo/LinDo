@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.theme.*
 import androidx.compose.animation.AnimatedVisibility
@@ -267,9 +268,9 @@ internal fun VerificationPageSurface(
                     .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = expandPending) { Text("正在连接站点 · 展开", color = palette.inkPrimary) }
+                TextButton(onClick = expandPending) { Text(platformCopy("正在连接站点 · 展开", "Đang kết nối trang · Mở rộng"), color = palette.inkPrimary) }
                 TextButton(onClick = onDismiss, modifier = Modifier.testTag(VerificationModalTestTags.CLOSE_BUTTON)) {
-                    Text("关闭", color = palette.inkSecondary)
+                    Text(platformCopy("关闭", "Đóng"), color = palette.inkSecondary)
                 }
             }
         }
@@ -284,7 +285,7 @@ internal fun VerificationPageSurface(
 internal fun VerificationModalScaffold(
     purpose: WebPagePurpose,
     host: String,
-    toolbarTitle: String = if (purpose == WebPagePurpose.VERIFICATION) "安全确认" else host,
+    toolbarTitle: String = if (purpose == WebPagePurpose.VERIFICATION) platformCopy("安全确认", "Xác nhận bảo mật") else host,
     progress: Int = 100,
     isLoading: Boolean = false,
     expanded: Boolean = false,
@@ -295,7 +296,7 @@ internal fun VerificationModalScaffold(
     expandPending: (() -> Unit)? = null,
     onOpenFaq: (() -> Unit)? = null,
     errorMessage: String? = null,
-    errorPrimaryLabel: String = "重新加载",
+    errorPrimaryLabel: String = platformCopy("重新加载", "Tải lại"),
     onErrorPrimaryAction: (() -> Unit)? = null,
     errorSecondaryLabel: String? = null,
     onErrorSecondaryAction: (() -> Unit)? = null,
@@ -425,7 +426,7 @@ internal fun WebModalTopBar(
     extraAction: (@Composable RowScope.() -> Unit)? = null
 ) {
     val palette = LocalPalette.current
-    val resolvedTitle = title.trim().ifBlank { if (verifying) "安全确认" else host.trim() }
+    val resolvedTitle = title.trim().ifBlank { if (verifying) platformCopy("安全确认", "Xác nhận bảo mật") else host.trim() }
     val normalizedHost = host.trim()
     if (verifying) {
         Row(
@@ -479,7 +480,7 @@ internal fun WebModalTopBar(
                 ) {
                     Icon(
                         imageVector = LinDoIcons.InfoCircle,
-                        contentDescription = "常见问题",
+                        contentDescription = platformCopy("常见问题", "Câu hỏi thường gặp"),
                         modifier = Modifier.size(16.5.dp),
                         tint = palette.inkSecondary
                     )
@@ -494,7 +495,7 @@ internal fun WebModalTopBar(
             ) {
                 Icon(
                     imageVector = LinDoIcons.Refresh,
-                    contentDescription = "重新加载",
+                    contentDescription = platformCopy("重新加载", "Tải lại"),
                     modifier = Modifier.size(17.dp),
                     tint = if (reloadEnabled) palette.inkSecondary else palette.inkSecondary.copy(alpha = .38f)
                 )
@@ -545,7 +546,7 @@ internal fun WebModalTopBar(
                 ) {
                     Icon(
                         imageVector = LinDoIcons.ArrowLeft,
-                        contentDescription = "返回上一页",
+                        contentDescription = platformCopy("返回上一页", "Quay lại trang trước"),
                         modifier = Modifier.size(17.dp),
                         tint = palette.inkPrimary
                     )
@@ -572,7 +573,7 @@ internal fun WebModalTopBar(
                 ) {
                     Icon(
                         imageVector = LinDoIcons.InfoCircle,
-                        contentDescription = "常见问题",
+                        contentDescription = platformCopy("常见问题", "Câu hỏi thường gặp"),
                         modifier = Modifier.size(16.5.dp),
                         tint = palette.inkSecondary
                     )
@@ -586,7 +587,7 @@ internal fun WebModalTopBar(
             ) {
                 Icon(
                     imageVector = LinDoIcons.Refresh,
-                    contentDescription = "重新加载",
+                    contentDescription = platformCopy("重新加载", "Tải lại"),
                     modifier = Modifier.size(17.dp),
                     tint = palette.inkSecondary
                 )
@@ -600,7 +601,7 @@ internal fun WebModalTopBar(
                 ) {
                     Icon(
                         imageVector = LinDoIcons.ExternalLink,
-                        contentDescription = "在系统浏览器中打开",
+                        contentDescription = platformCopy("在系统浏览器中打开", "Mở bằng trình duyệt hệ thống"),
                         modifier = Modifier.size(16.5.dp),
                         tint = palette.inkSecondary
                     )

@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo.webview
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.*
 
@@ -424,11 +425,11 @@ internal suspend fun MainActivity.executeHttpViaRustBridgeEngine(
         val isAppPaused = errMsg.contains("app_paused")
         val isExplicitPreSend = errMsg.contains("pre_send_abort") ||
             errMsg.contains("csrf_failed") ||
-            errMsg.contains("内容尚未提交") ||
-            errMsg.contains("发送前的连接准备中断") ||
-            errMsg.contains("请先完成登录")
-        val isVerifyBlocked = errMsg.contains("请先完成已打开的站点验证") ||
-            errMsg.contains("正在进行站点验证")
+            errMsg.contains(platformCopy("内容尚未提交", "Nội dung chưa được gửi")) ||
+            errMsg.contains(platformCopy("发送前的连接准备中断", "Chuẩn bị kết nối trước khi gửi bị gián đoạn")) ||
+            errMsg.contains(platformCopy("请先完成登录", "Vui lòng hoàn tất đăng nhập trước"))
+        val isVerifyBlocked = errMsg.contains(platformCopy("请先完成已打开的站点验证", "Vui lòng hoàn tất xác minh trang web đã mở trước")) ||
+            errMsg.contains(platformCopy("正在进行站点验证", "Đang xác minh trang web"))
         val diagTag = when {
             isAppPaused -> "app_paused"
             isVerifyBlocked -> "silent_blocked_during_verify"

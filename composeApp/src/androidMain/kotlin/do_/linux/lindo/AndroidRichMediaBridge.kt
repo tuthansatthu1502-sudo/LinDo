@@ -1,4 +1,5 @@
 package do_.linux.lindo
+import do_.linux.lindo.core.copy.platformCopy
 
 import android.Manifest
 import android.content.ContentValues
@@ -75,7 +76,7 @@ internal suspend fun saveImageToAndroidGallery(
 ): Result<String> = withContext(Dispatchers.IO) {
     runCatching {
         val bytes = fetchImageBytes(imageUrl)
-            ?: error("下载图片失败，请稍后重试")
+            ?: error(platformCopy("下载图片失败，请稍后重试", "Không tải được hình ảnh xuống, vui lòng thử lại sau"))
         val cleanName = suggestedFileName
             .replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
             .ifBlank { "lindo_${System.currentTimeMillis()}.jpg" }
@@ -96,12 +97,12 @@ internal suspend fun saveImageToAndroidGallery(
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
             val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                ?: error("无法写入系统相册")
+                ?: error(platformCopy("无法写入系统相册", "Không thể ghi vào album hệ thống"))
             try {
                 resolver.openOutputStream(uri)?.use { out ->
                     out.write(bytes)
                     out.flush()
-                } ?: error("无法打开相册输出流")
+                } ?: error(platformCopy("无法打开相册输出流", "Không thể mở luồng đầu ra album"))
                 values.clear()
                 values.put(MediaStore.Images.Media.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)
@@ -109,7 +110,7 @@ internal suspend fun saveImageToAndroidGallery(
                 runCatching { resolver.delete(uri, null, null) }
                 throw e
             }
-            "已保存到相册 Pictures/LinDo"
+            platformCopy("已保存到相册 Pictures/LinDo", "Đã lưu vào thư viện ảnh Pictures/LinDo")
         } else {
             val hasPerm = ContextCompat.checkSelfPermission(
                 context,
@@ -122,7 +123,7 @@ internal suspend fun saveImageToAndroidGallery(
                         Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
                         "LinDo"
                     ).apply { mkdirs() }
-                    if (!dir.isDirectory) error("无法创建相册目录 Pictures/LinDo")
+                    if (!dir.isDirectory) error(platformCopy("无法创建相册目录 Pictures/LinDo", "Không thể tạo thư mục album Pictures/LinDo"))
                     var outFile = File(dir, finalName)
                     if (outFile.exists()) {
                         val dotIdx = finalName.lastIndexOf('.')
@@ -139,19 +140,19 @@ internal suspend fun saveImageToAndroidGallery(
                             null
                         )
                     }
-                    "已保存到相册 Pictures/LinDo"
+                    platformCopy("已保存到相册 Pictures/LinDo", "Đã lưu vào thư viện ảnh Pictures/LinDo")
                 }
                 if (directSave.isSuccess) {
                     directSave.getOrThrow()
                 } else if (saveViaSafFallback != null) {
                     saveViaSafFallback(finalName, mime, bytes).getOrThrow()
                 } else {
-                    throw directSave.exceptionOrNull() ?: IllegalStateException("写入相册失败")
+                    throw directSave.exceptionOrNull() ?: IllegalStateException(platformCopy("写入相册失败", "Không thể ghi vào album"))
                 }
             } else if (saveViaSafFallback != null) {
                 saveViaSafFallback(finalName, mime, bytes).getOrThrow()
             } else {
-                error("需要存储权限才能保存图片到相册")
+                error(platformCopy("需要存储权限才能保存图片到相册", "Cần có quyền lưu trữ để lưu ảnh vào album"))
             }
         }
     }
@@ -479,7 +480,7 @@ internal class AndroidMediaPlayerAudioController(
                     startProgressTicker()
                 }
             }.onFailure { err ->
-                _state.value = _state.value.copy(isPlaying = false, error = err.message ?: "音频播放失败")
+                _state.value = _state.value.copy(isPlaying = false, error = err.message ?: platformCopy("音频播放失败", "Phát lại âm thanh không thành công"))
             }
             return
         }
@@ -518,7 +519,7 @@ internal class AndroidMediaPlayerAudioController(
                         startProgressTicker()
                     }.onFailure {
                         releasePlayerOnly()
-                        _state.value = AudioPlaybackState(error = "无法播放此音频，请点击右侧外部打开")
+                        _state.value = AudioPlaybackState(error = platformCopy("无法播放此音频，请点击右侧外部打开", "Âm thanh này không thể phát được, vui lòng nhấp vào bên ngoài bên phải để mở nó"))
                     }
                 }
                 mp.setOnCompletionListener { finished ->
@@ -539,7 +540,7 @@ internal class AndroidMediaPlayerAudioController(
                     runCatching { errored.release() }
                     player = null
                     prepareGate.invalidate()
-                    _state.value = AudioPlaybackState(error = "无法播放此音频，请点击右侧外部打开")
+                    _state.value = AudioPlaybackState(error = platformCopy("无法播放此音频，请点击右侧外部打开", "Âm thanh này không thể phát được, vui lòng nhấp vào bên ngoài bên phải để mở nó"))
                     true
                 }
                 if (!isActive || !prepareGate.isCurrent(seq, url)) {
@@ -563,7 +564,7 @@ internal class AndroidMediaPlayerAudioController(
                 }
                 if (prepareGate.isCurrent(seq, url)) {
                     prepareGate.invalidate()
-                    _state.value = AudioPlaybackState(error = "无法初始化音频播放器")
+                    _state.value = AudioPlaybackState(error = platformCopy("无法初始化音频播放器", "Không thể khởi chạy trình phát âm thanh"))
                 }
             }
         }

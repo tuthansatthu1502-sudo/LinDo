@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.background
@@ -74,19 +75,19 @@ internal fun AuthorFeedbackDialog(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "私信作者反馈",
+                        platformCopy("私信作者反馈", "Nhắn riêng góp ý cho tác giả"),
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.inkPrimary
                     )
                     Text(
-                        "通过 LINUX DO 站内私信直达 @${AuthorFeedbackSpec.AUTHOR_USERNAME}",
+                        platformCopy("通过 LINUX DO 站内私信直达 @${AuthorFeedbackSpec.AUTHOR_USERNAME}", "Gửi tin nhắn riêng trên LINUX DO tới @${AuthorFeedbackSpec.AUTHOR_USERNAME}"),
                         fontSize = 12.sp,
                         color = palette.inkTertiary
                     )
                 }
                 IconButton(onClick = { if (!sending) onDismiss() }) {
-                    Icon(LinDoIcons.Close, "关闭", tint = palette.inkSecondary, modifier = Modifier.size(18.dp))
+                    Icon(LinDoIcons.Close, platformCopy("关闭", "Đóng"), tint = palette.inkSecondary, modifier = Modifier.size(18.dp))
                 }
             }
 
@@ -118,8 +119,8 @@ internal fun AuthorFeedbackDialog(
                 onValueChange = { subject = it; errorMsg = null },
                 enabled = !sending,
                 singleLine = true,
-                label = { Text("反馈主题", fontSize = 12.5.sp) },
-                placeholder = { Text("简述问题或建议（至少 4 个字）", fontSize = 13.sp) },
+                label = { Text(platformCopy("反馈主题", "Chủ đề góp ý"), fontSize = 12.5.sp) },
+                placeholder = { Text(platformCopy("简述问题或建议（至少 4 个字）", "Mô tả ngắn vấn đề hoặc góp ý (ít nhất 4 ký tự)"), fontSize = 13.sp) },
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -129,8 +130,8 @@ internal fun AuthorFeedbackDialog(
                 enabled = !sending,
                 minLines = 4,
                 maxLines = 7,
-                label = { Text("详细说明", fontSize = 12.5.sp) },
-                placeholder = { Text("请描述复现步骤、现象或期望效果（支持 Markdown）…", fontSize = 13.sp) },
+                label = { Text(platformCopy("详细说明", "Chi tiết"), fontSize = 12.5.sp) },
+                placeholder = { Text(platformCopy("请描述复现步骤、现象或期望效果（支持 Markdown）…", "Mô tả các bước tái hiện, hiện tượng hoặc kết quả mong muốn (hỗ trợ Markdown)…"), fontSize = 13.sp) },
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -140,14 +141,14 @@ internal fun AuthorFeedbackDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Checkbox(checked = includeDeviceInfo, onCheckedChange = { includeDeviceInfo = it }, enabled = !sending)
-                    Text("附带客户端版本与系统环境（便于定位）", fontSize = 12.5.sp, color = palette.inkSecondary)
+                    Text(platformCopy("附带客户端版本与系统环境（便于定位）", "Gửi kèm phiên bản ứng dụng và thông tin hệ thống"), fontSize = 12.5.sp, color = palette.inkSecondary)
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth().clickable(enabled = !sending) { includeDiagnostic = !includeDiagnostic },
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Checkbox(checked = includeDiagnostic, onCheckedChange = { includeDiagnostic = it }, enabled = !sending)
-                    Text("附带最近诊断摘要（已自动脱敏，不含 Cookie）", fontSize = 12.5.sp, color = palette.inkSecondary)
+                    Text(platformCopy("附带最近诊断摘要（已自动脱敏，不含 Cookie）", "Gửi kèm tóm tắt chẩn đoán gần đây (đã ẩn dữ liệu nhạy cảm, không chứa cookie)"), fontSize = 12.5.sp, color = palette.inkSecondary)
                 }
             }
 
@@ -161,7 +162,7 @@ internal fun AuthorFeedbackDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TextButton(enabled = !sending, onClick = onDismiss) {
-                    Text("取消", color = palette.inkSecondary)
+                    Text(platformCopy("取消", "Hủy bỏ"), color = palette.inkSecondary)
                 }
                 Spacer(Modifier.width(8.dp))
                 Button(
@@ -203,12 +204,12 @@ internal fun AuthorFeedbackDialog(
                                 onSentSuccess(result.topicId)
                                 onDismiss()
                             } else {
-                                errorMsg = result?.errorMessage ?: "发送未成功，请确认已登录并稍后重试"
+                                errorMsg = result?.errorMessage ?: platformCopy("发送未成功，请确认已登录并稍后重试", "Gửi chưa thành công, hãy kiểm tra đã đăng nhập và thử lại sau")
                             }
                         }
                     }
                 ) {
-                    Text(if (sending) "发送中…" else "发送私信反馈", fontWeight = FontWeight.SemiBold)
+                    Text(if (sending) platformCopy("发送中…", "Đang gửi…") else platformCopy("发送私信反馈", "Góp ý qua tin nhắn riêng"), fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -236,7 +237,7 @@ internal fun PostRevisionsDialog(
         if (fetched != null) {
             detail = fetched
         } else {
-            errorMsg = "无法加载该楼层编辑记录（可能无查看权限或网络异常）"
+            errorMsg = platformCopy("无法加载该楼层编辑记录（可能无查看权限或网络异常）", "Không tải được lịch sử sửa của tầng này (có thể không có quyền xem hoặc lỗi mạng)")
         }
         loading = false
     }
@@ -258,14 +259,14 @@ internal fun PostRevisionsDialog(
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = detail?.let { "编辑历史 · v${it.currentRevision} / ${it.versionCount}" } ?: "编辑历史",
+                    text = detail?.let { platformCopy("编辑历史 · v${it.currentRevision} / ${it.versionCount}", "Lịch sử sửa · v${it.currentRevision} / ${it.versionCount}") } ?: platformCopy("编辑历史", "Lịch sử sửa"),
                     modifier = Modifier.weight(1f),
                     fontSize = 15.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.inkPrimary
                 )
                 IconButton(onClick = onDismiss) {
-                    Icon(LinDoIcons.Close, "关闭", tint = palette.inkSecondary, modifier = Modifier.size(18.dp))
+                    Icon(LinDoIcons.Close, platformCopy("关闭", "Đóng"), tint = palette.inkSecondary, modifier = Modifier.size(18.dp))
                 }
             }
 
@@ -284,16 +285,16 @@ internal fun PostRevisionsDialog(
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             TextButton(enabled = rev.previousRevision != null, onClick = { revision = rev.previousRevision }) {
-                                Text("上一版", fontSize = 12.sp)
+                                Text(platformCopy("上一版", "Phiên bản trước"), fontSize = 12.sp)
                             }
                             TextButton(enabled = rev.nextRevision != null, onClick = { revision = rev.nextRevision }) {
-                                Text("下一版", fontSize = 12.sp)
+                                Text(platformCopy("下一版", "Phiên bản tiếp theo"), fontSize = 12.sp)
                             }
                         }
                     }
                     if (!rev.editReason.isNullOrBlank()) {
                         Text(
-                            text = "编辑原因：${rev.editReason}",
+                            text = platformCopy("编辑原因：${rev.editReason}", "Lý do sửa: ${rev.editReason}"),
                             fontSize = 12.5.sp,
                             color = palette.activeChipText,
                             modifier = Modifier
@@ -369,16 +370,16 @@ internal fun ReactionUsersDialog(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("表态成员", modifier = Modifier.weight(1f), fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = palette.inkPrimary)
+                Text(platformCopy("表态成员", "Người đã bày tỏ cảm xúc"), modifier = Modifier.weight(1f), fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = palette.inkPrimary)
                 IconButton(onClick = onDismiss) {
-                    Icon(LinDoIcons.Close, "关闭", tint = palette.inkSecondary, modifier = Modifier.size(18.dp))
+                    Icon(LinDoIcons.Close, platformCopy("关闭", "Đóng"), tint = palette.inkSecondary, modifier = Modifier.size(18.dp))
                 }
             }
             when {
                 loading -> Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(strokeWidth = 2.dp, color = palette.brandGold)
                 }
-                groups.isEmpty() -> Text("暂无可展示的表态成员", fontSize = 13.sp, color = palette.inkTertiary)
+                groups.isEmpty() -> Text(platformCopy("暂无可展示的表态成员", "Chưa có người bày tỏ cảm xúc để hiển thị"), fontSize = 13.sp, color = palette.inkTertiary)
                 else -> {
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         groups.forEach { g ->
@@ -456,7 +457,7 @@ internal fun BookmarkReminderDialog(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = if (post.bookmarkedByMe) "编辑书签提醒 (#${post.postNumber} 楼)" else "收藏并设置提醒 (#${post.postNumber} 楼)",
+                text = if (post.bookmarkedByMe) platformCopy("编辑书签提醒 (#${post.postNumber} 楼)", "Sửa nhắc nhở dấu trang (tầng #${post.postNumber})") else platformCopy("收藏并设置提醒 (#${post.postNumber} 楼)", "Lưu và đặt nhắc nhở (tầng #${post.postNumber})"),
                 fontSize = 15.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.inkPrimary
@@ -466,12 +467,12 @@ internal fun BookmarkReminderDialog(
                 onValueChange = { note = it },
                 enabled = !busy,
                 singleLine = true,
-                label = { Text("书签备注（选填）", fontSize = 12.5.sp) },
-                placeholder = { Text("例如：周末回看部署配置", fontSize = 13.sp) },
+                label = { Text(platformCopy("书签备注（选填）", "Ghi chú dấu trang (không bắt buộc)"), fontSize = 12.5.sp) },
+                placeholder = { Text(platformCopy("例如：周末回看部署配置", "Ví dụ: Cuối tuần xem lại cấu hình triển khai"), fontSize = 13.sp) },
                 modifier = Modifier.fillMaxWidth()
             )
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(0 to "不提醒", 1 to "1 小时后", 2 to "明天此时", 3 to "3 天后").forEach { (idx, label) ->
+                listOf(0 to platformCopy("不提醒", "Không nhắc"), 1 to platformCopy("1 小时后", "Sau 1 giờ"), 2 to platformCopy("明天此时", "Giờ này ngày mai"), 3 to platformCopy("3 天后", "Sau 3 ngày")).forEach { (idx, label) ->
                     val selected = reminderChoice == idx
                     Box(
                         modifier = Modifier
@@ -500,14 +501,14 @@ internal fun BookmarkReminderDialog(
                                     onSaved(null, null, null)
                                     onDismiss()
                                 } else {
-                                    errorMsg = "移除书签失败"
+                                    errorMsg = platformCopy("移除书签失败", "Xóa dấu trang thất bại")
                                 }
                             }
                         }
-                    ) { Text("移除书签", color = Color(0xFFEF4444)) }
+                    ) { Text(platformCopy("移除书签", "Xóa dấu trang"), color = Color(0xFFEF4444)) }
                 }
                 Spacer(Modifier.weight(1f))
-                TextButton(enabled = !busy, onClick = onDismiss) { Text("取消", color = palette.inkSecondary) }
+                TextButton(enabled = !busy, onClick = onDismiss) { Text(platformCopy("取消", "Hủy bỏ"), color = palette.inkSecondary) }
                 Button(
                     enabled = !busy,
                     colors = ButtonDefaults.buttonColors(containerColor = palette.brandGold, contentColor = palette.onAccent),
@@ -534,11 +535,11 @@ internal fun BookmarkReminderDialog(
                                 onSaved(savedId, note.trim().takeIf { it.isNotEmpty() }, reminderIso)
                                 onDismiss()
                             } else {
-                                errorMsg = "保存书签失败，请稍后重试"
+                                errorMsg = platformCopy("保存书签失败，请稍后重试", "Lưu dấu trang thất bại, vui lòng thử lại sau")
                             }
                         }
                     }
-                ) { Text(if (busy) "保存中…" else "保存") }
+                ) { Text(if (busy) platformCopy("保存中…", "Đang lưu…") else platformCopy("保存", "lưu lại")) }
             }
         }
     }
@@ -570,13 +571,13 @@ internal fun TopicTocDialog(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("帖子目录", modifier = Modifier.weight(1f), fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = palette.inkPrimary)
+                Text(platformCopy("帖子目录", "Mục lục bài viết"), modifier = Modifier.weight(1f), fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = palette.inkPrimary)
                 IconButton(onClick = onDismiss) {
-                    Icon(LinDoIcons.Close, "关闭", tint = palette.inkSecondary, modifier = Modifier.size(18.dp))
+                    Icon(LinDoIcons.Close, platformCopy("关闭", "Đóng"), tint = palette.inkSecondary, modifier = Modifier.size(18.dp))
                 }
             }
             if (headings.isEmpty()) {
-                Text("主贴未包含章节标题", fontSize = 13.sp, color = palette.inkTertiary)
+                Text(platformCopy("主贴未包含章节标题", "Bài viết không có tiêu đề mục"), fontSize = 13.sp, color = palette.inkTertiary)
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     items(headings.size) { index ->

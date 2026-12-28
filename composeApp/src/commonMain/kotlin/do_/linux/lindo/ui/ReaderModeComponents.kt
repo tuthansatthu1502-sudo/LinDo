@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.navigation.*
 import do_.linux.lindo.ui.reader.*
@@ -421,7 +422,7 @@ internal fun LindoImmersiveReaderActiveBar(
     ) {
         Icon(LinDoIcons.BookOpen, null, Modifier.size(14.dp), tint = palette.brandGold)
         Text(
-            text = "沉浸阅读",
+            text = platformCopy("沉浸阅读", "đọc nhập vai"),
             fontSize = 12.2.sp,
             fontWeight = FontWeight.SemiBold,
             color = palette.inkPrimary,
@@ -439,7 +440,7 @@ internal fun LindoImmersiveReaderActiveBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Text("Aa 排版", fontSize = 11.8.sp, fontWeight = FontWeight.Medium, color = palette.inkPrimary)
+            Text(platformCopy("Aa 排版", "Aa Bố cục"), fontSize = 11.8.sp, fontWeight = FontWeight.Medium, color = palette.inkPrimary)
         }
         Row(
             modifier = Modifier
@@ -451,7 +452,7 @@ internal fun LindoImmersiveReaderActiveBar(
                 .padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("退出", fontSize = 11.8.sp, fontWeight = FontWeight.SemiBold, color = palette.activeChipText)
+            Text(platformCopy("退出", "Thoát"), fontSize = 11.8.sp, fontWeight = FontWeight.SemiBold, color = palette.activeChipText)
         }
     }
 }
@@ -488,21 +489,21 @@ internal fun LindoImmersiveTypographySheet(
                 Icon(LinDoIcons.BookOpen, null, Modifier.size(17.dp), tint = palette.brandGold)
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "沉浸阅读排版",
+                    text = platformCopy("沉浸阅读排版", "Bố cục đọc tập trung"),
                     fontSize = 15.2.sp,
                     fontWeight = FontWeight.Bold,
                     color = palette.inkPrimary,
                     modifier = Modifier.weight(1f)
                 )
                 IconButton(modifier = Modifier.size(28.dp), onClick = onDismiss) {
-                    Icon(LinDoIcons.Close, "关闭排版面板", Modifier.size(15.dp), tint = palette.inkSecondary)
+                    Icon(LinDoIcons.Close, platformCopy("关闭排版面板", "Đóng bảng bố cục"), Modifier.size(15.dp), tint = palette.inkSecondary)
                 }
             }
 
             // 1. 字体
-            Text("字体", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.inkSecondary)
+            Text(platformCopy("字体", "Phông chữ"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.inkSecondary)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("sans" to "无衬线", "serif" to "衬线阅读", "mono" to "等宽").forEach { (key, label) ->
+                listOf("sans" to platformCopy("无衬线", "Không chân"), "serif" to platformCopy("衬线阅读", "Có chân"), "mono" to platformCopy("等宽", "Đơn cách")).forEach { (key, label) ->
                     val selected = prefs.readerFontFamily == key
                     ImmersiveOptionPill(
                         label = label,
@@ -515,7 +516,7 @@ internal fun LindoImmersiveTypographySheet(
             }
 
             // 2. 字号 (-2..6)
-            Text("字号", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.inkSecondary)
+            Text(platformCopy("字号", "Cỡ chữ"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.inkSecondary)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -532,7 +533,7 @@ internal fun LindoImmersiveTypographySheet(
                     }
                 )
                 val stepLabel = when {
-                    prefs.readerFontStep == 0 -> "标准 (0)"
+                    prefs.readerFontStep == 0 -> platformCopy("标准 (0)", "Chuẩn (0)")
                     prefs.readerFontStep > 0 -> "+${prefs.readerFontStep}"
                     else -> "${prefs.readerFontStep}"
                 }
@@ -563,13 +564,13 @@ internal fun LindoImmersiveTypographySheet(
             }
 
             // 3. 版心宽度
-            Text("版心宽度", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.inkSecondary)
+            Text(platformCopy("版心宽度", "Độ rộng nội dung"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.inkSecondary)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(
-                    "narrow" to "专注窄版",
-                    "standard" to "标准",
-                    "wide" to "宽版",
-                    "full" to "全宽"
+                    "narrow" to platformCopy("专注窄版", "Hẹp tập trung"),
+                    "standard" to platformCopy("标准", "Chuẩn"),
+                    "wide" to platformCopy("宽版", "Rộng"),
+                    "full" to platformCopy("全宽", "Toàn chiều rộng")
                 ).forEach { (key, label) ->
                     ImmersiveOptionPill(
                         label = label,
@@ -582,13 +583,13 @@ internal fun LindoImmersiveTypographySheet(
             }
 
             // 4. 护眼纸色
-            Text("护眼纸色", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.inkSecondary)
+            Text(platformCopy("护眼纸色", "Màu giấy dịu mắt"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.inkSecondary)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(
-                    "theme" to "跟随主题",
-                    "light" to "浅白纸",
-                    "sepia" to "暖黄羊皮纸",
-                    "dark" to "深灰夜间"
+                    "theme" to platformCopy("跟随主题", "Theo giao diện"),
+                    "light" to platformCopy("浅白纸", "Giấy trắng"),
+                    "sepia" to platformCopy("暖黄羊皮纸", "Giấy da vàng ấm"),
+                    "dark" to platformCopy("深灰夜间", "Xám đậm ban đêm")
                 ).forEach { (key, label) ->
                     ImmersiveOptionPill(
                         label = label,
@@ -614,11 +615,11 @@ internal fun LindoImmersiveTypographySheet(
                         onExitImmersive()
                     }
                 ) {
-                    Text("退出沉浸阅读", fontSize = 12.8.sp, color = palette.inkTertiary)
+                    Text(platformCopy("退出沉浸阅读", "Thoát khỏi việc đọc đắm chìm"), fontSize = 12.8.sp, color = palette.inkTertiary)
                 }
                 Spacer(Modifier.width(8.dp))
                 TextButton(onClick = onDismiss) {
-                    Text("完成", fontSize = 12.8.sp, fontWeight = FontWeight.SemiBold, color = palette.activeChipText)
+                    Text(platformCopy("完成", "Xong"), fontSize = 12.8.sp, fontWeight = FontWeight.SemiBold, color = palette.activeChipText)
                 }
             }
         }
@@ -711,14 +712,14 @@ internal fun LindoTopicMapCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            TopicMapStatCell(label = "创建", value = createdLabel)
-            TopicMapStatCell(label = "最后回复", value = lastReplyLabel)
-            TopicMapStatCell(label = "回复", value = formatReaderMetric(repliesCount))
-            TopicMapStatCell(label = "浏览", value = formatReaderMetric(detail.views))
-            TopicMapStatCell(label = "获赞", value = formatReaderMetric(detail.likeCount))
+            TopicMapStatCell(label = platformCopy("创建", "Tạo lúc"), value = createdLabel)
+            TopicMapStatCell(label = platformCopy("最后回复", "Trả lời cuối"), value = lastReplyLabel)
+            TopicMapStatCell(label = platformCopy("回复", "Trả lời"), value = formatReaderMetric(repliesCount))
+            TopicMapStatCell(label = platformCopy("浏览", "Lượt xem"), value = formatReaderMetric(detail.views))
+            TopicMapStatCell(label = platformCopy("获赞", "Lượt thích"), value = formatReaderMetric(detail.likeCount))
             if ((topicMap?.participantCount ?: participants.size) > 0) {
                 TopicMapStatCell(
-                    label = "参与",
+                    label = platformCopy("参与", "Tham gia"),
                     value = formatReaderMetric(maxOf(topicMap?.participantCount ?: 0, participants.size))
                 )
             }
@@ -779,7 +780,7 @@ internal fun LindoTopicMapCard(
             ) {
                 Icon(LinDoIcons.Link, null, Modifier.size(12.5.dp), tint = palette.brandGold)
                 Text(
-                    text = "热门链接 (${links.size})",
+                    text = platformCopy("热门链接 (${links.size})", "Liên kết nổi bật (${links.size})"),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.activeChipText
@@ -923,7 +924,7 @@ internal fun LinearParentPostExpanderSection(
     val badgeHandle = targetReplyUsername?.takeIf { it.isNotBlank() }
         ?: effectiveParent?.username?.takeIf { it.isNotBlank() }
         ?: targetReplyDisplayName?.takeIf { it.isNotBlank() }
-        ?: "楼层"
+        ?: platformCopy("楼层", "Tầng")
     val cardShape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(10.dp)
 
     Column(
@@ -964,7 +965,7 @@ internal fun LinearParentPostExpanderSection(
             )
             Icon(
                 imageVector = if (expanded) LinDoIcons.ChevronUp else LinDoIcons.ChevronDown,
-                contentDescription = if (expanded) "收起父楼预览" else "展开父楼预览",
+                contentDescription = if (expanded) platformCopy("收起父楼预览", "Thu gọn xem trước tầng gốc") else platformCopy("展开父楼预览", "Mở xem trước tầng gốc"),
                 modifier = Modifier.size(12.5.dp),
                 tint = if (expanded) palette.brandGold else palette.inkTertiary
             )
@@ -1021,7 +1022,7 @@ internal fun LinearParentPostExpanderSection(
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Text(
-                            text = "定位至 #$targetReplyFloorNum 楼",
+                            text = platformCopy("定位至 #$targetReplyFloorNum 楼", "Đến tầng #$targetReplyFloorNum"),
                             fontSize = 11.2.sp,
                             fontWeight = FontWeight.Medium,
                             color = palette.activeChipText,
@@ -1032,7 +1033,7 @@ internal fun LinearParentPostExpanderSection(
 
                 when {
                     loadingRemote && effectiveParent == null -> {
-                        Text("正在加载父楼内容…", fontSize = 12.5.sp, color = palette.inkTertiary)
+                        Text(platformCopy("正在加载父楼内容…", "Đang tải nội dung tầng gốc…"), fontSize = 12.5.sp, color = palette.inkTertiary)
                     }
                     effectiveParent != null && effectiveParent.cookedHtml.isNotBlank() -> {
                         val astNodes by produceState(
@@ -1056,7 +1057,7 @@ internal fun LinearParentPostExpanderSection(
                         )
                     }
                     else -> {
-                        Text("暂无法获取 #$targetReplyFloorNum 楼详情，可点击右上角直接跳转", fontSize = 12.2.sp, color = palette.inkTertiary)
+                        Text(platformCopy("暂无法获取 #$targetReplyFloorNum 楼详情，可点击右上角直接跳转", "Chưa lấy được tầng #$targetReplyFloorNum; chạm góc trên bên phải để chuyển thẳng tới đó"), fontSize = 12.2.sp, color = palette.inkTertiary)
                     }
                 }
             }
@@ -1147,7 +1148,7 @@ internal fun JumpToFirstCommentPill(
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Text(
-            text = "↓ 直达评论",
+            text = platformCopy("↓ 直达评论", "↓ Tới bình luận"),
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             color = palette.activeChipText,
@@ -1443,7 +1444,7 @@ private fun TopicReaderMoreMenuRow(
             ) {
                 Icon(LinDoIcons.Edit, null, Modifier.size(14.dp), tint = palette.brandGold)
                 Text(
-                    text = if (loadingOpEdit) "加载主贴…" else "编辑主贴",
+                    text = if (loadingOpEdit) platformCopy("加载主贴…", "Đang tải bài…") else platformCopy("编辑主贴", "Sửa bài viết"),
                     fontSize = 12.2.sp,
                     fontWeight = FontWeight.Medium,
                     color = palette.brandGold
@@ -1466,7 +1467,7 @@ private fun TopicReaderMoreMenuRow(
                     tint = if (isPrivateMessageArchived) palette.brandGold else palette.inkSecondary
                 )
                 Text(
-                    text = if (isPrivateMessageArchived) "移回收件箱" else "归档私信",
+                    text = if (isPrivateMessageArchived) platformCopy("移回收件箱", "Chuyển về hộp thư đến") else platformCopy("归档私信", "Lưu trữ tin nhắn riêng"),
                     fontSize = 12.2.sp,
                     fontWeight = FontWeight.Medium,
                     color = if (isPrivateMessageArchived) palette.brandGold else palette.inkPrimary
@@ -1490,7 +1491,7 @@ private fun TopicReaderMoreMenuRow(
                 tint = if (immersiveActive) palette.brandGold else palette.inkSecondary
             )
             Text(
-                text = if (immersiveActive) "退出沉浸" else "沉浸阅读",
+                text = if (immersiveActive) platformCopy("退出沉浸", "Thoát tập trung") else platformCopy("沉浸阅读", "đọc nhập vai"),
                 fontSize = 12.2.sp,
                 fontWeight = FontWeight.Medium,
                 color = if (immersiveActive) palette.brandGold else palette.inkPrimary
@@ -1514,7 +1515,7 @@ private fun TopicReaderMoreMenuRow(
                     tint = palette.inkSecondary
                 )
                 Text(
-                    text = "导出",
+                    text = platformCopy("导出", "Xuất"),
                     fontSize = 12.2.sp,
                     fontWeight = FontWeight.Medium,
                     color = palette.inkPrimary
@@ -1617,7 +1618,7 @@ private fun TopicReaderMoreMenuRow(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Icon(LinDoIcons.FileText, null, Modifier.size(14.dp), tint = palette.inkSecondary)
-                Text("目录", fontSize = 12.2.sp, fontWeight = FontWeight.Medium, color = palette.inkPrimary)
+                Text(platformCopy("目录", "Mục lục"), fontSize = 12.2.sp, fontWeight = FontWeight.Medium, color = palette.inkPrimary)
             }
         }
 
@@ -1636,7 +1637,7 @@ private fun TopicReaderMoreMenuRow(
                 tint = if (showInTopicFind) palette.brandGold else palette.inkSecondary
             )
             Text(
-                text = "帖内搜索",
+                text = platformCopy("帖内搜索", "Tìm trong bài"),
                 fontSize = 12.2.sp,
                 fontWeight = FontWeight.Medium,
                 color = if (showInTopicFind) palette.brandGold else palette.inkPrimary
@@ -1705,7 +1706,7 @@ private fun TopicReaderInTopicFindRow(
             modifier = Modifier.weight(1f).testTag("in_topic_find_input"),
             decorationBox = { inner ->
                 if (inTopicFindField.text.isEmpty()) {
-                    Text("在当前已加载楼层中搜索关键词…", color = palette.inkTertiary, fontSize = 12.5.sp)
+                    Text(platformCopy("在当前已加载楼层中搜索关键词…", "Tìm từ khóa trong các tầng đã tải…"), color = palette.inkTertiary, fontSize = 12.5.sp)
                 }
                 inner()
             }
@@ -1726,7 +1727,7 @@ private fun TopicReaderInTopicFindRow(
                         matchCursor = prevIdx
                         onJumpToFloor(matchedFloors[prevIdx])
                     }
-                ) { Text("上一处", fontSize = 12.sp, color = palette.activeChipText) }
+                ) { Text(platformCopy("上一处", "Trước"), fontSize = 12.sp, color = palette.activeChipText) }
                 TextButton(
                     modifier = Modifier.testTag("in_topic_find_next"),
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
@@ -1735,11 +1736,11 @@ private fun TopicReaderInTopicFindRow(
                         matchCursor = nextIdx
                         onJumpToFloor(matchedFloors[nextIdx])
                     }
-                ) { Text("下一处", fontSize = 12.sp, color = palette.activeChipText) }
+                ) { Text(platformCopy("下一处", "Tiếp"), fontSize = 12.sp, color = palette.activeChipText) }
             }
         }
         IconButton(modifier = Modifier.size(28.dp), onClick = onClose) {
-            Icon(LinDoIcons.Close, "关闭帖内搜索", Modifier.size(15.dp), tint = palette.inkSecondary)
+            Icon(LinDoIcons.Close, platformCopy("关闭帖内搜索", "Đóng tìm trong bài"), Modifier.size(15.dp), tint = palette.inkSecondary)
         }
     }
 }
@@ -1790,7 +1791,7 @@ internal fun TopicReaderFirstFloorExtrasSection(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("参与者：", fontSize = 11.5.sp, color = palette.inkTertiary)
+            Text(platformCopy("参与者：", "Người tham gia:"), fontSize = 11.5.sp, color = palette.inkTertiary)
             detail.allowedUsers.forEach { member ->
                 val canRemoveThisMember = detail.canRemoveAllowedUsers && isAuthorized && detail.allowedUsers.size > 1
                 Row(
@@ -1819,10 +1820,10 @@ internal fun TopicReaderFirstFloorExtrasSection(
                                 .clip(CircleShape)
                                 .testTag("pm_remove_user_${member.username}")
                                 .pointerHoverIcon(PointerIcon.Hand)
-                                .clickable(onClickLabel = "移除 @${member.username}") { onRemovePmUser(member) },
+                                .clickable(onClickLabel = platformCopy("移除 @${member.username}", "Xóa @${member.username}")) { onRemovePmUser(member) },
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(LinDoIcons.Close, "移除 @${member.username}", Modifier.size(11.dp), tint = palette.inkTertiary)
+                            Icon(LinDoIcons.Close, platformCopy("移除 @${member.username}", "Xóa @${member.username}"), Modifier.size(11.dp), tint = palette.inkTertiary)
                         }
                     }
                 }
@@ -1841,7 +1842,7 @@ internal fun TopicReaderFirstFloorExtrasSection(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(LinDoIcons.Plus, null, Modifier.size(12.dp), tint = palette.activeChipText)
-                    Text("邀请", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = palette.activeChipText)
+                    Text(platformCopy("邀请", "Mời"), fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = palette.activeChipText)
                 }
             }
         }
@@ -2251,7 +2252,7 @@ internal fun TopicReaderFloatingReplyAndImmersiveCapsule(
             ) {
                 Icon(
                     imageVector = LinDoIcons.BookOpen,
-                    contentDescription = "沉浸阅读",
+                    contentDescription = platformCopy("沉浸阅读", "đọc nhập vai"),
                     tint = palette.inkPrimary,
                     modifier = Modifier.size(19.dp)
                 )

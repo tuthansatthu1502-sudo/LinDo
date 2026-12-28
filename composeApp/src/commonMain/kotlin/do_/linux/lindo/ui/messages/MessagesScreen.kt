@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo.ui.messages
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.*
 import do_.linux.lindo.ui.components.*
@@ -519,7 +520,7 @@ internal fun CommunityMessagesScreen(
                         ) {
                             LinDoRefreshActionIcon(
                                 isRefreshing = community?.lookingUp == true,
-                                contentDescription = "刷新聊天",
+                                contentDescription = platformCopy("刷新聊天", "Làm mới trò chuyện"),
                                 size = 18.dp,
                                 tint = if (community?.lookingUp != true) palette.inkSecondary else palette.inkTertiary,
                                 refreshingTint = palette.brandGold,
@@ -999,9 +1000,9 @@ private fun MessagesPmTabContent(
                     item(key = "pm_empty") {
                         val emptyMessage = when (pmBox) {
                             PrivateMessagesViewMode.ARCHIVE -> LinDoMessagesCopy.PM_EMPTY_ARCHIVED.text
-                            PrivateMessagesViewMode.NEW -> "暂无新私信"
-                            PrivateMessagesViewMode.UNREAD -> "暂无未读私信"
-                            PrivateMessagesViewMode.SENT -> "暂无已发送私信"
+                            PrivateMessagesViewMode.NEW -> platformCopy("暂无新私信", "Chưa có tin nhắn riêng mới")
+                            PrivateMessagesViewMode.UNREAD -> platformCopy("暂无未读私信", "Không có tin nhắn riêng chưa đọc")
+                            PrivateMessagesViewMode.SENT -> platformCopy("暂无已发送私信", "Chưa gửi tin nhắn riêng nào")
                             else -> LinDoMessagesCopy.EMPTY_PRIVATE_MESSAGES.text
                         }
                         Box(
@@ -1122,8 +1123,8 @@ internal fun PendingBrowserSessionNotice(onOpenAccounts: () -> Unit) {
     if (!remember(authTick) { LinuxDoRepository.isBrowserSessionPending() }) return
     val palette = LocalPalette.current
     Text(
-        text = if (LinuxDoRepository.hasAccountMismatch()) "登录账号不一致 · 管理账号"
-            else "登录状态待确认 · 管理账号",
+        text = if (LinuxDoRepository.hasAccountMismatch()) platformCopy("登录账号不一致 · 管理账号", "Tài khoản đăng nhập không khớp · Quản lý tài khoản")
+            else platformCopy("登录状态待确认 · 管理账号", "Trạng thái đăng nhập đang xác nhận · Quản lý tài khoản"),
         color = palette.activeChipText,
         fontSize = 14.sp,
         modifier = Modifier.fillMaxWidth()

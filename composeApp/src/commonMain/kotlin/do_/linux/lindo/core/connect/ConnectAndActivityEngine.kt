@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo.core.connect
+import do_.linux.lindo.core.copy.platformCopy
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -174,7 +175,7 @@ internal enum class ConnectQualificationStatus {
     UNSPECIFIED;
 
     companion object {
-        private val negativeMarkers = listOf("不符合", "未达标", "未达到", "不满足")
+        private val negativeMarkers = listOf(platformCopy("不符合", "Không gặp"), platformCopy("未达标", "Không đạt tiêu chuẩn"), platformCopy("未达到", "Chưa đạt"), platformCopy("不满足", "không hài lòng"))
 
         fun classify(badgeClasses: String, badgeText: String, htmlContent: String): ConnectQualificationStatus {
             if (negativeMarkers.any { badgeText.contains(it) }) {
@@ -182,8 +183,8 @@ internal enum class ConnectQualificationStatus {
             }
             val explicitlyQualified = badgeClasses.contains("badge-success") ||
                 badgeText.contains(LinDoNetworkCopy.CONNECT_QUALIFIED.text) ||
-                badgeText.contains("符合") ||
-                htmlContent.contains("符合信任等级 3")
+                badgeText.contains(platformCopy("符合", "phù hợp với")) ||
+                htmlContent.contains(platformCopy("符合信任等级 3", "Tuân thủ mức độ tin cậy 3"))
             return if (explicitlyQualified) QUALIFIED else UNSPECIFIED
         }
     }
@@ -1258,14 +1259,14 @@ object ConnectStatsParser {
                 currentValue = value,
                 targetValue = 0,
                 displayCurrent = "$value$suffix",
-                displayTarget = "未提供",
+                displayTarget = platformCopy("未提供", "Không được cung cấp"),
                 isMet = false,
                 kind = ConnectMetricKind.STAT
             )
         return ConnectTrustLevelReport(
-            title = "Lv.$trustLevel 账户累计统计 (@$username)",
-            subtitle = "Connect 周期数据暂未取得；以下为账户累计统计",
-            statusBadgeText = "累计统计，非 Connect 周期数据",
+            title = platformCopy("Lv.$trustLevel 账户累计统计 (@$username)", "Thống kê tích lũy tài khoản Lv.$trustLevel (@$username)"),
+            subtitle = platformCopy("Connect 周期数据暂未取得；以下为账户累计统计", "Dữ liệu chu kỳ kết nối vẫn chưa được lấy; sau đây là số liệu thống kê tích lũy của tài khoản"),
+            statusBadgeText = platformCopy("累计统计，非 Connect 周期数据", "Thống kê tích lũy, dữ liệu giai đoạn không kết nối"),
             isQualified = false,
             timePeriodDays = 0,
             daysVisited = daysVisited,
@@ -1277,14 +1278,14 @@ object ConnectStatsParser {
             likesReceivedDays = 0,
             likesReceivedUsers = 0,
             metrics = listOf(
-                statItem("累计访问天数", daysVisited, " 天"),
-                statItem("累计浏览话题", topicsEntered),
-                statItem("累计已读帖子", postsReadCount),
-                statItem("发布话题", topicCount),
-                statItem("发布回复", postCount),
-                statItem("送出点赞", likesGiven),
-                statItem("获得点赞", likesReceived),
-                statItem("累计阅读时长", timeReadSeconds / 60, " 分钟")
+                statItem(platformCopy("累计访问天数", "Số ngày tích lũy đã truy cập"), daysVisited, platformCopy(" 天", " ngày")),
+                statItem(platformCopy("累计浏览话题", "Chủ đề duyệt tích lũy"), topicsEntered),
+                statItem(platformCopy("累计已读帖子", "Tổng số bài đã đọc"), postsReadCount),
+                statItem(platformCopy("发布话题", "Đăng một chủ đề"), topicCount),
+                statItem(platformCopy("发布回复", "Đăng câu trả lời"), postCount),
+                statItem(platformCopy("送出点赞", "Gửi lượt thích"), likesGiven),
+                statItem(platformCopy("获得点赞", "Nhận lượt thích"), likesReceived),
+                statItem(platformCopy("累计阅读时长", "Tổng thời gian đọc"), timeReadSeconds / 60, platformCopy(" 分钟", " phút"))
             ),
             isLiveConnectData = false
         )

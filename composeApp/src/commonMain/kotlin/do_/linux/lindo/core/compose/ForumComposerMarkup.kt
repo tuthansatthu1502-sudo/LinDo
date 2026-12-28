@@ -1,4 +1,5 @@
 package do_.linux.lindo.core.compose
+import do_.linux.lindo.core.copy.platformCopy
 
 import java.time.LocalDate
 import java.time.ZoneId
@@ -8,7 +9,7 @@ internal enum class ForumMarkup {
 }
 
 internal fun forumMarkup(tool: ForumMarkup, selected: String): String {
-    val body = selected.ifEmpty { "内容" }
+    val body = selected.ifEmpty { platformCopy("内容", "nội dung") }
     return when (tool) {
         ForumMarkup.Toc -> "<div data-theme-toc=\"true\">${selected.ifEmpty { " " }}</div>"
         ForumMarkup.Scroll -> "<div data-theme-scrollable=\"true\">\n\n$body\n\n</div>"
@@ -16,7 +17,7 @@ internal fun forumMarkup(tool: ForumMarkup, selected: String): String {
         ForumMarkup.Graphviz -> "[graphviz]\n${selected.ifEmpty { "digraph { A -> B }" }}\n[/graphviz]"
         ForumMarkup.Footnote -> "^[${selected.ifEmpty { "脚注内容" }}]"
         ForumMarkup.AiQuote -> "> [!AI]\n" + body.lines().joinToString("\n") { "> $it" }
-        ForumMarkup.AiDetails -> "[details=\"摘要\" ai]\n$body\n[/details]"
+        ForumMarkup.AiDetails -> platformCopy("[details=\"摘要\" ai]\n$body\n[/details]", "[details=\"Abstract\" ai]\\n$body\\n[/details]")
         ForumMarkup.AiCode -> {
             val fence = "`".repeat(1 + maxOf(2, Regex("`+").findAll(body).maxOfOrNull { it.value.length } ?: 0))
             "$fence text ai\n$body\n$fence"

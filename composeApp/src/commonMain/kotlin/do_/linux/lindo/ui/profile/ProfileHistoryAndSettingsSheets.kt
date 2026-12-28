@@ -13,6 +13,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo.ui.profile
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.*
 import do_.linux.lindo.ui.auth.*
@@ -328,7 +329,7 @@ internal fun UserReadHistorySheet(
         ) {
             Icon(
                 imageVector = LinDoIcons.Search,
-                contentDescription = "搜索历史记录",
+                contentDescription = platformCopy("搜索历史记录", "Tìm trong lịch sử"),
                 tint = palette.inkTertiary,
                 modifier = Modifier.size(15.dp)
             )
@@ -341,7 +342,7 @@ internal fun UserReadHistorySheet(
             ) {
                 if (searchFieldValue.text.isEmpty()) {
                     Text(
-                        text = "搜索历史记录（标题、作者、分类、#ID）",
+                        text = platformCopy("搜索历史记录（标题、作者、分类、#ID）", "Tìm trong lịch sử (tiêu đề, tác giả, chuyên mục, #ID)"),
                         fontSize = 13.sp,
                         lineHeight = lineHeight,
                         color = palette.inkTertiary,
@@ -383,7 +384,7 @@ internal fun UserReadHistorySheet(
             if (searchFieldValue.text.isNotEmpty()) {
                 Icon(
                     imageVector = LinDoIcons.Close,
-                    contentDescription = "清除搜索",
+                    contentDescription = platformCopy("清除搜索", "Xóa tìm kiếm"),
                     tint = palette.inkTertiary,
                     modifier = Modifier
                         .size(16.dp)
@@ -431,7 +432,7 @@ internal fun UserReadHistorySheet(
                                     )
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        text = "请求较频繁，请在 ${rateLimitRemainSecs} 秒后重试",
+                                        text = platformCopy("请求较频繁，请在 ${rateLimitRemainSecs} 秒后重试", "Yêu cầu quá thường xuyên, vui lòng thử lại sau ${rateLimitRemainSecs} giây"),
                                         modifier = Modifier.weight(1f),
                                         fontSize = 12.sp,
                                         lineHeight = 18.sp,
@@ -444,7 +445,7 @@ internal fun UserReadHistorySheet(
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                                     ) {
                                         Text(
-                                            text = "重试 (${rateLimitRemainSecs}s)",
+                                            text = platformCopy("重试 (${rateLimitRemainSecs}s)", "Thử lại (${rateLimitRemainSecs}s)"),
                                             fontSize = 11.8.sp,
                                             color = palette.inkTertiary,
                                             maxLines = 1,
@@ -472,7 +473,7 @@ internal fun UserReadHistorySheet(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            LinDoEmptyState(message = "未找到包含「$trimmedQuery」的阅读记录")
+                            LinDoEmptyState(message = platformCopy("未找到包含「$trimmedQuery」的阅读记录", "Không tìm thấy lịch sử đọc chứa “$trimmedQuery”"))
                         }
                     }
                 } else if (trimmedQuery.isEmpty() && items.isEmpty() && loadError == null) {
@@ -498,7 +499,7 @@ internal fun UserReadHistorySheet(
                             trailingAction = if (entry.fromCloudSearch) {
                                 {
                                     Text(
-                                        text = "更早记录",
+                                        text = platformCopy("更早记录", "Lịch sử trước đó"),
                                         fontSize = 10.5.sp,
                                         color = palette.inkTertiary,
                                         modifier = Modifier
@@ -669,7 +670,7 @@ internal fun EditProfileModalSheet(
             title = LinDoMessagesCopy.EDIT_PROFILE_TITLE.text,
             onBack = onDismiss,
             trailingContent = {
-                TextButton(onClick = onOpenWeb, enabled = !isSaving) { Text("网页版") }
+                TextButton(onClick = onOpenWeb, enabled = !isSaving) { Text(platformCopy("网页版", "Bản web")) }
                 val canSave = !isSaving && !isLoading && loadError == null && original?.let {
                     it.displayName != displayName || it.bioRaw != bioRaw || it.title != userTitle ||
                         it.location != location || it.website != website
@@ -941,7 +942,7 @@ internal fun EditProfileModalSheet(
                         decorationBox = { inner ->
                             LinDoInputDecoration(
                                 empty = bioRaw.isEmpty(),
-                                placeholder = if (original?.canEditBio == true) LinDoMessagesCopy.FIELD_BIO.text else "未获取到简介原文，请在网页版编辑",
+                                placeholder = if (original?.canEditBio == true) LinDoMessagesCopy.FIELD_BIO.text else platformCopy("未获取到简介原文，请在网页版编辑", "Không lấy được nội dung giới thiệu gốc, hãy sửa trên bản web"),
                                 textStyle = bioStyle,
                                 placeholderColor = palette.inkTertiary,
                                 modifier = Modifier.fillMaxWidth(),
@@ -1501,7 +1502,7 @@ internal fun UserAccountPreferencesSheet(
                                     username = loaded.username, options = mapOf(key to value)
                                 )
                                 if (result.isSuccess) snapshot = loaded.copy(options = loaded.options + (key to value))
-                                else toggleError = result.exceptionOrNull()?.message ?: "保存失败"
+                                else toggleError = result.exceptionOrNull()?.message ?: platformCopy("保存失败", "Lưu thất bại")
                             } finally { isSavingToggle = false }
                         }
                     }
@@ -1549,9 +1550,9 @@ fun LinDoReadRegressionPreview(scene: String, cooked: String = "", onClose: () -
 }
 
 internal fun appearanceLabel(value: String): String = when (value) {
-    "light" -> "浅色"
-    "dark" -> "深色"
-    else -> "跟随系统"
+    "light" -> platformCopy("浅色", "Sáng")
+    "dark" -> platformCopy("深色", "Tối")
+    else -> platformCopy("跟随系统", "Theo hệ thống")
 }
 
 @Composable

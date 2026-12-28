@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.components.*
 import do_.linux.lindo.ui.reader.*
@@ -157,7 +158,7 @@ internal fun PostFloorFooterBar(
                             clipboardManager.setText(AnnotatedString(copiedText))
                             copiedFloorContent = true
                             onCopyFeedback?.invoke(
-                                if (asMarkdown) "已复制本楼 Markdown" else "已复制本楼纯文本"
+                                if (asMarkdown) platformCopy("已复制本楼 Markdown", "Tòa nhà Markdown này đã được sao chép") else platformCopy("已复制本楼纯文本", "Văn bản đơn giản của tòa nhà này đã được sao chép")
                             )
                             scope.launch {
                                 delay(1500L)
@@ -263,7 +264,7 @@ internal fun PostFloorFooterBar(
                         clipboardManager.setText(AnnotatedString(copiedText))
                         copiedFloorContent = true
                         onCopyFeedback?.invoke(
-                            if (asMarkdown) "已复制本楼 Markdown" else "已复制本楼纯文本"
+                            if (asMarkdown) platformCopy("已复制本楼 Markdown", "Tòa nhà Markdown này đã được sao chép") else platformCopy("已复制本楼纯文本", "Văn bản đơn giản của tòa nhà này đã được sao chép")
                         )
                         scope.launch {
                             delay(1500L)
@@ -555,7 +556,7 @@ private fun PostFloorActionButtons(
             ) {
                 Icon(
                     imageVector = if (copiedFloorContent) LinDoIcons.Check else LinDoIcons.Copy,
-                    contentDescription = "复制本楼内容",
+                    contentDescription = platformCopy("复制本楼内容", "Sao chép nội dung của tòa nhà này"),
                     modifier = Modifier.size(17.5.dp),
                     tint = if (showFloorCopyMenu || copiedFloorContent) palette.brandGold else palette.inkSecondary
                 )
@@ -571,7 +572,7 @@ private fun PostFloorActionButtons(
                     Column {
                         DropdownMenuItem(
                             modifier = Modifier.testTag("post_copy_plain_${post.postNumber}"),
-                            text = { Text("复制纯文本", fontSize = 13.5.sp, color = palette.inkPrimary) },
+                            text = { Text(platformCopy("复制纯文本", "Sao chép văn bản thuần túy"), fontSize = 13.5.sp, color = palette.inkPrimary) },
                             leadingIcon = { Icon(LinDoIcons.Copy, null, Modifier.size(16.dp), tint = palette.inkSecondary) },
                             onClick = {
                                 onSetShowFloorCopyMenu(false)
@@ -580,7 +581,7 @@ private fun PostFloorActionButtons(
                         )
                         DropdownMenuItem(
                             modifier = Modifier.testTag("post_copy_markdown_${post.postNumber}"),
-                            text = { Text("复制 Markdown", fontSize = 13.5.sp, color = palette.inkPrimary) },
+                            text = { Text(platformCopy("复制 Markdown", "Sao chép Markdown"), fontSize = 13.5.sp, color = palette.inkPrimary) },
                             leadingIcon = { Icon(LinDoIcons.FileText, null, Modifier.size(16.dp), tint = palette.inkSecondary) },
                             onClick = {
                                 onSetShowFloorCopyMenu(false)
@@ -596,7 +597,7 @@ private fun PostFloorActionButtons(
             IconButton(onClick = { onOpenBookmarkReminder(post) }, modifier = Modifier.size(36.dp)) {
                 Icon(
                     imageVector = LinDoIcons.BookmarkFilled,
-                    contentDescription = "编辑书签",
+                    contentDescription = platformCopy("编辑书签", "Sửa dấu trang"),
                     modifier = Modifier.size(16.dp),
                     tint = palette.brandGold
                 )
@@ -658,7 +659,7 @@ private fun PostFloorActionButtons(
                         )
                         if (onOpenBookmarkReminder != null) {
                             DropdownMenuItem(
-                                text = { Text(if (post.bookmarkedByMe) "编辑书签" else "收藏本楼", fontSize = 13.5.sp, color = palette.inkPrimary) },
+                                text = { Text(if (post.bookmarkedByMe) platformCopy("编辑书签", "Sửa dấu trang") else platformCopy("收藏本楼", "Đánh dấu tòa nhà này"), fontSize = 13.5.sp, color = palette.inkPrimary) },
                                 leadingIcon = {
                                     Icon(
                                         imageVector = if (post.bookmarkedByMe) LinDoIcons.BookmarkFilled else LinDoIcons.Bookmark,
@@ -675,7 +676,7 @@ private fun PostFloorActionButtons(
                         }
                         if (onInspectReactionUsers != null && (post.reactions.isNotEmpty() || post.likeCount > 0)) {
                             DropdownMenuItem(
-                                text = { Text("查看表态成员", fontSize = 13.5.sp, color = palette.inkPrimary) },
+                                text = { Text(platformCopy("查看表态成员", "Xem thành viên đã bày tỏ"), fontSize = 13.5.sp, color = palette.inkPrimary) },
                                 leadingIcon = { Icon(LinDoIcons.Users, null, Modifier.size(16.dp), tint = palette.inkSecondary) },
                                 onClick = {
                                     onSetShowFloorMoreMenu(false)
@@ -685,7 +686,7 @@ private fun PostFloorActionButtons(
                         }
                         if (onInspectRevisions != null && (post.version > 1 || post.canViewEditHistory)) {
                             DropdownMenuItem(
-                                text = { Text("编辑历史 (v${post.version})", fontSize = 13.5.sp, color = palette.inkPrimary) },
+                                text = { Text(platformCopy("编辑历史 (v${post.version})", "Lịch sử chỉnh sửa (v${post.version})"), fontSize = 13.5.sp, color = palette.inkPrimary) },
                                 leadingIcon = { Icon(LinDoIcons.FileText, null, Modifier.size(16.dp), tint = palette.inkSecondary) },
                                 onClick = {
                                     onSetShowFloorMoreMenu(false)
@@ -709,7 +710,7 @@ private fun PostFloorActionButtons(
                                 enabled = !solutionBusy,
                                 text = {
                                     Text(
-                                        text = if (post.acceptedAnswer) "取消采纳解答" else "采纳最佳解答",
+                                        text = if (post.acceptedAnswer) platformCopy("取消采纳解答", "Hủy chấp nhận câu trả lời") else platformCopy("采纳最佳解答", "Chấp nhận câu trả lời hay nhất"),
                                         fontSize = 13.5.sp,
                                         color = if (post.acceptedAnswer) palette.inkPrimary else solvedTint,
                                         fontWeight = if (post.acceptedAnswer) FontWeight.Normal else FontWeight.Medium
@@ -746,8 +747,8 @@ private fun PostFloorActionButtons(
                                     onSetShowFloorMoreMenu(false)
                                     if (!UserApiKeyAuthManager.isAuthorized()) {
                                         requestGuestLogin?.invoke(
-                                            "登录后举报违规发言",
-                                            "登录后可向社区版主反馈垃圾广告或不当内容"
+                                            platformCopy("登录后举报违规发言", "Đăng nhập để báo cáo nội dung vi phạm"),
+                                            platformCopy("登录后可向社区版主反馈垃圾广告或不当内容", "Sau khi đăng nhập có thể báo quảng cáo rác hoặc nội dung không phù hợp cho quản trị viên")
                                         ) ?: onRequestLogin()
                                     } else {
                                         onOpenFlagDialog()

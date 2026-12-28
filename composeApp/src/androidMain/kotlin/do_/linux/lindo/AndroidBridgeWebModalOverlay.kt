@@ -1,4 +1,5 @@
 package do_.linux.lindo
+import do_.linux.lindo.core.copy.platformCopy
 
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
@@ -239,14 +240,14 @@ private fun AndroidBridgeWebModalBody(
                     .clip(RoundedCornerShape(8.dp))
                     .semantics {
                         role = Role.Button
-                        contentDescription = "关闭验证窗口"
+                        contentDescription = platformCopy("关闭验证窗口", "Đóng cửa sổ xác minh")
                     }
                     .clickable { host.noteModalDismissedByUser() }
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "关闭",
+                    text = platformCopy("关闭", "Đóng"),
                     color = inkSecondary,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
@@ -256,7 +257,7 @@ private fun AndroidBridgeWebModalBody(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (host.bridgeModalLoginMode) "登录 LINUX DO" else "安全确认",
+                    text = if (host.bridgeModalLoginMode) platformCopy("登录 LINUX DO", "Đăng nhập LINUX DO") else platformCopy("安全确认", "Xác nhận bảo mật"),
                     color = inkPrimary,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -278,14 +279,14 @@ private fun AndroidBridgeWebModalBody(
                     .clip(RoundedCornerShape(8.dp))
                     .semantics {
                         role = Role.Button
-                        contentDescription = "刷新验证页面"
+                        contentDescription = platformCopy("刷新验证页面", "Làm mới trang xác minh")
                     }
                     .clickable { onReloadWebView() }
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "刷新",
+                    text = platformCopy("刷新", "Làm mới"),
                     color = inkPrimary,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
@@ -363,7 +364,7 @@ private fun AndroidBridgeWebModalBody(
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = host.bridgeMaskMessage.ifBlank { "验证已通过，正在返回…" },
+                            text = host.bridgeMaskMessage.ifBlank { platformCopy("验证已通过，正在返回…", "Đã xác minh thành công, đang quay lại...") },
                             color = maskInk,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium
@@ -388,19 +389,19 @@ private fun AndroidBridgeRescueStrip(
     val targetMode = host.bridgeRescueTargetMode
     val rescueLabel = host.bridgeRescueLabel.ifBlank {
         when (targetMode) {
-            "ech_force_direct" -> "切内置直连"
-            "smart_auto" -> "切代理优先"
-            "system_default" -> "跟随系统"
+            "ech_force_direct" -> platformCopy("切内置直连", "Cắt kết nối trực tiếp tích hợp")
+            "smart_auto" -> platformCopy("切代理优先", "Tất cả các đại lý đều được ưu tiên")
+            "system_default" -> platformCopy("跟随系统", "Theo hệ thống")
             else -> ""
         }
     }
     val hintText = when {
         targetMode == null && host.bridgeRescueVpnYielded ->
-            "当前 VPN 拦截了直连，请切为全局代理模式后重试"
+            platformCopy("当前 VPN 拦截了直连，请切为全局代理模式后重试", "VPN hiện tại chặn kết nối trực tiếp. Vui lòng chuyển sang chế độ proxy toàn cầu và thử lại.")
         host.bridgeRescueReason == "challenge_loop" ->
-            "验证反复跳转，可切换线路重试"
+            platformCopy("验证反复跳转，可切换线路重试", "Quá trình xác minh nhảy liên tục, bạn có thể chuyển dòng và thử lại")
         else ->
-            "当前线路验证较慢，可切换重试"
+            platformCopy("当前线路验证较慢，可切换重试", "Quá trình xác minh dòng hiện tại chậm, bạn có thể chuyển đổi và thử lại.")
     }
     val bannerBg = if (isDarkTheme) Color(0xFF1D1B17) else Color(0xFFFFFBF3)
     val pillBg = accentBg.copy(alpha = if (isDarkTheme) 0.16f else 0.12f)
@@ -437,7 +438,7 @@ private fun AndroidBridgeRescueStrip(
                     .border(0.5.dp, pillBorder, RoundedCornerShape(999.dp))
                     .semantics {
                         role = Role.Button
-                        contentDescription = if (switching) "正在切换网络模式" else rescueLabel
+                        contentDescription = if (switching) platformCopy("正在切换网络模式", "Chuyển đổi chế độ mạng") else rescueLabel
                     }
                     .clickable(enabled = !switching) {
                         host.switchNetworkMode(targetMode, onReloadWebView)
@@ -446,7 +447,7 @@ private fun AndroidBridgeRescueStrip(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = if (switching) "切换中…" else rescueLabel,
+                    text = if (switching) platformCopy("切换中…", "Đang chuyển đổi…") else rescueLabel,
                     color = pillInk,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
@@ -461,7 +462,7 @@ private fun AndroidBridgeRescueStrip(
                 .clip(RoundedCornerShape(999.dp))
                 .semantics {
                     role = Role.Button
-                    contentDescription = "关闭切换提示"
+                    contentDescription = platformCopy("关闭切换提示", "Tắt lời nhắc chuyển đổi")
                 }
                 .clickable { host.dismissRescueBanner() },
             contentAlignment = Alignment.Center

@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.components.*
 import do_.linux.lindo.ui.home.*
@@ -31,12 +32,12 @@ import do_.linux.lindo.ui.components.LinDoIcons as I
 
 // Exact homepages from Discover. No external icons, session URLs or background lookups.
 internal val appServices = linkedMapOf(
-    "https://hub.linux.do/" to ("LD Hub" to "AI 工具与服务"),
-    "https://credit.linux.do/" to ("Credit 积分" to "积分余额与交易记录"),
-    "https://cdk.linux.do/" to ("CDK 分发" to "发布与领取社区福利"),
-    "https://lottery.linux.do/" to ("社区抽奖" to "发起或参与抽奖")
+    "https://hub.linux.do/" to ("LD Hub" to platformCopy("AI 工具与服务", "Công cụ và dịch vụ AI")),
+    "https://credit.linux.do/" to (platformCopy("Credit 积分", "Điểm Credit") to platformCopy("积分余额与交易记录", "Số dư điểm và lịch sử giao dịch")),
+    "https://cdk.linux.do/" to (platformCopy("CDK 分发", "Phát CDK") to platformCopy("发布与领取社区福利", "Đăng và nhận phúc lợi cộng đồng")),
+    "https://lottery.linux.do/" to (platformCopy("社区抽奖", "Rút thăm cộng đồng") to platformCopy("发起或参与抽奖", "Tạo hoặc tham gia rút thăm"))
 )
-private val tabs = listOf("广场", "最近使用", "收藏")
+private val tabs = listOf(platformCopy("广场", "Kho"), platformCopy("最近使用", "Dùng gần đây"), platformCopy("收藏", "Đã lưu"))
 private val appBase = CommunityPage.APPS.web + "/"
 private val guides = wikiEntries.associate { (title, slug) -> CommunityPage.WIKI.web + slug to title }
 private val SavedApp.mini get() = url.startsWith(appBase)
@@ -93,13 +94,13 @@ internal fun MiniAppsPanel(owner: String, back: () -> Unit, web: (String) -> Uni
     val list = rememberLazyListState()
     LaunchedEffect(tab, filter) { list.scrollToItem(0) }
     LinDoFullScreenPage(onBack = back) {
-        LinDoPageTopBar("应用广场", back) {
+        LinDoPageTopBar(platformCopy("应用广场", "Kho ứng dụng"), back) {
             CopyFeatureLink(NativeFeature.APPS)
             IconButton(onClick = { adding = true }) {
-                Icon(I.Plus, "通过链接添加", Modifier.size(22.dp), palette.activeChipText)
+                Icon(I.Plus, platformCopy("通过链接添加", "Thêm bằng liên kết"), Modifier.size(22.dp), palette.activeChipText)
             }
         }
-        LinDoCompactField(query, { query = it }, "搜索本地或粘贴微应用链接", "app-search", "搜索微应用",
+        LinDoCompactField(query, { query = it }, platformCopy("搜索本地或粘贴微应用链接", "Tìm trên máy hoặc dán liên kết ứng dụng mini"), "app-search", platformCopy("搜索微应用", "Tìm ứng dụng mini"),
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp), search = true)
         Box(Modifier.padding(horizontal = 15.dp)) {
             LinDoSectionTabs(tabs, tab) { select(it) }
@@ -111,9 +112,9 @@ internal fun MiniAppsPanel(owner: String, back: () -> Unit, web: (String) -> Uni
                 val searching = filter.isNotBlank()
                 val badLink = filter.contains("://")
                 val action = when {
-                    badLink -> "清空搜索词"
-                    searching && tab != 0 -> "在广场搜索"
-                    else -> "浏览全部微应用"
+                    badLink -> platformCopy("清空搜索词", "Xóa từ khóa")
+                    searching && tab != 0 -> platformCopy("在广场搜索", "Tìm trong kho")
+                    else -> platformCopy("浏览全部微应用", "Xem tất cả ứng dụng mini")
                 }
                 AppsEmpty(tab, searching, badLink, action) {
                     when {
@@ -128,16 +129,16 @@ internal fun MiniAppsPanel(owner: String, back: () -> Unit, web: (String) -> Uni
                     if (tab == 0 && filter.isEmpty()) {
                         val mine = results.filter { it.mini }.sortedByDescending { it.favorite }
                         if (mine.isNotEmpty()) {
-                            item("mine") { AppHeading("我的微应用") }
+                            item("mine") { AppHeading(platformCopy("我的微应用", "Ứng dụng mini của tôi")) }
                             items(mine, key = { it.url }) { item ->
                                 AppEntry(item, ::open, ::favorite) { editing = item }
                             }
                         }
-                        if (services.isNotEmpty()) item("services") { AppHeading("常用服务") }
+                        if (services.isNotEmpty()) item("services") { AppHeading(platformCopy("常用服务", "Dịch vụ thường dùng")) }
                         items(directory.filter { it.url in appServices }, key = { it.url }) { item ->
                             AppEntry(item, ::open, ::favorite)
                         }
-                        item("wiki") { AppHeading("社区指南") }
+                        item("wiki") { AppHeading(platformCopy("社区指南", "Hướng dẫn cộng đồng")) }
                         items(directory.filter { it.url in guides }, key = { it.url }) { item ->
                             AppEntry(item, ::open, ::favorite)
                         }
@@ -163,7 +164,7 @@ internal fun MiniAppsPanel(owner: String, back: () -> Unit, web: (String) -> Uni
             })
     }
     removing?.let { item ->
-        LinDoConfirmDialog("移除「${item.title}」？", "移除", "同时移除此账号在本机的使用记录和收藏。",
+        LinDoConfirmDialog(platformCopy("移除「${item.title}」？", "Gỡ “${item.title}”?"), platformCopy("移除", "Gỡ"), platformCopy("同时移除此账号在本机的使用记录和收藏。", "Đồng thời xóa lịch sử dùng và mục đã lưu của tài khoản này trên máy."),
             destructive = true, onDismiss = { removing = null }, onConfirm = {
                 entries = AppLibrary.save(owner, entries.filterNot { it.url == item.url })
                 removing = null
@@ -193,7 +194,7 @@ internal fun LinDoCompactField(
                 }
             })
         if (text.isNotEmpty()) IconButton(onClick = { change("") }, modifier = Modifier.size(40.dp)) {
-            Icon(I.Close, if (search) "清空搜索" else "清空$label", Modifier.size(16.dp), p.inkSecondary)
+            Icon(I.Close, if (search) platformCopy("清空搜索", "Xóa tìm kiếm") else platformCopy("清空$label", "Xóa $label"), Modifier.size(16.dp), p.inkSecondary)
         }
     }
 }
@@ -209,8 +210,8 @@ private fun AppCatalogLink(visit: () -> Unit) {
             Icon(I.AppsGrid, null, Modifier.size(26.dp), p.activeChipText)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text("浏览全部微应用", color = p.inkPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            Text("LINUX DO 官方应用广场", color = p.inkSecondary, fontSize = 12.5.sp)
+            Text(platformCopy("浏览全部微应用", "Xem tất cả ứng dụng mini"), color = p.inkPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text(platformCopy("LINUX DO 官方应用广场", "Kho ứng dụng chính thức LINUX DO"), color = p.inkSecondary, fontSize = 12.5.sp)
         }
         Icon(I.ExternalLink, null, Modifier.size(18.dp), p.inkSecondary)
     }
@@ -232,12 +233,12 @@ private fun AppMark(item: SavedApp) {
         "https://cdk.linux.do/" -> I.Gift to Color(0xffda5586)
         "https://lottery.linux.do/" -> I.Trophy to Color(0xffe67532)
         else -> if (item.mini) I.AppsGrid to p.activeChipText else when (guides[item.url]) {
-            "社区守则" -> I.ShieldCheck
-            "信任等级" -> I.AwardBadge
-            "管理者组" -> I.Users
-            "社区邮箱" -> I.AtSign
-            "社区抽奖指南" -> I.Trophy
-            "社区元宇宙" -> I.Globe
+            platformCopy("社区守则", "Nguyên tắc cộng đồng") -> I.ShieldCheck
+            platformCopy("信任等级", "mức độ tin cậy") -> I.AwardBadge
+            platformCopy("管理者组", "Nhóm quản lý") -> I.Users
+            platformCopy("社区邮箱", "Hộp thư cộng đồng") -> I.AtSign
+            platformCopy("社区抽奖指南", "Hướng dẫn rút thăm trúng thưởng cộng đồng") -> I.Trophy
+            platformCopy("社区元宇宙", "Metaverse cộng đồng") -> I.Globe
             "VPS" -> I.CloudServer
             else -> I.BookOpen
         } to Color(0xff348d81)
@@ -257,7 +258,7 @@ private fun AppEntry(item: SavedApp, open: (SavedApp) -> Unit, favorite: (SavedA
     val p = LocalPalette.current
     val subtitle = appServices[item.url]?.second ?: if (item.mini) {
         val id = item.url.removePrefix(appBase)
-        if (item.title == id || id.length > 24) "LINUX DO 微应用" else id
+        if (item.title == id || id.length > 24) platformCopy("LINUX DO 微应用", "Ứng dụng mini LINUX DO") else id
     } else null
     Row(Modifier.fillMaxWidth().padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).pointerHoverIcon(PointerIcon.Hand).clickable(role = Role.Button) { open(item) }
@@ -272,11 +273,11 @@ private fun AppEntry(item: SavedApp, open: (SavedApp) -> Unit, favorite: (SavedA
             }
         }
         IconButton(onClick = { favorite(item) }) {
-            Icon(if (item.favorite) I.BookmarkFilled else I.Bookmark, (if (item.favorite) "取消收藏 " else "收藏 ") + item.title,
+            Icon(if (item.favorite) I.BookmarkFilled else I.Bookmark, (if (item.favorite) platformCopy("取消收藏 ", "Bỏ lưu ") else platformCopy("收藏 ", "Lưu ")) + item.title,
                 Modifier.size(19.dp), if (item.favorite) p.activeChipText else p.inkTertiary)
         }
         if (manage != null) IconButton(onClick = manage) {
-            Icon(I.MoreHoriz, "管理 ${item.title}", Modifier.size(20.dp), p.inkSecondary)
+            Icon(I.MoreHoriz, platformCopy("管理 ${item.title}", "Quản lý ${item.title}"), Modifier.size(20.dp), p.inkSecondary)
         }
     }
     HorizontalDivider(Modifier.padding(start = if (item.url in guides) 62.dp else 66.dp, end = 16.dp),
@@ -287,10 +288,10 @@ private fun AppEntry(item: SavedApp, open: (SavedApp) -> Unit, favorite: (SavedA
 private fun AppsEmpty(tab: Int, searching: Boolean, badLink: Boolean, action: String, click: () -> Unit) {
     val p = LocalPalette.current
     val (title, hint) = when {
-        badLink -> "无法识别这个链接" to "请使用 https://linux.do/apps/ 开头的微应用链接"
-        searching -> "没有匹配的应用" to if (tab == 0) "可在官方广场查找更多微应用" else "换个关键词，或在广场中查找"
-        tab == 1 -> "还没有使用记录" to "从帖子或广场打开的应用会显示在这里"
-        else -> "还没有收藏" to "点应用右侧的书签，或通过链接添加"
+        badLink -> platformCopy("无法识别这个链接", "Không nhận dạng được liên kết này") to platformCopy("请使用 https://linux.do/apps/ 开头的微应用链接", "Hãy dùng liên kết ứng dụng mini bắt đầu bằng https://linux.do/apps/")
+        searching -> platformCopy("没有匹配的应用", "Không có ứng dụng phù hợp") to if (tab == 0) platformCopy("可在官方广场查找更多微应用", "Có thể tìm thêm ứng dụng mini trong kho chính thức") else platformCopy("换个关键词，或在广场中查找", "Thử từ khóa khác hoặc tìm trong kho")
+        tab == 1 -> platformCopy("还没有使用记录", "Chưa có lịch sử sử dụng") to platformCopy("从帖子或广场打开的应用会显示在这里", "Ứng dụng mở từ bài viết hoặc kho sẽ hiện ở đây")
+        else -> platformCopy("还没有收藏", "Chưa lưu mục nào") to platformCopy("点应用右侧的书签，或通过链接添加", "Nhấn dấu trang bên phải ứng dụng, hoặc thêm bằng liên kết")
     }
     Box(Modifier.fillMaxSize().padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
         Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -319,23 +320,23 @@ private fun AppEditor(
     val valid = parsed != null && (current == null || name.isNotBlank())
     AlertDialog(onDismissRequest = cancel, containerColor = p.cardSurface,
         shape = RoundedCornerShape(if (p.isLightweight) 10.dp else 22.dp),
-        title = { LinDoDialogTitle(if (current == null) "添加微应用" else "管理微应用") },
+        title = { LinDoDialogTitle(if (current == null) platformCopy("添加微应用", "Thêm ứng dụng mini") else platformCopy("管理微应用", "Quản lý ứng dụng mini")) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (current == null) {
-                    Text("微应用链接", color = p.inkSecondary, fontSize = 13.sp)
-                    LinDoCompactField(url, { url = it }, "https://linux.do/apps/…", "app-url", "微应用链接")
-                    if (url.isNotBlank() && parsed == null) Text("请填写有效的 LINUX DO 微应用链接",
+                    Text(platformCopy("微应用链接", "Liên kết ứng dụng mini"), color = p.inkSecondary, fontSize = 13.sp)
+                    LinDoCompactField(url, { url = it }, "https://linux.do/apps/…", "app-url", platformCopy("微应用链接", "Liên kết ứng dụng mini"))
+                    if (url.isNotBlank() && parsed == null) Text(platformCopy("请填写有效的 LINUX DO 微应用链接", "Hãy nhập liên kết ứng dụng mini LINUX DO hợp lệ"),
                         color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                 }
-                Text("本地名称", color = p.inkSecondary, fontSize = 13.sp)
-                LinDoCompactField(name, { typedName = it.take(64) }, "选填，默认使用应用 ID", "app-name", "应用名称")
+                Text(platformCopy("本地名称", "Tên trên máy"), color = p.inkSecondary, fontSize = 13.sp)
+                LinDoCompactField(name, { typedName = it.take(64) }, platformCopy("选填，默认使用应用 ID", "Không bắt buộc, mặc định dùng ID ứng dụng"), "app-name", platformCopy("应用名称", "Tên ứng dụng"))
                 if (current != null) {
                     Text(current.url, color = p.inkTertiary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     TextButton(onClick = remove) {
                         Icon(I.Trash, null, Modifier.size(16.dp), MaterialTheme.colorScheme.error)
                         Spacer(Modifier.width(5.dp))
-                        Text("移除", color = MaterialTheme.colorScheme.error)
+                        Text(platformCopy("移除", "Gỡ"), color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
@@ -344,8 +345,8 @@ private fun AppEditor(
             TextButton(enabled = valid, onClick = {
                 val app = found ?: parsed?.copy(opened = false) ?: return@TextButton
                 submit(app.copy(title = name.trim().ifEmpty { app.title }, favorite = current?.favorite ?: true))
-            }) { Text(if (current == null) "添加到收藏" else "保存", color = if (valid) p.activeChipText else p.inkTertiary) }
+            }) { Text(if (current == null) platformCopy("添加到收藏", "Thêm vào mục đã lưu") else platformCopy("保存", "lưu lại"), color = if (valid) p.activeChipText else p.inkTertiary) }
         },
-        dismissButton = { TextButton(onClick = cancel) { Text("取消", color = p.inkSecondary) } }
+        dismissButton = { TextButton(onClick = cancel) { Text(platformCopy("取消", "Hủy bỏ"), color = p.inkSecondary) } }
     )
 }

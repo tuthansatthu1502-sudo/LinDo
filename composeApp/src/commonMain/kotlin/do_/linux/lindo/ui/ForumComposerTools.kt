@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.composer.*
 import do_.linux.lindo.ui.theme.*
@@ -47,9 +48,9 @@ internal data class ForumComposerContext(
         val floor = requireNotNull(quoteFloor)
         val post = detail?.posts?.find { it.postNumber == floor }
             ?: LinuxDoRepository.fetchTopicDetail(id, trackVisit = false, targetPostNumber = floor).posts.find { it.postNumber == floor }
-            ?: error("未找到要引用的楼层")
+            ?: error(platformCopy("未找到要引用的楼层", "Không tìm thấy tầng cần trích dẫn"))
         val raw = post.raw?.takeIf { it.isNotBlank() } ?: LinuxDoRepository.fetchPostRawMarkdown(post.id, id, floor)
-            ?: error("读取原帖失败")
+            ?: error(platformCopy("读取原帖失败", "Đọc bài gốc thất bại"))
         return "[quote=\"${post.username}, post:${post.postNumber}, topic:$id\"]\n$raw\n[/quote]"
     }
 }
@@ -67,15 +68,15 @@ internal fun ForumTemplatePicker(
     LaunchedEffect(owner, attempt) {
         try { templates = load() }
         catch (cancelled: CancellationException) { throw cancelled }
-        catch (e: Exception) { error = e.message ?: "模板加载失败" }
+        catch (e: Exception) { error = e.message ?: platformCopy("模板加载失败", "Tải mẫu thất bại") }
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        ForumToolField("搜索模板", query, { query = it })
+        ForumToolField(platformCopy("搜索模板", "Tìm mẫu"), query, { query = it })
         val found = templates?.filter { it.matches(query) }
         when {
-            error != null -> { Text(error.orEmpty()); TextButton(onClick = { attempt++ }) { Text("重试") } }
-            found == null -> Text("正在加载模板…")
-            found.isEmpty() -> Text(if (templates.isNullOrEmpty()) "当前账号没有可用模板" else "没有匹配的模板")
+            error != null -> { Text(error.orEmpty()); TextButton(onClick = { attempt++ }) { Text(platformCopy("重试", "Thử lại")) } }
+            found == null -> Text(platformCopy("正在加载模板…", "Đang tải mẫu…"))
+            found.isEmpty() -> Text(if (templates.isNullOrEmpty()) platformCopy("当前账号没有可用模板", "Tài khoản này chưa có mẫu nào") else platformCopy("没有匹配的模板", "Không có mẫu phù hợp"))
             else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
                 items(found, key = { it.id }) { template ->
                     Column(Modifier.fillMaxWidth().clickable { onInsert(template) }.padding(vertical = 10.dp)) {
@@ -111,13 +112,13 @@ internal fun ForumInsertionPanel(panel: WorkbenchSubPanel, selected: String, con
             LaunchedEffect(context.topicId, context.quoteFloor, attempt) {
                 try { insert(context.quote(), false) }
                 catch (cancelled: CancellationException) { throw cancelled }
-                catch (e: Exception) { error = e.message ?: "读取原帖失败" }
+                catch (e: Exception) { error = e.message ?: platformCopy("读取原帖失败", "Đọc bài gốc thất bại") }
             }
-            Text(error ?: "正在读取原帖…")
-            if (error != null) TextButton(onClick = { attempt++ }) { Text("重试") }
+            Text(error ?: platformCopy("正在读取原帖…", "Đang đọc bài gốc…"))
+            if (error != null) TextButton(onClick = { attempt++ }) { Text(platformCopy("重试", "Thử lại")) }
         }
         WorkbenchSubPanel.AI_CONTENT -> {
-            for ((action, label) in listOf(ForumMarkup.AiQuote to "引用", ForumMarkup.AiDetails to "折叠内容", ForumMarkup.AiCode to "代码")) {
+            for ((action, label) in listOf(ForumMarkup.AiQuote to platformCopy("引用", "Trích dẫn"), ForumMarkup.AiDetails to platformCopy("折叠内容", "Nội dung thu gọn"), ForumMarkup.AiCode to platformCopy("代码", "Mã"))) {
                 TextButton(onClick = { insert(forumMarkup(action, selected), false) }) { Text(label) }
             }
         }
@@ -132,31 +133,31 @@ internal fun ForumInsertionPanel(panel: WorkbenchSubPanel, selected: String, con
             Column(Modifier.verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val markup = when (panel) {
                     WorkbenchSubPanel.CHART -> {
-                        ForumToolField("图表标题（选填）", name, { name = it })
-                        ForumToolField("横轴标题（选填）", axis, { axis = it })
+                        ForumToolField(platformCopy("图表标题（选填）", "Tiêu đề biểu đồ (không bắt buộc)"), name, { name = it })
+                        ForumToolField(platformCopy("横轴标题（选填）", "Tiêu đề trục ngang (không bắt buộc)"), axis, { axis = it })
                         rows.forEachIndexed { index, row ->
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                                ForumToolField("名称", row.label, { rows[index] = row.copy(label = it) }, modifier = Modifier.weight(1.5f))
-                                ForumToolField("数值", row.value, { rows[index] = row.copy(value = it) }, modifier = Modifier.weight(1f))
-                                if (rows.size > 1) TextButton(onClick = { rows.removeAt(index) }) { Text("删除") }
+                                ForumToolField(platformCopy("名称", "Tên"), row.label, { rows[index] = row.copy(label = it) }, modifier = Modifier.weight(1.5f))
+                                ForumToolField(platformCopy("数值", "Giá trị"), row.value, { rows[index] = row.copy(value = it) }, modifier = Modifier.weight(1f))
+                                if (rows.size > 1) TextButton(onClick = { rows.removeAt(index) }) { Text(platformCopy("删除", "Xóa")) }
                             }
                         }
-                        TextButton(onClick = { rows.add(ChartRow()) }) { Text("＋ 添加一行") }
+                        TextButton(onClick = { rows.add(ChartRow()) }) { Text(platformCopy("＋ 添加一行", "＋ Thêm dòng")) }
                         chartMarkup(name, axis, rows)
                     }
                     WorkbenchSubPanel.WRAP -> {
-                        ForumToolField("包裹名称", name, { name = it })
-                        ForumToolField("属性（选填，每行 key=value）", data, { data = it }, multiline = true)
+                        ForumToolField(platformCopy("包裹名称", "Tên khối bọc"), name, { name = it })
+                        ForumToolField(platformCopy("属性（选填，每行 key=value）", "Thuộc tính (không bắt buộc, mỗi dòng key=value)"), data, { data = it }, multiline = true)
                         wrapMarkup(name.trim(), data, selected)
                     }
                     else -> {
-                        ForumToolField("日期（YYYY-MM-DD）", date, { date = it })
-                        ForumToolField("时间（选填，HH:mm）", time, { time = it })
-                        ForumToolField("时区", zone, { zone = it })
+                        ForumToolField(platformCopy("日期（YYYY-MM-DD）", "Ngày (YYYY-MM-DD)"), date, { date = it })
+                        ForumToolField(platformCopy("时间（选填，HH:mm）", "Giờ (không bắt buộc, HH:mm)"), time, { time = it })
+                        ForumToolField(platformCopy("时区", "Múi giờ"), zone, { zone = it })
                         dateMarkup(date, time, zone.trim())
                     }
                 }
-                TextButton(onClick = { markup?.let { insert(it, panel == WorkbenchSubPanel.DATE_TIME) } }, enabled = markup != null) { Text("插入") }
+                TextButton(onClick = { markup?.let { insert(it, panel == WorkbenchSubPanel.DATE_TIME) } }, enabled = markup != null) { Text(platformCopy("插入", "Chèn")) }
             }
         }
         else -> Unit

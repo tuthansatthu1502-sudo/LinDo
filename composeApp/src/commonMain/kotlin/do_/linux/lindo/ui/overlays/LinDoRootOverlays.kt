@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo.ui.overlays
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.*
 import do_.linux.lindo.ui.auth.*
@@ -92,25 +93,25 @@ internal fun LinDoRootFloatingRefreshOverlay(
     }
     val targetState = when {
         targetReader -> FloatingRefreshTargetState(
-            "刷新当前话题",
+            platformCopy("刷新当前话题", "Làm mới chủ đề hiện tại"),
             isLoadingDetail,
             activeTopicDetail?.loadError != null,
             "reader-${activeTopicSummary?.id}"
         )
         currentTab == MainTab.DISCOVER -> FloatingRefreshTargetState(
-            "刷新热门话题",
+            platformCopy("刷新热门话题", "Làm mới chủ đề nổi bật"),
             isLoadingDiscoverHot,
             false,
             "discover"
         )
         currentTab == MainTab.MESSAGES -> FloatingRefreshTargetState(
-            "刷新消息列表",
+            platformCopy("刷新消息列表", "Làm mới danh sách tin nhắn"),
             isLoadingMessagesScreen,
             messagesScreenFailed,
             "messages"
         )
         else -> FloatingRefreshTargetState(
-            "刷新首页列表",
+            platformCopy("刷新首页列表", "Làm mới danh sách trang chủ"),
             isLoadingTopics,
             feedError != null,
             "home-${currentSort.name}-${selectedCategoryId ?: "all"}"
@@ -264,8 +265,8 @@ internal const val DEFAULT_SPLIT_PANE_FRACTION = 0.42f
 internal const val defaultSplitFractionForPlatform: Float = 0.5f
 
 internal enum class WideLayoutMode(val split: Boolean, val label: String) {
-    SPLIT(true, "左右分栏"),
-    SINGLE(false, "单栏")
+    SPLIT(true, platformCopy("左右分栏", "Chia hai cột")),
+    SINGLE(false, platformCopy("单栏", "Một cột"))
 }
 internal const val MIN_SPLIT_PANE_FRACTION = 0.28f
 internal const val MAX_SPLIT_PANE_FRACTION = 0.62f
@@ -299,7 +300,7 @@ internal fun isTransientRecoverableLoadError(err: String?): Boolean {
 
 internal fun isRateLimitErrorMessage(err: String?): Boolean {
     val clean = err?.trim().orEmpty()
-    return clean.contains("频繁") || clean.contains("429") || clean.contains("限流")
+    return clean.contains(platformCopy("频繁", "Thường xuyên")) || clean.contains("429") || clean.contains(platformCopy("限流", "Giới hạn hiện tại"))
 }
 
 internal enum class RecoverableRead { TOPIC, FEED, NEXT_PAGE }

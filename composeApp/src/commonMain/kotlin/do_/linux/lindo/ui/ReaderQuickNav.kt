@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.reader.*
 import do_.linux.lindo.ui.theme.*
@@ -202,7 +203,7 @@ internal fun TopicFloorCounterButton(
                     .width(wingWidth)
                     .fillMaxHeight()
                     .testTag("reader_quick_back_to_top_btn")
-                    .semantics { contentDescription = "回到首楼顶部" }
+                    .semantics { contentDescription = platformCopy("回到首楼顶部", "Về đầu tầng đầu tiên") }
                     .clickable(
                         enabled = canJumpTop,
                         role = Role.Button,
@@ -247,7 +248,7 @@ internal fun TopicFloorCounterButton(
         ) {
             Text(
                 text = when {
-                    previewFloor != null -> "跳至 #$previewFloor / $safeTotal 楼"
+                    previewFloor != null -> platformCopy("跳至 #$previewFloor / $safeTotal 楼", "Tới tầng #$previewFloor / $safeTotal")
                     fetchingJumpWindow -> LinDoReaderCopy.FLOOR_JUMPING.text
                     else -> LinDoReaderCopy.FLOOR_COUNTER.format(currentFloor, safeTotal)
                 },
@@ -283,7 +284,7 @@ internal fun TopicFloorCounterButton(
                     .width(wingWidth)
                     .fillMaxHeight()
                     .testTag("reader_quick_jump_to_bottom_btn")
-                    .semantics { contentDescription = "直达末楼底部" }
+                    .semantics { contentDescription = platformCopy("直达末楼底部", "Tới cuối tầng cuối cùng") }
                     .clickable(
                         enabled = canJumpBottom,
                         role = Role.Button,

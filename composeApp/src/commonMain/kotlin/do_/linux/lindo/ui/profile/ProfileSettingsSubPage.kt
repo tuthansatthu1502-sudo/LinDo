@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only --ui-tests LightweightThemeAndMascotUiTest,PinnedTopicsAndFeedbackUiTest
 
 package do_.linux.lindo.ui.profile
+import do_.linux.lindo.core.copy.platformCopy
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -63,11 +64,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal enum class ProfileSettingsGroup(val key: String, val title: String) {
-    APPEARANCE("appearance", "外观与主题"),
-    READING("reading", "阅读与排版"),
-    NAVIGATION("navigation", "导航与交互"),
-    ACCOUNT("account", "账号与社区"),
-    NETWORK("network", "网络与系统");
+    APPEARANCE("appearance", platformCopy("外观与主题", "Ngoại hình và chủ đề")),
+    READING("reading", platformCopy("阅读与排版", "Đọc & trình bày")),
+    NAVIGATION("navigation", platformCopy("导航与交互", "Điều hướng & tương tác")),
+    ACCOUNT("account", platformCopy("账号与社区", "Tài khoản và cộng đồng")),
+    NETWORK("network", platformCopy("网络与系统", "Mạng & hệ thống"));
 
     companion object {
         fun fromKey(key: String?): ProfileSettingsGroup? =
@@ -205,7 +206,7 @@ private fun AppearanceSettingsGroupContent(
 
     ExpandableSetting(
         icon = LinDoIcons.Sun,
-        title = "外观",
+        title = platformCopy("外观", "Ngoại hình"),
         value = appearanceLabel(AppAppearance.appearance),
         valueVisual = { SettingsAppearanceVisual(AppAppearance.appearance, palette.inkSecondary) }
     ) {
@@ -214,9 +215,9 @@ private fun AppearanceSettingsGroupContent(
 
     ExpandableSetting(
         icon = LinDoIcons.Layers,
-        title = "界面主题",
+        title = platformCopy("界面主题", "Giao diện"),
         value = themeStyle.label,
-        info = "标准主题保留毛玻璃层次、品牌主题色与社区视觉细节；轻量主题保留主题色，同时自动关闭高耗能装饰动效并切换为极简图标与空白态。",
+        info = platformCopy("标准主题保留毛玻璃层次、品牌主题色与社区视觉细节；轻量主题保留主题色，同时自动关闭高耗能装饰动效并切换为极简图标与空白态。", "Chủ đề tiêu chuẩn giữ lại lớp kính mờ, màu chủ đề thương hiệu và các chi tiết hình ảnh cộng đồng; chủ đề nhẹ vẫn giữ nguyên màu chủ đề, đồng thời tự động tắt các hoạt ảnh trang trí tiêu tốn nhiều năng lượng và chuyển sang các biểu tượng tối giản và trạng thái trống."),
         share = NativeFeature.APPEARANCE
     ) {
         SettingsChoices(
@@ -238,7 +239,7 @@ private fun AppearanceSettingsGroupContent(
     val currentPreset = customPrefs.colorSchemePreset
     ExpandableSetting(
         icon = LinDoIcons.Sliders,
-        title = "配色预设",
+        title = platformCopy("配色预设", "Bộ màu có sẵn"),
         value = currentPreset.label,
         valueVisual = {
             Box(
@@ -356,7 +357,7 @@ private fun ReadingSettingsGroupContent(
 
     if (showWideLayoutOption) {
         val wideMode = if (wideSplitEnabled) WideLayoutMode.SPLIT else WideLayoutMode.SINGLE
-        ExpandableSetting(LinDoIcons.KanbanBoard, "宽屏布局", wideMode.label) {
+        ExpandableSetting(LinDoIcons.KanbanBoard, platformCopy("宽屏布局", "Bố cục màn hình rộng"), wideMode.label) {
             SettingsChoices(
                 WideLayoutMode.entries,
                 wideMode,
@@ -400,7 +401,7 @@ private fun AccountSettingsGroupContent(
     )
     LinDoSettingRow(
         icon = LinDoIcons.Sparkles,
-        title = "个人资料与站点偏好",
+        title = platformCopy("个人资料与站点偏好", "Hồ sơ và tùy chọn trang"),
         onClick = {
             if (isAuthorized) onOpenWebUrl("https://linux.do/my/preferences")
             else onPromptGuest(GuestGateScenario.PREFERENCES)
@@ -415,7 +416,7 @@ private fun AccountSettingsGroupContent(
     )
     LinDoSettingRow(
         icon = LinDoIcons.QrCode,
-        title = "登录二维码",
+        title = platformCopy("登录二维码", "Mã QR đăng nhập"),
         showDivider = false,
         onClick = {
             if (isAuthorized) onGenerateQrLogin()
@@ -454,7 +455,7 @@ private fun NetworkSystemSettingsGroupContent(
         withContext(Dispatchers.IO) { imageLoader.diskCache?.clear() }
         imageLoader.memoryCache?.clear()
         LinuxDoRepository.clearAllLocalCaches()
-        cacheClearedStatus = "已清理"
+        cacheClearedStatus = platformCopy("已清理", "Đã dọn")
     }
     LinDoSettingRow(
         icon = LinDoIcons.Trash,
@@ -476,7 +477,7 @@ private fun NetworkSystemSettingsGroupContent(
     var showFeedbackGuideDialog by remember { mutableStateOf(false) }
     LinDoSettingRow(
         icon = LinDoIcons.MessageCircle,
-        title = "问题与建议反馈",
+        title = platformCopy("问题与建议反馈", "Phản hồi lỗi và góp ý"),
         modifier = Modifier.testTag("profile_feedback_row"),
         onClick = { showFeedbackGuideDialog = true }
     )
@@ -507,17 +508,17 @@ private fun NetworkSystemSettingsGroupContent(
     }
     LinDoSettingRow(
         icon = LinDoIcons.Download,
-        title = "检查更新",
+        title = platformCopy("检查更新", "Kiểm tra cập nhật"),
         onClick = {
             settingScope.launch {
                 val res = AppUpdateManager.checkForUpdates(openDialogWhenAvailable = true)
                 res.onSuccess { info ->
                     if (!info.hasUpdate) {
-                        updateCheckFeedback = "已是最新版本"
+                        updateCheckFeedback = platformCopy("已是最新版本", "Đã là phiên bản mới nhất")
                     }
                 }.onFailure {
                     if (AppUpdateManager.latestInfo?.hasUpdate != true) {
-                        updateCheckFeedback = AppUpdateManager.checkFailureLabel(it, "检查失败")
+                        updateCheckFeedback = AppUpdateManager.checkFailureLabel(it, platformCopy("检查失败", "Kiểm tra thất bại"))
                     }
                 }
             }
@@ -526,7 +527,7 @@ private fun NetworkSystemSettingsGroupContent(
             when {
                 isCheckingUpdate -> {
                     Text(
-                        "检查中...",
+                        platformCopy("检查中...", "Đang kiểm tra..."),
                         fontSize = 13.sp,
                         color = palette.inkTertiary,
                         maxLines = 1,
@@ -591,7 +592,7 @@ private fun NetworkSystemSettingsGroupContent(
     }
     LinDoSettingRow(
         icon = LinDoIcons.Sparkles,
-        title = "Beta 版本",
+        title = platformCopy("Beta 版本", "Bản Beta"),
         showDivider = betaCheckFeedback.isNullOrBlank(),
         modifier = Modifier.testTag("profile_beta_update_row"),
         onClick = {
@@ -601,8 +602,8 @@ private fun NetworkSystemSettingsGroupContent(
         },
         trailing = {
             val betaTrailing = when {
-                isCheckingBeta -> "检查中..."
-                AppUpdateManager.downloading && AppUpdateManager.betaDialogVisible -> "下载中..."
+                isCheckingBeta -> platformCopy("检查中...", "Đang kiểm tra...")
+                AppUpdateManager.downloading && AppUpdateManager.betaDialogVisible -> platformCopy("下载中...", "Đang tải xuống...")
                 else -> ""
             }
             if (betaTrailing.isNotEmpty()) {
@@ -641,7 +642,7 @@ private fun NetworkSystemSettingsGroupContent(
 
     LinDoSettingRow(
         icon = LinDoIcons.InfoCircle,
-        title = "关于 Lindo",
+        title = platformCopy("关于 Lindo", "Giới thiệu LinDo"),
         showDivider = false,
         onClick = onOpenAboutSheet
     )

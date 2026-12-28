@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.core.discourse.*
 import do_.linux.lindo.core.session.*
@@ -1500,7 +1501,7 @@ private fun ComposerReplyContextCard(state: ComposerSheetState) {
             )
             state.session?.update(state.snapshotDraft())
         }) {
-            Text(config.replyToPostNumber?.let { "将当前草稿改为回复第 ${it} 楼" } ?: "将当前草稿改为回复话题")
+            Text(config.replyToPostNumber?.let { platformCopy("将当前草稿改为回复第 ${it} 楼", "Chuyển bản nháp hiện tại thành trả lời tầng #${it}") } ?: platformCopy("将当前草稿改为回复话题", "Chuyển bản nháp hiện tại thành trả lời chủ đề"))
         }
     }
     val name = config.replyToDisplayName?.takeIf { sameFloor && it.isNotBlank() }
@@ -1894,7 +1895,7 @@ private fun ComposerCloudConflictBanner(
     ) {
         Text(
             text = if (state.config.action == ComposerAction.REPLY && state.draftMeta.replyToPostNumber != remote.replyToPostNumber) {
-                remote.replyToPostNumber?.let { "其他设备有第 ${it} 楼的草稿" } ?: "其他设备有话题回复草稿"
+                remote.replyToPostNumber?.let { platformCopy("其他设备有第 ${it} 楼的草稿", "Các thiết bị khác có bản nháp cho tầng ${it}") } ?: platformCopy("其他设备有话题回复草稿", "Các thiết bị khác có bản nháp trả lời chủ đề")
             } else LinDoComposerCopy.CLOUD_CONFLICT_DETECTED.text,
             modifier = Modifier.weight(1f),
             color = palette.inkPrimary,
@@ -2282,10 +2283,10 @@ private fun ComposerSheetDialogs(
         val replyCost = state.config.topicDetail?.replyCost ?: 0
         val isReplyCostConfirm = state.config.action == ComposerAction.REPLY && replyCost > 0
         LinDoConfirmDialog(
-            title = if (isReplyCostConfirm) "确认参与并回复？" else LinDoComposerCopy.CONFIRM_LOTTERY_TOPIC_TITLE.text,
-            confirmLabel = if (isReplyCostConfirm) "确认并回复" else LinDoCommonCopy.PUBLISH.text,
+            title = if (isReplyCostConfirm) platformCopy("确认参与并回复？", "Xác nhận tham gia và trả lời?") else LinDoComposerCopy.CONFIRM_LOTTERY_TOPIC_TITLE.text,
+            confirmLabel = if (isReplyCostConfirm) platformCopy("确认并回复", "Xác nhận và trả lời") else LinDoCommonCopy.PUBLISH.text,
             detail = if (isReplyCostConfirm) {
-                "回复本话题将自动扣除 $replyCost 社区点数，回复成功即计入参与楼层。"
+                platformCopy("回复本话题将自动扣除 $replyCost 社区点数，回复成功即计入参与楼层。", "Trả lời chủ đề này sẽ tự trừ $replyCost điểm cộng đồng; trả lời thành công sẽ được tính là tầng tham gia.")
             } else {
                 LinDoComposerCopy.LOTTERY_COST_DETAIL.format(LinuxDoSiteRules.LOTTERY_TOPIC_COST_POINTS)
             },
@@ -2390,14 +2391,14 @@ private fun ComposerEditReasonFieldSlot(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "编辑原因：",
+                    text = platformCopy("编辑原因：", "Lý do sửa:"),
                     color = palette.inkTertiary,
                     fontSize = 12.sp
                 )
                 Box(Modifier.weight(1f)) {
                     if (editReason.isEmpty()) {
                         Text(
-                            text = "选填（例如：修正错别字 / 补充配置说明）",
+                            text = platformCopy("选填（例如：修正错别字 / 补充配置说明）", "Không bắt buộc (ví dụ: sửa lỗi chính tả / bổ sung cấu hình)"),
                             color = palette.inkTertiary.copy(alpha = 0.7f),
                             fontSize = 12.sp,
                             maxLines = 1,

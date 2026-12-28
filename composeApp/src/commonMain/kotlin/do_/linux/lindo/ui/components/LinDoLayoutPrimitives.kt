@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo.ui.components
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.*
 import do_.linux.lindo.ui.navigation.*
@@ -209,28 +210,28 @@ internal fun resolveOfficialCategoryVisual(
     val iconKey = (iconNameOverride ?: LinuxDoRepository.resolveCategoryIconName(trimmed)).orEmpty().lowercase()
 
     val iconAndOfficialColor: Pair<ImageVector, Color> = when {
-        iconKey == "code" || base.contains("开发") -> LinDoIcons.FaCode to Color(0xFF32C3C3)
-        iconKey == "droplet" || base.contains("搞七") || base.contains("日常") -> LinDoIcons.FaDroplet to Color(0xFF3AB54A)
-        iconKey == "piggy-bank" || base.contains("福利") || base.contains("羊毛") -> LinDoIcons.FaPiggyBank to Color(0xFFE45735)
-        iconKey == "square-share-nodes" || base.contains("资源荟萃") -> LinDoIcons.FaShareNodes to Color(0xFF12A89D)
-        iconKey == "hard-drive" || base.contains("网盘") -> LinDoIcons.FaHardDrive to Color(0xFF16B176)
-        iconKey == "book" || base.contains("文档") -> LinDoIcons.FaBook to Color(0xFF9CB6C4)
-        iconKey == "briefcase" || base.contains("非我") || base.contains("招聘") -> LinDoIcons.FaBriefcase to Color(0xFFA8C6FE)
-        iconKey == "book-open-reader" || base.contains("读书") -> LinDoIcons.FaBookOpenReader to Color(0xFFE0D900)
-        iconKey == "newspaper" || base.contains("快讯") || base.contains("前沿") -> LinDoIcons.FaNewspaper to Color(0xFFBB8FCE)
-        iconKey == "rss" || base.contains("记忆") -> LinDoIcons.FaRss to Color(0xFFF7941D)
-        iconKey == "seedling" || base.contains("国产") -> LinDoIcons.FaSeedling to Color(0xFFD12C25)
-        iconKey == "hurricane" || base.contains("虫洞") || base.contains("广场") -> LinDoIcons.FaHurricane to Color(0xFFFF00F7)
-        iconKey == "comments" || base.contains("运营") || base.contains("反馈") -> LinDoIcons.FaComments to Color(0xFF808281)
-        iconKey == "bullhorn" || base.contains("公告") -> LinDoIcons.FaBullhorn to Color(0xFFF1592A)
-        iconKey == "award" || base.contains("悬赏") -> LinDoIcons.FaAward to Color(0xFFC4B512)
-        iconKey == "users" || base.contains("活动") -> LinDoIcons.FaUsers to Color(0xFF38571A)
-        iconKey == "clone" || base.contains("模板") -> LinDoIcons.FaClone to Color(0xFF04A407)
-        iconKey == "store" || base.contains("跳蚤") || base.contains("市场") -> LinDoIcons.FaStore to Color(0xFFED207B)
-        iconKey == "rocket" || base.contains("扬帆") || base.contains("起航") -> LinDoIcons.FaRocket to Color(0xFFF7941D)
-        iconKey == "coins" || base.contains("积分") || base.contains("乐园") -> LinDoIcons.FaCoins to Color(0xFFE0D900)
-        iconKey == "lightbulb" || base.contains("孵化") -> LinDoIcons.FaLightbulb to Color(0xFFF7941D)
-        iconKey == "water" || base.contains("深海") || base.contains("幽域") -> LinDoIcons.FaWater to Color(0xFF12A89D)
+        iconKey == "code" || base.contains(platformCopy("开发", "phát triển")) -> LinDoIcons.FaCode to Color(0xFF32C3C3)
+        iconKey == "droplet" || base.contains(platformCopy("搞七", "Làm bảy")) || base.contains(platformCopy("日常", "hàng ngày")) -> LinDoIcons.FaDroplet to Color(0xFF3AB54A)
+        iconKey == "piggy-bank" || base.contains(platformCopy("福利", "phúc lợi")) || base.contains(platformCopy("羊毛", "len")) -> LinDoIcons.FaPiggyBank to Color(0xFFE45735)
+        iconKey == "square-share-nodes" || base.contains(platformCopy("资源荟萃", "Thu thập tài nguyên")) -> LinDoIcons.FaShareNodes to Color(0xFF12A89D)
+        iconKey == "hard-drive" || base.contains(platformCopy("网盘", "Kho đám mây")) -> LinDoIcons.FaHardDrive to Color(0xFF16B176)
+        iconKey == "book" || base.contains(platformCopy("文档", "Tài liệu")) -> LinDoIcons.FaBook to Color(0xFF9CB6C4)
+        iconKey == "briefcase" || base.contains(platformCopy("非我", "Không phải tôi")) || base.contains(platformCopy("招聘", "tuyển dụng")) -> LinDoIcons.FaBriefcase to Color(0xFFA8C6FE)
+        iconKey == "book-open-reader" || base.contains(platformCopy("读书", "đọc sách")) -> LinDoIcons.FaBookOpenReader to Color(0xFFE0D900)
+        iconKey == "newspaper" || base.contains(platformCopy("快讯", "Tin tức")) || base.contains(platformCopy("前沿", "biên giới")) -> LinDoIcons.FaNewspaper to Color(0xFFBB8FCE)
+        iconKey == "rss" || base.contains(platformCopy("记忆", "ký ức")) -> LinDoIcons.FaRss to Color(0xFFF7941D)
+        iconKey == "seedling" || base.contains(platformCopy("国产", "Trong nước")) -> LinDoIcons.FaSeedling to Color(0xFFD12C25)
+        iconKey == "hurricane" || base.contains(platformCopy("虫洞", "lỗ sâu đục")) || base.contains(platformCopy("广场", "Kho")) -> LinDoIcons.FaHurricane to Color(0xFFFF00F7)
+        iconKey == "comments" || base.contains(platformCopy("运营", "hoạt động")) || base.contains(platformCopy("反馈", "phản hồi")) -> LinDoIcons.FaComments to Color(0xFF808281)
+        iconKey == "bullhorn" || base.contains(platformCopy("公告", "Thông báo")) -> LinDoIcons.FaBullhorn to Color(0xFFF1592A)
+        iconKey == "award" || base.contains(platformCopy("悬赏", "Tiền thưởng")) -> LinDoIcons.FaAward to Color(0xFFC4B512)
+        iconKey == "users" || base.contains(platformCopy("活动", "Hoạt động")) -> LinDoIcons.FaUsers to Color(0xFF38571A)
+        iconKey == "clone" || base.contains(platformCopy("模板", "mẫu")) -> LinDoIcons.FaClone to Color(0xFF04A407)
+        iconKey == "store" || base.contains(platformCopy("跳蚤", "bọ chét")) || base.contains(platformCopy("市场", "thị trường")) -> LinDoIcons.FaStore to Color(0xFFED207B)
+        iconKey == "rocket" || base.contains(platformCopy("扬帆", "cánh buồm")) || base.contains(platformCopy("起航", "ra khơi")) -> LinDoIcons.FaRocket to Color(0xFFF7941D)
+        iconKey == "coins" || base.contains(platformCopy("积分", "Điểm")) || base.contains(platformCopy("乐园", "thiên đường")) -> LinDoIcons.FaCoins to Color(0xFFE0D900)
+        iconKey == "lightbulb" || base.contains(platformCopy("孵化", "nở")) -> LinDoIcons.FaLightbulb to Color(0xFFF7941D)
+        iconKey == "water" || base.contains(platformCopy("深海", "biển sâu")) || base.contains(platformCopy("幽域", "thế giới địa ngục")) -> LinDoIcons.FaWater to Color(0xFF12A89D)
         else -> LinDoIcons.FaCode to (fallbackColor ?: Color(0xFF32C3C3))
     }
 
@@ -242,27 +243,27 @@ internal fun resolveOfficialTagVisual(tagName: String): Pair<ImageVector, Color>
     val clean = tagName.trim().removePrefix("#").trim()
     val lower = clean.lowercase()
     return when {
-        clean == "纯水" || clean.contains("水") -> LinDoIcons.FaFaucet to Color(0xFFF7941D)
-        clean == "快问快答" || clean.contains("问答") || clean.contains("求助") -> LinDoIcons.FaCircleQuestion to Color(0xFF32C3C3)
-        clean == "人工智能" || lower in setOf("ai", "chatgpt", "claude", "claudecode", "gemini", "openai", "deepseek", "codex", "cursor", "mcp") ->
+        clean == platformCopy("纯水", "nước tinh khiết") || clean.contains(platformCopy("水", "nước")) -> LinDoIcons.FaFaucet to Color(0xFFF7941D)
+        clean == platformCopy("快问快答", "Câu hỏi và câu trả lời nhanh") || clean.contains(platformCopy("问答", "Hỏi đáp")) || clean.contains(platformCopy("求助", "Yêu cầu giúp đỡ")) -> LinDoIcons.FaCircleQuestion to Color(0xFF32C3C3)
+        clean == platformCopy("人工智能", "trí tuệ nhân tạo") || lower in setOf("ai", "chatgpt", "claude", "claudecode", "gemini", "openai", "deepseek", "codex", "cursor", "mcp") ->
             LinDoIcons.FaRobot to Color(0xFFA8C6FE)
-        clean == "公告" || clean.contains("站务") -> LinDoIcons.FaBullhorn to Color(0xFFF1592A)
-        clean == "原创" -> LinDoIcons.FaFeatherPointed to Color(0xFF3AB54A)
-        clean == "抽奖" || clean.contains("福利") || clean.contains("公益") || clean.contains("羊毛") ->
+        clean == platformCopy("公告", "Thông báo") || clean.contains(platformCopy("站务", "Dịch vụ nhà ga")) -> LinDoIcons.FaBullhorn to Color(0xFFF1592A)
+        clean == platformCopy("原创", "Bản gốc") -> LinDoIcons.FaFeatherPointed to Color(0xFF3AB54A)
+        clean == platformCopy("抽奖", "Xổ số") || clean.contains(platformCopy("福利", "phúc lợi")) || clean.contains(platformCopy("公益", "phúc lợi công cộng")) || clean.contains(platformCopy("羊毛", "len")) ->
             LinDoIcons.FaGift to Color(0xFFE45735)
-        clean == "精华神帖" || clean.contains("精华") -> LinDoIcons.FaFire to Color(0xFFF59E0B)
-        clean == "集中帖" || clean.contains("合集") -> LinDoIcons.FaLayerGroup to Color(0xFF12A89D)
-        clean == "树洞" || clean == "情感" || clean == "病友" -> LinDoIcons.FaTree to Color(0xFF16B176)
-        clean.contains("网盘") || clean.contains("夸克") || clean.contains("云盘") -> LinDoIcons.FaCloud to Color(0xFF38BDF8)
-        clean == "软件开发" || clean == "配置优化" || clean.contains("开源") || clean == "教程" || clean == "软件调试" || lower == "linux" ->
+        clean == platformCopy("精华神帖", "Bản chất của ghi chú của Thiên Chúa") || clean.contains(platformCopy("精华", "Tinh chất")) -> LinDoIcons.FaFire to Color(0xFFF59E0B)
+        clean == platformCopy("集中帖", "Bài viết tập trung") || clean.contains(platformCopy("合集", "Bộ sưu tập")) -> LinDoIcons.FaLayerGroup to Color(0xFF12A89D)
+        clean == platformCopy("树洞", "hố cây") || clean == platformCopy("情感", "cảm xúc") || clean == platformCopy("病友", "bệnh nhân") -> LinDoIcons.FaTree to Color(0xFF16B176)
+        clean.contains(platformCopy("网盘", "Kho đám mây")) || clean.contains(platformCopy("夸克", "quark")) || clean.contains(platformCopy("云盘", "đĩa đám mây")) -> LinDoIcons.FaCloud to Color(0xFF38BDF8)
+        clean == platformCopy("软件开发", "phát triển phần mềm") || clean == platformCopy("配置优化", "Tối ưu hóa cấu hình") || clean.contains(platformCopy("开源", "Nguồn mở")) || clean == platformCopy("教程", "Hướng dẫn") || clean == platformCopy("软件调试", "Gỡ lỗi phần mềm") || lower == "linux" ->
             LinDoIcons.FaCode to Color(0xFF32C3C3)
-        clean == "网络安全" -> LinDoIcons.FaShieldHalved to Color(0xFF10B981)
-        lower in setOf("vps", "nas", "pt", "docker") || clean.contains("服务") -> LinDoIcons.FaServer to Color(0xFF60A5FA)
-        clean in setOf("影视", "电影", "动漫") -> LinDoIcons.FaFilm to Color(0xFFBB8FCE)
-        clean == "游戏" -> LinDoIcons.FaGamepad to Color(0xFFF472B6)
-        clean in setOf("读书", "书籍") -> LinDoIcons.FaBook to Color(0xFFE0D900)
-        clean in setOf("职场", "求职") -> LinDoIcons.FaBriefcase to Color(0xFFA8C6FE)
-        clean == "金融经济" || lower == "aff" -> LinDoIcons.FaCoins to Color(0xFFFADB14)
+        clean == platformCopy("网络安全", "an ninh mạng") -> LinDoIcons.FaShieldHalved to Color(0xFF10B981)
+        lower in setOf("vps", "nas", "pt", "docker") || clean.contains(platformCopy("服务", "dịch vụ")) -> LinDoIcons.FaServer to Color(0xFF60A5FA)
+        clean in setOf(platformCopy("影视", "Phim và truyền hình"), platformCopy("电影", "phim"), platformCopy("动漫", "phim hoạt hình")) -> LinDoIcons.FaFilm to Color(0xFFBB8FCE)
+        clean == platformCopy("游戏", "trò chơi") -> LinDoIcons.FaGamepad to Color(0xFFF472B6)
+        clean in setOf(platformCopy("读书", "đọc sách"), platformCopy("书籍", "sách")) -> LinDoIcons.FaBook to Color(0xFFE0D900)
+        clean in setOf(platformCopy("职场", "nơi làm việc"), platformCopy("求职", "Đang tìm kiếm một công việc")) -> LinDoIcons.FaBriefcase to Color(0xFFA8C6FE)
+        clean == platformCopy("金融经济", "kinh tế tài chính") || lower == "aff" -> LinDoIcons.FaCoins to Color(0xFFFADB14)
         else -> null
     }
 }
@@ -527,9 +528,9 @@ internal fun LinDoSettingRow(
                             .pointerHoverIcon(PointerIcon.Hand)
                             .clickable(
                                 role = Role.Button,
-                                onClickLabel = if (infoOpen) "收起说明" else "查看说明"
+                                onClickLabel = if (infoOpen) platformCopy("收起说明", "Thu gọn giải thích") else platformCopy("查看说明", "Xem giải thích")
                             ) { infoOpen = !infoOpen }
-                            .semantics { contentDescription = "查看「$title」说明" },
+                            .semantics { contentDescription = platformCopy("查看「$title」说明", "Xem giải thích \\\"$title\\\"") },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -626,7 +627,7 @@ internal fun LinDoPageTopBar(
                     .heightIn(min = 44.dp)
                     .then(
                         if (onTitleClick != null) {
-                            Modifier.clickable(onClickLabel = "查看 $title", onClick = onTitleClick)
+                            Modifier.clickable(onClickLabel = platformCopy("查看 $title", "Xem $title"), onClick = onTitleClick)
                         } else {
                             Modifier
                         }
@@ -703,17 +704,17 @@ internal fun formatSiteVerifyStatusLabel(
     lastVerifiedAtMs: Long?,
     nowMs: Long = System.currentTimeMillis()
 ): String = when {
-    isVerifying -> "校验中…"
-    attentionNeeded -> "待验证"
+    isVerifying -> platformCopy("校验中…", "Đang xác minh…")
+    attentionNeeded -> platformCopy("待验证", "Chờ xác minh")
     lastVerifiedAtMs != null -> {
         val elapsedMs = (nowMs - lastVerifiedAtMs).coerceAtLeast(0L)
         when {
-            elapsedMs < 60_000L -> "刚刚已验证"
-            elapsedMs < 60L * 60_000L -> "${(elapsedMs / 60_000L).coerceAtLeast(1L)} 分钟前已验证"
-            else -> "刷新验证票据"
+            elapsedMs < 60_000L -> platformCopy("刚刚已验证", "Vừa xác minh")
+            elapsedMs < 60L * 60_000L -> platformCopy("${(elapsedMs / 60_000L).coerceAtLeast(1L)} 分钟前已验证", "Đã xác minh ${(elapsedMs / 60_000L).coerceAtLeast(1L)} phút trước")
+            else -> platformCopy("刷新验证票据", "Làm mới vé xác minh")
         }
     }
-    else -> "刷新验证票据"
+    else -> platformCopy("刷新验证票据", "Làm mới vé xác minh")
 }
 
 /**

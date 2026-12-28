@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo.login
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.*
 
@@ -388,7 +389,7 @@ internal fun AndroidWebLoginModal(
                 if (err is CancellationException) throw err
                 isLoading = false
                 progress = 100
-                pageError = "页面加载失败，请点击重新加载，或点击右上角在系统浏览器中打开。"
+                pageError = platformCopy("页面加载失败，请点击重新加载，或点击右上角在系统浏览器中打开。", "Trang không tải được, vui lòng nhấp để tải lại hoặc nhấp vào góc trên bên phải để mở trang trong trình duyệt hệ thống.")
                 LinDoDiagnosticLogger.warn(DiagnosticCategory.SYSTEM, "WebModal", "Modal browse loadUrl failed: ${err.javaClass.simpleName}")
             }
         }
@@ -422,7 +423,7 @@ internal fun AndroidWebLoginModal(
     val effectiveErrorPrimaryLabel = if (pageError == LinDoNetworkCopy.CONNECTION_FAILED.text) {
         LinDoCommonCopy.RETRY.text
     } else {
-        "重新加载"
+        platformCopy("重新加载", "Tải lại")
     }
 
     VerificationModalScaffold(
@@ -468,7 +469,7 @@ internal fun AndroidWebLoginModal(
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                 ) {
                     androidx.compose.material3.Text(
-                        text = "收起键盘",
+                        text = platformCopy("收起键盘", "Ẩn bàn phím"),
                         fontSize = 12.5.sp,
                         fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
                         color = palette.brandGold,
@@ -483,7 +484,7 @@ internal fun AndroidWebLoginModal(
                     modifier = Modifier.heightIn(min = 40.dp).testTag("login_fit_viewport"),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                 ) {
-                    androidx.compose.material3.Text(if (fitLoginPage) "还原大小" else "适应屏幕",
+                    androidx.compose.material3.Text(if (fitLoginPage) platformCopy("还原大小", "khôi phục kích thước") else platformCopy("适应屏幕", "Thích ứng với màn hình"),
                         fontSize = 12.5.sp, color = palette.activeChipText, maxLines = 1)
                 }
             }
@@ -511,11 +512,11 @@ internal fun AndroidWebLoginModal(
             val widgetBlockedHint = if ((showWidgetBlocked || showChallengeLoop) && pageError == null) {
                 if (reverseTargetMode != null) {
                     if (reverseTargetMode == do_.linux.lindo.core.network.EchRoutingMode.SMART_AUTO) {
-                        if (showChallengeLoop) "直连验证反复跳转，可一键切换代理优先重试"
-                        else "直连验证码受阻，可一键切换代理优先重试"
+                        if (showChallengeLoop) platformCopy("直连验证反复跳转，可一键切换代理优先重试", "Xác minh kết nối trực tiếp nhảy liên tục và bạn có thể chuyển đổi nhân viên chỉ bằng một cú nhấp chuột để thử lại trước.")
+                        else platformCopy("直连验证码受阻，可一键切换代理优先重试", "Nếu mã xác minh kết nối trực tiếp bị chặn, bạn có thể chuyển proxy bằng một cú nhấp chuột và thử lại trước.")
                     } else {
-                        if (showChallengeLoop) "直连验证反复跳转，可一键切换跟随系统网络重试"
-                        else "直连验证码受阻，可一键切换跟随系统网络重试"
+                        if (showChallengeLoop) platformCopy("直连验证反复跳转，可一键切换跟随系统网络重试", "Xác minh kết nối trực tiếp nhảy liên tục và bạn có thể chuyển đổi bằng một cú nhấp chuột để theo dõi mạng hệ thống và thử lại.")
+                        else platformCopy("直连验证码受阻，可一键切换跟随系统网络重试", "Nếu mã xác minh kết nối trực tiếp bị chặn, bạn có thể chuyển sang theo dõi mạng hệ thống và thử lại bằng một cú nhấp chuột.")
                     }
                 } else if (showWidgetBlocked) {
                     AndroidVerificationEnginePolicy.describeChallengeWidgetSubresourceBlocked(
@@ -548,11 +549,11 @@ internal fun AndroidWebLoginModal(
                 WebModalInlineBanner(
                     message = hint,
                     actionLabel = when {
-                        useForceDirect -> "切换内置直连"
-                        useReverseMode && reverseTargetMode == do_.linux.lindo.core.network.EchRoutingMode.SMART_AUTO -> "切换代理优先"
-                        useReverseMode -> "跟随系统网络"
-                        useReload -> "重新加载"
-                        canRetryLookup -> "重新确认登录"
+                        useForceDirect -> platformCopy("切换内置直连", "Chuyển đổi kết nối trực tiếp tích hợp")
+                        useReverseMode && reverseTargetMode == do_.linux.lindo.core.network.EchRoutingMode.SMART_AUTO -> platformCopy("切换代理优先", "Chuyển mức độ ưu tiên của proxy")
+                        useReverseMode -> platformCopy("跟随系统网络", "Theo mạng hệ thống")
+                        useReload -> platformCopy("重新加载", "Tải lại")
+                        canRetryLookup -> platformCopy("重新确认登录", "Xác nhận lại đăng nhập")
                         else -> null
                     },
                     onAction = bannerAction
@@ -589,7 +590,7 @@ internal fun AndroidWebLoginModal(
                     if (view == null) {
                         isLoading = false
                         progress = 100
-                        pageError = "内置浏览器组件初始化异常，请点击右上角在系统浏览器中打开，或点击重新加载。"
+                        pageError = platformCopy("内置浏览器组件初始化异常，请点击右上角在系统浏览器中打开，或点击重新加载。", "Thành phần trình duyệt tích hợp được khởi tạo bất thường. Vui lòng nhấp vào góc trên bên phải để mở nó trong trình duyệt hệ thống hoặc nhấp để tải lại.")
                     } else {
                         view.layoutParams = FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -935,7 +936,7 @@ internal fun AndroidWebLoginModal(
                                 pageError = if (code == ERROR_HOST_LOOKUP || code == ERROR_CONNECT || code == ERROR_TIMEOUT) {
                                     LinDoNetworkCopy.CONNECTION_FAILED.text
                                 } else {
-                                    "页面加载失败，请检查网络后重新加载，或点击右上角在系统浏览器中打开。"
+                                    platformCopy("页面加载失败，请检查网络后重新加载，或点击右上角在系统浏览器中打开。", "Trang không tải được. Vui lòng kiểm tra mạng và tải lại hoặc nhấp vào góc trên bên phải để mở trong trình duyệt hệ thống.")
                                 }
                                 LinDoDiagnosticLogger.warn(
                                     DiagnosticCategory.NETWORK,
@@ -980,7 +981,7 @@ internal fun AndroidWebLoginModal(
                                     webViewRef = null
                                     isLoading = false
                                     progress = 100
-                                    pageError = "页面渲染异常中断，请点击重新加载，或点击右上角在系统浏览器中打开。"
+                                    pageError = platformCopy("页面渲染异常中断，请点击重新加载，或点击右上角在系统浏览器中打开。", "Việc hiển thị trang bị gián đoạn bất thường, vui lòng nhấp vào để tải lại hoặc nhấp vào góc trên bên phải để mở nó trong trình duyệt hệ thống.")
                                 }
                                 runCatching { releaseNativeWebView(v, rendererGone = true) }
                                 return true
@@ -1078,11 +1079,11 @@ internal fun AndroidWebLoginModal(
                     val state = obj.optCleanString("state")
                     canRetryLookup = state in setOf("guest", "lookupChallenge", "denied") || (state == "error" && !obj.has("rateLimitAttempt"))
                     loginHint = when (state) {
-                        "guest" -> "站点尚未确认登录账号，完成网页登录后可重新确认。"
-                        "lookupChallenge" -> "站点要求进一步确认，请按站点页面提示操作，完成后重新确认。"
-                        "denied" -> "站点拒绝了登录状态查询，可重新确认。"
-                        "error" -> if (obj.has("rateLimitAttempt")) "站点暂时限制了登录状态查询，请稍后重试。"
-                            else "暂时无法确认登录状态，可重新确认。"
+                        "guest" -> platformCopy("站点尚未确认登录账号，完成网页登录后可重新确认。", "Trang web vẫn chưa xác nhận tài khoản đăng nhập. Bạn có thể xác nhận lại sau khi hoàn tất đăng nhập web.")
+                        "lookupChallenge" -> platformCopy("站点要求进一步确认，请按站点页面提示操作，完成后重新确认。", "Trang web yêu cầu xác nhận thêm. Vui lòng làm theo lời nhắc trên trang web và xác nhận lại sau khi hoàn thành.")
+                        "denied" -> platformCopy("站点拒绝了登录状态查询，可重新确认。", "Trang web đã từ chối truy vấn trạng thái đăng nhập và có thể được xác nhận lại.")
+                        "error" -> if (obj.has("rateLimitAttempt")) platformCopy("站点暂时限制了登录状态查询，请稍后重试。", "Trang web đã tạm thời hạn chế truy vấn trạng thái đăng nhập, vui lòng thử lại sau.")
+                            else platformCopy("暂时无法确认登录状态，可重新确认。", "Trạng thái đăng nhập không thể được xác nhận vào lúc này. Vui lòng xác nhận lại.")
                         else -> null
                     }
                     if (state == "ready") {
@@ -1091,7 +1092,7 @@ internal fun AndroidWebLoginModal(
                             val now = android.os.SystemClock.elapsedRealtime()
                             if (identityReadySince == 0L) identityReadySince = now
                             if (now - identityReadySince >= 3_000) {
-                                loginHint = "站点已识别账号，浏览器尚未保存登录会话。可在此页继续等待或关闭后重新登录。"
+                                loginHint = platformCopy("站点已识别账号，浏览器尚未保存登录会话。可在此页继续等待或关闭后重新登录。", "Trang web đã nhận dạng được tài khoản nhưng trình duyệt chưa lưu phiên đăng nhập. Bạn có thể tiếp tục chờ đợi trên trang này hoặc đóng nó lại và đăng nhập lại.")
                             }
                         }
                     } else identityReadySince = 0L

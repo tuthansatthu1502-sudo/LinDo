@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo.ui.discover
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.*
 import do_.linux.lindo.ui.components.*
@@ -137,9 +138,9 @@ internal fun CommunityDiscoverScreen(
 
     val popularTagRows = remember {
         listOf(
-            "人工智能", "OpenAI", "Claude", "Docker",
-            "Linux", "开源项目", "Cursor", "DeepSeek",
-            "VPS", "自建服务", "福利", "抽奖"
+            platformCopy("人工智能", "trí tuệ nhân tạo"), "OpenAI", "Claude", "Docker",
+            "Linux", platformCopy("开源项目", "Các dự án nguồn mở"), "Cursor", "DeepSeek",
+            "VPS", platformCopy("自建服务", "Dịch vụ tự xây dựng"), platformCopy("福利", "phúc lợi"), platformCopy("抽奖", "Xổ số")
         ).chunked(2)
     }
 
@@ -150,7 +151,7 @@ internal fun CommunityDiscoverScreen(
             DiscoverBoardEntry(LinDoFeedCopy.PORTAL_CREDIT_TITLE.text, LinDoFeedCopy.PORTAL_CREDIT_SUB.text, LinDoIcons.Coins, Color(0xFFF59E0B), "https://credit.linux.do/", requiresAuth = true),
             DiscoverBoardEntry(LinDoFeedCopy.PORTAL_CDK_TITLE.text, LinDoFeedCopy.PORTAL_CDK_SUB.text, LinDoIcons.Gift, Color(0xFFEC4899), "https://cdk.linux.do/", requiresAuth = true),
             DiscoverBoardEntry(LinDoFeedCopy.PORTAL_HUB_TITLE.text, LinDoFeedCopy.PORTAL_HUB_SUB.text, LinDoIcons.Sparkles, Color(0xFF8B5CF6), "https://hub.linux.do/", requiresAuth = true),
-            DiscoverBoardEntry("应用广场", "微应用与本地收藏", LinDoIcons.AppsGrid, Color(0xFFD97706), "https://linux.do/apps"),
+            DiscoverBoardEntry(platformCopy("应用广场", "Kho ứng dụng"), platformCopy("微应用与本地收藏", "Ứng dụng mini và mục đã lưu"), LinDoIcons.AppsGrid, Color(0xFFD97706), "https://linux.do/apps"),
             DiscoverBoardEntry(LinDoFeedCopy.PORTAL_WIKI_TITLE.text, LinDoFeedCopy.PORTAL_WIKI_SUB.text, LinDoIcons.BookOpen, Color(0xFF10B981), "https://wiki.linux.do/"),
             DiscoverBoardEntry(LinDoFeedCopy.PORTAL_IDC_FLARE_TITLE.text, LinDoFeedCopy.PORTAL_IDC_FLARE_SUB.text, LinDoIcons.CloudServer, Color(0xFF06B6D4), "https://idcflare.com/"),
             DiscoverBoardEntry(LinDoFeedCopy.PORTAL_LOTTERY_TITLE.text, LinDoFeedCopy.PORTAL_LOTTERY_SUB.text, LinDoIcons.Trophy, Color(0xFFF97316), "https://lottery.linux.do/", requiresAuth = true)
@@ -183,7 +184,7 @@ internal fun CommunityDiscoverScreen(
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Icon(LinDoIcons.AppsGrid, null, Modifier.size(19.dp), palette.inkPrimary)
-                Text("微应用", fontSize = LinDoTokens.Sub, fontWeight = FontWeight.Medium,
+                Text(platformCopy("微应用", "Ứng dụng mini"), fontSize = LinDoTokens.Sub, fontWeight = FontWeight.Medium,
                     color = palette.inkPrimary, maxLines = 1)
             }
             Box(
@@ -263,7 +264,7 @@ internal fun CommunityDiscoverScreen(
                             tint = Color(0xFFF97316)
                         )
                         Text(
-                            text = "热门话题",
+                            text = platformCopy("热门话题", "Chủ đề nổi bật"),
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
                             color = palette.inkPrimary,
@@ -276,7 +277,7 @@ internal fun CommunityDiscoverScreen(
                                 .padding(2.dp),
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            listOf("daily" to "今日", "weekly" to "本周").forEach { (key, label) ->
+                            listOf("daily" to platformCopy("今日", "Hôm nay"), "weekly" to platformCopy("本周", "Tuần này")).forEach { (key, label) ->
                                 val active = hotPeriod == key
                                 Box(
                                     modifier = Modifier
@@ -322,7 +323,7 @@ internal fun CommunityDiscoverScreen(
                         }
                     } else if (displayedHotTopics.isEmpty()) {
                         Text(
-                            text = "暂无热门话题，点击右上角刷新试试",
+                            text = platformCopy("暂无热门话题，点击右上角刷新试试", "Chưa có chủ đề nổi bật. Thử làm mới ở góc trên bên phải."),
                             fontSize = 12.5.sp,
                             color = palette.inkTertiary,
                             modifier = Modifier.padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 12.dp)
@@ -379,7 +380,7 @@ internal fun CommunityDiscoverScreen(
                                             dotSize = 10.dp
                                         )
                                         Text(
-                                            text = "${maxOf(0, hot.postsCount - 1).coerceAtLeast(hot.replyCount)} 回复 · ${formatCompactNumber(hot.views)} 浏览",
+                                            text = platformCopy("${maxOf(0, hot.postsCount - 1).coerceAtLeast(hot.replyCount)} 回复 · ${formatCompactNumber(hot.views)} 浏览", "${maxOf(0, hot.postsCount - 1).coerceAtLeast(hot.replyCount)} trả lời · ${formatCompactNumber(hot.views)} lượt xem"),
                                             fontSize = 11.2.sp,
                                             color = palette.inkTertiary,
                                             maxLines = 1
@@ -746,7 +747,7 @@ internal fun CategoryBentoCard(
         if (subCategories.isEmpty()) null
         else {
             val lvs = subCategories.mapNotNull { it.trustLevel }.sorted()
-            val hasCloud = subCategories.any { it.subLabel?.contains("网盘") == true }
+            val hasCloud = subCategories.any { it.subLabel?.contains(platformCopy("网盘", "Kho đám mây")) == true }
             when {
                 hasCloud && lvs.isNotEmpty() -> LinDoFeedCopy.SUBCATEGORY_NETDISK_LV_RANGE.format(lvs.first(), lvs.last())
                 lvs.size >= 2 -> LinDoFeedCopy.SUBCATEGORY_LV_RANGE.format(lvs.first(), lvs.last())

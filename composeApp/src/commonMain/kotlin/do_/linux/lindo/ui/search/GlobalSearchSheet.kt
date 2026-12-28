@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo.ui.search
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.*
 import do_.linux.lindo.ui.components.*
@@ -104,8 +105,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 internal enum class GlobalSearchScope(val label: String) {
-    ALL("综合"),
-    USERS("用户")
+    ALL(platformCopy("综合", "Tổng hợp")),
+    USERS(platformCopy("用户", "Người dùng"))
 }
 
 internal data class GlobalSearchSessionState(
@@ -211,7 +212,7 @@ internal fun GlobalSearchResultRow(
             Spacer(modifier = Modifier.height(7.dp))
             Text(
                 text = item.title,
-                modifier = Modifier.fillMaxWidth().semantics { if (opened) stateDescription = "已浏览" },
+                modifier = Modifier.fillMaxWidth().semantics { if (opened) stateDescription = platformCopy("已浏览", "Đã xem") },
                 fontSize = 15.2.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = if (opened) palette.inkSecondary else palette.inkPrimary,
@@ -822,7 +823,7 @@ internal fun GlobalSearchModalSheet(
                             decorationBox = { inner ->
                                 LinDoInputDecoration(
                                     query.isEmpty(),
-                                    if (searchScope == GlobalSearchScope.USERS) "输入用户名或昵称查找佬友..." else LinDoFeedCopy.SEARCH_PLACEHOLDER.text,
+                                    if (searchScope == GlobalSearchScope.USERS) platformCopy("输入用户名或昵称查找佬友...", "Nhập tên người dùng hoặc biệt danh để tìm bạn...") else LinDoFeedCopy.SEARCH_PLACEHOLDER.text,
                                     searchInputStyle,
                                     palette.inkSecondary,
                                     modifier = Modifier.fillMaxWidth(),
@@ -865,7 +866,7 @@ internal fun GlobalSearchModalSheet(
                     ) {
                         Text(
                             text = if (recognizedLink != null) {
-                                if (resolvingDirectLink) "解析中" else "直达"
+                                if (resolvingDirectLink) platformCopy("解析中", "Đang phân tích") else platformCopy("直达", "Truy cập thẳng")
                             } else {
                                 LinDoCommonCopy.SEARCH.text
                             },
@@ -928,7 +929,7 @@ internal fun GlobalSearchModalSheet(
                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
                             Text(
-                                text = if (hasAdvFields) "更多筛选 · 已启用" else "更多筛选",
+                                text = if (hasAdvFields) platformCopy("更多筛选 · 已启用", "Thêm bộ lọc · Đang bật") else platformCopy("更多筛选", "Thêm bộ lọc"),
                                 fontSize = 11.8.sp,
                                 fontWeight = if (showAdvancedPanel || hasAdvFields) FontWeight.SemiBold else FontWeight.Normal,
                                 color = if (showAdvancedPanel || hasAdvFields) palette.activeChipText else palette.inkSecondary
@@ -936,7 +937,7 @@ internal fun GlobalSearchModalSheet(
                         }
                     } else {
                         Text(
-                            text = "按用户名或昵称直达主页与帖子",
+                            text = platformCopy("按用户名或昵称直达主页与帖子", "Tìm trang cá nhân và bài viết theo tên người dùng hoặc biệt danh"),
                             fontSize = 11.8.sp,
                             color = palette.inkTertiary
                         )
@@ -970,27 +971,27 @@ internal fun GlobalSearchModalSheet(
                                 )
                             }
                         }
-                        AdvChip("仅搜标题", advInTitle) {
+                        AdvChip(platformCopy("仅搜标题", "Chỉ tìm tiêu đề"), advInTitle) {
                             val nextVal = !advInTitle
                             advInTitle = nextVal
                             applyDiscreteFilterOrOrderRefresh(nextInTitle = nextVal)
                         }
-                        AdvChip("已解决", advSolved) {
+                        AdvChip(platformCopy("已解决", "Đã giải quyết"), advSolved) {
                             val nextVal = !advSolved
                             advSolved = nextVal
                             applyDiscreteFilterOrOrderRefresh(nextSolved = nextVal)
                         }
-                        AdvChip("近 7 天", advRecentDays == 7) {
+                        AdvChip(platformCopy("近 7 天", "7 ngày qua"), advRecentDays == 7) {
                             val nextDays = if (advRecentDays == 7) 0 else 7
                             advRecentDays = nextDays
                             applyDiscreteFilterOrOrderRefresh(nextRecentDays = nextDays)
                         }
-                        AdvChip("近 30 天", advRecentDays == 30) {
+                        AdvChip(platformCopy("近 30 天", "30 ngày qua"), advRecentDays == 30) {
                             val nextDays = if (advRecentDays == 30) 0 else 30
                             advRecentDays = nextDays
                             applyDiscreteFilterOrOrderRefresh(nextRecentDays = nextDays)
                         }
-                        AdvChip("近一年", advRecentDays == 365) {
+                        AdvChip(platformCopy("近一年", "1 năm qua"), advRecentDays == 365) {
                             val nextDays = if (advRecentDays == 365) 0 else 365
                             advRecentDays = nextDays
                             applyDiscreteFilterOrOrderRefresh(nextRecentDays = nextDays)
@@ -1017,8 +1018,8 @@ internal fun GlobalSearchModalSheet(
                                 value = advCategorySlug,
                                 onValueChange = { advCategorySlug = it },
                                 singleLine = true,
-                                label = { Text("版块", fontSize = 11.sp) },
-                                placeholder = { Text("如 develop", fontSize = 11.5.sp) },
+                                label = { Text(platformCopy("版块", "Chuyên mục"), fontSize = 11.sp) },
+                                placeholder = { Text(platformCopy("如 develop", "Ví dụ: develop"), fontSize = 11.5.sp) },
                                 modifier = Modifier.weight(1f).testTag("search_filter_category"),
                                 textStyle = TextStyle(fontSize = 12.5.sp, color = palette.inkPrimary)
                             )
@@ -1026,8 +1027,8 @@ internal fun GlobalSearchModalSheet(
                                 value = advTag,
                                 onValueChange = { advTag = it },
                                 singleLine = true,
-                                label = { Text("标签", fontSize = 11.sp) },
-                                placeholder = { Text("如 人工智能", fontSize = 11.5.sp) },
+                                label = { Text(platformCopy("标签", "Thẻ"), fontSize = 11.sp) },
+                                placeholder = { Text(platformCopy("如 人工智能", "Ví dụ: trí tuệ nhân tạo"), fontSize = 11.5.sp) },
                                 modifier = Modifier.weight(1f).testTag("search_filter_tag"),
                                 textStyle = TextStyle(fontSize = 12.5.sp, color = palette.inkPrimary)
                             )
@@ -1038,8 +1039,8 @@ internal fun GlobalSearchModalSheet(
                                     authorSuggestVisible = it.trim().removePrefix("@").removePrefix("＠").isNotEmpty()
                                 },
                                 singleLine = true,
-                                label = { Text("@作者", fontSize = 11.sp) },
-                                placeholder = { Text("用户名", fontSize = 11.5.sp) },
+                                label = { Text(platformCopy("@作者", "@tác giả"), fontSize = 11.sp) },
+                                placeholder = { Text(platformCopy("用户名", "Tên người dùng"), fontSize = 11.5.sp) },
                                 modifier = Modifier.weight(1f).testTag("search_filter_author"),
                                 textStyle = TextStyle(fontSize = 12.5.sp, color = palette.inkPrimary)
                             )
@@ -1118,7 +1119,7 @@ internal fun GlobalSearchModalSheet(
                                 }
                                 if (advCategorySlug.isNotBlank() || advTag.isNotBlank() || advAuthor.isNotBlank()) {
                                     Text(
-                                        text = "清空",
+                                        text = platformCopy("清空", "Xóa"),
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = Color(0xFFEF4444),
@@ -1220,8 +1221,8 @@ internal fun GlobalSearchModalSheet(
             if (frozenQueryBlank && frozenRecentTerms.isNotEmpty()) {
                 item(key = "search_history_header") {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("搜索记录", Modifier.weight(1f), color = palette.inkSecondary, fontSize = 13.sp)
-                        TextButton(onClick = { RecentSearches.clear(historyOwner) }) { Text("清空记录") }
+                        Text(platformCopy("搜索记录", "Lịch sử tìm kiếm"), Modifier.weight(1f), color = palette.inkSecondary, fontSize = 13.sp)
+                        TextButton(onClick = { RecentSearches.clear(historyOwner) }) { Text(platformCopy("清空记录", "Xóa lịch sử")) }
                     }
                 }
                 items(frozenRecentTerms, key = { "recent:$it" }) { term ->
@@ -1229,13 +1230,13 @@ internal fun GlobalSearchModalSheet(
                         Text(term, Modifier.weight(1f).clickable { query = term; performSearch(term) }.padding(8.dp),
                             color = palette.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         IconButton(onClick = { RecentSearches.remove(historyOwner, term) }) {
-                            Icon(LinDoIcons.Close, contentDescription = "删除搜索记录：$term", modifier = Modifier.size(16.dp), tint = palette.inkSecondary)
+                            Icon(LinDoIcons.Close, contentDescription = platformCopy("删除搜索记录：$term", "Xóa lịch sử tìm kiếm: $term"), modifier = Modifier.size(16.dp), tint = palette.inkSecondary)
                         }
                     }
                 }
             }
             if (frozenDraftChanged && frozenRecognizedLink == null) {
-                item(key = "search_draft_prompt") { Text("点击搜索或按回车查看结果", Modifier.padding(16.dp), color = palette.inkSecondary, fontSize = 13.sp) }
+                item(key = "search_draft_prompt") { Text(platformCopy("点击搜索或按回车查看结果", "Nhấn Tìm kiếm hoặc Enter để xem kết quả"), Modifier.padding(16.dp), color = palette.inkSecondary, fontSize = 13.sp) }
                 return@LazyColumn
             }
             if (frozenSubmittedScope == GlobalSearchScope.ALL && (frozenUserHits.isNotEmpty() || frozenTagHits.isNotEmpty())) {
@@ -1288,7 +1289,7 @@ internal fun GlobalSearchModalSheet(
                                                 .clickable { searchPostsByAuthor(u.username) }
                                                 .padding(horizontal = 8.dp, vertical = 5.dp)
                                         ) {
-                                            Text("看帖", fontSize = 11.2.sp, fontWeight = FontWeight.Medium, color = palette.activeChipText)
+                                            Text(platformCopy("看帖", "Xem bài"), fontSize = 11.2.sp, fontWeight = FontWeight.Medium, color = palette.activeChipText)
                                         }
                                     }
                                 }
@@ -1333,7 +1334,7 @@ internal fun GlobalSearchModalSheet(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "输入用户名或昵称后点击搜索，快速查看佬友主页或 TA 发布的帖子",
+                                text = platformCopy("输入用户名或昵称后点击搜索，快速查看佬友主页或 TA 发布的帖子", "Nhập tên người dùng hoặc biệt danh rồi bấm tìm để xem nhanh trang cá nhân hoặc bài viết của bạn đó"),
                                 fontSize = 13.sp,
                                 color = palette.inkTertiary
                             )
@@ -1343,8 +1344,8 @@ internal fun GlobalSearchModalSheet(
                 item(key = "search_hot_keywords") {
                     val hotKeywordRows = remember {
                         listOf(
-                            "Claude", "DeepSeek", "MCP", "人工智能",
-                            "Cursor", "开源项目", "Docker", "快问快答"
+                            "Claude", "DeepSeek", "MCP", platformCopy("人工智能", "trí tuệ nhân tạo"),
+                            "Cursor", platformCopy("开源项目", "Các dự án nguồn mở"), "Docker", platformCopy("快问快答", "Câu hỏi và câu trả lời nhanh")
                         ).chunked(2)
                     }
                     Column(
@@ -1443,7 +1444,7 @@ internal fun GlobalSearchModalSheet(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            LinDoEmptyState("未找到匹配的佬友，试试检查用户名拼写")
+                            LinDoEmptyState(platformCopy("未找到匹配的佬友，试试检查用户名拼写", "Không tìm thấy bạn phù hợp, hãy kiểm tra lại chính tả tên người dùng"))
                         }
                     }
                 } else {
@@ -1521,7 +1522,7 @@ internal fun GlobalSearchModalSheet(
                                                 .clickable { onInspectUser(u.username) }
                                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                                         ) {
-                                            Text("看主页", fontSize = 11.8.sp, color = palette.inkPrimary)
+                                            Text(platformCopy("看主页", "Xem trang"), fontSize = 11.8.sp, color = palette.inkPrimary)
                                         }
                                     }
                                     Box(
@@ -1534,7 +1535,7 @@ internal fun GlobalSearchModalSheet(
                                             .padding(horizontal = 10.dp, vertical = 5.dp)
                                     ) {
                                         Text(
-                                            text = "看他的帖子",
+                                            text = platformCopy("看他的帖子", "Xem bài viết"),
                                             fontSize = 11.8.sp,
                                             fontWeight = FontWeight.Medium,
                                             color = palette.activeChipText

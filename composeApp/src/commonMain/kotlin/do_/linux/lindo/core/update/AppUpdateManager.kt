@@ -1,4 +1,5 @@
 package do_.linux.lindo.core.update
+import do_.linux.lindo.core.copy.platformCopy
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -231,7 +232,7 @@ object AppUpdateManager {
     }
 
     internal fun checkFailureLabel(error: Throwable, fallback: String): String =
-        if (error is ReleaseCheckBackoff.Rejected) "GitHub ${error.status}，稍后重试" else fallback
+        if (error is ReleaseCheckBackoff.Rejected) platformCopy("GitHub ${error.status}，稍后重试", "GitHub ${error.status}, hãy thử lại sau") else fallback
 
     const val CHECK_INTERVAL_MS = 30L * 60_000L
 
@@ -334,7 +335,7 @@ object AppUpdateManager {
                         return@withContext emptyBetaResult()
                     }
                     if (status != 304 && status !in 200..299) {
-                        throw IllegalStateException("GitHub Release 接口响应异常 (HTTP $status)")
+                        throw IllegalStateException(platformCopy("GitHub Release 接口响应异常 (HTTP $status)", "API GitHub Release phản hồi bất thường (HTTP $status)"))
                     }
                     val releasesRaw = if (status == 304 && cachedPair != null) {
                         cachedPair.second
@@ -402,7 +403,7 @@ object AppUpdateManager {
             LinDoDiagnosticLogger.warn(
                 category = DiagnosticCategory.SYSTEM,
                 tag = "AppUpdate",
-                message = "GitHub Beta Release 检查未成功: ${t.message ?: t::class.simpleName}"
+                message = platformCopy("GitHub Beta Release 检查未成功: ${t.message ?: t::class.simpleName}", "Kiểm tra bản phát hành GitHub Beta không thành công: ${t.message ?: t::class.simpleName}")
             )
             Result.failure(t)
         } finally {
@@ -495,7 +496,7 @@ object AppUpdateManager {
                         )
                     }
                     if (status != 304 && status !in 200..299) {
-                        throw IllegalStateException("GitHub Release 接口响应异常 (HTTP $status)")
+                        throw IllegalStateException(platformCopy("GitHub Release 接口响应异常 (HTTP $status)", "API GitHub Release phản hồi bất thường (HTTP $status)"))
                     }
                     val releaseRaw = if (status == 304 && cachedPair != null) {
                         cachedPair.second
@@ -563,7 +564,7 @@ object AppUpdateManager {
             LinDoDiagnosticLogger.warn(
                 category = DiagnosticCategory.SYSTEM,
                 tag = "AppUpdate",
-                message = "GitHub Release 检查更新未成功: ${t.message ?: t::class.simpleName}"
+                message = platformCopy("GitHub Release 检查更新未成功: ${t.message ?: t::class.simpleName}", "Bản phát hành GitHub không kiểm tra được các bản cập nhật: ${t.message ?: t::class.simpleName}")
             )
             Result.failure(t)
         } finally {
@@ -754,7 +755,7 @@ object AppUpdateManager {
             return
         }
         if (info.apkUrl.isBlank()) {
-            runUiSafeStateWrite { errorMessage = "未找到可用的安装包地址" }
+            runUiSafeStateWrite { errorMessage = platformCopy("未找到可用的安装包地址", "Không tìm thấy địa chỉ bộ cài khả dụng") }
             return
         }
 
@@ -766,7 +767,7 @@ object AppUpdateManager {
                 downloadedBytes = 0L,
                 totalBytes = info.sizeBytes,
                 percent = 1,
-                message = "正在连接 GitHub Release 下载节点..."
+                message = platformCopy("正在连接 GitHub Release 下载节点...", "Đang kết nối tới máy chủ tải GitHub Release…")
             )
         }
 
@@ -787,7 +788,7 @@ object AppUpdateManager {
                     message = "Update installer launch failed (${err::class.java.simpleName}: ${err.message?.take(180).orEmpty()})"
                 )
                 runUiSafeStateWrite {
-                    errorMessage = err.message ?: "无法调起系统安装器，请点击左下角前往 GitHub 下载"
+                    errorMessage = err.message ?: platformCopy("无法调起系统安装器，请点击左下角前往 GitHub 下载", "Không mở được trình cài đặt hệ thống. Hãy nhấn góc dưới bên trái để tải từ GitHub")
                 }
             }
             if (installRes.isSuccess) {
@@ -810,7 +811,7 @@ object AppUpdateManager {
                 message = "Update download/verify failed (${t::class.java.simpleName}: ${t.message?.take(180).orEmpty()})"
             )
             runUiSafeStateWrite {
-                errorMessage = t.message ?: "下载更新失败，请稍后重试或前往 GitHub 下载"
+                errorMessage = t.message ?: platformCopy("下载更新失败，请稍后重试或前往 GitHub 下载", "Tải bản cập nhật thất bại. Hãy thử lại sau hoặc tải từ GitHub")
             }
         } finally {
             runUiSafeStateWrite {
@@ -822,14 +823,14 @@ object AppUpdateManager {
     internal suspend fun downloadAndVerifyApkToCache(info: MobileUpdateInfo): File =
         withContext(Dispatchers.IO) {
             if (!isAllowedUpdateDownloadUrl(info.apkUrl, allowLoopbackForTest = lastEndpointWasLoopback)) {
-                error("安装包下载地址不在受信任的 GitHub Releases 域名内，已拦截下载")
+                error(platformCopy("安装包下载地址不在受信任的 GitHub Releases 域名内，已拦截下载", "Địa chỉ tải bộ cài không thuộc tên miền GitHub Releases tin cậy, đã chặn tải xuống"))
             }
             val expectedSha = info.sha256.trim()
             if (!sha256Hex.matches(expectedSha)) {
                 if (!info.isPrerelease) {
                     runUiSafeStateWrite { cachedApkReady = false }
                 }
-                error("更新包缺少有效的 SHA-256 校验值，请重新检查更新")
+                error(platformCopy("更新包缺少有效的 SHA-256 校验值，请重新检查更新", "Gói cập nhật thiếu mã SHA-256 hợp lệ. Hãy kiểm tra cập nhật lại"))
             }
             val baseDir = cacheDirProvider?.invoke()
                 ?: File(System.getProperty("java.io.tmpdir"), "lindo_updates")
@@ -855,7 +856,7 @@ object AppUpdateManager {
                             downloadedBytes = targetFile.length(),
                             totalBytes = targetFile.length(),
                             percent = 100,
-                            message = "安装包已就绪，正在打开系统安装器..."
+                            message = platformCopy("安装包已就绪，正在打开系统安装器...", "Bộ cài đã sẵn sàng. Đang mở trình cài đặt…")
                         )
                     }
                     return@withContext targetFile
@@ -904,7 +905,7 @@ object AppUpdateManager {
                             tag = "AppUpdate",
                             message = "APK download HTTP $status (code=${info.latestVersionCode}, attempt=$attempt/$maxAttempts)"
                         )
-                        throw IllegalStateException("下载安装包失败 (HTTP $status)")
+                        throw IllegalStateException(platformCopy("下载安装包失败 (HTTP $status)", "Tải bộ cài thất bại (HTTP $status)"))
                     }
                     val appending = status == 206 && resumeFrom > 0L
                     val contentLen = conn.contentLengthLong.takeIf { it > 0L } ?: 0L
@@ -938,7 +939,7 @@ object AppUpdateManager {
                                             downloadedBytes = downloaded,
                                             totalBytes = total,
                                             percent = pct,
-                                            message = if (appending) "正在断点续传新版本安装包..." else "正在从 GitHub 下载新版本安装包..."
+                                            message = if (appending) platformCopy("正在断点续传新版本安装包...", "Đang tải tiếp bộ cài mới…") else platformCopy("正在从 GitHub 下载新版本安装包...", "Đang tải bộ cài mới từ GitHub…")
                                         )
                                     }
                                 }
@@ -971,7 +972,7 @@ object AppUpdateManager {
                     downloadedBytes = finalDownloaded,
                     totalBytes = finalTotal,
                     percent = 97,
-                    message = "正在校验安装包 SHA-256..."
+                    message = platformCopy("正在校验安装包 SHA-256...", "Đang kiểm tra SHA-256 của bộ cài…")
                 )
             }
 
@@ -992,7 +993,7 @@ object AppUpdateManager {
                     message = "APK SHA-256 mismatch (code=${info.latestVersionCode}, expected=${expectedSha.take(12)}, actual=${actualSha.take(12)}, bytes=$finalDownloaded)"
                 )
                 runCatching { partFile.delete() }
-                throw IllegalStateException("安装包完整性校验不一致，请重试")
+                throw IllegalStateException(platformCopy("安装包完整性校验不一致，请重试", "Kiểm tra toàn vẹn bộ cài không khớp. Hãy thử lại"))
             }
 
             if (targetFile.exists()) targetFile.delete()
@@ -1010,7 +1011,7 @@ object AppUpdateManager {
                     downloadedBytes = targetFile.length(),
                     totalBytes = targetFile.length(),
                     percent = 100,
-                    message = "校验通过，正在调起系统安装程序..."
+                    message = platformCopy("校验通过，正在调起系统安装程序...", "Kiểm tra thành công. Đang mở trình cài đặt…")
                 )
             }
             targetFile
@@ -1233,7 +1234,7 @@ object AppUpdateManager {
             .map { it.trim() }
             .takeWhile { line ->
                 !line.contains("Download based on your OS", ignoreCase = true) &&
-                    !line.contains("按系统选择下载")
+                    !line.contains(platformCopy("按系统选择下载", "Chọn tải xuống theo hệ thống"))
             }
             .filter { line ->
                 line.isNotEmpty() &&
@@ -1246,7 +1247,7 @@ object AppUpdateManager {
                     !line.startsWith("---") &&
                     !line.startsWith("***") &&
                     !line.contains("Full Changelog", ignoreCase = true) &&
-                    !line.contains("完整变更记录") &&
+                    !line.contains(platformCopy("完整变更记录", "Lịch sử thay đổi hoàn toàn")) &&
                     !line.contains("What's Changed", ignoreCase = true) &&
                     !line.contains("New Contributors", ignoreCase = true) &&
                     !line.contains("made their first contribution", ignoreCase = true)

@@ -1,4 +1,5 @@
 package do_.linux.lindo.core.site
+import do_.linux.lindo.core.copy.platformCopy
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -181,52 +182,52 @@ object LinuxDoEmojiCatalog {
         val clean = rawKey.removePrefix("✨").trim()
         val key = clean.lowercase().replace('-', '_').replace(' ', '_')
         return when {
-            key == "smileys_&_emotion" || key == "smileys_&_people" || key == "smileys" || clean == "笑脸" ->
-                GroupMetaSpec("笑脸", "smileys", "😀")
-            key == "people_&_body" || key == "gestures" || clean == "人物与手势" ->
-                GroupMetaSpec("人物与手势", "people", "👋")
-            key == "animals_&_nature" || key == "animals" || clean == "动物与自然" ->
-                GroupMetaSpec("动物与自然", "animals", "🐻")
-            key == "food_&_drink" || key == "food" || clean == "食物与饮品" ->
-                GroupMetaSpec("食物与饮品", "food", "🍔")
-            key == "travel_&_places" || key == "travel" || clean == "旅行与地点" ->
-                GroupMetaSpec("旅行与地点", "travel", "✈️")
-            key == "activities" || clean == "活动" ->
-                GroupMetaSpec("活动", "activities", "⚽")
-            key == "objects" || key == "geek_celebration" || clean == "物品" ->
-                GroupMetaSpec("物品", "objects", "💡")
-            key == "symbols" || clean == "符号" ->
-                GroupMetaSpec("符号", "symbols", "🔣")
-            key == "flags" || clean == "旗帜" ->
-                GroupMetaSpec("旗帜", "flags", "🏁")
-            key.contains("feishu") || key.contains("lark") || clean.contains("飞书") ->
-                GroupMetaSpec("飞书", "feishu", null, isBrandPack = true)
-            key.contains("bili") || clean.contains("B站", ignoreCase = true) || clean.contains("小电视") || clean.contains("哔哩哔哩") ->
-                GroupMetaSpec("B站", "bilibili", null, isBrandPack = true)
-            key.contains("tieba") || clean.contains("贴吧") || clean.contains("滑稽") ->
-                GroupMetaSpec("贴吧", "tieba", null, isBrandPack = true)
-            key == "qq" || clean.contains("小黄脸") || clean.contains("QQ", ignoreCase = true) ->
-                GroupMetaSpec("小黄脸", "qq", null, isBrandPack = true)
-            key.contains("coolapk") || clean.contains("酷安") ->
-                GroupMetaSpec("酷安", "coolapk", null, isBrandPack = true)
-            key.contains("weibo") || clean.contains("微博") ->
-                GroupMetaSpec("微博", "weibo", null, isBrandPack = true)
-            key.contains("xhs") || key.contains("xiaohongshu") || clean.contains("小红书") ->
-                GroupMetaSpec("小红书", "xhs", null, isBrandPack = true)
-            key.contains("acfun") || clean.contains("AC娘", ignoreCase = true) ->
-                GroupMetaSpec("AC娘", "acfun", null, isBrandPack = true)
+            key == "smileys_&_emotion" || key == "smileys_&_people" || key == "smileys" || clean == platformCopy("笑脸", "Mặt cười") ->
+                GroupMetaSpec(platformCopy("笑脸", "Mặt cười"), "smileys", "😀")
+            key == "people_&_body" || key == "gestures" || clean == platformCopy("人物与手势", "Người & cử chỉ") ->
+                GroupMetaSpec(platformCopy("人物与手势", "Người & cử chỉ"), "people", "👋")
+            key == "animals_&_nature" || key == "animals" || clean == platformCopy("动物与自然", "Động vật & thiên nhiên") ->
+                GroupMetaSpec(platformCopy("动物与自然", "Động vật & thiên nhiên"), "animals", "🐻")
+            key == "food_&_drink" || key == "food" || clean == platformCopy("食物与饮品", "Đồ ăn & thức uống") ->
+                GroupMetaSpec(platformCopy("食物与饮品", "Đồ ăn & thức uống"), "food", "🍔")
+            key == "travel_&_places" || key == "travel" || clean == platformCopy("旅行与地点", "Du lịch & địa điểm") ->
+                GroupMetaSpec(platformCopy("旅行与地点", "Du lịch & địa điểm"), "travel", "✈️")
+            key == "activities" || clean == platformCopy("活动", "Hoạt động") ->
+                GroupMetaSpec(platformCopy("活动", "Hoạt động"), "activities", "⚽")
+            key == "objects" || key == "geek_celebration" || clean == platformCopy("物品", "Đồ vật") ->
+                GroupMetaSpec(platformCopy("物品", "Đồ vật"), "objects", "💡")
+            key == "symbols" || clean == platformCopy("符号", "Ký hiệu") ->
+                GroupMetaSpec(platformCopy("符号", "Ký hiệu"), "symbols", "🔣")
+            key == "flags" || clean == platformCopy("旗帜", "Cờ") ->
+                GroupMetaSpec(platformCopy("旗帜", "Cờ"), "flags", "🏁")
+            key.contains("feishu") || key.contains("lark") || clean.contains(platformCopy("飞书", "Feishu")) ->
+                GroupMetaSpec(platformCopy("飞书", "Feishu"), "feishu", null, isBrandPack = true)
+            key.contains("bili") || clean.contains(platformCopy("B站", "Bilibili"), ignoreCase = true) || clean.contains("小电视") || clean.contains("哔哩哔哩") ->
+                GroupMetaSpec(platformCopy("B站", "Bilibili"), "bilibili", null, isBrandPack = true)
+            key.contains("tieba") || clean.contains(platformCopy("贴吧", "Tieba")) || clean.contains("滑稽") ->
+                GroupMetaSpec(platformCopy("贴吧", "Tieba"), "tieba", null, isBrandPack = true)
+            key == "qq" || clean.contains(platformCopy("小黄脸", "QQ")) || clean.contains("QQ", ignoreCase = true) ->
+                GroupMetaSpec(platformCopy("小黄脸", "QQ"), "qq", null, isBrandPack = true)
+            key.contains("coolapk") || clean.contains(platformCopy("酷安", "Coolapk")) ->
+                GroupMetaSpec(platformCopy("酷安", "Coolapk"), "coolapk", null, isBrandPack = true)
+            key.contains("weibo") || clean.contains(platformCopy("微博", "Weibo")) ->
+                GroupMetaSpec(platformCopy("微博", "Weibo"), "weibo", null, isBrandPack = true)
+            key.contains("xhs") || key.contains("xiaohongshu") || clean.contains(platformCopy("小红书", "Xiaohongshu")) ->
+                GroupMetaSpec(platformCopy("小红书", "Xiaohongshu"), "xhs", null, isBrandPack = true)
+            key.contains("acfun") || clean.contains(platformCopy("AC娘", "AcFun"), ignoreCase = true) ->
+                GroupMetaSpec(platformCopy("AC娘", "AcFun"), "acfun", null, isBrandPack = true)
             key.contains("menhera") || clean.contains("胡桃") ->
-                GroupMetaSpec("七濑胡桃", "menhera", null, isBrandPack = true)
+                GroupMetaSpec(platformCopy("七濑胡桃", "Menhera"), "menhera", null, isBrandPack = true)
             key.contains("doraemon") || clean.contains("哆啦") ->
-                GroupMetaSpec("哆啦A梦", "doraemon", null, isBrandPack = true)
-            key.contains("aru") || clean.contains("阿鲁") ->
-                GroupMetaSpec("阿鲁", "aru", null, isBrandPack = true)
+                GroupMetaSpec(platformCopy("哆啦A梦", "Doraemon"), "doraemon", null, isBrandPack = true)
+            key.contains("aru") || clean.contains(platformCopy("阿鲁", "Aru")) ->
+                GroupMetaSpec(platformCopy("阿鲁", "Aru"), "aru", null, isBrandPack = true)
             key.contains("onion") || clean.contains("洋葱") ->
-                GroupMetaSpec("洋葱头", "onion", null, isBrandPack = true)
+                GroupMetaSpec(platformCopy("洋葱头", "Onion"), "onion", null, isBrandPack = true)
             key.contains("blob") || clean.contains("果冻") ->
-                GroupMetaSpec("果冻Blob", "blob", null, isBrandPack = true)
+                GroupMetaSpec(platformCopy("果冻Blob", "Blob"), "blob", null, isBrandPack = true)
             key == "default" || key == "ungrouped" ->
-                GroupMetaSpec("社区精选", "custom_pack", "🎭", isBrandPack = true)
+                GroupMetaSpec(platformCopy("社区精选", "Tuyển chọn cộng đồng"), "custom_pack", "🎭", isBrandPack = true)
             else ->
                 GroupMetaSpec(clean, "custom_$key", null, isBrandPack = true)
         }
@@ -642,7 +643,7 @@ object LinuxDoEmojiCatalog {
     fun getPickerGroups(): List<LinuxDoEmojiGroup> {
         val baseFirst = LinuxDoEmojiGroup(
             id = "official_reactions",
-            labelZh = "官方表态",
+            labelZh = platformCopy("官方表态", "Biểu cảm chính thức"),
             items = activeReactions,
             iconKey = "official_reactions",
             iconUnicode = "❤️"
@@ -650,42 +651,42 @@ object LinuxDoEmojiCatalog {
         val builtInFallbacks = listOf(
             LinuxDoEmojiGroup(
                 id = "smileys",
-                labelZh = "笑脸",
+                labelZh = platformCopy("笑脸", "Mặt cười"),
                 items = smileyEmojis,
                 iconKey = "smileys",
                 iconUnicode = "😀"
             ),
             LinuxDoEmojiGroup(
                 id = "gestures",
-                labelZh = "人物与手势",
+                labelZh = platformCopy("人物与手势", "Người & cử chỉ"),
                 items = gestureEmojis,
                 iconKey = "people",
                 iconUnicode = "👋"
             ),
             LinuxDoEmojiGroup(
                 id = "animals",
-                labelZh = "动物与自然",
+                labelZh = platformCopy("动物与自然", "Động vật & thiên nhiên"),
                 items = animalAndNatureEmojis,
                 iconKey = "animals",
                 iconUnicode = "🐻"
             ),
             LinuxDoEmojiGroup(
                 id = "food",
-                labelZh = "食物与饮品",
+                labelZh = platformCopy("食物与饮品", "Đồ ăn & thức uống"),
                 items = foodAndDrinkEmojis,
                 iconKey = "food",
                 iconUnicode = "🍔"
             ),
             LinuxDoEmojiGroup(
                 id = "geek_celebration",
-                labelZh = "物品与庆典",
+                labelZh = platformCopy("物品与庆典", "Đồ vật & lễ hội"),
                 items = geekAndCelebrationEmojis,
                 iconKey = "objects",
                 iconUnicode = "💡"
             ),
             LinuxDoEmojiGroup(
                 id = "community_memes",
-                labelZh = "社区热梗",
+                labelZh = platformCopy("社区热梗", "Meme cộng đồng"),
                 items = communityMemeEmojis,
                 iconKey = "memes",
                 iconUnicode = "🫠"

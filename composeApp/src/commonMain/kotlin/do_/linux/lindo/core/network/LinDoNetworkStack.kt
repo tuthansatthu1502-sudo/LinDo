@@ -1,5 +1,6 @@
 // DO NOT ADD LOGIC: LinuxDoRepository forwarding shell; models/session/cf split to core/{cf,session,discourse}/*.kt.
 package do_.linux.lindo.core.network
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.core.cf.*
 import do_.linux.lindo.core.discourse.*
@@ -809,67 +810,67 @@ object LinuxDoRepository {
     }
 
     val defaultCategories: List<LinuxDoCategoryMeta> = listOf(
-        LinuxDoCategoryMeta(4, "开发调优", "develop", "32C3C3", "软件开发与开源实践", icon = "code"),
-        LinuxDoCategoryMeta(14, "资源荟萃", "resource", "12A89D", "软件工具与数字资源", icon = "square-share-nodes"),
-        LinuxDoCategoryMeta(42, "文档共建", "wiki", "9CB6C4", "技术沉淀与教程指南", icon = "book"),
-        LinuxDoCategoryMeta(11, "搞七捻三", "gossip", "3AB54A", "日常交流与职场故事", icon = "droplet"),
-        LinuxDoCategoryMeta(36, "福利羊毛", "welfare", "E45735", "社区福利与公益接口", icon = "piggy-bank"),
-        LinuxDoCategoryMeta(34, "前沿快讯", "news", "BB8FCE", "AI 动态与前沿科技", icon = "newspaper"),
-        LinuxDoCategoryMeta(27, "非我莫属", "job", "A8C6FE", "人才对接与远程协作", icon = "briefcase"),
-        LinuxDoCategoryMeta(10, "跳蚤市场", "market", "ED207B", "闲置数码与算力流转", icon = "store", readRestricted = true),
-        LinuxDoCategoryMeta(32, "读书成诗", "reading", "E0D900", "书评笔记与阅读推荐", icon = "book-open-reader"),
-        LinuxDoCategoryMeta(46, "扬帆起航", "startup", "F7941D", "独立开发与产品出海", icon = "rocket", readRestricted = true),
-        LinuxDoCategoryMeta(2, "运营反馈", "feedback", "808281", "社区站务与功能建议", icon = "comments"),
-        LinuxDoCategoryMeta(98, "国产替代", "domestic", "D12C25", "软硬件国产化与信创", icon = "seedling"),
-        LinuxDoCategoryMeta(95, "积分乐园", "playground", "E0D900", "社区活动与积分互动", icon = "coins", readRestricted = true),
-        LinuxDoCategoryMeta(92, "网络记忆", "feeds", "F7941D", "互联网记忆与归档", icon = "rss"),
-        LinuxDoCategoryMeta(102, "社区孵化", "incubation", "F7941D", "社区共创与项目孵化", icon = "lightbulb", readRestricted = true),
-        LinuxDoCategoryMeta(110, "虫洞广场", "square", "FF00F7", "跨界视野与奇思妙想", icon = "hurricane"),
-        LinuxDoCategoryMeta(108, "深海幽域", "abyss", "12A89D", "深度讨论与高阶专区", icon = "water", readRestricted = true)
+        LinuxDoCategoryMeta(4, platformCopy("开发调优", "Phát triển và điều chỉnh"), "develop", "32C3C3", platformCopy("软件开发与开源实践", "Phát triển phần mềm và thực hành nguồn mở"), icon = "code"),
+        LinuxDoCategoryMeta(14, platformCopy("资源荟萃", "Thu thập tài nguyên"), "resource", "12A89D", platformCopy("软件工具与数字资源", "Công cụ phần mềm và tài nguyên kỹ thuật số"), icon = "square-share-nodes"),
+        LinuxDoCategoryMeta(42, platformCopy("文档共建", "Đồng xây dựng tài liệu"), "wiki", "9CB6C4", platformCopy("技术沉淀与教程指南", "Hướng dẫn kỹ thuật và lượng mưa"), icon = "book"),
+        LinuxDoCategoryMeta(11, platformCopy("搞七捻三", "Thực hiện bảy vòng xoắn và ba"), "gossip", "3AB54A", platformCopy("日常交流与职场故事", "Câu chuyện giao tiếp hàng ngày và nơi làm việc"), icon = "droplet"),
+        LinuxDoCategoryMeta(36, platformCopy("福利羊毛", "len phúc lợi"), "welfare", "E45735", platformCopy("社区福利与公益接口", "Giao diện phúc lợi cộng đồng và phúc lợi công cộng"), icon = "piggy-bank"),
+        LinuxDoCategoryMeta(34, platformCopy("前沿快讯", "Tin tức biên giới"), "news", "BB8FCE", platformCopy("AI 动态与前沿科技", "Động lực AI và công nghệ tiên tiến"), icon = "newspaper"),
+        LinuxDoCategoryMeta(27, platformCopy("非我莫属", "Đó phải là tôi"), "job", "A8C6FE", platformCopy("人才对接与远程协作", "Kết nối nhân tài và cộng tác từ xa"), icon = "briefcase"),
+        LinuxDoCategoryMeta(10, platformCopy("跳蚤市场", "chợ trời"), "market", "ED207B", platformCopy("闲置数码与算力流转", "Lưu thông năng lượng điện toán và kỹ thuật số nhàn rỗi"), icon = "store", readRestricted = true),
+        LinuxDoCategoryMeta(32, platformCopy("读书成诗", "Đọc trở thành thơ"), "reading", "E0D900", platformCopy("书评笔记与阅读推荐", "Ghi chú đánh giá sách và khuyến nghị đọc"), icon = "book-open-reader"),
+        LinuxDoCategoryMeta(46, platformCopy("扬帆起航", "Ra khơi"), "startup", "F7941D", platformCopy("独立开发与产品出海", "Phát triển độc lập và xuất khẩu sản phẩm ra nước ngoài"), icon = "rocket", readRestricted = true),
+        LinuxDoCategoryMeta(2, platformCopy("运营反馈", "Phản hồi hoạt động"), "feedback", "808281", platformCopy("社区站务与功能建议", "Trang web cộng đồng và gợi ý chức năng"), icon = "comments"),
+        LinuxDoCategoryMeta(98, platformCopy("国产替代", "Thay thế trong nước"), "domestic", "D12C25", platformCopy("软硬件国产化与信创", "Bản địa hóa phần mềm và phần cứng và Xinchuang"), icon = "seedling"),
+        LinuxDoCategoryMeta(95, platformCopy("积分乐园", "Điểm thiên đường"), "playground", "E0D900", platformCopy("社区活动与积分互动", "Hoạt động cộng đồng và tương tác điểm"), icon = "coins", readRestricted = true),
+        LinuxDoCategoryMeta(92, platformCopy("网络记忆", "bộ nhớ mạng"), "feeds", "F7941D", platformCopy("互联网记忆与归档", "Bộ nhớ và lưu trữ Internet"), icon = "rss"),
+        LinuxDoCategoryMeta(102, platformCopy("社区孵化", "Vườn ươm cộng đồng"), "incubation", "F7941D", platformCopy("社区共创与项目孵化", "Đồng sáng tạo cộng đồng và ươm tạo dự án"), icon = "lightbulb", readRestricted = true),
+        LinuxDoCategoryMeta(110, platformCopy("虫洞广场", "Quảng trường Wormhole"), "square", "FF00F7", platformCopy("跨界视野与奇思妙想", "Tầm nhìn xuyên biên giới và những ý tưởng hay thay đổi"), icon = "hurricane"),
+        LinuxDoCategoryMeta(108, platformCopy("深海幽域", "vương quốc biển sâu"), "abyss", "12A89D", platformCopy("深度讨论与高阶专区", "Thảo luận chuyên sâu và lĩnh vực nâng cao"), icon = "water", readRestricted = true)
     )
 
     val defaultSubCategories: List<LinuxDoCategoryMeta> = listOf(
         // 开发调优 (4)
-        LinuxDoCategoryMeta(20, "开发调优, Lv1", "develop-lv1", "32C3C3", "开发调优 Lv1 专区", icon = "code", readRestricted = true, parentId = 4, parentSlug = "develop", trustLevel = 1, subLabel = "Lv1", isVerifiedFromServer = false),
-        LinuxDoCategoryMeta(64, "开发调优, Lv2", "develop-lv2", "32C3C3", "开发调优 Lv2 专区", icon = "code", readRestricted = true, parentId = 4, parentSlug = "develop", trustLevel = 2, subLabel = "Lv2", isVerifiedFromServer = false),
-        LinuxDoCategoryMeta(65, "开发调优, Lv3", "develop-lv3", "32C3C3", "开发调优 Lv3 专区", icon = "code", readRestricted = true, parentId = 4, parentSlug = "develop", trustLevel = 3, subLabel = "Lv3", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(20, platformCopy("开发调优, Lv1", "Phát triển và Điều chỉnh, Lv1"), "develop-lv1", "32C3C3", platformCopy("开发调优 Lv1 专区", "Phát triển và điều chỉnh Vùng Lv1"), icon = "code", readRestricted = true, parentId = 4, parentSlug = "develop", trustLevel = 1, subLabel = "Lv1", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(64, platformCopy("开发调优, Lv2", "Phát triển và Điều chỉnh, Lv2"), "develop-lv2", "32C3C3", platformCopy("开发调优 Lv2 专区", "Phát triển và điều chỉnh vùng Lv2"), icon = "code", readRestricted = true, parentId = 4, parentSlug = "develop", trustLevel = 2, subLabel = "Lv2", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(65, platformCopy("开发调优, Lv3", "Phát triển và Điều chỉnh, Lv3"), "develop-lv3", "32C3C3", platformCopy("开发调优 Lv3 专区", "Phát triển và điều chỉnh Vùng Lv3"), icon = "code", readRestricted = true, parentId = 4, parentSlug = "develop", trustLevel = 3, subLabel = "Lv3", isVerifiedFromServer = false),
         // 资源荟萃 (14)
-        LinuxDoCategoryMeta(21, "资源荟萃, Lv1", "resource-lv1", "12A89D", "资源荟萃 Lv1 专区", icon = "square-share-nodes", readRestricted = true, parentId = 14, parentSlug = "resource", trustLevel = 1, subLabel = "Lv1", isVerifiedFromServer = false),
-        LinuxDoCategoryMeta(88, "资源荟萃, Lv2", "resource-lv2", "12A89D", "资源荟萃 Lv2 专区", icon = "square-share-nodes", readRestricted = true, parentId = 14, parentSlug = "resource", trustLevel = 2, subLabel = "Lv2", isVerifiedFromServer = false),
-        LinuxDoCategoryMeta(89, "资源荟萃, Lv3", "resource-lv3", "12A89D", "资源荟萃 Lv3 专区", icon = "square-share-nodes", readRestricted = true, parentId = 14, parentSlug = "resource", trustLevel = 3, subLabel = "Lv3", isVerifiedFromServer = false),
-        LinuxDoCategoryMeta(94, "网盘资源", "cloud-asset", "16B176", "网盘资源分享专区", icon = "hard-drive", readRestricted = false, parentId = 14, parentSlug = "resource", trustLevel = null, subLabel = "网盘", isVerifiedFromServer = true),
+        LinuxDoCategoryMeta(21, platformCopy("资源荟萃, Lv1", "Thu thập tài nguyên, Lv1"), "resource-lv1", "12A89D", platformCopy("资源荟萃 Lv1 专区", "Khu thu thập tài nguyên Lv1"), icon = "square-share-nodes", readRestricted = true, parentId = 14, parentSlug = "resource", trustLevel = 1, subLabel = "Lv1", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(88, platformCopy("资源荟萃, Lv2", "Thu thập tài nguyên, Lv2"), "resource-lv2", "12A89D", platformCopy("资源荟萃 Lv2 专区", "Khu thu thập tài nguyên Lv2"), icon = "square-share-nodes", readRestricted = true, parentId = 14, parentSlug = "resource", trustLevel = 2, subLabel = "Lv2", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(89, platformCopy("资源荟萃, Lv3", "Thu thập tài nguyên, Lv3"), "resource-lv3", "12A89D", platformCopy("资源荟萃 Lv3 专区", "Khu thu thập tài nguyên Lv3"), icon = "square-share-nodes", readRestricted = true, parentId = 14, parentSlug = "resource", trustLevel = 3, subLabel = "Lv3", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(94, platformCopy("网盘资源", "Tài nguyên đĩa mạng"), "cloud-asset", "16B176", platformCopy("网盘资源分享专区", "Khu vực chia sẻ tài nguyên đĩa mạng"), icon = "hard-drive", readRestricted = false, parentId = 14, parentSlug = "resource", trustLevel = null, subLabel = platformCopy("网盘", "Kho đám mây"), isVerifiedFromServer = true),
         // 文档共建 (42)
-        LinuxDoCategoryMeta(75, "文档共建, Lv1", "wiki-lv1", "9CB6C4", "文档共建 Lv1 专区", icon = "book", readRestricted = true, parentId = 42, parentSlug = "wiki", trustLevel = 1, subLabel = "Lv1", isVerifiedFromServer = false),
-        LinuxDoCategoryMeta(76, "文档共建, Lv2", "wiki-lv2", "9CB6C4", "文档共建 Lv2 专区", icon = "book", readRestricted = true, parentId = 42, parentSlug = "wiki", trustLevel = 2, subLabel = "Lv2", isVerifiedFromServer = false),
-        LinuxDoCategoryMeta(77, "文档共建, Lv3", "wiki-lv3", "9CB6C4", "文档共建 Lv3 专区", icon = "book", readRestricted = true, parentId = 42, parentSlug = "wiki", trustLevel = 3, subLabel = "Lv3", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(75, platformCopy("文档共建, Lv1", "Đồng xây dựng tài liệu, Lv1"), "wiki-lv1", "9CB6C4", platformCopy("文档共建 Lv1 专区", "Tài liệu đồng xây dựng khu vực Lv1"), icon = "book", readRestricted = true, parentId = 42, parentSlug = "wiki", trustLevel = 1, subLabel = "Lv1", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(76, platformCopy("文档共建, Lv2", "Đồng xây dựng tài liệu, Lv2"), "wiki-lv2", "9CB6C4", platformCopy("文档共建 Lv2 专区", "Tài Liệu Đồng Xây Dựng Khu Lv2"), icon = "book", readRestricted = true, parentId = 42, parentSlug = "wiki", trustLevel = 2, subLabel = "Lv2", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(77, platformCopy("文档共建, Lv3", "Đồng xây dựng tài liệu, Lv3"), "wiki-lv3", "9CB6C4", platformCopy("文档共建 Lv3 专区", "Tài liệu đồng xây dựng khu vực Lv3"), icon = "book", readRestricted = true, parentId = 42, parentSlug = "wiki", trustLevel = 3, subLabel = "Lv3", isVerifiedFromServer = false),
         // 搞七捻三 (11)
-        LinuxDoCategoryMeta(35, "搞七捻三, Lv1", "gossip-lv1", "3AB54A", "搞七捻三 Lv1 专区", icon = "droplet", readRestricted = true, parentId = 11, parentSlug = "gossip", trustLevel = 1, subLabel = "Lv1", isVerifiedFromServer = false),
-        LinuxDoCategoryMeta(79, "搞七捻三, Lv2", "gossip-lv2", "3AB54A", "搞七捻三 Lv2 专区", icon = "droplet", readRestricted = true, parentId = 11, parentSlug = "gossip", trustLevel = 2, subLabel = "Lv2", isVerifiedFromServer = false),
-        LinuxDoCategoryMeta(80, "搞七捻三, Lv3", "gossip-lv3", "3AB54A", "搞七捻三 Lv3 专区", icon = "droplet", readRestricted = true, parentId = 11, parentSlug = "gossip", trustLevel = 3, subLabel = "Lv3", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(35, platformCopy("搞七捻三, Lv1", "Thực hiện bảy vòng xoắn và ba, Lv1"), "gossip-lv1", "3AB54A", platformCopy("搞七捻三 Lv1 专区", "Tham gia vào khu vực Seven Twist Three Lv1"), icon = "droplet", readRestricted = true, parentId = 11, parentSlug = "gossip", trustLevel = 1, subLabel = "Lv1", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(79, platformCopy("搞七捻三, Lv2", "Thực hiện bảy vòng xoắn và ba, Lv2"), "gossip-lv2", "3AB54A", platformCopy("搞七捻三 Lv2 专区", "Tham gia vào khu vực Seven Twist Three Lv2"), icon = "droplet", readRestricted = true, parentId = 11, parentSlug = "gossip", trustLevel = 2, subLabel = "Lv2", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(80, platformCopy("搞七捻三, Lv3", "Thực hiện bảy vòng xoắn và ba, Lv3"), "gossip-lv3", "3AB54A", platformCopy("搞七捻三 Lv3 专区", "Tham gia khu vực Seven Twist Three Lv3"), icon = "droplet", readRestricted = true, parentId = 11, parentSlug = "gossip", trustLevel = 3, subLabel = "Lv3", isVerifiedFromServer = false),
         // 福利羊毛 (36)
-        LinuxDoCategoryMeta(45, "福利羊毛, Lv1", "welfare-lv1", "E45735", "福利羊毛 Lv1 专区", icon = "piggy-bank", readRestricted = true, parentId = 36, parentSlug = "welfare", trustLevel = 1, subLabel = "Lv1", isVerifiedFromServer = false),
-        LinuxDoCategoryMeta(68, "福利羊毛, Lv2", "welfare-lv2", "E45735", "福利羊毛 Lv2 专区", icon = "piggy-bank", readRestricted = true, parentId = 36, parentSlug = "welfare", trustLevel = 2, subLabel = "Lv2", isVerifiedFromServer = false),
-        LinuxDoCategoryMeta(69, "福利羊毛, Lv3", "welfare-lv3", "E45735", "福利羊毛 Lv3 专区", icon = "piggy-bank", readRestricted = true, parentId = 36, parentSlug = "welfare", trustLevel = 3, subLabel = "Lv3", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(45, platformCopy("福利羊毛, Lv1", "Len phúc lợi, Lv1"), "welfare-lv1", "E45735", platformCopy("福利羊毛 Lv1 专区", "Khu Phúc lợi Len Lv1"), icon = "piggy-bank", readRestricted = true, parentId = 36, parentSlug = "welfare", trustLevel = 1, subLabel = "Lv1", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(68, platformCopy("福利羊毛, Lv2", "Len phúc lợi, Lv2"), "welfare-lv2", "E45735", platformCopy("福利羊毛 Lv2 专区", "Khu Phúc lợi Len Lv2"), icon = "piggy-bank", readRestricted = true, parentId = 36, parentSlug = "welfare", trustLevel = 2, subLabel = "Lv2", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(69, platformCopy("福利羊毛, Lv3", "Len phúc lợi, Lv3"), "welfare-lv3", "E45735", platformCopy("福利羊毛 Lv3 专区", "Khu Phúc lợi Len Lv3"), icon = "piggy-bank", readRestricted = true, parentId = 36, parentSlug = "welfare", trustLevel = 3, subLabel = "Lv3", isVerifiedFromServer = false),
         // 前沿快讯 (34)
-        LinuxDoCategoryMeta(52, "前沿快讯, Lv1", "news-lv1", "BB8FCE", "前沿快讯 Lv1 专区", icon = "newspaper", readRestricted = true, parentId = 34, parentSlug = "news", trustLevel = 1, subLabel = "Lv1", isVerifiedFromServer = false),
-        LinuxDoCategoryMeta(72, "前沿快讯, Lv2", "news-lv2", "BB8FCE", "前沿快讯 Lv2 专区", icon = "newspaper", readRestricted = true, parentId = 34, parentSlug = "news", trustLevel = 2, subLabel = "Lv2", isVerifiedFromServer = false),
-        LinuxDoCategoryMeta(73, "前沿快讯, Lv3", "news-lv3", "BB8FCE", "前沿快讯 Lv3 专区", icon = "newspaper", readRestricted = true, parentId = 34, parentSlug = "news", trustLevel = 3, subLabel = "Lv3", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(52, platformCopy("前沿快讯, Lv1", "Tin tức biên giới, Lv1"), "news-lv1", "BB8FCE", platformCopy("前沿快讯 Lv1 专区", "Tin tức biên giới Khu vực Lv1"), icon = "newspaper", readRestricted = true, parentId = 34, parentSlug = "news", trustLevel = 1, subLabel = "Lv1", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(72, platformCopy("前沿快讯, Lv2", "Tin tức biên giới, Lv2"), "news-lv2", "BB8FCE", platformCopy("前沿快讯 Lv2 专区", "Khu vực Tin tức Biên giới Lv2"), icon = "newspaper", readRestricted = true, parentId = 34, parentSlug = "news", trustLevel = 2, subLabel = "Lv2", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(73, platformCopy("前沿快讯, Lv3", "Tin biên giới, Lv3"), "news-lv3", "BB8FCE", platformCopy("前沿快讯 Lv3 专区", "Khu vực Tin tức Biên giới Lv3"), icon = "newspaper", readRestricted = true, parentId = 34, parentSlug = "news", trustLevel = 3, subLabel = "Lv3", isVerifiedFromServer = false),
         // 非我莫属 (27)
-        LinuxDoCategoryMeta(55, "非我莫属, Lv1", "job-lv1", "A8C6FE", "非我莫属 Lv1 专区", icon = "briefcase", readRestricted = true, parentId = 27, parentSlug = "job", trustLevel = 1, subLabel = "Lv1", isVerifiedFromServer = false),
-        LinuxDoCategoryMeta(56, "非我莫属, Lv2", "job-lv2", "A8C6FE", "非我莫属 Lv2 专区", icon = "briefcase", readRestricted = true, parentId = 27, parentSlug = "job", trustLevel = 2, subLabel = "Lv2", isVerifiedFromServer = false),
-        LinuxDoCategoryMeta(57, "非我莫属, Lv3", "job-lv3", "A8C6FE", "非我莫属 Lv3 专区", icon = "briefcase", readRestricted = true, parentId = 27, parentSlug = "job", trustLevel = 3, subLabel = "Lv3", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(55, platformCopy("非我莫属, Lv1", "Là tôi, Lv1"), "job-lv1", "A8C6FE", platformCopy("非我莫属 Lv1 专区", "Tôi là người duy nhất thuộc khu vực Lv1"), icon = "briefcase", readRestricted = true, parentId = 27, parentSlug = "job", trustLevel = 1, subLabel = "Lv1", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(56, platformCopy("非我莫属, Lv2", "Chắc chắn là tôi, Lv2"), "job-lv2", "A8C6FE", platformCopy("非我莫属 Lv2 专区", "Tôi là người duy nhất thuộc khu vực Lv2"), icon = "briefcase", readRestricted = true, parentId = 27, parentSlug = "job", trustLevel = 2, subLabel = "Lv2", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(57, platformCopy("非我莫属, Lv3", "Chắc chắn là tôi, Lv3"), "job-lv3", "A8C6FE", platformCopy("非我莫属 Lv3 专区", "Chỉ có tôi thuộc về khu vực Lv3"), icon = "briefcase", readRestricted = true, parentId = 27, parentSlug = "job", trustLevel = 3, subLabel = "Lv3", isVerifiedFromServer = false),
         // 跳蚤市场 (10)
-        LinuxDoCategoryMeta(58, "跳蚤市场, Lv1", "market-lv1", "ED207B", "跳蚤市场 Lv1 专区", icon = "store", readRestricted = true, parentId = 10, parentSlug = "market", trustLevel = 1, subLabel = "Lv1", isVerifiedFromServer = false),
-        LinuxDoCategoryMeta(59, "跳蚤市场, Lv2", "market-lv2", "ED207B", "跳蚤市场 Lv2 专区", icon = "store", readRestricted = true, parentId = 10, parentSlug = "market", trustLevel = 2, subLabel = "Lv2", isVerifiedFromServer = false),
-        LinuxDoCategoryMeta(60, "跳蚤市场, Lv3", "market-lv3", "ED207B", "跳蚤市场 Lv3 专区", icon = "store", readRestricted = true, parentId = 10, parentSlug = "market", trustLevel = 3, subLabel = "Lv3", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(58, platformCopy("跳蚤市场, Lv1", "Chợ trời, tầng 1"), "market-lv1", "ED207B", platformCopy("跳蚤市场 Lv1 专区", "Khu chợ trời Lv1"), icon = "store", readRestricted = true, parentId = 10, parentSlug = "market", trustLevel = 1, subLabel = "Lv1", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(59, platformCopy("跳蚤市场, Lv2", "Chợ trời, tầng 2"), "market-lv2", "ED207B", platformCopy("跳蚤市场 Lv2 专区", "Khu chợ trời Lv2"), icon = "store", readRestricted = true, parentId = 10, parentSlug = "market", trustLevel = 2, subLabel = "Lv2", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(60, platformCopy("跳蚤市场, Lv3", "Chợ trời, tầng 3"), "market-lv3", "ED207B", platformCopy("跳蚤市场 Lv3 专区", "Khu chợ trời Lv3"), icon = "store", readRestricted = true, parentId = 10, parentSlug = "market", trustLevel = 3, subLabel = "Lv3", isVerifiedFromServer = false),
         // 读书成诗 (32)
-        LinuxDoCategoryMeta(61, "读书成诗, Lv1", "reading-lv1", "E0D900", "读书成诗 Lv1 专区", icon = "book-open-reader", readRestricted = true, parentId = 32, parentSlug = "reading", trustLevel = 1, subLabel = "Lv1", isVerifiedFromServer = false),
-        LinuxDoCategoryMeta(62, "读书成诗, Lv2", "reading-lv2", "E0D900", "读书成诗 Lv2 专区", icon = "book-open-reader", readRestricted = true, parentId = 32, parentSlug = "reading", trustLevel = 2, subLabel = "Lv2", isVerifiedFromServer = false),
-        LinuxDoCategoryMeta(63, "读书成诗, Lv3", "reading-lv3", "E0D900", "读书成诗 Lv3 专区", icon = "book-open-reader", readRestricted = true, parentId = 32, parentSlug = "reading", trustLevel = 3, subLabel = "Lv3", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(61, platformCopy("读书成诗, Lv1", "Đọc trở thành thơ, Cấp độ 1"), "reading-lv1", "E0D900", platformCopy("读书成诗 Lv1 专区", "Đọc thơ cấp độ 1"), icon = "book-open-reader", readRestricted = true, parentId = 32, parentSlug = "reading", trustLevel = 1, subLabel = "Lv1", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(62, platformCopy("读书成诗, Lv2", "Đọc trở thành thơ, Cấp độ 2"), "reading-lv2", "E0D900", platformCopy("读书成诗 Lv2 专区", "Đọc thơ cấp độ 2"), icon = "book-open-reader", readRestricted = true, parentId = 32, parentSlug = "reading", trustLevel = 2, subLabel = "Lv2", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(63, platformCopy("读书成诗, Lv3", "Đọc trở thành thơ, Cấp độ 3"), "reading-lv3", "E0D900", platformCopy("读书成诗 Lv3 专区", "Đọc thơ cấp độ 3"), icon = "book-open-reader", readRestricted = true, parentId = 32, parentSlug = "reading", trustLevel = 3, subLabel = "Lv3", isVerifiedFromServer = false),
         // 积分乐园 (95)
-        LinuxDoCategoryMeta(96, "积分乐园, Lv1", "playground-lv1", "E0D900", "积分乐园 Lv1 专区", icon = "coins", readRestricted = true, parentId = 95, parentSlug = "playground", trustLevel = 1, subLabel = "Lv1", isVerifiedFromServer = false),
-        LinuxDoCategoryMeta(97, "积分乐园, Lv2", "playground-lv2", "E0D900", "积分乐园 Lv2 专区", icon = "coins", readRestricted = true, parentId = 95, parentSlug = "playground", trustLevel = 2, subLabel = "Lv2", isVerifiedFromServer = false),
-        LinuxDoCategoryMeta(99, "积分乐园, Lv3", "playground-lv3", "E0D900", "积分乐园 Lv3 专区", icon = "coins", readRestricted = true, parentId = 95, parentSlug = "playground", trustLevel = 3, subLabel = "Lv3", isVerifiedFromServer = false)
+        LinuxDoCategoryMeta(96, platformCopy("积分乐园, Lv1", "Điểm thiên đường, Lv1"), "playground-lv1", "E0D900", platformCopy("积分乐园 Lv1 专区", "Khu thiên đường điểm Lv1"), icon = "coins", readRestricted = true, parentId = 95, parentSlug = "playground", trustLevel = 1, subLabel = "Lv1", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(97, platformCopy("积分乐园, Lv2", "Thiên đường điểm, Lv2"), "playground-lv2", "E0D900", platformCopy("积分乐园 Lv2 专区", "Khu vực thiên đường điểm Lv2"), icon = "coins", readRestricted = true, parentId = 95, parentSlug = "playground", trustLevel = 2, subLabel = "Lv2", isVerifiedFromServer = false),
+        LinuxDoCategoryMeta(99, platformCopy("积分乐园, Lv3", "Điểm thiên đường, cấp 3"), "playground-lv3", "E0D900", platformCopy("积分乐园 Lv3 专区", "Khu Paradise L3"), icon = "coins", readRestricted = true, parentId = 95, parentSlug = "playground", trustLevel = 3, subLabel = "Lv3", isVerifiedFromServer = false)
     )
 
     @Volatile
@@ -936,21 +937,21 @@ object LinuxDoRepository {
     private val categoryLookup = java.util.concurrent.ConcurrentHashMap<Int, Pair<String, String>>().apply {
         defaultCategories.forEach { put(it.id, it.name to it.colorHex) }
         defaultSubCategories.filter { it.isVerifiedFromServer }.forEach { put(it.id, it.name to it.colorHex) }
-        put(49, "公告" to "F1592A")
-        put(123, "悬赏" to "C4B512")
-        put(30, "活动" to "38571A")
-        put(124, "模板" to "04A407")
+        put(49, platformCopy("公告", "Thông báo") to "F1592A")
+        put(123, platformCopy("悬赏", "Tiền thưởng") to "C4B512")
+        put(30, platformCopy("活动", "Hoạt động") to "38571A")
+        put(124, platformCopy("模板", "mẫu") to "04A407")
     }
 
     private val categoryIconLookup = java.util.concurrent.ConcurrentHashMap<String, String>().apply {
         (defaultCategories + defaultSubCategories).forEach { meta ->
             meta.icon?.let { put(meta.name, it) }
         }
-        put("网盘资源", "hard-drive")
-        put("公告", "bullhorn")
-        put("悬赏", "award")
-        put("活动", "users")
-        put("模板", "clone")
+        put(platformCopy("网盘资源", "Tài nguyên đĩa mạng"), "hard-drive")
+        put(platformCopy("公告", "Thông báo"), "bullhorn")
+        put(platformCopy("悬赏", "Tiền thưởng"), "award")
+        put(platformCopy("活动", "Hoạt động"), "users")
+        put(platformCopy("模板", "mẫu"), "clone")
     }
 
     private val categoryRestrictedLookup = java.util.concurrent.ConcurrentHashMap<String, Boolean>().apply {
@@ -985,7 +986,7 @@ object LinuxDoRepository {
         categoryRestrictedLookup[normalizedComma]?.let { if (it) return true }
         val base = normalizedComma.substringBefore(",").trim()
         return categoryRestrictedLookup[base] == true ||
-            base in setOf("跳蚤市场", "深海幽域", "积分乐园", "扬帆起航", "社区孵化")
+            base in setOf(platformCopy("跳蚤市场", "chợ trời"), platformCopy("深海幽域", "vương quốc biển sâu"), platformCopy("积分乐园", "Điểm thiên đường"), platformCopy("扬帆起航", "Ra khơi"), platformCopy("社区孵化", "Vườn ươm cộng đồng"))
     }
 
     internal fun mergeCategoriesFromSiteRoot(root: JsonObject) {
@@ -1040,7 +1041,7 @@ object LinuxDoRepository {
             val basePrefix = preferredName.substringBefore(",").trim()
 
             val isSubCandidate = rawParentId != null ||
-                preferredName.startsWith("网盘资源") ||
+                preferredName.startsWith(platformCopy("网盘资源", "Tài nguyên đĩa mạng")) ||
                 (detectedLv != null && basePrefix != preferredName)
 
             if (isSubCandidate) {
@@ -1082,7 +1083,7 @@ object LinuxDoRepository {
             val cObj = sub.cObj
             var rootParentId = when {
                 sub.rawParentId != null -> sub.rawParentId
-                sub.preferredName.startsWith("网盘资源") -> 14
+                sub.preferredName.startsWith(platformCopy("网盘资源", "Tài nguyên đĩa mạng")) -> 14
                 sub.detectedLv != null -> mergedById.values.firstOrNull { it.name == sub.basePrefix }?.id
                 else -> null
             }
@@ -1093,7 +1094,7 @@ object LinuxDoRepository {
                 val upperId = parentRaw?.get("parent_category_id")?.jsonPrimitive?.intOrNull
                 if (upperId != null && upperId != rootParentId) {
                     rootParentId = upperId
-                } else if (sub.preferredName.startsWith("网盘资源")) {
+                } else if (sub.preferredName.startsWith(platformCopy("网盘资源", "Tài nguyên đĩa mạng"))) {
                     rootParentId = 14
                     break
                 } else {
@@ -1141,7 +1142,7 @@ object LinuxDoRepository {
                 else -> existingSub?.colorHex ?: "32C3C3"
             }
             val icon = cObj["icon"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                ?: (if (sub.preferredName.startsWith("网盘资源")) "hard-drive" else null)
+                ?: (if (sub.preferredName.startsWith(platformCopy("网盘资源", "Tài nguyên đĩa mạng"))) "hard-drive" else null)
                 ?: directParentObj?.get("icon")?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
                 ?: parentMeta?.icon
                 ?: existingSub?.icon
@@ -1156,8 +1157,8 @@ object LinuxDoRepository {
             categoryRestrictedLookup[sub.preferredName] = readRestricted
 
             val computedSubLabel = when {
-                sub.preferredName.startsWith("网盘资源") && sub.detectedLv != null -> "网盘 Lv${sub.detectedLv}"
-                sub.preferredName.startsWith("网盘资源") -> "网盘"
+                sub.preferredName.startsWith(platformCopy("网盘资源", "Tài nguyên đĩa mạng")) && sub.detectedLv != null -> platformCopy("网盘 Lv${sub.detectedLv}", "Kho đám mây Lv${sub.detectedLv}")
+                sub.preferredName.startsWith(platformCopy("网盘资源", "Tài nguyên đĩa mạng")) -> platformCopy("网盘", "Kho đám mây")
                 sub.detectedLv != null -> "Lv${sub.detectedLv}"
                 else -> sub.preferredName.substringAfter(",", sub.preferredName).trim()
             }
@@ -1412,20 +1413,20 @@ object LinuxDoRepository {
         if (!hasToken && !hasApiKeyHeader && UserApiKeyAuthManager.currentUser != null) {
             LinDoDiagnosticLogger.warn(DiagnosticCategory.AUTH, "WriteSession",
                 "local=true sent=false reason=browser_session_missing hasT=false hasApiKeyHeader=false")
-            throw ApiMutationException("浏览器登录状态已丢失，本次操作未发送。请重新登录后重试")
+            throw ApiMutationException(platformCopy("浏览器登录状态已丢失，本次操作未发送。请重新登录后重试", "Trạng thái đăng nhập trình duyệt đã mất, thao tác này chưa được gửi. Hãy đăng nhập lại rồi thử lại"))
         }
     }
 
     internal fun requireConfirmedWriteSession() {
         if (hasAccountMismatch()) {
-            throw ApiMutationException("当前登录账号与本地账号不一致，本次操作未发送。请在账号管理中重新登录")
+            throw ApiMutationException(platformCopy("当前登录账号与本地账号不一致，本次操作未发送。请在账号管理中重新登录", "Tài khoản đăng nhập hiện tại không khớp với tài khoản trên máy, thao tác này chưa được gửi. Hãy đăng nhập lại trong quản lý tài khoản"))
         }
         if (isBrowserSessionPending()) {
             scheduleAuthVerificationIfNeeded()
-            throw ApiMutationException("正在核实登录状态，本次操作未发送，请稍后重试")
+            throw ApiMutationException(platformCopy("正在核实登录状态，本次操作未发送，请稍后重试", "Đang xác minh trạng thái đăng nhập, thao tác này chưa được gửi, vui lòng thử lại sau"))
         }
         if (NetworkRecoveryPolicy.enabled && uncertainSession.get()?.active() == true) {
-            throw ApiMutationException("登录状态暂时无法确认，本次操作未发送。请检查登录状态后重试")
+            throw ApiMutationException(platformCopy("登录状态暂时无法确认，本次操作未发送。请检查登录状态后重试", "Tạm thời chưa xác nhận được trạng thái đăng nhập, thao tác này chưa được gửi. Hãy kiểm tra trạng thái đăng nhập rồi thử lại"))
         }
     }
     private val inFlightForegroundApiCount = java.util.concurrent.atomic.AtomicInteger(0)
@@ -1908,7 +1909,7 @@ object LinuxDoRepository {
         remainingMillis = { (rateLimitedUntilMs.get() - System.currentTimeMillis()).coerceAtLeast(0L) },
         interruptedResponse = {
             if (NetworkRecoveryPolicy.enabled && (isChallengeCooldownActive() || NetworkRecoveryPolicy.verifying))
-                403 to "${CF_MITIGATED_CHALLENGE_PREFIX}<html>需要完成站点验证</html>"
+                403 to platformCopy("${CF_MITIGATED_CHALLENGE_PREFIX}<html>需要完成站点验证</html>", "${CF_MITIGATED_CHALLENGE_PREFIX}<html>Yêu cầu xác minh trang web</html>")
             else null
         }
     )
@@ -2371,7 +2372,7 @@ object LinuxDoRepository {
         return body == "${CF_MITIGATED_CHALLENGE_PREFIX}cooldown" ||
             body == "${CF_MITIGATED_CHALLENGE_PREFIX}verifying" ||
             body.contains("\"localCooldown\":true") ||
-            body.removePrefix(CF_MITIGATED_CHALLENGE_PREFIX).trim() == "<html>需要完成站点验证</html>"
+            body.removePrefix(CF_MITIGATED_CHALLENGE_PREFIX).trim() == platformCopy("<html>需要完成站点验证</html>", "<html>Yêu cầu xác minh trang web</html>")
     }
 
     internal fun isChallengeCooldownActive(): Boolean =
@@ -2501,7 +2502,7 @@ object LinuxDoRepository {
     ): Pair<Int, String>? = AccountSessionGate.read {
         if (!do_.linux.lindo.core.NativeLindoCoreBridge.loaded && !explicitAuthExchange) {
             return@read if (preserveFailure) {
-                0 to "[BRIDGE_DIAG:native_unavailable] 原生核心库未加载，请重启应用后重试"
+                0 to platformCopy("[BRIDGE_DIAG:native_unavailable] 原生核心库未加载，请重启应用后重试", "[BRIDGE_DIAG:native_unavailable] Thư viện lõi gốc chưa được tải, vui lòng khởi động lại ứng dụng và thử lại")
             } else {
                 null
             }
@@ -2560,7 +2561,7 @@ object LinuxDoRepository {
     ): Pair<Int, String>? = withContext(Dispatchers.IO) {
         if (!do_.linux.lindo.core.NativeLindoCoreBridge.loaded && !explicitAuthExchange) {
             return@withContext if (preserveFailure) {
-                0 to "[BRIDGE_DIAG:native_unavailable] 原生核心库未加载，请重启应用后重试"
+                0 to platformCopy("[BRIDGE_DIAG:native_unavailable] 原生核心库未加载，请重启应用后重试", "[BRIDGE_DIAG:native_unavailable] Thư viện lõi gốc chưa được tải, vui lòng khởi động lại ứng dụng và thử lại")
             } else {
                 null
             }
@@ -2896,7 +2897,7 @@ object LinuxDoRepository {
                         // each blocked operation without counting the same HTTP failure twice.
                         LinDoDiagnosticLogger.info(
                             DiagnosticCategory.NETWORK, "SharedCsrf",
-                            "会话凭证预请求失败，未发出操作",
+                            platformCopy("会话凭证预请求失败，未发出操作", "Yêu cầu chuẩn bị thông tin phiên thất bại, chưa gửi thao tác"),
                             "operation=$method ${LinDoDiagnosticLogger.normalizePathForTelemetry(url)} " +
                                 "sharedStatus=${result?.first ?: 0} ${diagSink.formatCompactMeta()}"
                         )
@@ -5155,9 +5156,9 @@ object LinuxDoRepository {
                 if (f.code == "pre_send_abort") {
                     val tag = f.rawError?.trim().orEmpty()
                     throw when (tag) {
-                        "reply_session_sync_timeout" -> ApiMutationException("本地登录会话仍在同步，回复尚未发送，草稿已保留")
-                        "silent_blocked_during_verify" -> ApiMutationException("正在进行站点验证，内容尚未发送，草稿已保留")
-                        else -> ApiMutationException("网络超时，内容尚未发送（草稿已保留），请直接重试")
+                        "reply_session_sync_timeout" -> ApiMutationException(platformCopy("本地登录会话仍在同步，回复尚未发送，草稿已保留", "Phiên đăng nhập trên máy vẫn đang đồng bộ, trả lời chưa được gửi, bản nháp đã được giữ"))
+                        "silent_blocked_during_verify" -> ApiMutationException(platformCopy("正在进行站点验证，内容尚未发送，草稿已保留", "Đang xác minh trang, nội dung chưa được gửi, bản nháp đã được giữ"))
+                        else -> ApiMutationException(platformCopy("网络超时，内容尚未发送（草稿已保留），请直接重试", "Mạng quá thời gian, nội dung chưa được gửi (bản nháp được giữ), hãy thử lại"))
                     }
                 }
                 if (f.code == "unconfirmed" || f.code == "stale_session") {
@@ -5217,9 +5218,9 @@ object LinuxDoRepository {
                 if (f.code == "pre_send_abort") {
                     val tag = f.rawError?.trim().orEmpty()
                     throw when (tag) {
-                        "reply_session_sync_timeout" -> ApiMutationException("本地登录会话仍在同步，修改尚未发送，内容已保留")
-                        "silent_blocked_during_verify" -> ApiMutationException("正在进行站点验证，修改尚未发送，内容已保留")
-                        else -> ApiMutationException("网络超时，修改尚未发送（内容已保留），请直接重试")
+                        "reply_session_sync_timeout" -> ApiMutationException(platformCopy("本地登录会话仍在同步，修改尚未发送，内容已保留", "Phiên đăng nhập cục bộ vẫn đang đồng bộ hóa, các sửa đổi chưa được gửi và nội dung vẫn được giữ nguyên"))
+                        "silent_blocked_during_verify" -> ApiMutationException(platformCopy("正在进行站点验证，修改尚未发送，内容已保留", "Đang xác minh trang web, sửa đổi chưa được gửi, nội dung được bảo lưu"))
+                        else -> ApiMutationException(platformCopy("网络超时，修改尚未发送（内容已保留），请直接重试", "Mạng đã hết thời gian chờ và nội dung sửa đổi vẫn chưa được gửi (nội dung vẫn được giữ lại). Vui lòng thử lại trực tiếp."))
                     }
                 }
                 if (f.code == "unconfirmed" || f.code == "stale_session") {
@@ -5349,7 +5350,7 @@ object LinuxDoRepository {
             return@read Result.failure(
                 LindoDiscourseClient.DiscourseCallFailure(
                     code = "app_paused",
-                    messageZh = "应用处于后台，已暂停非关键请求",
+                    messageZh = platformCopy("应用处于后台，已暂停非关键请求", "Ứng dụng chạy ở chế độ nền, các yêu cầu không quan trọng đã bị tạm dừng"),
                     status = 0,
                     retryable = true,
                     isChallenge = false,
@@ -5371,7 +5372,7 @@ object LinuxDoRepository {
                 return@read Result.failure(
                     LindoDiscourseClient.DiscourseCallFailure(
                         code = "local_cooldown",
-                        messageZh = "站点正在限流检查，请稍后重试",
+                        messageZh = platformCopy("站点正在限流检查，请稍后重试", "Trang web đang kiểm tra điều tiết, vui lòng thử lại sau."),
                         status = 429,
                         retryable = false,
                         isChallenge = false,
@@ -5394,7 +5395,7 @@ object LinuxDoRepository {
                 return@read Result.failure(
                     LindoDiscourseClient.DiscourseCallFailure(
                         code = "stale_session",
-                        messageZh = "账号已切换，操作结果暂未确认，请先刷新查看是否已生效",
+                        messageZh = platformCopy("账号已切换，操作结果暂未确认，请先刷新查看是否已生效", "Tài khoản đã được chuyển đổi và kết quả hoạt động vẫn chưa được xác nhận. Hãy làm mới trước để xem nó có hiệu lực hay không."),
                         status = 0,
                         retryable = false,
                         isChallenge = false,
@@ -5413,7 +5414,7 @@ object LinuxDoRepository {
             Result.failure(
                 LindoDiscourseClient.DiscourseCallFailure(
                     code = "mutation_blocked",
-                    messageZh = mutErr.message?.takeIf { it.isNotBlank() } ?: "操作被阻止，请重试",
+                    messageZh = mutErr.message?.takeIf { it.isNotBlank() } ?: platformCopy("操作被阻止，请重试", "Thao tác bị chặn, vui lòng thử lại"),
                     status = 0,
                     retryable = false,
                     isChallenge = false,
@@ -5458,7 +5459,7 @@ object LinuxDoRepository {
         return when {
             f.status == 403 -> {
                 val forbiddenMsg = if (!UserApiKeyAuthManager.isAuthorized()) {
-                    "该内容需要登录后查看"
+                    platformCopy("该内容需要登录后查看", "Nội dung này yêu cầu đăng nhập để xem")
                 } else {
                     f.messageZh
                 }
@@ -5538,7 +5539,7 @@ object LinuxDoRepository {
                 if (f != null && (f.isChallenge || f.isUnauthenticated || f.status == 0)) {
                     throw discourseFailureToApiReadException(f)
                 }
-                throw ApiMutationException(f?.messageZh?.ifBlank { "更新话题失败" } ?: (err.message ?: "更新话题失败"))
+                throw ApiMutationException(f?.messageZh?.ifBlank { platformCopy("更新话题失败", "Không thể cập nhật chủ đề") } ?: (err.message ?: platformCopy("更新话题失败", "Không thể cập nhật chủ đề")))
             }
         )
     }
@@ -5835,7 +5836,7 @@ object LinuxDoRepository {
                 if (f?.status == 429 && f.isChallenge) f.rateLimitedMs?.takeIf { it > 0L }?.let { noteRateLimitHit(it) }
                 val msg = when {
                     f?.isChallenge == true && f.status != 429 -> LinDoNetworkCopy.SITE_VERIFICATION_REQUIRED.text
-                    else -> f?.messageZh?.ifBlank { "归档私信失败" } ?: (err.message ?: "归档私信失败")
+                    else -> f?.messageZh?.ifBlank { platformCopy("归档私信失败", "Không thể lưu trữ tin nhắn riêng") } ?: (err.message ?: platformCopy("归档私信失败", "Không thể lưu trữ tin nhắn riêng"))
                 }
                 throw ApiMutationException(msg)
             }
@@ -5843,7 +5844,7 @@ object LinuxDoRepository {
     }
 
     internal val consolidatedCountExtractRegex = Regex(
-        """^(\d+)\s*(?:个|条|位|次)?\s*(?:新)?(?:回复|消息|用户|人|发言|赞|replies|users|messages|notifications).*$""",
+        ""platformCopy("^(\d+)\s*(?:个|条|位|次)?\s*(?:新)?(?:回复|消息|用户|人|发言|赞|replies|users|messages|notifications).*$", "^(\\d+)\\s*(?: Piece|article|bit|time)?\\s*(?:new)?(?:reply|message|user|person|speak|like|replies|users|messages|thông báo).*$")"",
         RegexOption.IGNORE_CASE
     )
 
@@ -6033,37 +6034,37 @@ object LinuxDoRepository {
         var confirmedChannelId: Int? = null
         fun ensureSameSender() {
             if (generation != UserApiKeyAuthManager.sessionGeneration || owner != diagnosticSender()) {
-                throw DiagnosticSendException("已导出，账号已切换")
+                throw DiagnosticSendException(platformCopy("已导出，账号已切换", "Đã xuất, tài khoản đã thay đổi"))
             }
         }
         fun classifyFailure(error: Throwable, duringMessagePost: Boolean): DiagnosticSendException {
             if (error is DiagnosticSendException) return error
             if (generation != UserApiKeyAuthManager.sessionGeneration || owner != diagnosticSender()) {
-                return DiagnosticSendException("已导出，账号已切换", error)
+                return DiagnosticSendException(platformCopy("已导出，账号已切换", "Đã xuất, tài khoản đã thay đổi"), error)
             }
             if (error is ApiReadException) {
                 return when (error.kind) {
-                    ApiFailureKind.Authentication -> DiagnosticSendException("已导出，账号已切换", error)
-                    ApiFailureKind.Verification -> DiagnosticSendException("已导出，需完成站点验证后再发送", error)
+                    ApiFailureKind.Authentication -> DiagnosticSendException(platformCopy("已导出，账号已切换", "Đã xuất, tài khoản đã thay đổi"), error)
+                    ApiFailureKind.Verification -> DiagnosticSendException(platformCopy("已导出，需完成站点验证后再发送", "Đã xuất, cần hoàn tất xác minh trang rồi mới gửi"), error)
                     ApiFailureKind.RateLimited -> DiagnosticSendException(
-                        if (error.isChallenge429) "已导出，需完成站点验证后再发送" else "已导出，请求较频繁，未发送",
+                        if (error.isChallenge429) platformCopy("已导出，需完成站点验证后再发送", "Đã xuất, cần hoàn tất xác minh trang rồi mới gửi") else platformCopy("已导出，请求较频繁，未发送", "Đã xuất, yêu cầu quá dày nên chưa gửi"),
                         error
                     )
-                    ApiFailureKind.PermissionDenied -> DiagnosticSendException("已导出，未发送", error)
+                    ApiFailureKind.PermissionDenied -> DiagnosticSendException(platformCopy("已导出，未发送", "Đã xuất, chưa gửi"), error)
                     ApiFailureKind.Connection, ApiFailureKind.Server, ApiFailureKind.InvalidPayload ->
                         DiagnosticSendException(
-                            if (duringMessagePost) "已导出，发送未确认，请查看聊天" else "已导出，未发送",
+                            if (duringMessagePost) platformCopy("已导出，发送未确认，请查看聊天", "Đã xuất, chưa xác nhận đã gửi, hãy xem trò chuyện") else platformCopy("已导出，未发送", "Đã xuất, chưa gửi"),
                             error
                         )
                 }
             }
             if (error is ApiMutationException) {
                 val msg = error.message.orEmpty()
-                val notice = if (msg.contains("登录")) "已导出，登录状态异常，请重新登录后再发送" else "已导出，未发送"
+                val notice = if (msg.contains(platformCopy("登录", "Đăng nhập"))) platformCopy("已导出，登录状态异常，请重新登录后再发送", "Đã xuất, phiên đăng nhập bất thường, hãy đăng nhập lại rồi gửi") else platformCopy("已导出，未发送", "Đã xuất, chưa gửi")
                 return DiagnosticSendException(notice, error)
             }
             return DiagnosticSendException(
-                if (duringMessagePost) "已导出，发送未确认，请查看聊天" else "已导出，未发送",
+                if (duringMessagePost) platformCopy("已导出，发送未确认，请查看聊天", "Đã xuất, chưa xác nhận đã gửi, hãy xem trò chuyện") else platformCopy("已导出，未发送", "Đã xuất, chưa gửi"),
                 error
             )
         }
@@ -6082,7 +6083,7 @@ object LinuxDoRepository {
                     }
                     throw discourseFailureToApiReadException(err)
                 } as? JsonObject
-                    ?: throw DiagnosticSendException("已导出，未发送")
+                    ?: throw DiagnosticSendException(platformCopy("已导出，未发送", "Đã xuất, chưa gửi"))
                 val channel = openObj["channel"] as? JsonObject
                 val id = channel?.get("id")?.jsonPrimitive?.intOrNull
                 val chat = channel?.get("chatable") as? JsonObject
@@ -6093,13 +6094,13 @@ object LinuxDoRepository {
                     chat?.get("group") != JsonPrimitive(false) ||
                     !peer?.get("username")?.jsonPrimitive?.contentOrNull.equals(author, ignoreCase = true)
                 ) {
-                    throw DiagnosticSendException("已导出，未发送")
+                    throw DiagnosticSendException(platformCopy("已导出，未发送", "Đã xuất, chưa gửi"))
                 }
                 ensureSameSender()
                 val file = uploadChatFile(owner, id, fileName.removeSuffix(".log") + ".txt", "text/plain", report.encodeToByteArray())
                 ensureSameSender()
                 messageDispatched = true
-                sendChatMessage(owner, id, "Lindo 诊断日志", uploadId = file.id)
+                sendChatMessage(owner, id, platformCopy("Lindo 诊断日志", "Nhật ký chẩn đoán Lindo"), uploadId = file.id)
                 confirmedChannelId = id
                 id
             }
@@ -6114,7 +6115,7 @@ object LinuxDoRepository {
 
     internal suspend fun uploadChatFile(owner: String, channel: Int, name: String, mime: String, bytes: ByteArray) =
         chatRequest(owner, channel) {
-            require(bytes.isNotEmpty()) { "无法上传空文件" }
+            require(bytes.isNotEmpty()) { platformCopy("无法上传空文件", "Không thể tải lên tệp rỗng") }
             val uploaded = uploadMediaToLinuxDo(name, mime, bytes, uploadType = "chat-composer")
             uploaded?.let {
                 chatAttachment(
@@ -6125,7 +6126,7 @@ object LinuxDoRepository {
                     height = it.height,
                     isImageHint = it.isImage
                 )
-            } ?: error("未取得有效的附件信息，请检查后重新选择")
+            } ?: error(platformCopy("未取得有效的附件信息，请检查后重新选择", "Không lấy được thông tin tệp đính kèm hợp lệ, hãy kiểm tra rồi chọn lại"))
         }
 
     internal suspend fun chatTemplates(owner: String, channel: Int) = chatRequest(owner, channel) {
@@ -6156,9 +6157,9 @@ object LinuxDoRepository {
             }
             throw discourseFailureToApiReadException(err)
         } as? JsonObject
-            ?: throw ApiReadException(ApiFailureKind.InvalidPayload, customMessage = "未确认发送结果，请先刷新核对")
+            ?: throw ApiReadException(ApiFailureKind.InvalidPayload, customMessage = platformCopy("未确认发送结果，请先刷新核对", "Chưa xác nhận kết quả gửi, hãy làm mới để kiểm tra"))
         obj["messageId"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L }
-            ?: throw ApiReadException(ApiFailureKind.InvalidPayload, customMessage = "未确认发送结果，请先刷新核对")
+            ?: throw ApiReadException(ApiFailureKind.InvalidPayload, customMessage = platformCopy("未确认发送结果，请先刷新核对", "Chưa xác nhận kết quả gửi, hãy làm mới để kiểm tra"))
     }
 
     internal suspend fun markChatRead(owner: String, channel: Int, id: Long) = chatRequest(owner, channel) {
