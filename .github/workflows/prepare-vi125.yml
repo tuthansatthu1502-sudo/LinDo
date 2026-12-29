@@ -1,0 +1,30 @@
+name: Prepare LinDo Android VI 1.2.5
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci/prepare-vi125]
+permissions:
+  contents: read
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Inspect pinned upstream and Vietnamese overlay
+        env:
+          UPSTREAM: caac8c3be3e8211245deb1bc8ae321239e9495ba
+          OVERLAY: 807d76a801b26e93da3783d34c70c7c04973ebe9
+          VERIFIED_VI: 1357cf0a264a842db59b1e3b2c846b2c8992368d
+          TARGET_BASE: b6257435de5bd89236a5610e18818a875a69e44f
+        run: |
+          git fetch --no-tags https://github.com/lucaslus/LinDo.git refs/tags/v1.2.5
+          test "$(git rev-parse FETCH_HEAD^{commit})" = "$UPSTREAM"
+          git merge-base --is-ancestor "$OVERLAY" HEAD
+          git fetch --no-tags origin refs/tags/v1.1.76-vi.1
+          test "$(git rev-parse FETCH_HEAD^{commit})" = "$VERIFIED_VI"
+          git merge-base --is-ancestor "$TARGET_BASE" "$VERIFIED_VI"
+          git grep -nE '(FeedTranslateButton|ReaderTranslateButton|TranslationLanguagePicker)\(' "$VERIFIED_VI" -- composeApp/src/commonMain
+          git merge-tree --write-tree HEAD "$UPSTREAM"
