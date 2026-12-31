@@ -1,0 +1,37 @@
+name: Verify and export LinDo VI 1.2.7 patch
+on:
+  push:
+    branches: [ci/prepare-vi127]
+    paths: [.github/workflows/prepare127.yml]
+permissions:
+  contents: read
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ec74637ec0a45a05d32c21459311bd5b935e9455
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          base=de2cb62eee389b005a83ca4d30207f0954f73586
+          git merge-base --is-ancestor $base HEAD
+          ui=composeApp/src/commonMain/kotlin/do_/linux/lindo/ui
+          grep -F 'FeedTranslateButton(' $ui/home/HomeFeedComponents.kt
+          grep -F 'title = translatedTitle ?: topic.title' $ui/home/HomeFeedComponents.kt
+          grep -F 'ReaderTranslateButton(' $ui/reader/TopicReaderComponents.kt
+          grep -F 'translatedHtml = translatedHtmlByPost[post.id]' $ui/reader/TopicReaderComponents.kt
+          grep -F 'cookedHtml = translatedHtml ?: post.cookedHtml' $ui/reader/PostFloorComponents.kt
+          grep -F 'TranslationLanguagePicker()' $ui/profile/ProfileScreen.kt
+          git grep -nE 'fun (Modifier.floatingGlass|LinDoScaledPopupContent|LinDoSettingRow)' -- $ui
+          git diff --binary $base HEAD -- composeApp/src > lindo-1.2.7-vi-translation.patch
+          git apply --reverse --check lindo-1.2.7-vi-translation.patch
+          git checkout --detach $base
+          git apply --check lindo-1.2.7-vi-translation.patch
+          sha256sum *.patch
+      - uses: actions/upload-artifact@v4
+        with:
+          name: translation-patch
+          path: lindo-1.2.7-vi-translation.patch
