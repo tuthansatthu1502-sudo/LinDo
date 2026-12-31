@@ -1,37 +1,30 @@
-name: Verify and export LinDo VI 1.2.7 patch
+name: Publish LinDo Android VI 127
 on:
   push:
     branches: [ci/prepare-vi127]
     paths: [.github/workflows/prepare127.yml]
 permissions:
-  contents: read
+  actions: read
+  contents: write
 jobs:
-  patch:
+  publish:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: 9ebf0845c64011b581936697afa9a78773e6ee4f
-          fetch-depth: 0
-          persist-credentials: false
-      - run: |
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
           set -euo pipefail
-          base=de2cb62eee389b005a83ca4d30207f0954f73586
-          git merge-base --is-ancestor $base HEAD
-          ui=composeApp/src/commonMain/kotlin/do_/linux/lindo/ui
-          grep -F 'FeedTranslateButton(' $ui/home/HomeFeedComponents.kt
-          grep -F 'title = translatedTitle ?: topic.title' $ui/home/HomeFeedComponents.kt
-          grep -F 'ReaderTranslateButton(' $ui/reader/TopicReaderComponents.kt
-          grep -F 'translatedHtml = translatedHtmlByPost[post.id]' $ui/reader/TopicReaderComponents.kt
-          grep -F 'cookedHtml = translatedHtml ?: post.cookedHtml' $ui/reader/PostFloorComponents.kt
-          grep -F 'TranslationLanguagePicker()' $ui/profile/ProfileScreen.kt
-          git grep -nE 'fun (Modifier.floatingGlass|LinDoScaledPopupContent|LinDoSettingRow)' -- $ui
-          git diff --binary $base HEAD -- composeApp/src > lindo-1.2.7-vi-translation.patch
-          git apply --reverse --check lindo-1.2.7-vi-translation.patch
-          git checkout --detach $base
-          git apply --check lindo-1.2.7-vi-translation.patch
-          sha256sum *.patch
-      - uses: actions/upload-artifact@v4
-        with:
-          name: translation-patch
-          path: lindo-1.2.7-vi-translation.patch
+          gh run download 53024752412 -n LinDo-vi
+          gh run download 53024769164 -n translation-patch
+          mv composeApp-release.apk LinDo-1.2.7-build269-arm64-VI.apk
+          sha256sum -c <<'SUMS'
+          e9000fc4863307f14344c74666e513f5ef220881b1291145d55b84e472a7bdf8  LinDo-1.2.7-build269-arm64-VI.apk
+          9116533d4b7e6d91ae24022d925b8ccc8d2df5f35c32070453690f8a2397fe90  lindo-1.2.7-vi-translation.patch
+          SUMS
+          unzip -tq LinDo-1.2.7-build269-arm64-VI.apk
+          aapt=$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)
+          "$aapt" dump badging LinDo-1.2.7-build269-arm64-VI.apk > info
+          grep -F "package: name='do_.linux.lindo' versionCode='269' versionName='1.2.7'" info
+          grep -F "native-code: 'arm64-v8a'" info
+          gh release create v1.2.7-vi.1 LinDo-1.2.7-build269-arm64-VI.apk lindo-1.2.7-vi-translation.patch --target 9ebf0845c64011b581936697afa9a78773e6ee4f --title 'LinDo 1.2.7 (build 269) tiếng Việt' --notes 'Android ARM64. Giữ khóa ký VI. Nút dịch trên trang chủ và trang đọc; chọn ngôn ngữ trong hồ sơ. Kèm patch Việt hóa so với v1.2.7. Đạt 18/18 kiểm thử dịch và cập nhật, kiểm tra bytecode và chữ ký. Chưa thử trên điện thoại thật. https://github.com/tuthansatthu1502-sudo/LinDo/actions/runs/53024752412'
