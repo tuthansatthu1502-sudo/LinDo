@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ec74637ec0a45a05d32c21459311bd5b935e9455
+          ref: 9ebf0845c64011b581936697afa9a78773e6ee4f
           fetch-depth: 0
           persist-credentials: false
       - run: |
