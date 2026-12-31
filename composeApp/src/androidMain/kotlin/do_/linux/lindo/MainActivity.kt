@@ -1,4 +1,5 @@
 package do_.linux.lindo
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.login.*
 import do_.linux.lindo.webview.*
@@ -665,7 +666,7 @@ class MainActivity : ComponentActivity() {
                 if (decoded != null) {
                     callback(Result.success(decoded))
                 } else {
-                    callback(Result.failure(IllegalStateException("未能从图片中识别到有效二维码")))
+                    callback(Result.failure(IllegalStateException(platformCopy("未能从图片中识别到有效二维码", "Không thể xác định được mã QR hợp lệ từ hình ảnh."))))
                 }
             }
         }
@@ -837,7 +838,7 @@ class MainActivity : ComponentActivity() {
             activityScope.launch {
                 val valid = withContext(Dispatchers.IO) { runCatching { AppUpdateManager.cachedFileMatches(pendingApk, expected) }.getOrDefault(false) }
                 if (valid) runCatching { launchApkViewInstaller(pendingApk) }
-                else android.widget.Toast.makeText(applicationContext, "安装包校验失败，请重新下载", android.widget.Toast.LENGTH_LONG).show()
+                else android.widget.Toast.makeText(applicationContext, platformCopy("安装包校验失败，请重新下载", "Việc xác minh gói cài đặt không thành công, vui lòng tải xuống lại."), android.widget.Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -917,21 +918,21 @@ class MainActivity : ComponentActivity() {
                 false
             }
         }
-        if (!launched) return Result.failure(IllegalStateException("无法打开系统文件保存选择器"))
+        if (!launched) return Result.failure(IllegalStateException(platformCopy("无法打开系统文件保存选择器", "Không thể mở bộ chọn lưu tệp hệ thống")))
         val targetUri = try {
             withTimeoutOrNull(120_000L) { deferred.await() }
         } finally {
             if (pendingSafImageSaveDeferred === deferred) {
                 pendingSafImageSaveDeferred = null
             }
-        } ?: return Result.failure(IllegalStateException("已取消保存图片"))
+        } ?: return Result.failure(IllegalStateException(platformCopy("已取消保存图片", "Đã hủy lưu hình ảnh")))
         return withContext(Dispatchers.IO) {
             runCatching {
                 contentResolver.openOutputStream(targetUri, "wt")?.use { out ->
                     out.write(bytes)
                     out.flush()
-                } ?: error("无法写入所选位置")
-                "已保存图片到所选位置"
+                } ?: error(platformCopy("无法写入所选位置", "Không thể ghi vào vị trí đã chọn"))
+                platformCopy("已保存图片到所选位置", "Đã lưu hình ảnh vào vị trí đã chọn")
             }
         }
     }
@@ -997,9 +998,9 @@ class MainActivity : ComponentActivity() {
             }
             withContext(Dispatchers.Main) {
                 if (writeResult.isSuccess) {
-                    cb(true, "已导出 Markdown 文档")
+                    cb(true, platformCopy("已导出 Markdown 文档", "Đã xuất tài liệu Markdown"))
                 } else {
-                    cb(false, "导出失败：${writeResult.exceptionOrNull()?.message ?: "写入异常"}")
+                    cb(false, platformCopy("导出失败：${writeResult.exceptionOrNull()?.message ?: ", "Xuất không thành công: ${writeResult.ExceptionOrNull()?.message?:")写入异常"}")
                 }
             }
         }
@@ -1135,11 +1136,11 @@ class MainActivity : ComponentActivity() {
                 if (item != null) picked += item
             }
             val notices = buildList {
-                if (truncatedCount > 0) add("单次最多选择 $maxFileCount 个文件，已略过 $truncatedCount 个")
-                if (oversizeCount > 0) add("有 $oversizeCount 个文件超过 20MB 限制已跳过")
-                if (batchLimitSkippedCount > 0) add("已达单批 36MB 内存上限，已跳过 $batchLimitSkippedCount 个文件")
-                if (oomOccurred) add("可用内存不足，已停止加载剩余图片")
-                if (failedCount > 0) add("有 $failedCount 个文件读取失败")
+                if (truncatedCount > 0) add(platformCopy("单次最多选择 $maxFileCount 个文件，已略过 $truncatedCount 个", "Có thể chọn tối đa các tệp $maxFileCount cùng một lúc và các tệp $truncatedCount đã bị bỏ qua."))
+                if (oversizeCount > 0) add(platformCopy("有 $oversizeCount 个文件超过 20MB 限制已跳过", "$oversizeCount các tệp vượt quá giới hạn 20MB đã bị bỏ qua"))
+                if (batchLimitSkippedCount > 0) add(platformCopy("已达单批 36MB 内存上限，已跳过 $batchLimitSkippedCount 个文件", "Đã đạt đến giới hạn bộ nhớ lô đơn là 36 MB, các tệp $batchLimitSkippedCount bị bỏ qua"))
+                if (oomOccurred) add(platformCopy("可用内存不足，已停止加载剩余图片", "Không đủ bộ nhớ khả dụng, đã ngừng tải các hình ảnh còn lại"))
+                if (failedCount > 0) add(platformCopy("有 $failedCount 个文件读取失败", "$failedCount không đọc được tệp"))
             }
             withContext(Dispatchers.Main) {
                 if (picked.isNotEmpty()) {
@@ -1152,7 +1153,7 @@ class MainActivity : ComponentActivity() {
                         ).show()
                     }
                 } else {
-                    val emptyMsg = notices.joinToString("；").ifBlank { "所选文件无法读取或超过 20MB 限制" }
+                    val emptyMsg = notices.joinToString("；").ifBlank { platformCopy("所选文件无法读取或超过 20MB 限制", "Không thể đọc được tệp đã chọn hoặc vượt quá giới hạn 20MB") }
                     android.widget.Toast.makeText(
                         this@MainActivity,
                         emptyMsg,
@@ -1564,9 +1565,9 @@ class MainActivity : ComponentActivity() {
                     pendingApkInstall = null
                     val exported = saveApkToSystemDownloads(apkFile)
                     if (exported) {
-                        error("当前旧版测试包签名不一致，无法直接覆盖。新安装包已保存至系统「下载」目录，请先卸载旧版再安装（后续版本均可直接升级）")
+                        error(platformCopy("当前旧版测试包签名不一致，无法直接覆盖。新安装包已保存至系统「下载」目录，请先卸载旧版再安装（后续版本均可直接升级）", "Chữ ký của phiên bản cũ hiện tại của gói thử nghiệm không nhất quán và không thể ghi đè trực tiếp. Gói cài đặt mới đã được lưu vào thư mục \"Tải xuống\" của hệ thống. Vui lòng gỡ cài đặt phiên bản cũ trước khi cài đặt (các phiên bản tiếp theo có thể được nâng cấp trực tiếp)"))
                     } else {
-                        error("当前旧版测试包签名不一致，请先卸载旧版后再下载安装新版本（后续版本均可直接升级）")
+                        error(platformCopy("当前旧版测试包签名不一致，请先卸载旧版后再下载安装新版本（后续版本均可直接升级）", "Chữ ký của phiên bản cũ hiện tại của gói thử nghiệm không nhất quán. Vui lòng gỡ cài đặt phiên bản cũ trước rồi tải xuống và cài đặt phiên bản mới (các phiên bản tiếp theo có thể được nâng cấp trực tiếp)"))
                     }
                 }
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
@@ -1576,7 +1577,7 @@ class MainActivity : ComponentActivity() {
                     runOnUiThread {
                         android.widget.Toast.makeText(
                             applicationContext,
-                            "请先允许安装未知应用，授权后将自动继续升级",
+                            platformCopy("请先允许安装未知应用，授权后将自动继续升级", "Vui lòng cho phép cài đặt các ứng dụng không xác định trước. Sau khi ủy quyền, việc nâng cấp sẽ tự động tiếp tục."),
                             android.widget.Toast.LENGTH_LONG
                         ).show()
                         val settingsIntent = Intent(
@@ -1743,7 +1744,7 @@ class MainActivity : ComponentActivity() {
                 runCatching { topicMarkdownExportLauncher.launch(createIntent) }.onFailure { err ->
                     pendingTopicMarkdownExportContent = null
                     pendingTopicMarkdownExportCallback = null
-                    onResult(false, "无法打开系统保存对话框：${err.message ?: "未知错误"}")
+                    onResult(false, platformCopy("无法打开系统保存对话框：${err.message ?: ", "Không thể mở hộp thoại lưu hệ thống: ${err.message ?:")未知错误"}")
                 }
             }
         }
@@ -1762,7 +1763,7 @@ class MainActivity : ComponentActivity() {
             pendingQrImageCallback = onResult
             runCatching { qrImagePickerLauncher.launch("image/*") }.onFailure { err ->
                 pendingQrImageCallback = null
-                onResult(Result.failure(IllegalStateException(err.message ?: "无法打开相册")))
+                onResult(Result.failure(IllegalStateException(err.message ?: platformCopy("无法打开相册", "Không mở được album ảnh"))))
             }
         }
 
@@ -1907,7 +1908,7 @@ class MainActivity : ComponentActivity() {
                     if (!isFinishing && !isDestroyed) {
                         android.widget.Toast.makeText(
                             applicationContext,
-                            "核心网络组件未就绪，请稍后重试",
+                            platformCopy("核心网络组件未就绪，请稍后重试", "Các thành phần mạng lõi chưa sẵn sàng, vui lòng thử lại sau"),
                             android.widget.Toast.LENGTH_SHORT
                         ).show()
                     }
@@ -4110,7 +4111,7 @@ class MainActivity : ComponentActivity() {
     ) {
         runOnUiThread {
             if (isFinishing || isDestroyed) {
-                onResult(false, "页面已关闭，无法调起打印")
+                onResult(false, platformCopy("页面已关闭，无法调起打印", "Trang đã bị đóng và không thể bắt đầu in"))
                 return@runOnUiThread
             }
             destroyIsolatedTopicPrintWebView()
@@ -4163,7 +4164,7 @@ class MainActivity : ComponentActivity() {
                         dispatched = true
                         val printManager = getSystemService(android.content.Context.PRINT_SERVICE) as? android.print.PrintManager
                         if (printManager == null) {
-                            onResult(false, "系统打印服务不可用")
+                            onResult(false, platformCopy("系统打印服务不可用", "Dịch vụ in hệ thống không khả dụng"))
                             return
                         }
                         runCatching {
@@ -4174,16 +4175,16 @@ class MainActivity : ComponentActivity() {
                                 adapter,
                                 android.print.PrintAttributes.Builder().build()
                             )
-                            onResult(true, "已调起系统打印预览（可另存为 PDF）")
+                            onResult(true, platformCopy("已调起系统打印预览（可另存为 PDF）", "Bản xem trước bản in hệ thống đã được khởi chạy (có thể lưu dưới dạng PDF)"))
                         }.onFailure { err ->
-                            onResult(false, "调起系统打印失败：${err.message ?: "未知错误"}")
+                            onResult(false, platformCopy("调起系统打印失败：${err.message ?: ", "Không thể gọi tính năng in hệ thống: ${err.message?:")未知错误"}")
                         }
                     }
                 }
                 printWebView.loadDataWithBaseURL("about:blank", printHtml, "text/html", "UTF-8", null)
             }.onFailure { err ->
                 destroyIsolatedTopicPrintWebView()
-                onResult(false, "创建打印预览失败：${err.message ?: "未知错误"}")
+                onResult(false, platformCopy("创建打印预览失败：${err.message ?: ", "Không tạo được bản xem trước bản in: ${err.message ?:")未知错误"}")
             }
         }
     }
@@ -4248,7 +4249,7 @@ class MainActivity : ComponentActivity() {
             } else {
                 android.widget.Toast.makeText(
                     this,
-                    "未识别到可直达的 LINUX DO 帖子或页面链接",
+                    platformCopy("未识别到可直达的 LINUX DO 帖子或页面链接", "Không xác định được bài đăng hoặc liên kết trang LINUX DO có thể truy cập được"),
                     android.widget.Toast.LENGTH_SHORT
                 ).show()
             }
@@ -4259,7 +4260,7 @@ class MainActivity : ComponentActivity() {
             dataUri.startsWith("lindo://auth_redirect")
         ) {
             val handled = UserApiKeyAuthManager.handleAuthRedirectUri(dataUri) {
-                android.widget.Toast.makeText(this, "授权返回缺少有效的一次性登录码，请重新授权", android.widget.Toast.LENGTH_LONG).show()
+                android.widget.Toast.makeText(this, platformCopy("授权返回缺少有效的一次性登录码，请重新授权", "Việc trả lại ủy quyền thiếu mã đăng nhập một lần hợp lệ, vui lòng ủy quyền lại."), android.widget.Toast.LENGTH_LONG).show()
             }
             LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "BrowserAuth", "Browser callback processed (accepted=$handled)")
             // 清空 intent.data 防止旋转或重建重复消费一次性 OTP

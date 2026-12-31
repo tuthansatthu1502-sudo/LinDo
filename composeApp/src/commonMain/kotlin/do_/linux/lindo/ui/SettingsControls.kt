@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.auth.*
 import do_.linux.lindo.ui.components.*
@@ -64,7 +65,7 @@ internal fun compactSettingVersionLabel(versionName: String): String {
     if (trimmed.isEmpty()) return ""
     val previewIdx = trimmed.indexOf("-preview.")
     return if (previewIdx > 0) {
-        "v${trimmed.substring(0, previewIdx)} 内测"
+        platformCopy("v${trimmed.substring(0, previewIdx)} 内测", "v${trimmed.substring(0, previewIdx)} thử nghiệm nội bộ")
     } else {
         "v$trimmed"
     }
@@ -95,7 +96,7 @@ internal fun SettingsGroupEntryRow(
                 .heightIn(min = 56.dp)
                 .testTag("settings_group_$groupKey")
                 .pointerHoverIcon(PointerIcon.Hand)
-                .rowClickable(role = Role.Button, onClickLabel = "进入$title") { onClick() }
+                .rowClickable(role = Role.Button, onClickLabel = platformCopy("进入$title", "Nhập $tiêu đề")) { onClick() }
                 .padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -163,9 +164,9 @@ internal fun ExpandableSetting(
     Column(Modifier.fillMaxWidth()) {
         Row(
             rowModifier.fillMaxWidth().heightIn(min = LinDoTokens.SettingRowHeight)
-                .semantics { stateDescription = if (expanded) "已展开" else "已收起" }
+                .semantics { stateDescription = if (expanded) platformCopy("已展开", "Đã mở rộng") else platformCopy("已收起", "Đã thu gọn") }
                 .pointerHoverIcon(PointerIcon.Hand)
-                .rowClickable(role = Role.Button, onClickLabel = if (expanded) "收起" else "展开") { expanded = !expanded }
+                .rowClickable(role = Role.Button, onClickLabel = if (expanded) platformCopy("收起", "Thu gọn") else platformCopy("展开", "Mở rộng")) { expanded = !expanded }
                 .padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -204,9 +205,9 @@ internal fun ExpandableSetting(
                         .pointerHoverIcon(PointerIcon.Hand)
                         .clickable(
                             role = Role.Button,
-                            onClickLabel = if (infoOpen) "收起说明" else "查看说明"
+                            onClickLabel = if (infoOpen) platformCopy("收起说明", "Thu gọn giải thích") else platformCopy("查看说明", "Xem giải thích")
                         ) { infoOpen = !infoOpen }
-                        .semantics { contentDescription = "查看「$title」说明" },
+                        .semantics { contentDescription = platformCopy("查看「$title」说明", "Xem giải thích \\\"$title\\\"") },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -433,9 +434,9 @@ internal fun SettingsToggleRow(
                         .pointerHoverIcon(PointerIcon.Hand)
                         .clickable(
                             role = Role.Button,
-                            onClickLabel = if (infoOpen) "收起说明" else "查看说明"
+                            onClickLabel = if (infoOpen) platformCopy("收起说明", "Thu gọn giải thích") else platformCopy("查看说明", "Xem giải thích")
                         ) { infoOpen = !infoOpen }
-                        .semantics { contentDescription = "查看「$title」说明" },
+                        .semantics { contentDescription = platformCopy("查看「$title」说明", "Xem giải thích \\\"$title\\\"") },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -498,11 +499,11 @@ internal fun SettingsFontSlider(selected: ReaderFontScalePreset, onSelect: (Read
         inactiveTrackColor = palette.hairline)
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("最小", fontSize = 12.sp, color = palette.inkSecondary)
+            Text(platformCopy("最小", "Nhỏ nhất"), fontSize = 12.sp, color = palette.inkSecondary)
             Spacer(Modifier.weight(1f))
             Text(preview.labelCopy.text, fontSize = 13.sp, color = palette.activeChipText)
             Spacer(Modifier.weight(1f))
-            Text("最大", fontSize = 12.sp, color = palette.inkSecondary)
+            Text(platformCopy("最大", "Lớn nhất"), fontSize = 12.sp, color = palette.inkSecondary)
         }
         Slider(
             value = position,
@@ -514,7 +515,7 @@ internal fun SettingsFontSlider(selected: ReaderFontScalePreset, onSelect: (Read
             valueRange = 0f..ReaderFontScalePreset.entries.lastIndex.toFloat(),
             steps = ReaderFontScalePreset.entries.size - 2,
             modifier = Modifier.fillMaxWidth().semantics {
-                contentDescription = "阅读字号滑块"
+                contentDescription = platformCopy("阅读字号滑块", "Thanh chỉnh cỡ chữ")
                 stateDescription = preview.labelCopy.text
                 // Accessibility changes are complete actions, with no pointer-release event.
                 setProgress { requested ->
@@ -533,15 +534,15 @@ internal fun SettingsFontSlider(selected: ReaderFontScalePreset, onSelect: (Read
         )
         // Preview locally while dragging; apply the global scale only when interaction finishes.
         // The surrounding density already includes the selected app scale.
-        Text("恰好的字号，让阅读更舒服。", fontSize = (16 * preview.scale / selected.scale).sp,
+        Text(platformCopy("恰好的字号，让阅读更舒服。", "Chọn cỡ chữ vừa mắt để đọc thoải mái hơn."), fontSize = (16 * preview.scale / selected.scale).sp,
             lineHeight = (24 * preview.scale / selected.scale).sp, color = palette.inkSecondary)
     }
 }
 
 private enum class RouteAction(val label: String) {
-    IDLE("测试连接"), TESTING("测试中"), OK("连接正常"), VERIFY("需要验证"),
-    LIMITED("请求受限"), FAILED("未能连接"), CONFIRM("清除记忆"), CLEARING("清除中"),
-    CLEARED("已清除记忆"), CLEAR_FAILED("清除失败")
+    IDLE(platformCopy("测试连接", "Kiểm tra kết nối")), TESTING(platformCopy("测试中", "Đang kiểm tra")), OK(platformCopy("连接正常", "Kết nối ổn")), VERIFY(platformCopy("需要验证", "Cần xác minh")),
+    LIMITED(platformCopy("请求受限", "Yêu cầu bị giới hạn")), FAILED(platformCopy("未能连接", "Không kết nối được")), CONFIRM(platformCopy("清除记忆", "Xóa bộ nhớ")), CLEARING(platformCopy("清除中", "Đang xóa")),
+    CLEARED(platformCopy("已清除记忆", "Đã xóa bộ nhớ")), CLEAR_FAILED(platformCopy("清除失败", "Xóa thất bại"))
 }
 
 @Composable
@@ -628,7 +629,7 @@ internal fun NetworkRoutingSetting(
         }
     }
     if (initialExpanded) controls() else {
-        ExpandableSetting(LinDoIcons.Globe, "网络设置", selected.labelZh, share = NativeFeature.NETWORK) {
+        ExpandableSetting(LinDoIcons.Globe, platformCopy("网络设置", "Cài đặt mạng"), selected.labelZh, share = NativeFeature.NETWORK) {
             controls()
         }
     }
@@ -681,7 +682,7 @@ private fun RouteActionRow(
                 } else Icon(icon, null, Modifier.size(16.dp), tint = tint)
             }
             Spacer(Modifier.width(7.dp))
-            Text(if (confirm) "取消" else state.label, fontSize = 13.sp, color = tint, fontWeight = FontWeight.Medium)
+            Text(if (confirm) platformCopy("取消", "Hủy bỏ") else state.label, fontSize = 13.sp, color = tint, fontWeight = FontWeight.Medium)
         }
         if (showClear) {
             val tint = if (confirm) { if (p.isDark) Color(0xFFFF9090) else Color(0xFFB33838) } else p.inkSecondary
@@ -690,7 +691,7 @@ private fun RouteActionRow(
                 .clickable(enabled = canClear, role = Role.Button, onClick = erase)
                 .padding(horizontal = if (confirm) 12.dp else 16.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                Icon(LinDoIcons.Trash, if (confirm) null else "清除网络记忆", Modifier.size(16.dp),
+                Icon(LinDoIcons.Trash, if (confirm) null else platformCopy("清除网络记忆", "Xóa bộ nhớ mạng"), Modifier.size(16.dp),
                     tint = if (canClear) tint else p.inkTertiary)
                 if (confirm) {
                     Spacer(Modifier.width(6.dp))

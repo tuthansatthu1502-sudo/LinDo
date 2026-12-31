@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo.ui.reader
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.*
 import do_.linux.lindo.ui.auth.*
@@ -417,8 +418,8 @@ internal fun CommunityTopicReaderPane(
     fun requestReplyLogin(post: PostItemModel? = null, quote: String = "") {
         guestResume?.waiting = GuestReply(summary.id, post?.postNumber, post?.id, quote)
         readerGuestLoginGate?.invoke(
-            post?.let { "登录后回复 ${it.postNumber} 楼" } ?: GuestGateScenario.REPLY_TOPIC.titleCopy.text,
-            post?.let { "登录后回到这里，继续回复 @${it.username}。" } ?: GuestGateScenario.REPLY_TOPIC.subtitleCopy.text
+            post?.let { platformCopy("登录后回复 ${it.postNumber} 楼", "Đăng nhập để trả lời tầng ${it.postNumber}") } ?: GuestGateScenario.REPLY_TOPIC.titleCopy.text,
+            post?.let { platformCopy("登录后回到这里，继续回复 @${it.username}。", "Sau khi đăng nhập, quay lại đây để tiếp tục trả lời @${it.username}.") } ?: GuestGateScenario.REPLY_TOPIC.subtitleCopy.text
         ) ?: onRequestLogin()
     }
     LaunchedEffect(isAuthorized, guestResume?.ready, detail, isLoading) {
@@ -428,7 +429,7 @@ internal fun CommunityTopicReaderPane(
         val target = posts.firstOrNull { it.id == waiting.post && it.postNumber == waiting.floor }
         if (detail.loadError != null || detail.unavailable || detail.closed || detail.archived ||
             detail.archetype != "regular" || (waiting.post != null && target == null)) {
-            readerActionNotice = "暂时无法回复原楼层，请确认帖子状态"
+            readerActionNotice = platformCopy("暂时无法回复原楼层，请确认帖子状态", "Chưa thể trả lời bài gốc, hãy kiểm tra trạng thái chủ đề")
         } else {
             replyTargetPostNumber = target?.postNumber
             replyTargetUsername = target?.username
@@ -481,8 +482,8 @@ internal fun CommunityTopicReaderPane(
         if (solutionBusyPostId != null) return
         if (!UserApiKeyAuthManager.isAuthorized()) {
             readerGuestLoginGate?.invoke(
-                "登录后采纳最佳解答",
-                "登录社区账号后即可标记或取消本话题的最佳解答"
+                platformCopy("登录后采纳最佳解答", "Đăng nhập để chọn lời giải tốt nhất"),
+                platformCopy("登录社区账号后即可标记或取消本话题的最佳解答", "Đăng nhập tài khoản cộng đồng để đánh dấu hoặc bỏ chọn lời giải tốt nhất của chủ đề này")
             ) ?: onRequestLogin()
             return
         }
@@ -511,18 +512,18 @@ internal fun CommunityTopicReaderPane(
                     LinuxDoRepository.unacceptPostSolution(targetPost.id)
                 }
                 if (ok) {
-                    readerActionNotice = if (accept) "已采纳 #${targetPost.postNumber} 为最佳解答" else "已取消采纳最佳解答"
+                    readerActionNotice = if (accept) platformCopy("已采纳 #${targetPost.postNumber} 为最佳解答", "Đã chọn #${targetPost.postNumber} làm lời giải tốt nhất") else platformCopy("已取消采纳最佳解答", "Đã bỏ chọn lời giải tốt nhất")
                 } else {
                     onDetailUpdated(prevDetail)
                     bookmarkError = LinuxDoRepository.lastMutationErrorOr(
-                        if (accept) "采纳最佳解答失败" else "取消采纳失败"
+                        if (accept) platformCopy("采纳最佳解答失败", "Không thể chọn lời giải tốt nhất") else platformCopy("取消采纳失败", "Không thể bỏ chọn lời giải")
                     )
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 onDetailUpdated(prevDetail)
-                bookmarkError = error.message ?: if (accept) "采纳最佳解答失败" else "取消采纳失败"
+                bookmarkError = error.message ?: if (accept) platformCopy("采纳最佳解答失败", "Không thể chọn lời giải tốt nhất") else platformCopy("取消采纳失败", "Không thể bỏ chọn lời giải")
             } finally {
                 solutionBusyPostId = null
             }
@@ -554,15 +555,15 @@ internal fun CommunityTopicReaderPane(
                     }
                     showPmInviteDialog = false
                     pmInviteQuery = ""
-                    readerActionNotice = "已邀请 @$clean 加入私信"
+                    readerActionNotice = platformCopy("已邀请 @$clean 加入私信", "Đã mời @$clean vào tin nhắn riêng")
                     onRefresh()
                 } else {
-                    pmInviteError = LinuxDoRepository.lastMutationErrorOr("邀请用户失败，请检查用户名或权限")
+                    pmInviteError = LinuxDoRepository.lastMutationErrorOr(platformCopy("邀请用户失败，请检查用户名或权限", "Không mời được người dùng, hãy kiểm tra tên người dùng hoặc quyền"))
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                pmInviteError = error.message ?: "邀请用户失败"
+                pmInviteError = error.message ?: platformCopy("邀请用户失败", "Không mời được người dùng")
             } finally {
                 pmInviteBusy = false
             }
@@ -820,9 +821,9 @@ internal fun CommunityTopicReaderPane(
                     if (refreshed.loadError == null) {
                         val added = (refreshed.posts.size - currentDetail.posts.size).coerceAtLeast(0)
                         onDetailUpdated(refreshed)
-                        tailRefreshFeedback = if (added > 0) "已加载 $added 条新回复" else "已是最新回复"
+                        tailRefreshFeedback = if (added > 0) platformCopy("已加载 $added 条新回复", "Đã tải $added trả lời mới") else platformCopy("已是最新回复", "Đã đến trả lời mới nhất")
                     } else {
-                        tailRefreshFeedback = "检查新回复失败，可稍后重试"
+                        tailRefreshFeedback = platformCopy("检查新回复失败，可稍后重试", "Kiểm tra trả lời mới thất bại, hãy thử lại sau")
                     }
                     return@launch
                 }
@@ -845,14 +846,14 @@ internal fun CommunityTopicReaderPane(
                     onDetailUpdated(mergedResult.detail)
                 }
                 tailRefreshFeedback = if (mergedResult.addedCount > 0) {
-                    "已加载 ${mergedResult.addedCount} 条新回复"
+                    platformCopy("已加载 ${mergedResult.addedCount} 条新回复", "Đã tải ${mergedResult.addedCount} trả lời mới")
                 } else {
-                    "已是最新回复"
+                    platformCopy("已是最新回复", "Đã đến trả lời mới nhất")
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Throwable) {
-                tailRefreshFeedback = "检查新回复失败，可稍后重试"
+                tailRefreshFeedback = platformCopy("检查新回复失败，可稍后重试", "Kiểm tra trả lời mới thất bại, hãy thử lại sau")
             } finally {
                 isRefreshingTail = false
             }
@@ -1344,7 +1345,7 @@ internal fun CommunityTopicReaderPane(
                     onDetailUpdated(fresh.copy(posts = mergedPosts))
                     val added = (fresh.postsCount - prevPostsCount).coerceAtLeast(0)
                     if (added > 0) {
-                        readerRefreshNotice = "已更新，新增 $added 条回复"
+                        readerRefreshNotice = platformCopy("已更新，新增 $added 条回复", "Đã cập nhật, thêm $added trả lời")
                     } else if (fromPull) {
                         readerRefreshNotice = LinDoFeedCopy.PULL_UP_TO_DATE.text
                     }
@@ -1353,7 +1354,7 @@ internal fun CommunityTopicReaderPane(
                 throw cancelled
             } catch (error: Exception) {
                 readerLastRefreshFailed = true
-                readerRefreshNotice = error.message ?: "刷新失败，请稍后重试"
+                readerRefreshNotice = error.message ?: platformCopy("刷新失败，请稍后重试", "Làm mới thất bại, vui lòng thử lại sau")
             } finally {
                 isInPlaceRefreshing = false
                 inPlaceRefreshFromPull = false
@@ -1526,7 +1527,7 @@ internal fun CommunityTopicReaderPane(
         val loadedOp = currentDetail.posts.firstOrNull { it.postNumber == 1 }
         if (loadedOp != null) {
             if (!loadedOp.canEdit) {
-                readerActionNotice = "主贴暂不可编辑"
+                readerActionNotice = platformCopy("主贴暂不可编辑", "Bài chính tạm thời không thể chỉnh sửa")
                 return
             }
             editingPost = loadedOp
@@ -1543,14 +1544,14 @@ internal fun CommunityTopicReaderPane(
                 if (latestDetail?.id != currentDetail.id) return@launch
                 val opPost = fetched.posts.firstOrNull { it.postNumber == 1 }
                 when {
-                    opPost == null -> readerActionNotice = "未能获取主贴内容，请稍后再试"
-                    !opPost.canEdit -> readerActionNotice = "主贴暂不可编辑"
+                    opPost == null -> readerActionNotice = platformCopy("未能获取主贴内容，请稍后再试", "Không lấy được nội dung bài chính, vui lòng thử lại sau")
+                    !opPost.canEdit -> readerActionNotice = platformCopy("主贴暂不可编辑", "Bài chính tạm thời không thể chỉnh sửa")
                     else -> editingPost = opPost
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                readerActionNotice = error.message ?: "加载主贴失败，请稍后重试"
+                readerActionNotice = error.message ?: platformCopy("加载主贴失败，请稍后重试", "Tải bài chính thất bại, vui lòng thử lại sau")
             } finally {
                 loadingOpEdit = false
             }
@@ -1671,18 +1672,18 @@ internal fun CommunityTopicReaderPane(
         scope.launch {
             try {
                 if (LinuxDoRepository.archivePrivateMessage(summary.id, nextArchived)) {
-                    readerActionNotice = if (nextArchived) "私信已归档" else "已移回收件箱"
+                    readerActionNotice = if (nextArchived) platformCopy("私信已归档", "Đã lưu trữ tin nhắn riêng") else platformCopy("已移回收件箱", "Đã chuyển về hộp thư đến")
                 } else {
                     onDetailUpdated(prevDetail)
                     bookmarkError = LinuxDoRepository.lastMutationErrorOr(
-                        if (nextArchived) "归档私信失败" else "移回收件箱失败"
+                        if (nextArchived) platformCopy("归档私信失败", "Không thể lưu trữ tin nhắn riêng") else platformCopy("移回收件箱失败", "Không thể chuyển về hộp thư đến")
                     )
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 onDetailUpdated(prevDetail)
-                bookmarkError = error.message ?: "操作失败"
+                bookmarkError = error.message ?: platformCopy("操作失败", "Thao tác thất bại")
             } finally {
                 pmArchiveBusy = false
             }
@@ -1898,7 +1899,7 @@ internal fun CommunityTopicReaderPane(
                                     .clip(RoundedCornerShape(4.dp))
                                     .background(solvedTint.copy(alpha = if (palette.isDark) 0.13f else 0.10f))
                                     .pointerHoverIcon(PointerIcon.Hand)
-                                    .clickable(onClickLabel = "跳转到最佳解答 #$acceptedNum") {
+                                    .clickable(onClickLabel = platformCopy("跳转到最佳解答 #$acceptedNum", "Đến lời giải tốt nhất #$acceptedNum")) {
                                         jumpToFloor(acceptedNum)
                                     }
                                     .padding(horizontal = 6.5.dp),
@@ -1920,7 +1921,7 @@ internal fun CommunityTopicReaderPane(
                                     )
                                 }
                                 Text(
-                                    text = "已解答 · #$acceptedNum",
+                                    text = platformCopy("已解答 · #$acceptedNum", "Đã giải quyết · #$acceptedNum"),
                                     fontSize = 11.5.sp,
                                     lineHeight = 14.sp,
                                     fontWeight = FontWeight.Medium,
@@ -2302,7 +2303,7 @@ internal fun CommunityTopicReaderPane(
                         when {
                             onlyOpFilter -> {
                                 Text(
-                                    text = "楼主暂无更多发言",
+                                    text = platformCopy("楼主暂无更多发言", "Tác giả chưa có thêm phản hồi"),
                                     fontSize = 12.5.sp,
                                     color = palette.inkTertiary
                                 )
@@ -2312,7 +2313,7 @@ internal fun CommunityTopicReaderPane(
                                     color = palette.inkTertiary.copy(alpha = 0.5f)
                                 )
                                 Text(
-                                    text = "查看全部",
+                                    text = platformCopy("查看全部", "Xem tất cả"),
                                     fontSize = 12.5.sp,
                                     color = palette.activeChipText,
                                     modifier = Modifier.clickable { switchReaderFilterMode(TopicRepliesFilterMode.ALL) }
@@ -2320,7 +2321,7 @@ internal fun CommunityTopicReaderPane(
                             }
                             summaryFilter -> {
                                 Text(
-                                    text = "暂无精选热门回复",
+                                    text = platformCopy("暂无精选热门回复", "Chưa có phản hồi nổi bật"),
                                     fontSize = 12.5.sp,
                                     color = palette.inkTertiary
                                 )
@@ -2330,7 +2331,7 @@ internal fun CommunityTopicReaderPane(
                                     color = palette.inkTertiary.copy(alpha = 0.5f)
                                 )
                                 Text(
-                                    text = "查看全部",
+                                    text = platformCopy("查看全部", "Xem tất cả"),
                                     fontSize = 12.5.sp,
                                     color = palette.activeChipText,
                                     modifier = Modifier.clickable { switchReaderFilterMode(TopicRepliesFilterMode.ALL) }
@@ -2338,14 +2339,14 @@ internal fun CommunityTopicReaderPane(
                             }
                             topicClosed -> {
                                 Text(
-                                    text = "暂无回复 · 话题已关闭",
+                                    text = platformCopy("暂无回复 · 话题已关闭", "Chưa có phản hồi · Chủ đề đã đóng"),
                                     fontSize = 12.5.sp,
                                     color = palette.inkTertiary
                                 )
                             }
                             else -> {
                                 Text(
-                                    text = "暂无回复",
+                                    text = platformCopy("暂无回复", "Chưa có phản hồi"),
                                     fontSize = 12.5.sp,
                                     color = palette.inkTertiary
                                 )
@@ -2355,7 +2356,7 @@ internal fun CommunityTopicReaderPane(
                                     color = palette.inkTertiary.copy(alpha = 0.5f)
                                 )
                                 Text(
-                                    text = "写下第一条",
+                                    text = platformCopy("写下第一条", "Viết bình luận đầu tiên"),
                                     fontSize = 12.5.sp,
                                     color = palette.brandGold.copy(alpha = 0.88f),
                                     modifier = Modifier.clickable {
@@ -2405,7 +2406,7 @@ internal fun CommunityTopicReaderPane(
                     ) {
                         HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
                         Text(
-                            text = "相关推荐话题",
+                            text = platformCopy("相关推荐话题", "Chủ đề liên quan"),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.inkSecondary,
@@ -2441,7 +2442,7 @@ internal fun CommunityTopicReaderPane(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "${item.categoryName} · ${item.replyCount} 回复",
+                                        text = platformCopy("${item.categoryName} · ${item.replyCount} 回复", "${item.categoryName} · ${item.replyCount} trả lời"),
                                         fontSize = 11.5.sp,
                                         color = palette.inkTertiary
                                     )
@@ -2481,7 +2482,7 @@ internal fun CommunityTopicReaderPane(
                 TextButton(
                     modifier = Modifier.floatingGlass(palette, CircleShape),
                     onClick = { jumpToFloor(unreadReplies.first, exact = true) }
-                ) { Text("↓ ${unreadReplies.count} 条新回复", color = palette.inkPrimary) }
+                ) { Text(platformCopy("↓ ${unreadReplies.count} 条新回复", "↓ ${unreadReplies.count} phản hồi mới"), color = palette.inkPrimary) }
             }
         }
         if (showReaderPullOverlay || activeNotice != null) {
@@ -2628,7 +2629,7 @@ internal fun CommunityTopicReaderPane(
                         ) {
                             Icon(
                                 imageVector = LinDoIcons.BookOpen,
-                                contentDescription = "退出沉浸阅读",
+                                contentDescription = platformCopy("退出沉浸阅读", "Thoát khỏi việc đọc đắm chìm"),
                                 tint = palette.brandGold,
                                 modifier = Modifier.size(19.dp)
                             )
@@ -2734,7 +2735,7 @@ internal fun CommunityTopicReaderPane(
                         detail?.let { cur ->
                             onDetailUpdated(cur.copy(notificationLevel = nextLevel.code))
                         }
-                        readerActionNotice = "通知级别已更新为：${nextLevel.shortTitle}"
+                        readerActionNotice = platformCopy("通知级别已更新为：${nextLevel.shortTitle}", "Đã cập nhật mức thông báo: ${nextLevel.shortTitle}")
                     } else {
                         notificationLevel = prevLevel
                         bookmarkError = LinuxDoRepository.lastMutationErrorOr(
@@ -2855,8 +2856,8 @@ internal fun CommunityTopicReaderPane(
 
     pendingRemovePmUser?.let { member ->
         LinDoConfirmDialog(
-            title = "移出私信参与者",
-            detail = "确定将 @${member.username} 移出当前私信会话吗？",
+            title = platformCopy("移出私信参与者", "Gỡ người tham gia khỏi cuộc trò chuyện"),
+            detail = platformCopy("确定将 @${member.username} 移出当前私信会话吗？", "Xóa @${member.username} khỏi cuộc trò chuyện riêng này?"),
             confirmLabel = LinDoCommonCopy.REMOVE.text,
             busy = pmRemoveBusy,
             error = pmRemoveError,
@@ -2879,14 +2880,14 @@ internal fun CommunityTopicReaderPane(
                                 )
                             }
                             pendingRemovePmUser = null
-                            readerActionNotice = "已将 @${member.username} 移出私信"
+                            readerActionNotice = platformCopy("已将 @${member.username} 移出私信", "Đã xóa @${member.username} khỏi tin nhắn riêng")
                         } else {
-                            pmRemoveError = LinuxDoRepository.lastMutationErrorOr("移除参与者失败")
+                            pmRemoveError = LinuxDoRepository.lastMutationErrorOr(platformCopy("移除参与者失败", "Không xóa được người tham gia"))
                         }
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
-                        pmRemoveError = error.message ?: "移除参与者失败"
+                        pmRemoveError = error.message ?: platformCopy("移除参与者失败", "Không xóa được người tham gia")
                     } finally {
                         pmRemoveBusy = false
                     }

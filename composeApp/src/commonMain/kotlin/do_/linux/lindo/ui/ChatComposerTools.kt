@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.composer.*
 import do_.linux.lindo.ui.theme.*
@@ -146,13 +147,13 @@ internal fun ChatFormatBar(value: TextFieldValue, enabled: Boolean, edit: (TextF
                     modifier = Modifier.semantics { contentDescription = label })
             }
         }
-        tool("加粗", LinDoIcons.Bold, "**")
-        tool("斜体", LinDoIcons.Italic, "*")
-        tool("删除线", null, "~~")
-        tool("行内代码", LinDoIcons.Code, "`")
-        tool("链接", LinDoIcons.Link, "[", "](https://)", "链接文字")
-        tool("引用", LinDoIcons.Quote, if (value.selection.min == 0) "> " else "\n> ", "\n", "引用内容")
-        tool("无序列表", LinDoIcons.ListBullet, if (value.selection.min == 0) "- " else "\n- ", "\n", "列表项")
+        tool(platformCopy("加粗", "In đậm"), LinDoIcons.Bold, "**")
+        tool(platformCopy("斜体", "In nghiêng"), LinDoIcons.Italic, "*")
+        tool(platformCopy("删除线", "Gạch ngang"), null, "~~")
+        tool(platformCopy("行内代码", "Mã nội dòng"), LinDoIcons.Code, "`")
+        tool(platformCopy("链接", "Liên kết"), LinDoIcons.Link, "[", "](https://)", platformCopy("链接文字", "văn bản liên kết"))
+        tool(platformCopy("引用", "Trích dẫn"), LinDoIcons.Quote, if (value.selection.min == 0) "> " else "\n> ", "\n", platformCopy("引用内容", "nội dung trích dẫn"))
+        tool(platformCopy("无序列表", "Danh sách"), LinDoIcons.ListBullet, if (value.selection.min == 0) "- " else "\n- ", "\n", platformCopy("列表项", "mục danh sách"))
     }
 }
 
@@ -177,15 +178,15 @@ internal fun ChatToolSheet(
         containerColor = p.cardSurface, contentColor = p.inkPrimary) {
         Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             if (tool != ChatTool.MENU) IconButton(onClick = { timeline.tool = ChatTool.MENU }) {
-                Icon(LinDoIcons.ArrowLeft, "返回工具", Modifier.size(18.dp))
+                Icon(LinDoIcons.ArrowLeft, platformCopy("返回工具", "Quay lại công cụ"), Modifier.size(18.dp))
             }
             Text(when (tool) {
-                ChatTool.MENU -> "聊天工具"
-                ChatTool.DATE -> "插入日期/时间"
-                ChatTool.FEATURE -> "插入功能链接"
-                ChatTool.TEMPLATE -> "插入模板"
+                ChatTool.MENU -> platformCopy("聊天工具", "Công cụ trò chuyện")
+                ChatTool.DATE -> platformCopy("插入日期/时间", "Chèn ngày/giờ")
+                ChatTool.FEATURE -> platformCopy("插入功能链接", "Chèn liên kết tính năng")
+                ChatTool.TEMPLATE -> platformCopy("插入模板", "Chèn mẫu")
             }, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-            IconButton(onClick = close) { Icon(LinDoIcons.Close, "关闭聊天工具", Modifier.size(18.dp)) }
+            IconButton(onClick = close) { Icon(LinDoIcons.Close, platformCopy("关闭聊天工具", "Đóng công cụ trò chuyện"), Modifier.size(18.dp)) }
         }
         when (tool) {
             ChatTool.MENU -> Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
@@ -198,14 +199,14 @@ internal fun ChatToolSheet(
                     }
                 }
                 val canAttach = !state.paused && !timeline.uploading && state.attachments[id] == null
-                entry("图片 / 相册", LinDoIcons.Image, canAttach) { close(); pick("image/*") }
-                entry("附加文件", LinDoIcons.Paperclip, canAttach) { close(); pick("*/*") }
-                entry("插入日期/时间", LinDoIcons.Calendar) { timeline.tool = ChatTool.DATE }
-                entry("插入功能链接", LinDoIcons.Link) { timeline.tool = ChatTool.FEATURE }
-                entry("插入模板", LinDoIcons.FileText, !state.paused || state.chatTemplates != null) { timeline.tool = ChatTool.TEMPLATE }
+                entry(platformCopy("图片 / 相册", "Hình ảnh/Album"), LinDoIcons.Image, canAttach) { close(); pick("image/*") }
+                entry(platformCopy("附加文件", "Đính kèm tệp"), LinDoIcons.Paperclip, canAttach) { close(); pick("*/*") }
+                entry(platformCopy("插入日期/时间", "Chèn ngày/giờ"), LinDoIcons.Calendar) { timeline.tool = ChatTool.DATE }
+                entry(platformCopy("插入功能链接", "Chèn liên kết tính năng"), LinDoIcons.Link) { timeline.tool = ChatTool.FEATURE }
+                entry(platformCopy("插入模板", "Chèn mẫu"), LinDoIcons.FileText, !state.paused || state.chatTemplates != null) { timeline.tool = ChatTool.TEMPLATE }
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), .5.dp, p.hairline)
-                SettingsToggleRow(LinDoIcons.Edit, "富文本", state.chatRich) { state.chatRich = it }
-                SettingsToggleRow(LinDoIcons.Sliders, "格式工具栏", state.chatBar) { state.chatBar = it }
+                SettingsToggleRow(LinDoIcons.Edit, platformCopy("富文本", "Văn bản định dạng"), state.chatRich) { state.chatRich = it }
+                SettingsToggleRow(LinDoIcons.Sliders, platformCopy("格式工具栏", "Thanh công cụ định dạng"), state.chatBar) { state.chatBar = it }
             }
             ChatTool.FEATURE -> FeaturePicker(selected, insert)
             ChatTool.DATE -> Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
@@ -219,7 +220,7 @@ internal fun ChatToolSheet(
                     insert(expandForumTemplate(template.content, vars))
                 }, load = {
                     state.chatTemplates ?: run {
-                        check(!state.paused) { "网络恢复后再试" }
+                        check(!state.paused) { platformCopy("网络恢复后再试", "Hãy thử lại khi có mạng") }
                         LinuxDoRepository.chatTemplates(state.owner, id).also { state.chatTemplates = it }
                     }
                 })
@@ -241,11 +242,11 @@ internal fun ChatUploadStrip(timeline: ChatTimeline, onVerify: () -> Unit = {}) 
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (timeline.uploading) CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp, color = p.brandGold)
         else Icon(LinDoIcons.Paperclip, null, Modifier.size(17.dp), p.inkSecondary)
-        Text(problem ?: file?.name ?: pending?.name ?: "正在上传…", modifier = Modifier.weight(1f).padding(vertical = 10.dp),
+        Text(problem ?: file?.name ?: pending?.name ?: platformCopy("正在上传…", "Đang tải lên…"), modifier = Modifier.weight(1f).padding(vertical = 10.dp),
             color = p.inkSecondary, fontSize = 13.sp, maxLines = if (problem != null) 4 else 1, overflow = TextOverflow.Ellipsis)
         if (!timeline.uploading && problem != null && needsVerify) {
             TextButton(onClick = onVerify) {
-                Text("去验证", color = p.accent, fontWeight = FontWeight.SemiBold)
+                Text(platformCopy("去验证", "để xác minh"), color = p.accent, fontWeight = FontWeight.SemiBold)
             }
         }
         if (!timeline.uploading && pending != null && !needsVerify) {
@@ -253,7 +254,7 @@ internal fun ChatUploadStrip(timeline: ChatTimeline, onVerify: () -> Unit = {}) 
                 enabled = !timeline.state.paused && !timeline.state.writing,
                 onClick = { scope.launch { timeline.retryPendingUpload() } }
             ) {
-                Text("重试上传", color = p.accent, fontWeight = FontWeight.SemiBold)
+                Text(platformCopy("重试上传", "Thử tải lên lại"), color = p.accent, fontWeight = FontWeight.SemiBold)
             }
         }
         if (!timeline.uploading) IconButton(enabled = !timeline.state.writing, onClick = {
@@ -261,7 +262,7 @@ internal fun ChatUploadStrip(timeline: ChatTimeline, onVerify: () -> Unit = {}) 
             timeline.uploadVerifyRequired = false
             timeline.pendingUpload = null
             timeline.state.attachments.remove(timeline.id)
-        }) { Icon(LinDoIcons.Close, if (file != null) "移除附件" else "关闭上传提示", Modifier.size(16.dp), p.inkSecondary) }
+        }) { Icon(LinDoIcons.Close, if (file != null) platformCopy("移除附件", "Gỡ tệp đính kèm") else platformCopy("关闭上传提示", "Đóng thông báo tải lên"), Modifier.size(16.dp), p.inkSecondary) }
     }
 }
 
@@ -278,7 +279,7 @@ internal fun ChatFile(file: ChatAttachment, openUrl: (String) -> Unit) {
                 .clip(shape)
                 .background(p.inkPrimary.copy(alpha = .05f))
                 .border(0.5.dp, p.hairline, shape)
-                .clickable(onClickLabel = "打开附件 ${file.name}") { openUrl(file.url) }
+                .clickable(onClickLabel = platformCopy("打开附件 ${file.name}", "Mở tệp đính kèm ${file.name}")) { openUrl(file.url) }
                 .padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -301,7 +302,7 @@ private fun ChatImageAttachment(file: ChatAttachment, shape: RoundedCornerShape,
             .clip(shape)
             .background(p.subtleSurface)
             .border(0.5.dp, p.hairline, shape)
-            .clickable(onClickLabel = if (failed) "重试加载图片" else "预览图片") {
+            .clickable(onClickLabel = if (failed) platformCopy("重试加载图片", "Tải lại ảnh") else platformCopy("预览图片", "Xem trước ảnh")) {
                 if (failed) {
                     failed = false
                     loaded = false
@@ -336,7 +337,7 @@ private fun ChatImageAttachment(file: ChatAttachment, shape: RoundedCornerShape,
                 key(retryTick) {
                     AsyncImage(
                         model = previewRequest,
-                        contentDescription = "预览图片",
+                        contentDescription = platformCopy("预览图片", "Xem trước ảnh"),
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.widthIn(min = 128.dp, max = 216.dp).heightIn(min = 96.dp, max = 188.dp),
                         onSuccess = { loaded = true; failed = false },
@@ -350,7 +351,7 @@ private fun ChatImageAttachment(file: ChatAttachment, shape: RoundedCornerShape,
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(LinDoIcons.Refresh, null, Modifier.size(18.dp), p.inkSecondary)
-                    Text("图片加载失败，点击重试", color = p.inkSecondary, fontSize = 12.sp)
+                    Text(platformCopy("图片加载失败，点击重试", "Không tải được ảnh, chạm để thử lại"), color = p.inkSecondary, fontSize = 12.sp)
                 }
             }
         }

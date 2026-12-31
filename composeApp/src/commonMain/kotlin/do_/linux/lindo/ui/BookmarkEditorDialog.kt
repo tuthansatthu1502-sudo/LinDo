@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.background
@@ -286,12 +287,12 @@ internal data class BookmarkEditorTarget(
 }
 
 private enum class BookmarkReminderPreset(val label: String) {
-    NONE("不提醒"),
-    TWO_HOURS("2 小时后"),
-    TOMORROW_MORNING("明天 09:00"),
-    THREE_DAYS("3 天后"),
-    NEXT_MONDAY("下周一 09:00"),
-    CUSTOM("自定义时间")
+    NONE(platformCopy("不提醒", "Không nhắc")),
+    TWO_HOURS(platformCopy("2 小时后", "Sau 2 giờ")),
+    TOMORROW_MORNING(platformCopy("明天 09:00", "09:00 ngày mai")),
+    THREE_DAYS(platformCopy("3 天后", "Sau 3 ngày")),
+    NEXT_MONDAY(platformCopy("下周一 09:00", "09:00 thứ Hai tuần sau")),
+    CUSTOM(platformCopy("自定义时间", "Thời gian tùy chỉnh"))
 }
 
 private val REMINDER_DISPLAY_FMT: DateTimeFormatter =
@@ -376,10 +377,10 @@ internal fun BookmarkEditorDialog(
     val canRemove = (target.existingBookmarkId ?: 0) > 0 ||
         (target.isCurrentlyBookmarked && (target.topicId ?: 0) > 0)
     val dialogTitle = when {
-        canRemove && (target.isTopicLevel || target.postNumber <= 1) -> "编辑书签"
-        canRemove -> "编辑 #${target.postNumber} 楼书签"
-        target.isTopicLevel || target.postNumber <= 1 -> "添加书签"
-        else -> "收藏 #${target.postNumber} 楼"
+        canRemove && (target.isTopicLevel || target.postNumber <= 1) -> platformCopy("编辑书签", "Sửa dấu trang")
+        canRemove -> platformCopy("编辑 #${target.postNumber} 楼书签", "Sửa dấu trang tầng #${target.postNumber}")
+        target.isTopicLevel || target.postNumber <= 1 -> platformCopy("添加书签", "Thêm dấu trang")
+        else -> platformCopy("收藏 #${target.postNumber} 楼", "Lưu tầng #${target.postNumber}")
     }
 
     Dialog(
@@ -417,7 +418,7 @@ internal fun BookmarkEditorDialog(
                 ) {
                     Icon(
                         imageVector = LinDoIcons.Close,
-                        contentDescription = "关闭",
+                        contentDescription = platformCopy("关闭", "Đóng"),
                         modifier = Modifier.size(16.dp),
                         tint = palette.inkSecondary
                     )
@@ -445,13 +446,13 @@ internal fun BookmarkEditorDialog(
                 onValueChange = { note = it },
                 enabled = !busy,
                 singleLine = true,
-                label = { Text("备注（选填）", fontSize = 12.5.sp) },
-                placeholder = { Text("例如：周末复现配置、等作者更新…", fontSize = 13.sp) },
+                label = { Text(platformCopy("备注（选填）", "Ghi chú (tùy chọn)"), fontSize = 12.5.sp) },
+                placeholder = { Text(platformCopy("例如：周末复现配置、等作者更新…", "Ví dụ: thử cấu hình cuối tuần, chờ tác giả cập nhật…"), fontSize = 13.sp) },
                 modifier = Modifier.fillMaxWidth().testTag("bookmark_editor_note_input")
             )
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("提醒时间", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = palette.inkSecondary)
+                Text(platformCopy("提醒时间", "Thời gian nhắc"), fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = palette.inkSecondary)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -513,13 +514,13 @@ internal fun BookmarkEditorDialog(
                             tint = palette.brandGold
                         )
                         Text(
-                            text = "将于 ${zdt.format(REMINDER_DISPLAY_FMT)} 提醒",
+                            text = platformCopy("将于 ${zdt.format(REMINDER_DISPLAY_FMT)} 提醒", "Sẽ nhắc lúc ${zdt.format(REMINDER_DISPLAY_FMT)}"),
                             fontSize = 12.5.sp,
                             color = palette.inkPrimary,
                             modifier = Modifier.weight(1f)
                         )
                         Text(
-                            text = "修改",
+                            text = platformCopy("修改", "Sửa"),
                             fontSize = 12.sp,
                             color = palette.brandGold,
                             fontWeight = FontWeight.Medium
@@ -558,17 +559,17 @@ internal fun BookmarkEditorDialog(
                                     onSaved(null, null, null)
                                     onDismiss()
                                 } else {
-                                    errorMsg = LinuxDoRepository.lastMutationErrorOr("移除书签失败")
+                                    errorMsg = LinuxDoRepository.lastMutationErrorOr(platformCopy("移除书签失败", "Xóa dấu trang thất bại"))
                                 }
                             }
                         }
                     ) {
-                        Text("移除书签", color = Color(0xFFEF4444))
+                        Text(platformCopy("移除书签", "Xóa dấu trang"), color = Color(0xFFEF4444))
                     }
                 }
                 Spacer(Modifier.weight(1f))
                 TextButton(enabled = !busy, onClick = onDismiss) {
-                    Text("取消", color = palette.inkSecondary)
+                    Text(platformCopy("取消", "Hủy bỏ"), color = palette.inkSecondary)
                 }
                 Button(
                     enabled = !busy,
@@ -609,12 +610,12 @@ internal fun BookmarkEditorDialog(
                                 onSaved(savedId, fullName, reminderIso)
                                 onDismiss()
                             } else {
-                                errorMsg = LinuxDoRepository.lastMutationErrorOr("保存书签失败，请稍后重试")
+                                errorMsg = LinuxDoRepository.lastMutationErrorOr(platformCopy("保存书签失败，请稍后重试", "Lưu dấu trang thất bại, vui lòng thử lại sau"))
                             }
                         }
                     }
                 ) {
-                    Text(if (busy) "保存中…" else "保存书签")
+                    Text(if (busy) platformCopy("保存中…", "Đang lưu…") else platformCopy("保存书签", "Lưu dấu trang"))
                 }
             }
         }
@@ -672,12 +673,12 @@ private fun BookmarkTagInputSection(
             onValueChange = onTagDraftChange,
             enabled = !busy && tags.size < MAX_BOOKMARK_TAGS,
             singleLine = true,
-            label = { Text("标签（选填，空格或逗号分隔）", fontSize = 12.5.sp) },
-            placeholder = { Text("如：配置 教程 待跟进", fontSize = 13.sp) },
+            label = { Text(platformCopy("标签（选填，空格或逗号分隔）", "Thẻ (tùy chọn, cách nhau bằng dấu cách hoặc dấu phẩy)"), fontSize = 12.5.sp) },
+            placeholder = { Text(platformCopy("如：配置 教程 待跟进", "Ví dụ: cấu-hình hướng-dẫn cần-theo-dõi"), fontSize = 13.sp) },
             trailingIcon = if (tagDraft.isNotBlank()) {
                 {
                     TextButton(enabled = !busy, onClick = { onAddTag(tagDraft) }) {
-                        Text("添加", fontSize = 12.sp, color = palette.brandGold)
+                        Text(platformCopy("添加", "Thêm"), fontSize = 12.sp, color = palette.brandGold)
                     }
                 }
             } else null,
@@ -689,7 +690,7 @@ private fun BookmarkTagInputSection(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = "常用：",
+                    text = platformCopy("常用：", "Thường dùng:"),
                     fontSize = 11.5.sp,
                     color = palette.inkTertiary,
                     modifier = Modifier.padding(top = 3.dp)
@@ -736,12 +737,12 @@ private fun BookmarkCustomDateTimePickerDialog(
             onDismissRequest = onDismiss,
             confirmButton = {
                 TextButton(onClick = { step = 1 }) {
-                    Text("下一步：选时间", color = palette.brandGold, fontWeight = FontWeight.SemiBold)
+                    Text(platformCopy("下一步：选时间", "Tiếp: chọn thời gian"), color = palette.brandGold, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = onDismiss) {
-                    Text("取消", color = palette.inkSecondary)
+                    Text(platformCopy("取消", "Hủy bỏ"), color = palette.inkSecondary)
                 }
             }
         ) {
@@ -752,7 +753,7 @@ private fun BookmarkCustomDateTimePickerDialog(
             onDismissRequest = onDismiss,
             containerColor = palette.cardSurface,
             titleContentColor = palette.inkPrimary,
-            title = { Text("选择提醒时间", fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold) },
+            title = { Text(platformCopy("选择提醒时间", "Chọn thời gian nhắc"), fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     TimeInput(state = timePickerState)
@@ -760,7 +761,7 @@ private fun BookmarkCustomDateTimePickerDialog(
             },
             dismissButton = {
                 TextButton(onClick = { step = 0 }) {
-                    Text("上一步", color = palette.inkSecondary)
+                    Text(platformCopy("上一步", "Quay lại"), color = palette.inkSecondary)
                 }
             },
             confirmButton = {
@@ -774,7 +775,7 @@ private fun BookmarkCustomDateTimePickerDialog(
                         onConfirm(ZonedDateTime.of(pickedDate, pickedTime, zone))
                     }
                 ) {
-                    Text("确定", color = palette.brandGold, fontWeight = FontWeight.SemiBold)
+                    Text(platformCopy("确定", "Xác nhận"), color = palette.brandGold, fontWeight = FontWeight.SemiBold)
                 }
             }
         )
@@ -856,7 +857,7 @@ internal fun BookmarkParsedMetaBadges(
                 tint = palette.inkSecondary
             )
             Text(
-                text = "提醒 $reminderDisplay",
+                text = platformCopy("提醒 $reminderDisplay", "Nhắc lúc $reminderDisplay"),
                 color = palette.inkSecondary,
                 fontSize = 11.sp,
                 maxLines = 1

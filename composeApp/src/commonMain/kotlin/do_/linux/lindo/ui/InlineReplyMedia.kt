@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.Canvas
@@ -49,7 +50,7 @@ internal fun InlineReplyMedia(preview: InlineReplyPreview, postId: Int) {
                 .testTag("reply_media_${postId}_$index").clip(shape)
                 .background(palette.subtleSurface).border(0.5.dp, palette.hairline, shape)
                 .semantics {
-                    contentDescription = item.label + if (extra > 0) "，另有 $extra 项" else ""
+                    contentDescription = item.label + if (extra > 0) platformCopy("，另有 $extra 项", ", thêm $extra mục") else ""
                 }, contentAlignment = Alignment.Center) {
                 if (isVisual) {
                     Box(Modifier.fillMaxWidth().height(height), contentAlignment = Alignment.Center) {
@@ -99,7 +100,7 @@ internal fun ReplyPreviewMark(item: ReplyMedia) {
     val palette = LocalPalette.current
     val shape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(6.dp)
     Box(Modifier.size(34.dp).clip(shape).background(palette.subtleSurface)
-        .semantics { contentDescription = if (item.kind == ReplyMediaKind.IMAGE) "原楼缩略图" else item.label },
+        .semantics { contentDescription = if (item.kind == ReplyMediaKind.IMAGE) platformCopy("原楼缩略图", "Ảnh thu nhỏ của bài gốc") else item.label },
         contentAlignment = Alignment.Center) {
         when (item.kind) {
             ReplyMediaKind.IMAGE, ReplyMediaKind.VIDEO -> ReplyPoster(item)

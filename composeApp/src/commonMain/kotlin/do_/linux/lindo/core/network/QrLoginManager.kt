@@ -1,4 +1,5 @@
 package do_.linux.lindo.core.network
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.core.session.*
 import com.google.zxing.BarcodeFormat
@@ -85,7 +86,7 @@ object QrLoginManager {
         return result.fold(
             onSuccess = { el ->
                 val obj = el as? JsonObject
-                    ?: return@fold QrParseResult.Invalid("无效的登录二维码")
+                    ?: return@fold QrParseResult.Invalid(platformCopy("无效的登录二维码", "Mã QR đăng nhập không hợp lệ"))
                 QrParseResult.Valid(
                     QrLoginPayload(
                         version = (obj["version"] as? JsonPrimitive)?.intOrNull ?: CURRENT_VERSION,
@@ -97,7 +98,7 @@ object QrLoginManager {
                 )
             },
             onFailure = { err ->
-                QrParseResult.Invalid(err.message ?: "无效的登录二维码")
+                QrParseResult.Invalid(err.message ?: platformCopy("无效的登录二维码", "Mã QR đăng nhập không hợp lệ"))
             }
         )
     }

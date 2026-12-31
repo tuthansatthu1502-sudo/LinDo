@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo.ui.profile
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.*
 import do_.linux.lindo.ui.components.*
@@ -847,7 +848,7 @@ internal fun UserBookmarksSheet(
                                         ) {
                                             Icon(
                                                 imageVector = LinDoIcons.Edit,
-                                                contentDescription = "编辑书签",
+                                                contentDescription = platformCopy("编辑书签", "Sửa dấu trang"),
                                                 modifier = Modifier.size(14.dp),
                                                 tint = palette.inkTertiary
                                             )
@@ -961,15 +962,15 @@ internal fun FeedbackGuideDialog(
         LinDoDiagnosticLogger.recordBreadcrumb("UI", "dialog=Feedback")
     }
     SettingsPanel(
-        title = "问题与建议反馈",
+        title = platformCopy("问题与建议反馈", "Phản hồi lỗi và góp ý"),
         onDismiss = onDismiss,
         showCloseIcon = true
     ) {
         Column(Modifier.fillMaxWidth()) {
             FeedbackGuideOptionRow(
                 icon = LinDoIcons.BookOpen,
-                title = "社区主贴与更新日志",
-                subtitle = "应用内打开官方主贴，查看版本说明与留言交流",
+                title = platformCopy("社区主贴与更新日志", "Chủ đề cộng đồng và nhật ký cập nhật"),
+                subtitle = platformCopy("应用内打开官方主贴，查看版本说明与留言交流", "Mở chủ đề chính thức trong ứng dụng để xem ghi chú phiên bản và bình luận"),
                 testTag = "feedback_row_community_topic",
                 showDivider = true,
                 onClick = {
@@ -979,8 +980,8 @@ internal fun FeedbackGuideDialog(
             )
             FeedbackGuideOptionRow(
                 icon = LinDoIcons.MessageCircle,
-                title = "私信作者 @${AuthorFeedbackSpec.AUTHOR_USERNAME}",
-                subtitle = "通过站内私信直接沟通问题与建议",
+                title = platformCopy("私信作者 @${AuthorFeedbackSpec.AUTHOR_USERNAME}", "Nhắn tin riêng cho tác giả @${AuthorFeedbackSpec.AUTHOR_USERNAME}"),
+                subtitle = platformCopy("通过站内私信直接沟通问题与建议", "Trao đổi trực tiếp vấn đề và góp ý qua tin nhắn nội bộ"),
                 testTag = "feedback_row_pm_author",
                 showDivider = true,
                 onClick = {
@@ -990,8 +991,8 @@ internal fun FeedbackGuideDialog(
             )
             FeedbackGuideOptionRow(
                 icon = LinDoIcons.ExternalLink,
-                title = "前往 GitHub Issues",
-                subtitle = "提交 Bug 复现步骤或功能提案",
+                title = platformCopy("前往 GitHub Issues", "Mở GitHub Issues"),
+                subtitle = platformCopy("提交 Bug 复现步骤或功能提案", "Gửi các bước tái hiện lỗi hoặc đề xuất tính năng"),
                 testTag = "feedback_row_github_issues",
                 showDivider = false,
                 onClick = {

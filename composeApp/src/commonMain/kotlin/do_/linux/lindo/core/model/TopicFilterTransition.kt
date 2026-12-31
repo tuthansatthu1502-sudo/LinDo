@@ -1,4 +1,5 @@
 package do_.linux.lindo.core.model
+import do_.linux.lindo.core.copy.platformCopy
 
 /**
  * Replies filter mode inside the topic reader (全部 / 热门回复 / 只看楼主).
@@ -65,7 +66,7 @@ object TopicFilterTransition {
         val totalReplies = ((detail?.postsCount ?: fallbackPostsCount) - 1).coerceAtLeast(0)
         if (mode == TopicRepliesFilterMode.ALL || detail == null) {
             return MobileRepliesFilterBarInfo(
-                label = if (totalReplies > 0) "$totalReplies 条回复" else "回复",
+                label = if (totalReplies > 0) platformCopy("$totalReplies 条回复", "$totalReplies trả lời") else platformCopy("回复", "Trả lời"),
                 filteredReplyCount = totalReplies
             )
         }
@@ -79,15 +80,15 @@ object TopicFilterTransition {
         val filteredCount = maxOf(streamReplyCount, loadedReplyCount)
         return when (mode) {
             TopicRepliesFilterMode.SUMMARY -> MobileRepliesFilterBarInfo(
-                label = if (filteredCount > 0) "热门精选 · $filteredCount 条" else "热门精选回复",
+                label = if (filteredCount > 0) platformCopy("热门精选 · $filteredCount 条", "Nổi bật · $filteredCount") else platformCopy("热门精选回复", "Trả lời nổi bật"),
                 filteredReplyCount = filteredCount
             )
             TopicRepliesFilterMode.ONLY_OP -> MobileRepliesFilterBarInfo(
-                label = if (filteredCount > 0) "楼主发言 · $filteredCount 条" else "楼主回复",
+                label = if (filteredCount > 0) platformCopy("楼主发言 · $filteredCount 条", "Người đăng · $filteredCount") else platformCopy("楼主回复", "Trả lời của người đăng"),
                 filteredReplyCount = filteredCount
             )
             TopicRepliesFilterMode.ALL -> MobileRepliesFilterBarInfo(
-                label = "$totalReplies 条回复",
+                label = platformCopy("$totalReplies 条回复", "$totalReplies trả lời"),
                 filteredReplyCount = totalReplies
             )
         }

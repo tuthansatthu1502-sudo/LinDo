@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo.ui.navigation
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.*
 import do_.linux.lindo.ui.home.*
@@ -445,7 +446,7 @@ internal fun GoogleM3NavigationBar(
                                             )
                                             .clip(CircleShape)
                                             .background(MessageBadgeRed)
-                                            .semantics { if (chatUnread) contentDescription = "有未读聊天" }
+                                            .semantics { if (chatUnread) contentDescription = platformCopy("有未读聊天", "Có tin nhắn chưa đọc") }
                                             .padding(horizontal = if (isSingleDigit) 0.dp else 4.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
@@ -606,8 +607,8 @@ internal fun normalizeTagInput(raw: String): String =
     raw.trim().trimStart('#').trim()
 
 internal val CURATED_BROWSE_TAGS: List<String> = listOf(
-    "人工智能", "OpenAI", "Claude", "Docker", "Linux", "开源项目",
-    "Cursor", "DeepSeek", "VPS", "自建服务", "纯水", "福利", "抽奖"
+    platformCopy("人工智能", "trí tuệ nhân tạo"), "OpenAI", "Claude", "Docker", "Linux", platformCopy("开源项目", "Các dự án nguồn mở"),
+    "Cursor", "DeepSeek", "VPS", platformCopy("自建服务", "Dịch vụ tự xây dựng"), platformCopy("纯水", "nước tinh khiết"), platformCopy("福利", "phúc lợi"), platformCopy("抽奖", "Xổ số")
 )
 
 internal fun buildBrowseTagSuggestions(

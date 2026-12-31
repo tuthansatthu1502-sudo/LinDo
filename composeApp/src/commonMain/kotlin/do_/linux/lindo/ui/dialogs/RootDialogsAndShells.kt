@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo.ui.dialogs
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.*
 import do_.linux.lindo.ui.auth.*
@@ -749,7 +750,7 @@ internal fun androidx.compose.foundation.layout.BoxScope.LinDoSessionNoticesOver
                         .background(palette.brandGold)
                 )
                 Text(
-                    text = forumStage.label.ifEmpty { if (showVerifyAttentionPill) "需安全确认" else "安全校验中…" },
+                    text = forumStage.label.ifEmpty { if (showVerifyAttentionPill) platformCopy("需安全确认", "Cần xác nhận bảo mật") else platformCopy("安全校验中…", "Đang kiểm tra bảo mật…") },
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     color = palette.inkPrimary,
@@ -758,7 +759,7 @@ internal fun androidx.compose.foundation.layout.BoxScope.LinDoSessionNoticesOver
                 )
                 Icon(
                     imageVector = LinDoIcons.ChevronRight,
-                    contentDescription = if (showVerifyAttentionPill) "打开安全确认" else "展开安全校验",
+                    contentDescription = if (showVerifyAttentionPill) platformCopy("打开安全确认", "Mở xác nhận bảo mật") else platformCopy("展开安全校验", "Mở phần kiểm tra bảo mật"),
                     modifier = Modifier.size(13.dp),
                     tint = palette.inkTertiary
                 )
@@ -795,7 +796,7 @@ internal fun androidx.compose.foundation.layout.BoxScope.LinDoSessionNoticesOver
                 ) {
                     Icon(
                         imageVector = LinDoIcons.Refresh,
-                        contentDescription = "直接刷新重试",
+                        contentDescription = platformCopy("直接刷新重试", "Làm mới và thử lại"),
                         modifier = Modifier.size(14.dp),
                         tint = palette.inkSecondary
                     )
@@ -857,7 +858,7 @@ internal fun androidx.compose.foundation.layout.BoxScope.LinDoSessionNoticesOver
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "登录已过期",
+                text = platformCopy("登录已过期", "Phiên đăng nhập đã hết hạn"),
                 color = palette.inkSecondary,
                 fontSize = 13.sp,
                 maxLines = 1
@@ -882,13 +883,13 @@ internal fun androidx.compose.foundation.layout.BoxScope.LinDoSessionNoticesOver
                         interactionSource = reloginInteraction,
                         indication = null
                     ) {
-                        onRequestGuestLogin("重新登录 LINUX DO", "登录已过期，请选择登录方式。")
+                        onRequestGuestLogin(platformCopy("重新登录 LINUX DO", "Đăng nhập lại LINUX DO"), platformCopy("登录已过期，请选择登录方式。", "Phiên đăng nhập đã hết hạn, hãy chọn cách đăng nhập."))
                     }
                     .padding(horizontal = 10.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "重新登录",
+                    text = platformCopy("重新登录", "Đăng nhập lại"),
                     color = palette.brandGold,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -927,7 +928,7 @@ internal fun androidx.compose.foundation.layout.BoxScope.LinDoSessionNoticesOver
             ) {
                 Icon(
                     imageVector = LinDoIcons.Close,
-                    contentDescription = "关闭提示",
+                    contentDescription = platformCopy("关闭提示", "Đóng lời nhắc"),
                     modifier = Modifier.size(14.dp),
                     tint = palette.inkTertiary
                 )
@@ -1385,7 +1386,7 @@ internal fun LinDoDetailAndConfirmOverlays(
         LinDoConfirmDialog(
             title = LinDoReaderCopy.EXTERNAL_LINK_RISKY_TITLE.text,
             detail = reason,
-            confirmLabel = "知道了",
+            confirmLabel = platformCopy("知道了", "Đã hiểu"),
             onDismiss = { overlays.blockedExternalLinkNotice = null },
             onConfirm = { overlays.blockedExternalLinkNotice = null }
         )
@@ -1524,8 +1525,8 @@ internal fun LinDoDetailAndConfirmOverlays(
                 if (!isAuthorized) {
                     guestReturn.directChatRecipient = targetUser
                     onRequestGuestLogin(
-                        "登录后发起一对一聊天",
-                        "登录 LINUX DO 账号，与 @$targetUser 实时聊天"
+                        platformCopy("登录后发起一对一聊天", "Đăng nhập để trò chuyện riêng"),
+                        platformCopy("登录 LINUX DO 账号，与 @$targetUser 实时聊天", "Đăng nhập tài khoản LINUX DO để trò chuyện trực tiếp với @$targetUser")
                     )
                     Result.success(Unit)
                 } else {
@@ -1592,9 +1593,9 @@ internal fun LinDoDetailAndConfirmOverlays(
 
     if (overlays.showCloseAllTabsConfirm) {
         LinDoConfirmDialog(
-            title = "关闭全部已打开帖子？",
-            detail = "部分已打开帖子存在未提交草稿（关闭标签不会删除草稿箱记录），确认关闭全部 $openTabCount 篇帖子吗？",
-            confirmLabel = "关闭全部",
+            title = platformCopy("关闭全部已打开帖子？", "Đóng tất cả bài viết đang mở?"),
+            detail = platformCopy("部分已打开帖子存在未提交草稿（关闭标签不会删除草稿箱记录），确认关闭全部 $openTabCount 篇帖子吗？", "Một số bài đang mở có bản nháp chưa gửi (đóng thẻ không xóa bản nháp đã lưu). Đóng cả $openTabCount bài?"),
+            confirmLabel = platformCopy("关闭全部", "Đóng tất cả"),
             onDismiss = { overlays.showCloseAllTabsConfirm = false },
             onConfirm = {
                 overlays.showCloseAllTabsConfirm = false
@@ -1704,7 +1705,7 @@ internal fun LinDoAuthAndWebOverlays(
                     LinuxDoRepository.drainPendingChatReadsAsync()
                 }
                 overlays.lastSiteVerifiedAtMs = System.currentTimeMillis()
-                overlays.verificationFeedbackNotice = "安全验证已刷新"
+                overlays.verificationFeedbackNotice = platformCopy("安全验证已刷新", "Đã làm mới xác minh bảo mật")
                 onFinishVerifyWaiters(VerificationDialogResult.Passed)
                 if (!hasEmbeddedWebLogin || siteVerificationRestoreVersion == versionBeforeVerify) {
                     onIncrementSiteVerificationRestoreVersion()
@@ -1818,7 +1819,7 @@ internal fun LinDoAuthAndWebOverlays(
                                 LinuxDoRepository.clearChallengeCooldown()
                                 LinuxDoRepository.clearLocalChallengeRateLimitCooldown()
                                 LinuxDoRepository.armPostVerifyBackgroundQuietWindow()
-                                overlays.verificationFeedbackNotice = "安全验证已刷新"
+                                overlays.verificationFeedbackNotice = platformCopy("安全验证已刷新", "Đã làm mới xác minh bảo mật")
                                 onFinishVerifyWaiters(VerificationDialogResult.Passed)
                                 overlays.showSiteVerifySheet = false
                                 if (hadVerifyWaiters) {
@@ -1848,10 +1849,10 @@ internal fun LinDoAuthAndWebOverlays(
                             overlays.windowOtp?.let(LinuxDoRepository::completeQrLogin)
                             overlays.windowOtp = null
                             if (wasAlreadyAuth || !hasActiveTopicOrGuest) {
-                                LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "WebLogin", "已关闭登录页并返回首页")
+                                LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "WebLogin", platformCopy("已关闭登录页并返回首页", "Trang đăng nhập đã bị đóng và trở về trang chủ"))
                                 onClearActiveTopicAndReturnHome()
                             } else {
-                                LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "WebLogin", "已关闭登录页并保留当前阅读话题")
+                                LinDoDiagnosticLogger.info(DiagnosticCategory.AUTH, "WebLogin", platformCopy("已关闭登录页并保留当前阅读话题", "Trang đăng nhập đã đóng và chủ đề đang đọc được giữ lại"))
                             }
                         }
                         if (UserApiKeyAuthManager.isAuthorized()) {
@@ -1894,7 +1895,7 @@ internal fun LinDoAuthAndWebOverlays(
                 },
             contentAlignment = Alignment.Center
         ) {
-            LinDoLoadingIndicator(label = if (SavedAccounts.busy) "切换中" else "登录中")
+            LinDoLoadingIndicator(label = if (SavedAccounts.busy) platformCopy("切换中", "Đang chuyển") else platformCopy("登录中", "Đang đăng nhập"))
         }
     }
     LinDoGlobalToastHost(
@@ -1907,19 +1908,19 @@ internal fun LinDoAuthAndWebOverlays(
 
 internal fun isPositiveLinDoToast(message: String): Boolean {
     val clean = message.trim()
-    if (clean.contains("失败") || clean.contains("未成功") || clean.contains("未能") ||
-        clean.contains("无法") || clean.contains("错误")
+    if (clean.contains(platformCopy("失败", "Lỗi")) || clean.contains(platformCopy("未成功", "không thành công")) || clean.contains(platformCopy("未能", "thất bại")) ||
+        clean.contains(platformCopy("无法", "Không thể")) || clean.contains(platformCopy("错误", "Lỗi"))
     ) {
         return false
     }
-    return clean.startsWith("已复制") ||
-        clean.startsWith("已保存") ||
-        clean.startsWith("已导出") ||
-        clean.startsWith("已清理") ||
-        clean.startsWith("已切换") ||
-        clean.contains("已恢复") ||
-        clean.contains("已刷新") ||
-        clean.contains("成功")
+    return clean.startsWith(platformCopy("已复制", "Đã sao chép")) ||
+        clean.startsWith(platformCopy("已保存", "đã lưu")) ||
+        clean.startsWith(platformCopy("已导出", "Đã xuất")) ||
+        clean.startsWith(platformCopy("已清理", "Đã dọn")) ||
+        clean.startsWith(platformCopy("已切换", "Đã chuyển đổi")) ||
+        clean.contains(platformCopy("已恢复", "Đã khôi phục")) ||
+        clean.contains(platformCopy("已刷新", "Đã làm mới")) ||
+        clean.contains(platformCopy("成功", "sự thành công"))
 }
 
 @Composable

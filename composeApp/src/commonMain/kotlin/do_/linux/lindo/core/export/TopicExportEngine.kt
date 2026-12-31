@@ -1,4 +1,5 @@
 package do_.linux.lindo.core.export
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.core.model.PostItemModel
 import do_.linux.lindo.core.model.TopicDetailModel
@@ -9,14 +10,14 @@ import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
 
 enum class TopicExportScope(val label: String, val subtitle: String) {
-    FIRST_POST_ONLY("仅主帖 (#1)", "仅导出 #1 楼主正文"),
-    LOADED_OP_POSTS("当前已加载的楼主楼层", "导出已加载楼层中楼主的全部发言"),
-    ALL_LOADED_POSTS("当前已加载的全部楼层", "导出当前内存中已加载的全部楼层（零后台抓取）")
+    FIRST_POST_ONLY(platformCopy("仅主帖 (#1)", "Chỉ bài chính (#1)"), platformCopy("仅导出 #1 楼主正文", "Chỉ xuất nội dung bài #1 của chủ chủ đề")),
+    LOADED_OP_POSTS(platformCopy("当前已加载的楼主楼层", "Các tầng của chủ chủ đề đã tải"), platformCopy("导出已加载楼层中楼主的全部发言", "Xuất mọi bài của chủ chủ đề trong các tầng đã tải")),
+    ALL_LOADED_POSTS(platformCopy("当前已加载的全部楼层", "Toàn bộ các tầng đã tải"), platformCopy("导出当前内存中已加载的全部楼层（零后台抓取）", "Xuất mọi tầng đang có trong bộ nhớ (không tải thêm ngầm)"))
 }
 
 enum class TopicExportFormat(val label: String, val ext: String) {
     MARKDOWN("Markdown (.md)", "md"),
-    PDF("PDF / 系统打印 (.pdf)", "pdf")
+    PDF(platformCopy("PDF / 系统打印 (.pdf)", "PDF / In hệ thống (.pdf)"), "pdf")
 }
 
 /**
@@ -81,11 +82,11 @@ object TopicExportEngine {
             posts.maxOfOrNull { it.postNumber } ?: 0
         )
         if (posts.isEmpty()) {
-            return "导出范围：当前已加载 0 层（全帖共 $totalFloors 层） · ${scope.label}"
+            return platformCopy("导出范围：当前已加载 0 层（全帖共 $totalFloors 层） · ${scope.label}", "Phạm vi xuất: đã tải 0 tầng (cả chủ đề có $totalFloors tầng) · ${scope.label}")
         }
         val minFloor = posts.minOf { it.postNumber }
         val maxFloor = posts.maxOf { it.postNumber }
-        return "导出范围：当前已加载 ${posts.size} 层（#$minFloor–#$maxFloor / 全帖共 $totalFloors 层） · ${scope.label}"
+        return platformCopy("导出范围：当前已加载 ${posts.size} 层（#$minFloor–#$maxFloor / 全帖共 $totalFloors 层） · ${scope.label}", "Phạm vi xuất: đã tải ${posts.size} tầng (#$minFloor–#$maxFloor / cả chủ đề có $totalFloors tầng) · ${scope.label}")
     }
 
     fun buildSafeExportFilename(title: String, topicId: Int, ext: String): String {
@@ -169,16 +170,16 @@ object TopicExportEngine {
         val cleanBase = baseOrigin.trimEnd('/')
         val rangeHeader = buildExportRangeHeader(detail, scope, posts)
         return buildString {
-            append("# ").append(detail.title.trim().ifEmpty { "话题 #${detail.id}" }).append("\n\n")
-            append("- 原帖链接：").append("$cleanBase/t/topic/${detail.id}").append('\n')
+            append("# ").append(detail.title.trim().ifEmpty { platformCopy("话题 #${detail.id}", "Chủ đề #${detail.id}") }).append("\n\n")
+            append(platformCopy("- 原帖链接：", "- Liên kết bài gốc: ")).append("$cleanBase/t/topic/${detail.id}").append('\n')
             if (detail.categoryName.isNotBlank()) {
-                append("- 所属版块：").append(detail.categoryName)
+                append(platformCopy("- 所属版块：", "- Danh mục: ")).append(detail.categoryName)
                 if (detail.tags.isNotEmpty()) {
-                    append(" · 标签：").append(detail.tags.joinToString(", ") { "#$it" })
+                    append(platformCopy(" · 标签：", " · Thẻ: ")).append(detail.tags.joinToString(", ") { "#$it" })
                 }
                 append('\n')
             } else if (detail.tags.isNotEmpty()) {
-                append("- 标签：").append(detail.tags.joinToString(", ") { "#$it" }).append('\n')
+                append(platformCopy("- 标签：", "- Thẻ: ")).append(detail.tags.joinToString(", ") { "#$it" }).append('\n')
             }
             append("- ").append(rangeHeader).append("\n\n")
             append("---\n\n")
@@ -199,7 +200,7 @@ object TopicExportEngine {
                 if (bodyMd.isNotBlank()) {
                     append(bodyMd)
                 } else {
-                    append("_(无正文内容)_")
+                    append(platformCopy("_(无正文内容)_", "_(Không có nội dung)_"))
                 }
             }
             append('\n')
@@ -214,7 +215,7 @@ object TopicExportEngine {
     ): String {
         val cleanBase = baseOrigin.trimEnd('/')
         val rangeHeader = buildExportRangeHeader(detail, scope, posts)
-        val safeTitle = escapeHtml(detail.title.trim().ifEmpty { "话题 #${detail.id}" })
+        val safeTitle = escapeHtml(detail.title.trim().ifEmpty { platformCopy("话题 #${detail.id}", "Chủ đề #${detail.id}") })
         val topicUrl = "$cleanBase/t/topic/${detail.id}"
 
         return buildString {
@@ -335,16 +336,16 @@ object TopicExportEngine {
             append("<header class=\"topic-header\">")
             append("<h1>").append(safeTitle).append("</h1>")
             append("<div class=\"topic-meta\">")
-            append("<div>原帖链接：<a href=\"").append(escapeHtml(topicUrl)).append("\">")
+            append(platformCopy("<div>原帖链接：<a href=\"", "<div>Liên kết bài viết gốc: <a href=\"")).append(escapeHtml(topicUrl)).append("\">")
                 .append(escapeHtml(topicUrl)).append("</a></div>")
             if (detail.categoryName.isNotBlank() || detail.tags.isNotEmpty()) {
                 append("<div>")
                 if (detail.categoryName.isNotBlank()) {
-                    append("版块：").append(escapeHtml(detail.categoryName))
+                    append(platformCopy("版块：", "Danh mục: ")).append(escapeHtml(detail.categoryName))
                 }
                 if (detail.tags.isNotEmpty()) {
                     if (detail.categoryName.isNotBlank()) append(" · ")
-                    append("标签：").append(escapeHtml(detail.tags.joinToString(" ") { "#$it" }))
+                    append(platformCopy("标签：", "Thẻ: ")).append(escapeHtml(detail.tags.joinToString(" ") { "#$it" }))
                 }
                 append("</div>")
             }
@@ -581,7 +582,7 @@ object TopicExportEngine {
                 val summaryEl = el.children().firstOrNull { it.tagName().equals("summary", ignoreCase = true) }
                 val summaryText = summaryEl?.let { collectInlineMarkdown(it, baseOrigin).trim() }
                     .orEmpty()
-                    .ifEmpty { "详情" }
+                    .ifEmpty { platformCopy("详情", "Chi tiết") }
                 val clone = el.clone()
                 clone.children().firstOrNull { it.tagName().equals("summary", ignoreCase = true) }?.remove()
                 val bodyMd = buildInlineBlockMarkdown(clone, baseOrigin)
@@ -1021,7 +1022,7 @@ object TopicExportEngine {
     }
 
     private fun isDeletedPostHtml(html: String): Boolean =
-        html.contains("帖子已被作者删除") || html.contains("(post deleted by author)", ignoreCase = true)
+        html.contains(platformCopy("帖子已被作者删除", "Bài viết đã bị tác giả xóa")) || html.contains("(post deleted by author)", ignoreCase = true)
 
     private fun escapeHtml(raw: String): String = buildString(raw.length + 12) {
         for (ch in raw) {

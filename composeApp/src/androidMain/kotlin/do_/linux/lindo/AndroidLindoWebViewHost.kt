@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo
+import do_.linux.lindo.core.copy.platformCopy
 
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -474,9 +475,9 @@ internal class AndroidLindoWebViewHost(
                 val reason = obj?.get("reason")?.jsonPrimitive?.contentOrNull?.trim()
                     .orEmpty().ifBlank { "widget_blocked" }
                 val recLabel = when (recMode) {
-                    "ech_force_direct" -> "切内置直连"
-                    "smart_auto" -> "切代理优先"
-                    "system_default" -> "跟随系统"
+                    "ech_force_direct" -> platformCopy("切内置直连", "Cắt kết nối trực tiếp tích hợp")
+                    "smart_auto" -> platformCopy("切代理优先", "Tất cả các đại lý đều được ưu tiên")
+                    "system_default" -> platformCopy("跟随系统", "Theo hệ thống")
                     else -> ""
                 }
                 rescueBtnVisible = visible && recMode != null
@@ -555,9 +556,9 @@ internal class AndroidLindoWebViewHost(
                     val activeUser = UserApiKeyAuthManager.currentUser?.username.orEmpty()
                     if (hintUser.isEmpty() || activeUser.isEmpty() || hintUser.equals(activeUser, ignoreCase = true)) {
                         val msg = if (hintUser.isNotEmpty()) {
-                            "账号 @$hintUser 登录状态可能已失效，请重新登录"
+                            platformCopy("账号 @$hintUser 登录状态可能已失效，请重新登录", "Trạng thái đăng nhập của tài khoản @$hintUser có thể đã hết hạn, vui lòng đăng nhập lại")
                         } else {
-                            "当前登录状态可能已失效，请重新登录"
+                            platformCopy("当前登录状态可能已失效，请重新登录", "Trạng thái đăng nhập hiện tại có thể đã hết hạn, vui lòng đăng nhập lại")
                         }
                         LinDoDiagnosticLogger.warn(DiagnosticCategory.AUTH, "SessionHint", msg)
                         scope.launch(Dispatchers.Main) { onShowToast(msg) }
@@ -1366,9 +1367,9 @@ $script
                             ?.takeIf { it.isNotEmpty() }
                         val reason = params["reason"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                         val resolvedLabel = when (targetMode) {
-                            "ech_force_direct" -> "切内置直连"
-                            "smart_auto" -> "切代理优先"
-                            "system_default" -> "跟随系统"
+                            "ech_force_direct" -> platformCopy("切内置直连", "Cắt kết nối trực tiếp tích hợp")
+                            "smart_auto" -> platformCopy("切代理优先", "Tất cả các đại lý đều được ưu tiên")
+                            "system_default" -> platformCopy("跟随系统", "Theo hệ thống")
                             else -> ""
                         }
                         rescueBtnVisible = vis && targetMode != null

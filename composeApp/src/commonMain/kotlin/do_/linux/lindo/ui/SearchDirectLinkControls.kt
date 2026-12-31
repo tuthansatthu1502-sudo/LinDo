@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.search.*
 import do_.linux.lindo.ui.theme.*
@@ -38,13 +39,13 @@ private const val LAST_FLOOR_SENTINEL = 999_999
 internal fun formatSearchDirectTopicLinkTitle(target: PastedLinuxDoLinkTarget): String = when (target) {
     is PastedLinuxDoLinkTarget.Topic -> {
         val floorSuffix = when {
-            target.postNumber == LAST_FLOOR_SENTINEL -> " · 末楼"
-            target.postNumber != null && target.postNumber > 1 -> " · 第 ${target.postNumber} 楼"
+            target.postNumber == LAST_FLOOR_SENTINEL -> platformCopy(" · 末楼", " · tầng cuối")
+            target.postNumber != null && target.postNumber > 1 -> platformCopy(" · 第 ${target.postNumber} 楼", " · tầng ${target.postNumber}")
             else -> ""
         }
-        "帖子 #${target.topicId}$floorSuffix"
+        platformCopy("帖子 #${target.topicId}$floorSuffix", "Bài #${target.topicId}$floorSuffix")
     }
-    is PastedLinuxDoLinkTarget.Post -> "楼层链接 #${target.postId}"
+    is PastedLinuxDoLinkTarget.Post -> platformCopy("楼层链接 #${target.postId}", "Liên kết tầng #${target.postId}")
 }
 
 private fun PastedLinuxDoLinkTarget.previewKey(ownerScope: String): String = when (this) {
@@ -234,11 +235,11 @@ internal suspend fun resolvePastedSearchPostPermalink(
                 loc.second
             )
         } else {
-            onFailed("未能解析楼层链接 #$postId，请检查链接是否有效")
+            onFailed(platformCopy("未能解析楼层链接 #$postId，请检查链接是否有效", "Không phân tích được liên kết tầng #$postId, hãy kiểm tra liên kết có hợp lệ không"))
         }
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (err: Exception) {
-        onFailed(err.message ?: "解析楼层链接 #$postId 失败，请稍后重试")
+        onFailed(err.message ?: platformCopy("解析楼层链接 #$postId 失败，请稍后重试", "Phân tích liên kết tầng #$postId thất bại, vui lòng thử lại sau"))
     }
 }

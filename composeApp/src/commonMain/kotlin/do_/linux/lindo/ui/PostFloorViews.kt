@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.components.*
 import do_.linux.lindo.ui.home.*
@@ -191,7 +192,7 @@ internal fun PostSmallActionTimelineStrip(
                 "$localized · $bodyPlain"
             localized.isNotEmpty() -> localized
             bodyPlain.isNotEmpty() -> bodyPlain
-            else -> "系统记录"
+            else -> platformCopy("系统记录", "Bản ghi hệ thống")
         }
     }
     val actionIcon = remember(post.actionCode) {
@@ -828,7 +829,7 @@ internal fun PostInlineChildRepliesSection(
                         InlineReplyResult(
                             count = post.replyCount,
                             posts = existingPosts,
-                            error = error.message ?: "回复加载失败",
+                            error = error.message ?: platformCopy("回复加载失败", "Tải trả lời thất bại"),
                             isChallenge429 = (error as? ApiReadException)?.isChallenge429 == true
                         )
                     }
@@ -869,10 +870,10 @@ internal fun PostInlineChildRepliesSection(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (loadingRemoteReplies && mergedChildReplies.isEmpty()) {
-                Text("正在加载回复…", fontSize = 12.sp, color = palette.inkTertiary, modifier = Modifier.padding(vertical = 4.dp))
+                Text(platformCopy("正在加载回复…", "Đang tải phản hồi…"), fontSize = 12.sp, color = palette.inkTertiary, modifier = Modifier.padding(vertical = 4.dp))
             }
             if (emptyResult) {
-                Text("暂无可见回复", fontSize = 12.sp, color = palette.inkSecondary)
+                Text(platformCopy("暂无可见回复", "Chưa có phản hồi hiển thị"), fontSize = 12.sp, color = palette.inkSecondary)
             }
             if (failure != null) {
                 val offerVerify = openWeb != null && (failure.isSiteVerificationError() ||
@@ -1022,7 +1023,7 @@ private fun PostInlineChildReplyRow(
     }
     val childLiked = likedOverride ?: child.likedByMe
     val childDeleted = remember(child.cookedHtml) {
-        child.cookedHtml.contains("帖子已被作者删除") ||
+        child.cookedHtml.contains(platformCopy("帖子已被作者删除", "Bài viết đã bị tác giả xóa")) ||
             child.cookedHtml.contains("(post deleted by author)", ignoreCase = true)
     }
     val childReactionBlocked = isPostReactionBlocked(
@@ -1242,12 +1243,12 @@ private fun PostInlineChildReplyActions(
             }
             Icon(
                 imageVector = if (childLiked) LinDoIcons.HeartFilled else LinDoIcons.Heart,
-                contentDescription = if (childReactionBlocked) LinDoReaderCopy.CANNOT_REACT_OWN_POST.text else "点赞回复",
+                contentDescription = if (childReactionBlocked) LinDoReaderCopy.CANNOT_REACT_OWN_POST.text else platformCopy("点赞回复", "Thích trả lời"),
                 modifier = Modifier.size(13.dp),
                 tint = childLikeTint
             )
             Text(
-                text = if (displayLikes > 0) "$displayLikes" else "赞",
+                text = if (displayLikes > 0) "$displayLikes" else platformCopy("赞", "Thích"),
                 fontSize = 11.5.sp,
                 color = childLikeTint
             )
@@ -1263,11 +1264,11 @@ private fun PostInlineChildReplyActions(
         ) {
             Icon(
                 imageVector = LinDoIcons.Reply,
-                contentDescription = "回复",
+                contentDescription = platformCopy("回复", "Trả lời"),
                 modifier = Modifier.size(12.5.dp),
                 tint = palette.inkTertiary
             )
-            Text("回复", fontSize = 11.5.sp, color = palette.inkTertiary)
+            Text(platformCopy("回复", "Trả lời"), fontSize = 11.5.sp, color = palette.inkTertiary)
         }
         PostInlineChildReplyMoreButton(
             child = child,
@@ -1328,22 +1329,22 @@ private fun PostInlineChildReplyMoreButton(
                 Column {
                     DropdownMenuItem(
                         modifier = Modifier.testTag("child_reply_copy_plain_${child.id}"),
-                        text = { Text("复制纯文本", fontSize = 13.5.sp, color = palette.inkPrimary) },
+                        text = { Text(platformCopy("复制纯文本", "Sao chép văn bản thuần túy"), fontSize = 13.5.sp, color = palette.inkPrimary) },
                         leadingIcon = { Icon(LinDoIcons.Copy, null, Modifier.size(16.dp), tint = palette.inkSecondary) },
                         onClick = {
                             menuExpanded = false
                             clipboardManager.setText(AnnotatedString(TopicExportEngine.cookedHtmlToPlainText(child.cookedHtml)))
-                            onCopyFeedback?.invoke("已复制本楼纯文本")
+                            onCopyFeedback?.invoke(platformCopy("已复制本楼纯文本", "Văn bản đơn giản của tòa nhà này đã được sao chép"))
                         }
                     )
                     DropdownMenuItem(
                         modifier = Modifier.testTag("child_reply_copy_md_${child.id}"),
-                        text = { Text("复制 Markdown", fontSize = 13.5.sp, color = palette.inkPrimary) },
+                        text = { Text(platformCopy("复制 Markdown", "Sao chép Markdown"), fontSize = 13.5.sp, color = palette.inkPrimary) },
                         leadingIcon = { Icon(LinDoIcons.FileText, null, Modifier.size(16.dp), tint = palette.inkSecondary) },
                         onClick = {
                             menuExpanded = false
                             clipboardManager.setText(AnnotatedString(TopicExportEngine.cookedHtmlToMarkdown(child.cookedHtml)))
-                            onCopyFeedback?.invoke("已复制本楼 Markdown")
+                            onCopyFeedback?.invoke(platformCopy("已复制本楼 Markdown", "Tòa nhà Markdown này đã được sao chép"))
                         }
                     )
                     if (onQuoteFloor != null) {
@@ -1358,7 +1359,7 @@ private fun PostInlineChildReplyMoreButton(
                     }
                     if (onOpenBookmarkReminder != null) {
                         DropdownMenuItem(
-                            text = { Text(if (child.bookmarkedByMe) "编辑书签" else "收藏本楼", fontSize = 13.5.sp, color = palette.inkPrimary) },
+                            text = { Text(if (child.bookmarkedByMe) platformCopy("编辑书签", "Sửa dấu trang") else platformCopy("收藏本楼", "Đánh dấu tòa nhà này"), fontSize = 13.5.sp, color = palette.inkPrimary) },
                             leadingIcon = {
                                 Icon(
                                     imageVector = if (child.bookmarkedByMe) LinDoIcons.BookmarkFilled else LinDoIcons.Bookmark,
@@ -1380,7 +1381,7 @@ private fun PostInlineChildReplyMoreButton(
                             onClick = {
                                 menuExpanded = false
                                 clipboardManager.setText(AnnotatedString(childFloorUrl))
-                                onCopyFeedback?.invoke("已复制楼层链接")
+                                onCopyFeedback?.invoke(platformCopy("已复制楼层链接", "Đã sao chép liên kết tầng"))
                             }
                         )
                     }
@@ -1441,7 +1442,7 @@ internal fun CompactAdjacentReplyHint(
             modifier = Modifier.size(12.dp),
             tint = palette.inkTertiary
         )
-        Text("回复", fontSize = 12.sp, color = palette.inkTertiary, maxLines = 1)
+        Text(platformCopy("回复", "Trả lời"), fontSize = 12.sp, color = palette.inkTertiary, maxLines = 1)
         Text(
             text = targetReplyDisplayName,
             fontSize = 12.sp,

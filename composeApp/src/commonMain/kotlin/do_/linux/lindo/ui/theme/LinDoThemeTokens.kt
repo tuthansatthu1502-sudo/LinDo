@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo.ui.theme
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.*
 import androidx.compose.foundation.background
@@ -110,8 +111,8 @@ enum class BrandThemeOption(
 }
 
 enum class LinDoVisualStyle(val key: String, val label: String) {
-    STANDARD("STANDARD", "标准"),
-    LIGHTWEIGHT("LIGHTWEIGHT", "轻量");
+    STANDARD("STANDARD", platformCopy("标准", "Chuẩn")),
+    LIGHTWEIGHT("LIGHTWEIGHT", platformCopy("轻量", "Nhẹ"));
 
     companion object {
         fun fromKey(key: String?): LinDoVisualStyle =
@@ -369,15 +370,15 @@ internal fun buildLinDoPalette(
  */
 internal fun resolveMorandiCategoryColors(categoryName: String, isDark: Boolean): Pair<Color, Color> {
     return when {
-        categoryName.contains("开发") || categoryName.contains("快讯") || categoryName.contains("读书") -> {
+        categoryName.contains(platformCopy("开发", "phát triển")) || categoryName.contains(platformCopy("快讯", "Tin tức")) || categoryName.contains(platformCopy("读书", "đọc sách")) -> {
             if (isDark) Color(0xFF1E293B) to Color(0xFF93C5FD)
             else Color(0xFFEEF3F8) to Color(0xFF3B6E9C)
         }
-        categoryName.contains("资源") || categoryName.contains("文档") || categoryName.contains("扬帆") -> {
+        categoryName.contains(platformCopy("资源", "Tài nguyên")) || categoryName.contains(platformCopy("文档", "Tài liệu")) || categoryName.contains(platformCopy("扬帆", "cánh buồm")) -> {
             if (isDark) Color(0xFF143327) to Color(0xFF6EE7B7)
             else Color(0xFFEDF6F0) to Color(0xFF2E7D5B)
         }
-        categoryName.contains("搞七") || categoryName.contains("福利") || categoryName.contains("市场") -> {
+        categoryName.contains(platformCopy("搞七", "Làm bảy")) || categoryName.contains(platformCopy("福利", "phúc lợi")) || categoryName.contains(platformCopy("市场", "thị trường")) -> {
             if (isDark) Color(0xFF3B2A10) to Color(0xFFFCD34D)
             else Color(0xFFFDF6E9) to Color(0xFFB7791F)
         }

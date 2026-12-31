@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.navigation.*
 import do_.linux.lindo.ui.theme.*
@@ -31,9 +32,9 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
 internal enum class CustomTopSortOrder(val apiOrder: String, val label: String) {
-    LIKES("likes", "按赞数"),
-    VIEWS("views", "按浏览量"),
-    POSTS("posts", "按回复数")
+    LIKES("likes", platformCopy("按赞数", "Theo lượt thích")),
+    VIEWS("views", platformCopy("按浏览量", "Theo lượt xem")),
+    POSTS("posts", platformCopy("按回复数", "Theo số trả lời"))
 }
 
 @Immutable
@@ -112,7 +113,7 @@ internal fun CustomTopRangeBar(
             ) {
                 Icon(LinDoIcons.Lock, null, Modifier.size(14.dp), tint = palette.inkTertiary)
                 Text(
-                    text = "自定义日期区间热榜需登录社区账号后查询",
+                    text = platformCopy("自定义日期区间热榜需登录社区账号后查询", "Cần đăng nhập tài khoản cộng đồng để xem bảng nổi bật theo khoảng ngày tùy chỉnh"),
                     fontSize = 12.2.sp,
                     color = palette.inkSecondary,
                     modifier = Modifier.weight(1f)
@@ -127,7 +128,7 @@ internal fun CustomTopRangeBar(
                         .padding(horizontal = 12.dp, vertical = 5.dp)
                 ) {
                     Text(
-                        text = "去登录",
+                        text = platformCopy("去登录", "Đăng nhập"),
                         fontSize = 11.8.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.publishBtnContent
@@ -147,7 +148,7 @@ internal fun CustomTopRangeBar(
         ) {
             Icon(LinDoIcons.Calendar, null, Modifier.size(13.5.dp), tint = palette.inkSecondary)
             CustomIsoDateInputChip(
-                label = "起",
+                label = platformCopy("起", "Từ"),
                 value = draftAfter,
                 inputTag = "custom_top_after_input",
                 decTag = "custom_top_after_dec",
@@ -159,7 +160,7 @@ internal fun CustomTopRangeBar(
             )
             Text("—", fontSize = 11.5.sp, color = palette.inkTertiary)
             CustomIsoDateInputChip(
-                label = "止",
+                label = platformCopy("止", "Đến"),
                 value = draftBefore,
                 inputTag = "custom_top_before_input",
                 decTag = "custom_top_before_dec",
@@ -170,7 +171,7 @@ internal fun CustomTopRangeBar(
                 }
             )
 
-            listOf(7L to "近7天", 30L to "近30天", 90L to "近90天").forEach { (days, presetLabel) ->
+            listOf(7L to platformCopy("近7天", "7 ngày qua"), 30L to platformCopy("近30天", "30 ngày qua"), 90L to platformCopy("近90天", "90 ngày qua")).forEach { (days, presetLabel) ->
                 Box(
                     modifier = Modifier
                         .testTag("custom_top_preset_${days}d")
@@ -247,7 +248,7 @@ internal fun CustomTopRangeBar(
                         val parsedAfter = parseValidIsoLocalDate(draftAfter)
                         val parsedBefore = parseValidIsoLocalDate(draftBefore)
                         if (parsedAfter == null || parsedBefore == null) {
-                            validationError = "请输入有效日期（格式 YYYY-MM-DD）"
+                            validationError = platformCopy("请输入有效日期（格式 YYYY-MM-DD）", "Vui lòng nhập ngày hợp lệ (định dạng YYYY-MM-DD)")
                             return@clickable
                         }
                         val fmt = DateTimeFormatter.ISO_LOCAL_DATE
@@ -271,7 +272,7 @@ internal fun CustomTopRangeBar(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = if (isLoading) "查询中…" else "应用",
+                    text = if (isLoading) platformCopy("查询中…", "Đang truy vấn…") else platformCopy("应用", "Áp dụng"),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.publishBtnContent,
@@ -321,7 +322,7 @@ private fun CustomIsoDateInputChip(
                 .clickable { onValueChange(stepIsoDateString(value, -1L)) },
             contentAlignment = Alignment.Center
         ) {
-            Icon(LinDoIcons.Minus, "前一天", Modifier.size(11.dp), tint = palette.inkSecondary)
+            Icon(LinDoIcons.Minus, platformCopy("前一天", "Ngày trước"), Modifier.size(11.dp), tint = palette.inkSecondary)
         }
         BasicTextField(
             value = value,
@@ -349,7 +350,7 @@ private fun CustomIsoDateInputChip(
                 .clickable { onValueChange(stepIsoDateString(value, 1L)) },
             contentAlignment = Alignment.Center
         ) {
-            Icon(LinDoIcons.Plus, "后一天", Modifier.size(11.dp), tint = palette.inkSecondary)
+            Icon(LinDoIcons.Plus, platformCopy("后一天", "Ngày sau"), Modifier.size(11.dp), tint = palette.inkSecondary)
         }
     }
 }

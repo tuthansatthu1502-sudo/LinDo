@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo
+import do_.linux.lindo.core.copy.platformCopy
 
 import android.Manifest
 import android.app.NotificationChannel
@@ -29,8 +30,8 @@ import java.lang.ref.WeakReference
 internal object AndroidLocalNotificationBridge {
     private const val LEGACY_CHANNEL_ID = "lindo_messages"
     private const val CHANNEL_ID = "lindo_messages_v2"
-    private const val CHANNEL_NAME = "消息中心提醒"
-    private const val CHANNEL_DESC = "社区通知、站内私信与聊天有新消息时的横幅与角标提醒"
+    private const val CHANNEL_NAME = platformCopy("消息中心提醒", "Lời nhắc của trung tâm tin nhắn")
+    private const val CHANNEL_DESC = platformCopy("社区通知、站内私信与聊天有新消息时的横幅与角标提醒", "Biểu ngữ và lời nhắc huy hiệu cho tin nhắn mới trong thông báo cộng đồng, tin nhắn riêng tư trên trang web và cuộc trò chuyện")
     private const val NOTIF_ID_NOTIFICATIONS = 0x4C440101
     private const val NOTIF_ID_PM = 0x4C440102
     private const val NOTIF_ID_CHAT = 0x4C440103
@@ -191,7 +192,7 @@ internal object AndroidLocalNotificationBridge {
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_lindo_emblem_mono)
-            .setContentTitle(title.ifBlank { "Lindo 消息中心" })
+            .setContentTitle(title.ifBlank { platformCopy("Lindo 消息中心", "Trung tâm tin nhắn Lindo") })
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)

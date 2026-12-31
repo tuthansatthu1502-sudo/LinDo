@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.theme.*
 import androidx.compose.animation.AnimatedVisibility
@@ -101,9 +102,9 @@ internal fun ClearCacheOptionsDialog(onDismiss: () -> Unit, onClearCache: suspen
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     LinDoConfirmDialog(
-        title = "清理缓存？",
-        confirmLabel = "清理",
-        detail = "图片与临时数据将重新加载。\n账号和草稿会保留。",
+        title = platformCopy("清理缓存？", "Xóa bộ nhớ đệm?"),
+        confirmLabel = platformCopy("清理", "Xóa"),
+        detail = platformCopy("图片与临时数据将重新加载。\n账号和草稿会保留。", "Hình ảnh và dữ liệu tạm sẽ được tải lại.\\\\\\\\nTài khoản và bản nháp được giữ nguyên."),
         busy = busy,
         error = error,
         onDismiss = onDismiss,
@@ -118,7 +119,7 @@ internal fun ClearCacheOptionsDialog(onDismiss: () -> Unit, onClearCache: suspen
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
-                        error = "清理未完成，请重试"
+                        error = platformCopy("清理未完成，请重试", "Chưa xóa xong, hãy thử lại")
                     } finally {
                         busy = false
                     }
@@ -139,7 +140,7 @@ private fun DiagnosticTimeRangeGrid(
     val chipShape = if (p.isLightweight) RectangleShape else RoundedCornerShape(7.dp)
 
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        Text("时间范围", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = p.inkTertiary)
+        Text(platformCopy("时间范围", "Khoảng thời gian"), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = p.inkTertiary)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -266,7 +267,7 @@ internal fun DebugDiagnosticsSheet(
                 if (result == null) {
                     if (sheetActive) {
                         statusBanner = DiagnosticNotice(
-                            if (shouldShare) "导出失败，未发送" else "导出失败",
+                            if (shouldShare) platformCopy("导出失败，未发送", "Xuất thất bại, chưa gửi") else platformCopy("导出失败", "Xuất thất bại"),
                             isError = true
                         )
                     }
@@ -287,17 +288,17 @@ internal fun DebugDiagnosticsSheet(
                     return@launch
                 }
                 sending = true
-                if (sheetActive) statusBanner = DiagnosticNotice("正在发送…")
+                if (sheetActive) statusBanner = DiagnosticNotice(platformCopy("正在发送…", "Đang gửi…"))
                 val channel = withContext(NonCancellable) {
                     LinuxDoRepository.sendDiagnosticReport(owner, generation, name, report)
                 }
                 if (!sheetActive) return@launch
                 ensureActive()
                 if (generation != UserApiKeyAuthManager.sessionGeneration || owner != LinuxDoRepository.diagnosticSender()) {
-                    statusBanner = DiagnosticNotice("已导出并发送，账号已切换", isError = true)
+                    statusBanner = DiagnosticNotice(platformCopy("已导出并发送，账号已切换", "Đã xuất và gửi, tài khoản đã thay đổi"), isError = true)
                     return@launch
                 }
-                statusBanner = DiagnosticNotice("已发送", success = true)
+                statusBanner = DiagnosticNotice(platformCopy("已发送", "Đã gửi"), success = true)
                 currentDismiss()
                 currentChat?.invoke(channel)
             } catch (e: DiagnosticSendException) {
@@ -306,13 +307,13 @@ internal fun DebugDiagnosticsSheet(
                 ensureActive()
                 if (sheetActive) {
                     statusBanner = DiagnosticNotice(
-                        if (saved) "已导出，账号已切换" else "操作已取消",
+                        if (saved) platformCopy("已导出，账号已切换", "Đã xuất, tài khoản đã thay đổi") else platformCopy("操作已取消", "Đã hủy thao tác"),
                         isError = saved
                     )
                 }
             } catch (_: Exception) {
                 if (sheetActive) {
-                    statusBanner = DiagnosticNotice(if (saved) "已导出，未发送" else "导出失败", isError = true)
+                    statusBanner = DiagnosticNotice(if (saved) platformCopy("已导出，未发送", "Đã xuất, chưa gửi") else platformCopy("导出失败", "Xuất thất bại"), isError = true)
                 }
             } finally {
                 sending = false
@@ -323,7 +324,7 @@ internal fun DebugDiagnosticsSheet(
 
     SettingsConfirmation(
         title = LinDoMessagesCopy.DIAGNOSTICS_SHEET_TITLE.text,
-        confirmLabel = if (share && canSend) "导出并发送" else "导出",
+        confirmLabel = if (share && canSend) platformCopy("导出并发送", "Xuất và gửi") else platformCopy("导出", "Xuất"),
         busy = exporting || sending,
         showCloseIcon = true,
         confirmModifier = Modifier.testTag("diagnostic_export_confirm"),
@@ -352,7 +353,7 @@ internal fun DebugDiagnosticsSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "选择时间范围导出本地运行日志用于排查异常，导出时会自动剔除 Cookie、Token 等隐私信息。",
+                text = platformCopy("选择时间范围导出本地运行日志用于排查异常，导出时会自动剔除 Cookie、Token 等隐私信息。", "Chọn khoảng thời gian để xuất nhật ký chạy cục bộ nhằm tìm sự cố; khi xuất sẽ tự loại bỏ Cookie, Token và thông tin riêng tư."),
                 fontSize = 12.8.sp,
                 lineHeight = 18.5.sp,
                 color = palette.inkSecondary
@@ -369,13 +370,13 @@ internal fun DebugDiagnosticsSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "清空本地已记录的日志？",
+                        text = platformCopy("清空本地已记录的日志？", "Xóa nhật ký đã ghi cục bộ?"),
                         fontSize = 12.sp,
                         color = palette.inkSecondary,
                         modifier = Modifier.weight(1f)
                     )
                     Text(
-                        text = "取消",
+                        text = platformCopy("取消", "Hủy bỏ"),
                         fontSize = 12.sp,
                         color = palette.inkTertiary,
                         modifier = Modifier
@@ -435,7 +436,7 @@ internal fun DebugDiagnosticsSheet(
                             )
                         )
                         Text(
-                            text = "同时发送给 @${AuthorFeedbackSpec.AUTHOR_USERNAME}",
+                            text = platformCopy("同时发送给 @${AuthorFeedbackSpec.AUTHOR_USERNAME}", "Đồng thời gửi cho @${AuthorFeedbackSpec.AUTHOR_USERNAME}"),
                             color = palette.inkPrimary,
                             fontSize = 13.5.sp
                         )

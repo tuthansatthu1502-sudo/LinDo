@@ -1,4 +1,5 @@
 package do_.linux.lindo.core.network
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.core.NativeLindoCoreBridge
 import kotlinx.coroutines.async
@@ -82,7 +83,7 @@ object LindoDiscourseClient {
             return Result.failure(
                 DiscourseCallFailure(
                     code = "native_unavailable",
-                    messageZh = "原生核心库未加载，请重启应用后重试",
+                    messageZh = platformCopy("原生核心库未加载，请重启应用后重试", "Thư viện lõi gốc chưa được tải, vui lòng khởi động lại ứng dụng và thử lại."),
                     status = 0,
                     retryable = false,
                     isChallenge = false,
@@ -104,7 +105,7 @@ object LindoDiscourseClient {
             else -> Result.failure(
                 DiscourseCallFailure(
                     code = "unexpected_step",
-                    messageZh = "业务接口需要网络执行通道 ($op)",
+                    messageZh = platformCopy("业务接口需要网络执行通道 ($op)", "Giao diện doanh nghiệp yêu cầu kênh thực thi mạng ($op)"),
                     status = 0,
                     retryable = false,
                     isChallenge = false,
@@ -139,7 +140,7 @@ object LindoDiscourseClient {
             return Result.failure(
                 DiscourseCallFailure(
                     code = "native_unavailable",
-                    messageZh = "原生核心库未加载，请重启应用后重试",
+                    messageZh = platformCopy("原生核心库未加载，请重启应用后重试", "Thư viện lõi gốc chưa được tải, vui lòng khởi động lại ứng dụng và thử lại."),
                     status = 0,
                     retryable = false,
                     isChallenge = false,
@@ -228,7 +229,7 @@ object LindoDiscourseClient {
                         ?: return Result.failure(
                             DiscourseCallFailure(
                                 code = "transport_unavailable",
-                                messageZh = "网络传输通道尚未就绪",
+                                messageZh = platformCopy("网络传输通道尚未就绪", "Kênh truyền mạng vẫn chưa sẵn sàng"),
                                 status = 0,
                                 retryable = true,
                                 isChallenge = false,
@@ -236,7 +237,7 @@ object LindoDiscourseClient {
                             )
                         )
                     val reqObj = out["request"]?.jsonObject ?: return Result.failure(
-                        DiscourseCallFailure("invalid_request", "请求参数构造异常", 0, false, false, false)
+                        DiscourseCallFailure("invalid_request", platformCopy("请求参数构造异常", "Yêu cầu ngoại lệ xây dựng tham số"), 0, false, false, false)
                     )
                     stepState = out["nextState"]
                     lastBatchReplies = null
@@ -247,7 +248,7 @@ object LindoDiscourseClient {
                         ?: return Result.failure(
                             DiscourseCallFailure(
                                 code = "transport_unavailable",
-                                messageZh = "网络传输通道尚未就绪",
+                                messageZh = platformCopy("网络传输通道尚未就绪", "Kênh truyền mạng vẫn chưa sẵn sàng"),
                                 status = 0,
                                 retryable = true,
                                 isChallenge = false,
@@ -263,12 +264,12 @@ object LindoDiscourseClient {
                     }
                 }
                 else -> return Result.failure(
-                    DiscourseCallFailure("protocol_error", "原生核心返回了未知状态", 0, false, false, false)
+                    DiscourseCallFailure("protocol_error", platformCopy("原生核心返回了未知状态", "Lõi gốc trả về trạng thái không xác định"), 0, false, false, false)
                 )
             }
         }
         return Result.failure(
-            DiscourseCallFailure("step_limit", "请求步骤超过上限 ($op)", 0, false, false, false)
+            DiscourseCallFailure("step_limit", platformCopy("请求步骤超过上限 ($op)", "Số bước yêu cầu đã vượt quá giới hạn ($op)"), 0, false, false, false)
         )
     }
 
@@ -311,7 +312,7 @@ object LindoDiscourseClient {
             put("rawError", rawError.orEmpty())
         }).getOrNull() as? JsonObject
         val isLimit = obj?.get("isLimitOrDuplicate")?.jsonPrimitive?.booleanOrNull == true
-        val msg = obj?.get("messageZh")?.jsonPrimitive?.contentOrNull ?: "发送短评失败，请稍后重试"
+        val msg = obj?.get("messageZh")?.jsonPrimitive?.contentOrNull ?: platformCopy("发送短评失败，请稍后重试", "Không gửi được đánh giá ngắn, vui lòng thử lại sau.")
         return isLimit to msg
     }
 
@@ -365,7 +366,7 @@ object LindoDiscourseClient {
     fun localizeSmallActionCode(actionCode: String): String =
         (callPure("localize_small_action_code", buildJsonObject {
             put("actionCode", actionCode)
-        }).getOrNull() as? JsonObject)?.get("label")?.jsonPrimitive?.contentOrNull ?: "系统状态变更"
+        }).getOrNull() as? JsonObject)?.get("label")?.jsonPrimitive?.contentOrNull ?: platformCopy("系统状态变更", "Thay đổi trạng thái hệ thống")
 
     fun normalizePmRecipients(rawRecipients: String): String =
         (callPure("normalize_pm_recipients", buildJsonObject {
@@ -433,11 +434,11 @@ object LindoDiscourseClient {
                 return parseError(parsedObj)
             }
         }
-        val isChallenge = text.contains("站点验证") || text.contains("安全验证")
-        val isUnauth = text.contains("登录") && text.contains("失效")
+        val isChallenge = text.contains(platformCopy("站点验证", "Xác minh trang web")) || text.contains(platformCopy("安全验证", "Xác minh bảo mật"))
+        val isUnauth = text.contains(platformCopy("登录", "Đăng nhập")) && text.contains(platformCopy("失效", "không hợp lệ"))
         return DiscourseCallFailure(
             code = if (isChallenge) "challenge" else if (isUnauth) "unauthenticated" else "error",
-            messageZh = text.ifBlank { "请求失败，请稍后重试" },
+            messageZh = text.ifBlank { platformCopy("请求失败，请稍后重试", "Yêu cầu không thành công, vui lòng thử lại sau") },
             status = 0,
             retryable = isChallenge,
             isChallenge = isChallenge,
@@ -448,7 +449,7 @@ object LindoDiscourseClient {
 
     private fun parseError(obj: JsonObject?): DiscourseCallFailure = DiscourseCallFailure(
         code = obj?.get("code")?.jsonPrimitive?.contentOrNull ?: "unknown",
-        messageZh = obj?.get("messageZh")?.jsonPrimitive?.contentOrNull ?: "请求失败，请稍后重试",
+        messageZh = obj?.get("messageZh")?.jsonPrimitive?.contentOrNull ?: platformCopy("请求失败，请稍后重试", "Yêu cầu không thành công, vui lòng thử lại sau"),
         status = obj?.get("status")?.jsonPrimitive?.intOrNull ?: 0,
         retryable = obj?.get("retryable")?.jsonPrimitive?.booleanOrNull == true,
         isChallenge = obj?.get("isChallenge")?.jsonPrimitive?.booleanOrNull == true,

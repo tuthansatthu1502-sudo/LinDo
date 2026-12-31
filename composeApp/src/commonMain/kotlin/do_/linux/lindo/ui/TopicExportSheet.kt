@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.background
@@ -117,7 +118,7 @@ internal fun TopicExportSheet(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "导出话题（零限流本地生成）",
+                    text = platformCopy("导出话题（零限流本地生成）", "Xuất chủ đề (tạo cục bộ, không bị giới hạn)"),
                     fontSize = 15.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = palette.inkPrimary,
@@ -128,7 +129,7 @@ internal fun TopicExportSheet(
                     enabled = !busy,
                     onClick = onDismiss
                 ) {
-                    Icon(LinDoIcons.Close, "关闭导出", Modifier.size(16.dp), tint = palette.inkSecondary)
+                    Icon(LinDoIcons.Close, platformCopy("关闭导出", "Đóng xuất"), Modifier.size(16.dp), tint = palette.inkSecondary)
                 }
             }
 
@@ -141,7 +142,7 @@ internal fun TopicExportSheet(
             )
 
             Text(
-                text = "导出格式",
+                text = platformCopy("导出格式", "Định dạng xuất"),
                 fontSize = 12.2.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.inkSecondary
@@ -184,7 +185,7 @@ internal fun TopicExportSheet(
             }
 
             Text(
-                text = "导出楼层范围",
+                text = platformCopy("导出楼层范围", "Phạm vi tầng xuất"),
                 fontSize = 12.2.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.inkSecondary
@@ -270,11 +271,11 @@ internal fun TopicExportSheet(
                     try {
                         val postsToExport = resolvePostsForCurrentScope()
                         if (postsToExport.isEmpty()) {
-                            statusText = "当前所选范围暂无可导出的楼层"
+                            statusText = platformCopy("当前所选范围暂无可导出的楼层", "Phạm vi đã chọn chưa có tầng nào để xuất")
                         } else {
                             val md = TopicExportEngine.buildTopicMarkdown(detail, selectedScope, postsToExport)
                             clipboard.setText(AnnotatedString(md))
-                            onExportFeedback("已复制 Markdown 到剪贴板")
+                            onExportFeedback(platformCopy("已复制 Markdown 到剪贴板", "Đã sao chép Markdown vào bộ nhớ tạm"))
                             onDismiss()
                         }
                     } finally {
@@ -289,7 +290,7 @@ internal fun TopicExportSheet(
                     val postsToExport = resolvePostsForCurrentScope()
                     if (postsToExport.isEmpty()) {
                         busy = false
-                        statusText = "当前所选范围暂无可导出的楼层"
+                        statusText = platformCopy("当前所选范围暂无可导出的楼层", "Phạm vi đã chọn chưa có tầng nào để xuất")
                         return@launch
                     }
                     if (selectedFormat == TopicExportFormat.MARKDOWN) {
@@ -309,7 +310,7 @@ internal fun TopicExportSheet(
                         } else {
                             clipboard.setText(AnnotatedString(md))
                             busy = false
-                            onExportFeedback("已生成并复制 Markdown ($fileName)")
+                            onExportFeedback(platformCopy("已生成并复制 Markdown ($fileName)", "Đã tạo và sao chép Markdown ($fileName)"))
                             onDismiss()
                         }
                     } else {
@@ -329,7 +330,7 @@ internal fun TopicExportSheet(
                             }
                         } else {
                             busy = false
-                            statusText = "当前环境未配置系统打印导出器"
+                            statusText = platformCopy("当前环境未配置系统打印导出器", "Môi trường hiện tại chưa cấu hình trình xuất in hệ thống")
                         }
                     }
                 }
@@ -342,7 +343,7 @@ internal fun TopicExportSheet(
                     onClick = onCopyMarkdown
                 ) {
                     Text(
-                        text = "复制 Markdown",
+                        text = platformCopy("复制 Markdown", "Sao chép Markdown"),
                         fontSize = 12.8.sp,
                         color = palette.inkSecondary,
                         maxLines = 1,
@@ -357,7 +358,7 @@ internal fun TopicExportSheet(
                     onClick = onDismiss
                 ) {
                     Text(
-                        text = "取消",
+                        text = platformCopy("取消", "Hủy bỏ"),
                         fontSize = 12.8.sp,
                         color = palette.inkTertiary,
                         maxLines = 1,
@@ -379,7 +380,7 @@ internal fun TopicExportSheet(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = if (busy) "处理中…" else if (selectedFormat == TopicExportFormat.MARKDOWN) "保存 .md" else "打印 / 导出 PDF",
+                        text = if (busy) platformCopy("处理中…", "Đang xử lý…") else if (selectedFormat == TopicExportFormat.MARKDOWN) platformCopy("保存 .md", "Lưu .md") else platformCopy("打印 / 导出 PDF", "In / Xuất PDF"),
                         fontSize = 12.8.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.publishBtnContent,

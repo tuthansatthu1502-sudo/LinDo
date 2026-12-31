@@ -1,4 +1,5 @@
 package do_.linux.lindo.core.site
+import do_.linux.lindo.core.copy.platformCopy
 
 /**
  * Author feedback PM specification (@jedilus), advanced Discourse search query builder,
@@ -8,10 +9,10 @@ object AuthorFeedbackSpec {
     const val AUTHOR_USERNAME = "jedilus"
 
     enum class Category(val label: String) {
-        BUG("Bug 反馈"),
-        FEATURE("功能建议"),
-        UX("体验优化"),
-        OTHER("其他反馈")
+        BUG(platformCopy("Bug 反馈", "Phản hồi lỗi")),
+        FEATURE(platformCopy("功能建议", "Đề xuất tính năng")),
+        UX(platformCopy("体验优化", "Tối ưu hóa trải nghiệm")),
+        OTHER(platformCopy("其他反馈", "Phản hồi khác"))
     }
 
     private val sensitiveSecretRegex = Regex(
@@ -30,18 +31,18 @@ object AuthorFeedbackSpec {
         includeDeviceInfo: Boolean = true,
         diagnosticSnippet: String? = null
     ): Pair<String, String> {
-        val cleanSubject = subject.trim().ifBlank { "客户端使用反馈" }
+        val cleanSubject = subject.trim().ifBlank { platformCopy("客户端使用反馈", "Phản hồi sử dụng của khách hàng") }
         val title = "[${category.label}] $cleanSubject"
         val renderedBody = buildString {
             append(body.trim())
             if (includeDeviceInfo) {
                 append("\n\n---\n")
-                append("**客户端信息**：$appVersion · $platformInfo")
+                append(platformCopy("**客户端信息**：$appVersion · $platformInfo", "**Thông tin khách hàng**: $appVersion · $platformInfo"))
             }
             val cleanDiag = diagnosticSnippet?.trim()?.takeIf { it.isNotEmpty() }
             if (cleanDiag != null) {
                 val redacted = sanitizeLogSnippet(cleanDiag).take(2200)
-                append("\n\n[details=\"匿名化诊断摘要\"]\n```text\n")
+                append(platformCopy("\n\n[details=\"匿名化诊断摘要\"]\n```text\n", "\\n\\n[details=\"Tóm tắt chẩn đoán ẩn danh\"]\\n```text\\n"))
                 append(redacted)
                 append("\n```\n[/details]")
             }

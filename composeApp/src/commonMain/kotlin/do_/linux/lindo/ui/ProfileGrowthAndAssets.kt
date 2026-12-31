@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.background
@@ -36,7 +37,7 @@ internal const val PROFILE_CDK_URL = "https://cdk.linux.do/"
  */
 internal fun resolveConnectQuickChipLabel(trustLevel: Int?): String =
     if (trustLevel != null && trustLevel in 0..1) {
-        "Connect 进度"
+        platformCopy("Connect 进度", "Tiến độ Connect")
     } else {
         "Connect"
     }
@@ -69,7 +70,7 @@ internal fun ProfileAssetQuickRow(
         ) {
             val items = listOf(
                 Triple(connectLabel, "profile_asset_connect", Triple(LinDoIcons.ShieldCheck, Color(0xFF3B82F6), onOpenConnect)),
-                Triple("Credit 积分", "profile_asset_credit", Triple(LinDoIcons.Coins, Color(0xFFF59E0B), onOpenCredit)),
+                Triple(platformCopy("Credit 积分", "Điểm Credit"), "profile_asset_credit", Triple(LinDoIcons.Coins, Color(0xFFF59E0B), onOpenCredit)),
                 Triple("CDK", "profile_asset_cdk", Triple(LinDoIcons.Gift, Color(0xFFEC4899), onOpenCdk))
             )
             items.forEach { (label, tag, meta) ->

@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo.ui.auth
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.*
 import do_.linux.lindo.ui.components.*
@@ -104,11 +105,11 @@ internal fun UserApiKeyAuthSheet(
     val back = { if (adding) adding = false else if (managing) managing = false else onDismiss() }
     LinDoFullScreenPage(onBack = back, containerColor = LocalPalette.current.cardSurface) {
         LinDoPageTopBar(
-            title = if (adding) "添加账号" else LinDoAuthCopy.ACCOUNT_SESSION_TITLE.text,
+            title = if (adding) platformCopy("添加账号", "Thêm tài khoản") else LinDoAuthCopy.ACCOUNT_SESSION_TITLE.text,
             onBack = back,
             trailingContent = {
                 if (!adding && accounts.isNotEmpty()) TextButton(onClick = { managing = !managing }) {
-                    Text(if (managing) "完成" else "管理", color = LocalPalette.current.inkSecondary)
+                    Text(if (managing) platformCopy("完成", "Xong") else platformCopy("管理", "Quản lý"), color = LocalPalette.current.inkSecondary)
                 }
             }
         )
@@ -180,7 +181,7 @@ internal fun SiteVerificationSheet(
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) {
             if (retryBeforeVerify == PlatformSessionRecovery.manualRetryVersion) {
-                PlatformSessionRecovery.verificationMessage = "连接未完成，请重试"
+                PlatformSessionRecovery.verificationMessage = platformCopy("连接未完成，请重试", "Chưa kết nối xong, vui lòng thử lại")
                 dismiss()
             } else {
                 closeQuietly()
@@ -299,7 +300,7 @@ internal fun GuestLoginGuideSheet(
                         )
                         Spacer(modifier = Modifier.width(7.dp))
                         Text(
-                            text = "扫码 / 口令登录",
+                            text = platformCopy("扫码 / 口令登录", "Đăng nhập bằng mã QR hoặc mã đăng nhập"),
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
                             color = palette.inkPrimary,
@@ -311,7 +312,7 @@ internal fun GuestLoginGuideSheet(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 if (onOpenSavedAccounts != null) {
-                    TextButton(onClick = onOpenSavedAccounts) { Text("已保存账号") }
+                    TextButton(onClick = onOpenSavedAccounts) { Text(platformCopy("已保存账号", "Tài khoản đã lưu")) }
                 }
 
                 Text(

@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.components.*
 import do_.linux.lindo.ui.navigation.*
@@ -35,7 +36,7 @@ internal fun LindoAboutPage(
     var showLicenses by remember { mutableStateOf(false) }
     val (debugHint, onVersionTap) = rememberDebugUnlockTapState(onUnlocked = onOpenDebugDiagnostics)
     LinDoFullScreenPage(onBack = onDismiss) {
-        LinDoPageTopBar(title = "关于 Lindo", onBack = onDismiss)
+        LinDoPageTopBar(title = platformCopy("关于 Lindo", "Giới thiệu LinDo"), onBack = onDismiss)
         HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             LazyColumn(Modifier.widthIn(max = 600.dp).fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
@@ -76,9 +77,9 @@ internal fun LindoAboutPage(
                         }
                     }
                 }
-                item { LinDoSettingRow(LinDoIcons.Globe, "项目主页", onClick = { onOpenLink(LINDO_PROJECT_URL) }) }
+                item { LinDoSettingRow(LinDoIcons.Globe, platformCopy("项目主页", "Trang dự án"), onClick = { onOpenLink(LINDO_PROJECT_URL) }) }
                 item { LinDoSettingRow(LinDoIcons.MessageCircle, "GitHub Issues", onClick = { onOpenLink("$LINDO_PROJECT_URL/issues") }) }
-                item { LinDoSettingRow(LinDoIcons.Code, "开源许可", showDivider = false, onClick = { showLicenses = true }) }
+                item { LinDoSettingRow(LinDoIcons.Code, platformCopy("开源许可", "Giấy phép nguồn mở"), showDivider = false, onClick = { showLicenses = true }) }
             }
         }
     }
@@ -98,19 +99,19 @@ private val componentLicenses = listOf(
     ComponentLicense("Coil", "Apache 2.0", "https://github.com/coil-kt/coil/blob/main/LICENSE.txt"),
     ComponentLicense("jsoup", "MIT", "https://github.com/jhy/jsoup/blob/master/LICENSE"),
     ComponentLicense("commonmark-java", "BSD 2-Clause", "https://github.com/commonmark/commonmark-java/blob/main/LICENSE.txt"),
-    ComponentLicense("Font Awesome Free 图标", "CC BY 4.0", "https://fontawesome.com/license/free")
+    ComponentLicense(platformCopy("Font Awesome Free 图标", "Biểu tượng Font Awesome Free"), "CC BY 4.0", "https://fontawesome.com/license/free")
 )
 
 @Composable
 private fun LindoLicensesPage(onBack: () -> Unit, onOpenLink: (String) -> Unit) {
     val palette = LocalPalette.current
     LinDoFullScreenPage(onBack = onBack) {
-        LinDoPageTopBar(title = "开源许可", onBack = onBack)
+        LinDoPageTopBar(title = platformCopy("开源许可", "Giấy phép nguồn mở"), onBack = onBack)
         HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             LazyColumn(Modifier.widthIn(max = 600.dp).fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
                 item {
-                    Text("感谢这些开源项目。以下列出主要组件及其许可原文。", fontSize = 13.sp,
+                    Text(platformCopy("感谢这些开源项目。以下列出主要组件及其许可原文。", "Cảm ơn các dự án nguồn mở sau. Dưới đây là các thành phần chính và giấy phép gốc."), fontSize = 13.sp,
                         lineHeight = 20.sp, color = palette.inkSecondary, modifier = Modifier.padding(16.dp))
                 }
                 items(componentLicenses, key = { it.name }) { entry ->
@@ -118,7 +119,7 @@ private fun LindoLicensesPage(onBack: () -> Unit, onOpenLink: (String) -> Unit) 
                         onClick = { onOpenLink(entry.url) })
                 }
                 item {
-                    Text("Font Awesome 图标 © Fonticons, Inc.；社区徽章矢量由原始图标转换。", fontSize = 12.sp,
+                    Text(platformCopy("Font Awesome 图标 © Fonticons, Inc.；社区徽章矢量由原始图标转换。", "Biểu tượng Font Awesome © Fonticons, Inc.; huy hiệu cộng đồng được chuyển từ biểu tượng gốc sang dạng vectơ."), fontSize = 12.sp,
                         lineHeight = 18.sp, color = palette.inkTertiary, modifier = Modifier.padding(16.dp))
                 }
             }

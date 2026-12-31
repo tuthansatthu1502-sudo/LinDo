@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.Canvas
@@ -676,9 +677,9 @@ fun InPlaceNetworkSwitchStrip(
     val tonalBg = amberAccent.copy(alpha = 0.14f)
     val shortLabel: (EchRoutingMode) -> String = { m ->
         when (m) {
-            EchRoutingMode.FORCE_DIRECT -> "内置直连"
-            EchRoutingMode.SMART_AUTO -> "代理优先"
-            EchRoutingMode.SYSTEM_DEFAULT -> "跟随系统"
+            EchRoutingMode.FORCE_DIRECT -> platformCopy("内置直连", "Tích hợp kết nối trực tiếp")
+            EchRoutingMode.SMART_AUTO -> platformCopy("代理优先", "Ưu tiên proxy")
+            EchRoutingMode.SYSTEM_DEFAULT -> platformCopy("跟随系统", "Theo hệ thống")
         }
     }
     fun executeSwitchAndRetry(target: EchRoutingMode) {
@@ -774,7 +775,7 @@ fun InPlaceNetworkSwitchStrip(
                             tint = palette.inkPrimary
                         )
                         Text(
-                            text = if (switching) "正在切换并重试…" else decision.primaryActionLabel,
+                            text = if (switching) platformCopy("正在切换并重试…", "Đang chuyển đổi và thử lại...") else decision.primaryActionLabel,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.inkPrimary

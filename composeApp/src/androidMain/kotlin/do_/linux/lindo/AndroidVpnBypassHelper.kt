@@ -1,4 +1,5 @@
 package do_.linux.lindo
+import do_.linux.lindo.core.copy.platformCopy
 
 import android.content.Context
 import android.content.Intent
@@ -22,70 +23,70 @@ internal object AndroidVpnBypassHelper {
             id = "cmfa",
             name = "Clash Meta for Android",
             packageName = "com.github.metacubex.clash.meta",
-            guideBuilder = { "设置 → 网络 → 访问控制 → 黑名单勾选 Lindo 后重连" },
+            guideBuilder = { platformCopy("设置 → 网络 → 访问控制 → 黑名单勾选 Lindo 后重连", "Cài đặt → Mạng → Kiểm soát truy cập → Kiểm tra danh sách đen Lindo rồi kết nối lại") },
             snippetBuilder = { "rules:\n  - PROCESS-NAME,$it,DIRECT" }
         ),
         KnownVpnApp(
             id = "cfa",
             name = "Clash for Android",
             packageName = "com.github.kr328.clash",
-            guideBuilder = { "设置 → 网络 → 访问控制 → 黑名单勾选 Lindo 后重连" },
+            guideBuilder = { platformCopy("设置 → 网络 → 访问控制 → 黑名单勾选 Lindo 后重连", "Cài đặt → Mạng → Kiểm soát truy cập → Kiểm tra danh sách đen Lindo rồi kết nối lại") },
             snippetBuilder = { "rules:\n  - PROCESS-NAME,$it,DIRECT" }
         ),
         KnownVpnApp(
             id = "flclash",
             name = "FlClash",
             packageName = "com.follow.clash",
-            guideBuilder = { "工具 → 访问控制 → 黑名单勾选 Lindo 后重连" },
+            guideBuilder = { platformCopy("工具 → 访问控制 → 黑名单勾选 Lindo 后重连", "Công cụ → Kiểm soát truy cập → Kết nối lại sau khi kiểm tra Lindo trong danh sách đen") },
             snippetBuilder = { "rules:\n  - PROCESS-NAME,$it,DIRECT" }
         ),
         KnownVpnApp(
             id = "clash_mi",
             name = "Clash Mi",
             packageName = "com.nebula.clashmi",
-            guideBuilder = { "设置 → 分应用代理 → 排除 Lindo 后重连" },
+            guideBuilder = { platformCopy("设置 → 分应用代理 → 排除 Lindo 后重连", "Cài đặt → Proxy ứng dụng phụ → Kết nối lại sau khi loại trừ Lindo") },
             snippetBuilder = { "rules:\n  - PROCESS-NAME,$it,DIRECT" }
         ),
         KnownVpnApp(
             id = "v2rayng",
             name = "v2rayNG",
             packageName = "com.v2ray.ang",
-            guideBuilder = { "设置 → 分应用代理 → 绕过模式勾选 Lindo 后重连" },
+            guideBuilder = { platformCopy("设置 → 分应用代理 → 绕过模式勾选 Lindo 后重连", "Cài đặt → Proxy ứng dụng phụ → Kết nối lại sau khi kiểm tra Lindo ở chế độ bỏ qua") },
             snippetBuilder = { it }
         ),
         KnownVpnApp(
             id = "sfa",
             name = "sing-box",
             packageName = "io.nekohasekai.sfa",
-            guideBuilder = { "设置 → 分应用代理 → Exclude 勾选 Lindo 后重连" },
+            guideBuilder = { platformCopy("设置 → 分应用代理 → Exclude 勾选 Lindo 后重连", "Cài đặt → Proxy ứng dụng phụ → Loại trừ kiểm tra Lindo và sau đó kết nối lại") },
             snippetBuilder = { "\"exclude_package\": [\"$it\"]" }
         ),
         KnownVpnApp(
             id = "nekobox",
             name = "NekoBox",
             packageName = "moe.nb4a",
-            guideBuilder = { "设置 → 分应用代理 → 绕过模式勾选 Lindo 后重连" },
+            guideBuilder = { platformCopy("设置 → 分应用代理 → 绕过模式勾选 Lindo 后重连", "Cài đặt → Proxy ứng dụng phụ → Kết nối lại sau khi kiểm tra Lindo ở chế độ bỏ qua") },
             snippetBuilder = { "\"package_name\": [\"$it\"], \"outbound\": \"direct\"" }
         ),
         KnownVpnApp(
             id = "surfboard",
             name = "Surfboard",
             packageName = "com.getsurfboard",
-            guideBuilder = { "设置 → VPN 设置 → 绕过列表勾选 Lindo 后重连" },
+            guideBuilder = { platformCopy("设置 → VPN 设置 → 绕过列表勾选 Lindo 后重连", "Cài đặt → Cài đặt VPN → Kết nối lại sau khi kiểm tra Lindo trong danh sách bỏ qua") },
             snippetBuilder = { it }
         ),
         KnownVpnApp(
             id = "wireguard",
             name = "WireGuard",
             packageName = "com.wireguard.android",
-            guideBuilder = { "编辑隧道 → 所有应用 → 排除 Lindo 后保存" },
+            guideBuilder = { platformCopy("编辑隧道 → 所有应用 → 排除 Lindo 后保存", "Chỉnh sửa đường hầm → Tất cả ứng dụng → Loại trừ Lindo và lưu") },
             snippetBuilder = { it }
         ),
         KnownVpnApp(
             id = "mullvad",
             name = "Mullvad VPN",
             packageName = "com.mullvad.mullvadvpn",
-            guideBuilder = { "设置 → Split tunneling → 排除 Lindo" },
+            guideBuilder = { platformCopy("设置 → Split tunneling → 排除 Lindo", "Cài đặt → Đường hầm phân chia → Loại trừ Lindo") },
             snippetBuilder = { it }
         )
     )

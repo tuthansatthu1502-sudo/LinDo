@@ -1,4 +1,5 @@
 package do_.linux.lindo
+import do_.linux.lindo.core.copy.platformCopy
 
 import android.content.Context
 import android.content.Intent
@@ -91,18 +92,18 @@ internal fun attachmentClient(readCookies: (String) -> String?): OkHttpClient =
 
 internal fun SiteAttachment.fetchTo(file: File, client: OkHttpClient) {
     client.newCall(Request.Builder().url(url).build()).execute().use { response ->
-        if (!response.isSuccessful) throw IOException("站点返回 HTTP ${response.code}")
-        val body = response.body ?: throw IOException("站点没有返回文件")
+        if (!response.isSuccessful) throw IOException(platformCopy("站点返回 HTTP ${response.code}", "Trang web trả về HTTP ${response.code}"))
+        val body = response.body ?: throw IOException(platformCopy("站点没有返回文件", "Trang web không trả lại tập tin nào"))
         val type = body.contentType()?.let { "${it.type}/${it.subtype}" }
         if (type in setOf("text/html", "application/xhtml+xml") &&
             !response.header("Content-Disposition").orEmpty().substringBefore(';').trim().equals("attachment", true)) {
-            throw IOException("站点返回了网页，请在浏览器中确认下载权限")
+            throw IOException(platformCopy("站点返回了网页，请在浏览器中确认下载权限", "Trang web đã trả lại trang web, vui lòng xác nhận quyền tải xuống trên trình duyệt"))
         }
         val source = body.source()
         val archive = name.endsWith(".zip", true) || mime.equals("application/zip", true)
         if (archive) {
             val signature = if (source.request(4)) source.peek().readInt() else 0
-            if (signature !in setOf(0x504b0304, 0x504b0506, 0x504b0708)) throw IOException("站点没有返回 ZIP 归档")
+            if (signature !in setOf(0x504b0304, 0x504b0506, 0x504b0708)) throw IOException(platformCopy("站点没有返回 ZIP 归档", "Trang web không trả về kho lưu trữ ZIP"))
         }
         file.outputStream().use { source.inputStream().copyTo(it) }
         if (archive) ZipFile(file).use { /* A truncated ZIP can still have a valid header. */ }
@@ -117,7 +118,7 @@ private fun copyAttachmentToDocument(context: Context, staging: File, dest: Uri)
         }
     }.getOrNull() == true
     try {
-        val output = resolver.openOutputStream(dest, "wt") ?: throw IOException("无法写入所选位置")
+        val output = resolver.openOutputStream(dest, "wt") ?: throw IOException(platformCopy("无法写入所选位置", "Không thể ghi vào vị trí đã chọn"))
         output.use { out -> staging.inputStream().use { it.copyTo(out) } }
     } catch (e: Exception) {
         if (wasEmpty && DocumentsContract.isDocumentUri(context, dest)) {
@@ -146,7 +147,7 @@ internal fun SiteAttachmentDownloadControl(client: () -> OkHttpClient, onSaved: 
         DownloadListener { url, _, disposition, mime, _ ->
             if (!busy) {
                 item = SiteAttachment.from(url, disposition, mime)
-                message = if (item == null) "此下载链接暂不支持" else null
+                message = if (item == null) platformCopy("此下载链接暂不支持", "Liên kết tải xuống này hiện không được hỗ trợ") else null
             }
         }
     }
@@ -156,7 +157,7 @@ internal fun SiteAttachmentDownloadControl(client: () -> OkHttpClient, onSaved: 
         TextButton(enabled = !busy, onClick = {
             if (busy) return@TextButton
             busy = true
-            message = "正在接收附件…"
+            message = platformCopy("正在接收附件…", "Đang nhận tệp đính kèm...")
             val transport = client()
             scope.launch {
                 try {
@@ -165,14 +166,14 @@ internal fun SiteAttachmentDownloadControl(client: () -> OkHttpClient, onSaved: 
                     try {
                         runInterruptible(Dispatchers.IO) { attachment.fetchTo(staging, transport) }
                         ensureActive()
-                        message = "请选择保存位置"
+                        message = platformCopy("请选择保存位置", "Vui lòng chọn nơi lưu")
                         picker.launch(attachment.name)
                         val dest = results.receive()
                         if (dest == null) { message = null; return@launch }
                         runInterruptible(Dispatchers.IO) {
                             copyAttachmentToDocument(context, staging, dest)
                         }
-                        Toast.makeText(context, "已保存 ${attachment.name}", Toast.LENGTH_LONG).show()
+                        Toast.makeText(context, platformCopy("已保存 ${attachment.name}", "Đã lưu ${attachment.name}"), Toast.LENGTH_LONG).show()
                         item = null
                         message = null
                         onComplete()
@@ -182,17 +183,17 @@ internal fun SiteAttachmentDownloadControl(client: () -> OkHttpClient, onSaved: 
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    message = if (e is IOException && e.message?.startsWith("站点") == true) e.message else "下载未完成，请重试或在浏览器中打开"
+                    message = if (e is IOException && e.message?.startsWith(platformCopy("站点", "trang web")) == true) e.message else platformCopy("下载未完成，请重试或在浏览器中打开", "Tải xuống chưa hoàn tất, vui lòng thử lại hoặc mở trong trình duyệt")
                 } finally {
                     busy = false
                 }
             }
-        }) { Text("保存附件") }
+        }) { Text(platformCopy("保存附件", "Lưu tệp đính kèm")) }
         if (!busy && message != null) {
             TextButton(onClick = {
                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(attachment.url.toString()))) }
-                    .onFailure { message = "未找到可打开链接的浏览器" }
-            }) { Text("在浏览器中打开") }
+                    .onFailure { message = platformCopy("未找到可打开链接的浏览器", "Không tìm thấy trình duyệt để mở liên kết") }
+            }) { Text(platformCopy("在浏览器中打开", "Mở trong trình duyệt")) }
         }
     }
     return listener

@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.navigation.*
 import do_.linux.lindo.ui.theme.*
@@ -190,7 +191,7 @@ internal fun TopicVerticalGlassFloorRail(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "#$previewFloor 楼",
+                                text = platformCopy("#$previewFloor 楼", "#$previewTầng sàn"),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = palette.brandGold,
@@ -332,7 +333,7 @@ internal fun TopicVerticalGlassFloorRail(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "前往",
+                                    text = platformCopy("前往", "đi đến"),
                                     style = TextStyle(
                                         fontSize = 12.sp,
                                         lineHeight = 14.sp,

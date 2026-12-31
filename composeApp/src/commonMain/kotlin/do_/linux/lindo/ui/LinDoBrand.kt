@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.BorderStroke
@@ -288,7 +289,7 @@ internal fun LinDoWelcomeScreen(
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                "扫码 / 口令",
+                                platformCopy("扫码 / 口令", "Quét mã / Nhập mã"),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1
@@ -319,7 +320,7 @@ internal fun LinDoWelcomeScreen(
                 }
                 if (onOpenSavedAccounts != null) {
                     TextButton(onClick = onOpenSavedAccounts, modifier = Modifier.fillMaxWidth()) {
-                        Text("切换账号", color = brandSecondary(isDark), fontSize = 14.sp)
+                        Text(platformCopy("切换账号", "Chuyển tài khoản"), color = brandSecondary(isDark), fontSize = 14.sp)
                     }
                 }
                 if (onGuestBrowse != null) {

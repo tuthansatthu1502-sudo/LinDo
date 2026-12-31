@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo.ui.reader
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.*
 import do_.linux.lindo.ui.navigation.*
@@ -279,12 +280,12 @@ internal fun TopicReaderFloatingBottomActions(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "已定位到上次查看的第 $resumedFloor 楼",
+                    text = platformCopy("已定位到上次查看的第 $resumedFloor 楼", "Đã đến tầng #$resumedFloor xem lần trước"),
                     fontSize = 12.sp,
                     color = palette.inkSecondary
                 )
                 Text(
-                    text = "回主楼",
+                    text = platformCopy("回主楼", "Về bài chính"),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.activeChipText,
@@ -329,12 +330,12 @@ internal fun TopicReaderFloatingBottomActions(
                 ) {
                     Icon(
                         imageVector = LinDoIcons.Edit,
-                        contentDescription = "编辑主贴",
+                        contentDescription = platformCopy("编辑主贴", "Sửa bài viết"),
                         modifier = Modifier.size(15.dp),
                         tint = palette.brandGold
                     )
                     Text(
-                        text = if (loadingOpEdit) "加载…" else "主贴",
+                        text = if (loadingOpEdit) platformCopy("加载…", "Đang tải…") else platformCopy("主贴", "Bài chính"),
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = palette.inkPrimary,
@@ -394,7 +395,7 @@ internal fun TopicPmInviteDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "邀请成员加入私信",
+                    text = platformCopy("邀请成员加入私信", "Mời thành viên vào tin nhắn riêng"),
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.inkPrimary,
@@ -431,7 +432,7 @@ internal fun TopicPmInviteDialog(
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     if (query.isEmpty()) {
                         Text(
-                            text = "输入用户名搜索并邀请…",
+                            text = platformCopy("输入用户名搜索并邀请…", "Nhập tên người dùng để tìm và mời…"),
                             fontSize = 13.5.sp,
                             color = palette.inkTertiary,
                             maxLines = 1
@@ -459,7 +460,7 @@ internal fun TopicPmInviteDialog(
                     ) {
                         Icon(
                             imageVector = LinDoIcons.Close,
-                            contentDescription = "清除",
+                            contentDescription = platformCopy("清除", "Xóa"),
                             modifier = Modifier.size(14.dp),
                             tint = palette.inkTertiary
                         )
@@ -478,7 +479,7 @@ internal fun TopicPmInviteDialog(
 
             if (searching) {
                 Text(
-                    text = "正在搜索用户…",
+                    text = platformCopy("正在搜索用户…", "Đang tìm người dùng…"),
                     fontSize = 12.5.sp,
                     color = palette.inkTertiary,
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp)
@@ -535,7 +536,7 @@ internal fun TopicPmInviteDialog(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = if (busy) "邀请中…" else "邀请",
+                                    text = if (busy) platformCopy("邀请中…", "Đang mời…") else platformCopy("邀请", "Mời"),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = palette.activeChipText
@@ -546,7 +547,7 @@ internal fun TopicPmInviteDialog(
                 }
             } else if (cleanInput.isNotEmpty()) {
                 Text(
-                    text = "未找到匹配建议，可直接点击下方按钮按用户名邀请",
+                    text = platformCopy("未找到匹配建议，可直接点击下方按钮按用户名邀请", "Không có gợi ý phù hợp, bấm nút bên dưới để mời theo tên người dùng"),
                     fontSize = 12.sp,
                     color = palette.inkTertiary,
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp)
@@ -578,7 +579,7 @@ internal fun TopicPmInviteDialog(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = if (busy) "邀请中…" else "发送邀请",
+                        text = if (busy) platformCopy("邀请中…", "Đang mời…") else platformCopy("发送邀请", "Gửi lời mời"),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = if (cleanInput.isNotBlank() && !busy) palette.publishBtnContent else palette.inkTertiary
@@ -615,7 +616,7 @@ internal fun FeedPaneCollapseHeaderButton(
     ) {
         Icon(
             imageVector = if (isFeedPaneCollapsed) LinDoIcons.PanelLeftOpen else LinDoIcons.PanelLeftClose,
-            contentDescription = if (isFeedPaneCollapsed) "展开话题列表" else "收起话题列表",
+            contentDescription = if (isFeedPaneCollapsed) platformCopy("展开话题列表", "Mở danh sách chủ đề") else platformCopy("收起话题列表", "Thu gọn danh sách chủ đề"),
             modifier = Modifier.size(21.dp),
             tint = tint
         )
@@ -639,7 +640,7 @@ internal fun ReaderPaneCollapseHeaderButton(
     ) {
         Icon(
             imageVector = if (isReaderPaneCollapsed) LinDoIcons.PanelRightOpen else LinDoIcons.PanelRightClose,
-            contentDescription = if (isReaderPaneCollapsed) "展开阅读区" else "收起阅读区",
+            contentDescription = if (isReaderPaneCollapsed) platformCopy("展开阅读区", "Mở rộng vùng đọc") else platformCopy("收起阅读区", "Thu gọn vùng đọc"),
             modifier = Modifier.size(18.dp),
             tint = palette.inkSecondary
         )
@@ -664,7 +665,7 @@ internal fun ReaderCloseButton(size: Dp, onClick: () -> Unit) {
             .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Icon(LinDoIcons.Close, "关闭当前帖子", Modifier.size(19.dp), tint = tint)
+        Icon(LinDoIcons.Close, platformCopy("关闭当前帖子", "Đóng bài hiện tại"), Modifier.size(19.dp), tint = tint)
     }
 }
 
@@ -692,7 +693,7 @@ internal fun ReaderPinTopicButton(
     }
     TonalCircleIconButton(
         icon = if (isPinned) LinDoIcons.PinFilled else LinDoIcons.Pin,
-        contentDescription = if (isPinned) "取消固定帖子" else "固定帖子",
+        contentDescription = if (isPinned) platformCopy("取消固定帖子", "Bỏ ghim chủ đề") else platformCopy("固定帖子", "Chủ đề đã ghim"),
         tint = if (isPinned) palette.brandGold else palette.inkSecondary,
         modifier = Modifier.testTag("reader_pin_btn"),
         onClick = {

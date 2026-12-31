@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only --ui-tests TopicTitleEmojiTest
 
 package do_.linux.lindo.ui.components
+import do_.linux.lindo.core.copy.platformCopy
 
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -231,7 +232,7 @@ internal fun rememberTopicTitleInlineParts(
                             } else {
                                 AsyncImage(
                                     model = url,
-                                    contentDescription = seg.emojiAlt.ifEmpty { "表情" },
+                                    contentDescription = seg.emojiAlt.ifEmpty { platformCopy("表情", "biểu hiện") },
                                     contentScale = ContentScale.Fit,
                                     modifier = Modifier.fillMaxSize().padding(0.5.dp),
                                     onError = { failedUrls[url] = true }

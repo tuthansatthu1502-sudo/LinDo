@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.components.*
 import do_.linux.lindo.ui.theme.*
@@ -170,7 +171,7 @@ internal fun SettingsPanel(
                             ) {
                                 Icon(
                                     imageVector = LinDoIcons.Close,
-                                    contentDescription = "关闭",
+                                    contentDescription = platformCopy("关闭", "Đóng"),
                                     modifier = Modifier.size(16.dp),
                                     tint = p.inkSecondary
                                 )

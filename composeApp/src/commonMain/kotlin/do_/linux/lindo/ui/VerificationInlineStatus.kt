@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.clickable
@@ -49,10 +50,10 @@ internal fun VerificationInlineStatus(
         Spacer(Modifier.width(7.dp))
         Text(
             text = when {
-                busy -> "安全确认中…"
-                PlatformSessionRecovery.verificationMessage == "连接未完成，请重试" -> "安全确认未完成"
-                forSubmission -> "需安全确认后发送"
-                else -> "连接需安全确认"
+                busy -> platformCopy("安全确认中…", "Đang xác nhận bảo mật…")
+                PlatformSessionRecovery.verificationMessage == platformCopy("连接未完成，请重试", "Chưa kết nối xong, vui lòng thử lại") -> platformCopy("安全确认未完成", "Xác nhận bảo mật chưa xong")
+                forSubmission -> platformCopy("需安全确认后发送", "Cần xác nhận bảo mật trước khi gửi")
+                else -> platformCopy("连接需安全确认", "Kết nối cần xác nhận bảo mật")
             },
             modifier = Modifier
                 .weight(1f)
@@ -77,7 +78,7 @@ internal fun VerificationInlineStatus(
             horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
-                text = if (busy) "取消" else "去验证",
+                text = if (busy) platformCopy("取消", "Hủy bỏ") else platformCopy("去验证", "để xác minh"),
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.Medium,
                 color = if (busy) p.inkSecondary else p.brandGold

@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.components.*
 import do_.linux.lindo.ui.home.*
@@ -68,9 +69,9 @@ private fun chatTime(iso: String, day: Boolean = false, summary: Boolean = false
     val date = time.toLocalDate()
     if (!day && (!summary || today == date)) return time.format(clockFormat)
     return when (date) {
-        today -> "今天"
-        today.minusDays(1) -> "昨天"
-        else -> (if (today.year == date.year) "" else "${date.year}年") + "${date.monthValue}月${date.dayOfMonth}日"
+        today -> platformCopy("今天", "Hôm nay")
+        today.minusDays(1) -> platformCopy("昨天", "Hôm qua")
+        else -> (if (today.year == date.year) "" else platformCopy("${date.year}年", "${date.year}")) + platformCopy("${date.monthValue}月${date.dayOfMonth}日", "${date.dayOfMonth}/${date.monthValue}")
     }
 }
 
@@ -86,7 +87,7 @@ internal fun ChatPanel(
     val row = state.channels?.find { it.id == id }
     LinDoFullScreenPage(onBack = state::back) {
         if (id == null) {
-            LinDoPageTopBar("社区聊天", state::back)
+            LinDoPageTopBar(platformCopy("社区聊天", "Trò chuyện cộng đồng"), state::back)
             ChatDirectory(state, directory, web)
         } else {
             key(id) { ChatHistory(state, id, row, onInspectUser, web) }
@@ -94,7 +95,7 @@ internal fun ChatPanel(
     }
 }
 
-internal val CHAT_DIRECTORY_FILTERS = listOf("全部", "私聊", "频道", "未读")
+internal val CHAT_DIRECTORY_FILTERS = listOf(platformCopy("全部", "Tất cả"), platformCopy("私聊", "Trò chuyện riêng"), platformCopy("频道", "Kênh"), platformCopy("未读", "Chưa đọc"))
 
 @Composable
 internal fun ChatDirectoryEmbedded(
@@ -159,8 +160,8 @@ private fun ChatPerson(
     val mod = if (onInspect != null) {
         Modifier
             .clip(shape)
-            .semantics { contentDescription = "查看 @$username" }
-            .clickable(onClickLabel = "查看 @$username", onClick = onInspect)
+            .semantics { contentDescription = platformCopy("查看 @$username", "Xem @$username") }
+            .clickable(onClickLabel = platformCopy("查看 @$username", "Xem @$username"), onClick = onInspect)
     } else {
         Modifier
             .clip(shape)
@@ -250,16 +251,16 @@ private fun ColumnScope.ChatDirectory(
         Icon(LinDoIcons.Search, null, Modifier.size(16.dp), p.inkTertiary)
         BasicTextField(state.search, { state.search = it }, singleLine = true,
             modifier = Modifier.weight(1f).padding(horizontal = 9.dp).heightIn(min = 38.dp).testTag("chat-search")
-                .semantics { contentDescription = "搜索会话" },
+                .semantics { contentDescription = platformCopy("搜索会话", "Tìm cuộc trò chuyện") },
             textStyle = TextStyle(color = p.inkPrimary, fontSize = 14.sp), cursorBrush = SolidColor(p.accent),
             decorationBox = { inner ->
                 Box(contentAlignment = Alignment.CenterStart) {
-                    if (state.search.isEmpty()) Text("搜索私聊或频道", color = p.inkTertiary, fontSize = 14.sp)
+                    if (state.search.isEmpty()) Text(platformCopy("搜索私聊或频道", "Tìm trò chuyện riêng hoặc kênh"), color = p.inkTertiary, fontSize = 14.sp)
                     inner()
                 }
             })
         if (state.search.isNotEmpty()) IconButton(onClick = { state.search = "" }, modifier = Modifier.size(40.dp)) {
-            Icon(LinDoIcons.Close, "清空搜索", Modifier.size(17.dp), p.inkSecondary)
+            Icon(LinDoIcons.Close, platformCopy("清空搜索", "Xóa tìm kiếm"), Modifier.size(17.dp), p.inkSecondary)
         }
     }
     if (showFilterTabs) {
@@ -273,36 +274,36 @@ private fun ColumnScope.ChatDirectory(
     val retry = state.retryList
     val filtered = channels.orEmpty().filter {
         (it.title.contains(query, true) || it.peer?.contains(query, true) == true) && when (state.filter) {
-            "未读" -> it.hasUnread(state)
-            "私聊" -> it.direct
-            "频道" -> !it.direct
+            platformCopy("未读", "Chưa đọc") -> it.hasUnread(state)
+            platformCopy("私聊", "Trò chuyện riêng") -> it.direct
+            platformCopy("频道", "Kênh") -> !it.direct
             else -> true
         }
     }
     val emptyBottomPad = if (showFilterTabs) 0.dp else listBottomPadding
     Box(Modifier.weight(1f).fillMaxWidth()) {
         when {
-            channels == null && state.paused -> ChatEmpty("正在等待站点连接", "连接恢复后会自动更新会话", bottomPadding = emptyBottomPad)
-            channels == null && (!state.listFailed || state.lookingUp) -> ChatPlaceholder("正在加载会话")
+            channels == null && state.paused -> ChatEmpty(platformCopy("正在等待站点连接", "Đang chờ kết nối trang"), platformCopy("连接恢复后会自动更新会话", "Cuộc trò chuyện sẽ tự cập nhật khi kết nối trở lại"), bottomPadding = emptyBottomPad)
+            channels == null && (!state.listFailed || state.lookingUp) -> ChatPlaceholder(platformCopy("正在加载会话", "Đang tải cuộc trò chuyện"))
             channels == null -> {
                 val needsVerify = NetworkPolicyEngine.verifyAttentionNeeded
                 ChatEmpty(
-                    title = "暂时无法加载会话",
-                    reason = if (needsVerify) "需要完成站点验证后重新加载" else "连接恢复后可以重新加载",
-                    action = if (needsVerify) "去验证" else if (retry != null) "重新加载" else null,
+                    title = platformCopy("暂时无法加载会话", "Tạm thời không tải được cuộc trò chuyện"),
+                    reason = if (needsVerify) platformCopy("需要完成站点验证后重新加载", "Cần hoàn tất xác minh trang rồi tải lại") else platformCopy("连接恢复后可以重新加载", "Có thể tải lại khi kết nối trở lại"),
+                    action = if (needsVerify) platformCopy("去验证", "để xác minh") else if (retry != null) platformCopy("重新加载", "Tải lại") else null,
                     click = {
                         if (needsVerify) openVerify()
                         else if (retry != null) scope.launch { retry() }
                     },
-                    secondaryAction = if (needsVerify && retry != null) "重新加载" else null,
+                    secondaryAction = if (needsVerify && retry != null) platformCopy("重新加载", "Tải lại") else null,
                     secondaryClick = { if (retry != null) scope.launch { retry() } },
                     bottomPadding = emptyBottomPad
                 )
             }
-            channels.isEmpty() -> ChatEmpty("暂时没有会话", "有新私聊或加入频道后会显示在这里", bottomPadding = emptyBottomPad)
-            filtered.isEmpty() && query.isNotBlank() -> ChatEmpty("没有匹配的会话", "试试其他名称，或切换筛选条件", bottomPadding = emptyBottomPad)
-            filtered.isEmpty() && state.filter == "未读" -> ChatEmpty("没有未读消息", "你已经看完所有会话", bottomPadding = emptyBottomPad)
-            filtered.isEmpty() -> ChatEmpty("还没有${state.filter}", "切换其他筛选条件查看已有会话", bottomPadding = emptyBottomPad)
+            channels.isEmpty() -> ChatEmpty(platformCopy("暂时没有会话", "Chưa có cuộc trò chuyện"), platformCopy("有新私聊或加入频道后会显示在这里", "Tin nhắn riêng tư mới hoặc các kênh được thêm vào sẽ được hiển thị ở đây."), bottomPadding = emptyBottomPad)
+            filtered.isEmpty() && query.isNotBlank() -> ChatEmpty(platformCopy("没有匹配的会话", "Không có cuộc trò chuyện phù hợp"), platformCopy("试试其他名称，或切换筛选条件", "Thử tên khác hoặc đổi bộ lọc"), bottomPadding = emptyBottomPad)
+            filtered.isEmpty() && state.filter == platformCopy("未读", "Chưa đọc") -> ChatEmpty(platformCopy("没有未读消息", "Không có tin nhắn chưa đọc"), platformCopy("你已经看完所有会话", "Bạn đã xem hết các cuộc trò chuyện"), bottomPadding = emptyBottomPad)
+            filtered.isEmpty() -> ChatEmpty(platformCopy("还没有${state.filter}", "Chưa có mục ${state.filter}"), platformCopy("切换其他筛选条件查看已有会话", "Chuyển sang các bộ lọc khác để xem các cuộc hội thoại hiện có"), bottomPadding = emptyBottomPad)
             else -> {
                 val renderList: @Composable () -> Unit = {
                     LazyColumn(
@@ -310,7 +311,7 @@ private fun ColumnScope.ChatDirectory(
                         contentPadding = PaddingValues(bottom = listBottomPadding)
                     ) {
                         if (state.listFailed) item {
-                            Text("会话暂未更新，显示上次的内容", color = p.inkSecondary, fontSize = 13.sp, modifier = Modifier.padding(14.dp))
+                            Text(platformCopy("会话暂未更新，显示上次的内容", "Cuộc trò chuyện chưa cập nhật, đang hiện nội dung lần trước"), color = p.inkSecondary, fontSize = 13.sp, modifier = Modifier.padding(14.dp))
                         }
                         items(filtered, key = { it.id }) { row -> ChatChannelRow(state, row, onOpenChannel) }
                     }
@@ -341,12 +342,12 @@ private fun ChatChannelRow(state: CommunityPanelState, row: ChatChannel, onOpenC
     val unread = remaining > 0
     val draft = state.drafts[row.id].orEmpty().trim().ifEmpty { state.attachments[row.id]?.name.orEmpty() }
     val preview = when {
-        draft.isNotBlank() -> "草稿 · $draft"
-        remaining > 0 && remaining == row.threadUnread -> "子讨论有新消息"
+        draft.isNotBlank() -> platformCopy("草稿 · $draft", "Bản nháp · $draft")
+        remaining > 0 && remaining == row.threadUnread -> platformCopy("子讨论有新消息", "Có tin tức mới trong cuộc thảo luận phụ")
         row.preview.isNotBlank() -> remember(row.preview) { chatEmojiText(row.preview) }
-        row.muted -> "消息已静音"
-        !row.direct -> "公开频道"
-        else -> "私聊"
+        row.muted -> platformCopy("消息已静音", "Đã tắt tiếng tin nhắn")
+        !row.direct -> platformCopy("公开频道", "Kênh công khai")
+        else -> platformCopy("私聊", "Trò chuyện riêng")
     }
     Row(Modifier.fillMaxWidth().background(notificationRowTint(p.isDark, unread))
         .clickable { onOpenChannel(row.id) }
@@ -375,7 +376,7 @@ private fun ChatChannelRow(state: CommunityPanelState, row: ChatChannel, onOpenC
                     modifier = Modifier.padding(start = 6.dp)
                         .background(MessageBadgeRed, if (p.isLightweight) RoundedCornerShape(2.dp) else CircleShape)
                         .widthIn(min = 18.dp).padding(horizontal = 4.dp, vertical = 1.dp)
-                        .semantics { contentDescription = "$remaining 条未读" })
+                        .semantics { contentDescription = platformCopy("$remaining 条未读", "$remaining tin chưa đọc") })
             }
         }
     }
@@ -406,7 +407,7 @@ internal class ChatTimeline(val state: CommunityPanelState, val id: Int) {
         if (bytes.isEmpty() || bytes.size > 20 * 1024 * 1024) {
             pendingUpload = null
             uploadVerifyRequired = false
-            uploadError = "附件「$name」上传失败：请选择不超过 20 MB 的非空文件"
+            uploadError = platformCopy("附件「$name」上传失败：请选择不超过 20 MB 的非空文件", "Tải lên tệp «$name» thất bại: hãy chọn tệp không rỗng, tối đa 20 MB")
             return
         }
         // System file pickers pause the host activity briefly; allow onResume to clear paused state before failing.
@@ -418,7 +419,7 @@ internal class ChatTimeline(val state: CommunityPanelState, val id: Int) {
         if (state.paused) {
             pendingUpload = PendingChatUpload(name, type, bytes)
             uploadVerifyRequired = false
-            uploadError = "附件「$name」暂未上传：网络恢复后请点击重试上传或放弃附件"
+            uploadError = platformCopy("附件「$name」暂未上传：网络恢复后请点击重试上传或放弃附件", "Tệp «$name» chưa được tải lên: khi có mạng, hãy bấm thử tải lên lại hoặc bỏ tệp")
             return
         }
         uploading = true
@@ -447,9 +448,9 @@ internal class ChatTimeline(val state: CommunityPanelState, val id: Int) {
             uploadVerifyRequired = needsVerify
             val detail = e.message?.trim().orEmpty()
             uploadError = when {
-                needsVerify -> "附件「$name」上传失败，需要完成站点验证后重试上传或放弃附件。"
-                detail.isNotBlank() -> "附件「$name」上传失败：$detail"
-                else -> "附件「$name」上传失败，请重新选择文件。"
+                needsVerify -> platformCopy("附件「$name」上传失败，需要完成站点验证后重试上传或放弃附件。", "Tải lên tệp «$name» thất bại. Cần hoàn tất xác minh trang rồi thử tải lên lại hoặc bỏ tệp.")
+                detail.isNotBlank() -> platformCopy("附件「$name」上传失败：$detail", "Tải lên tệp «$name» thất bại: $detail")
+                else -> platformCopy("附件「$name」上传失败，请重新选择文件。", "Tải lên tệp «$name» thất bại, hãy chọn lại tệp.")
             }
         } finally {
             uploading = false
@@ -523,7 +524,7 @@ internal class ChatTimeline(val state: CommunityPanelState, val id: Int) {
         if (state.paused) {
             lastFailure = action
             verifyRequired = false
-            notice = "站点连接恢复后请重试"
+            notice = platformCopy("站点连接恢复后请重试", "Hãy thử lại khi kết nối trang trở lại")
             return
         }
         val previous = messages
@@ -546,7 +547,7 @@ internal class ChatTimeline(val state: CommunityPanelState, val id: Int) {
                     val row = state.channels?.find { it.id == id }
                     LinuxDoRepository.markChatRead(state.owner, id, latest)
                     state.confirmRead(row, id, maxOf(latest, row?.lastId ?: 0L))
-                    notice = "已标记为已读"
+                    notice = platformCopy("已标记为已读", "Đã đánh dấu đã đọc")
                 }
                 ChatTask.SEND -> {
                     val reply = state.replies[id]
@@ -599,9 +600,9 @@ internal class ChatTimeline(val state: CommunityPanelState, val id: Int) {
             verifyRequired = isChatVerificationError(error)
             val reason = error.message?.takeIf { it.isNotBlank() }.orEmpty()
             notice = when (action) {
-                ChatTask.SEND -> "未确认发送，草稿已保留。请先刷新核对。" + reason
-                ChatTask.READ -> "未能标为已读。" + reason
-                else -> reason.ifBlank { "无法读取聊天记录" }
+                ChatTask.SEND -> platformCopy("未确认发送，草稿已保留。请先刷新核对。", "Chưa xác nhận đã gửi, bản nháp được giữ lại. Hãy làm mới để kiểm tra. ") + reason
+                ChatTask.READ -> platformCopy("未能标为已读。", "Không đánh dấu đã đọc được. ") + reason
+                else -> reason.ifBlank { platformCopy("无法读取聊天记录", "Không đọc được lịch sử trò chuyện") }
             }
         } finally {
             task = null
@@ -625,7 +626,7 @@ private fun ColumnScope.ChatHistory(
     val timeline = remember { ChatTimeline(state, id) }
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
-    val title = channel?.title ?: "会话 $id"
+    val title = channel?.title ?: platformCopy("会话 $id", "Cuộc trò chuyện $id")
     val openRoomWeb = { web("${CommunityPage.CHAT.web}/c/-/$id") }
     val openVerify = { web(CHAT_VERIFY_URL) }
     var menu by remember { mutableStateOf(false) }
@@ -663,7 +664,7 @@ private fun ColumnScope.ChatHistory(
                 // Completing site verification does NOT upload the pending attachment.
                 // Keep uploadError / pendingUpload active so Send stays blocked until retry succeeds or user abandons it.
                 val pendingName = timeline.pendingUpload?.name?.let { "「$it」" }.orEmpty()
-                timeline.uploadError = "验证已完成，待传附件${pendingName}尚未上传，请点击重试上传或放弃附件"
+                timeline.uploadError = platformCopy("验证已完成，待传附件${pendingName}尚未上传，请点击重试上传或放弃附件", "Đã xác minh xong, tệp chờ gửi ${pendingName} chưa được tải lên. Hãy bấm thử tải lên lại hoặc bỏ tệp")
             }
         }
     }
@@ -700,7 +701,7 @@ private fun ColumnScope.ChatHistory(
         null
     }
     LinDoPageTopBar(title, onBack = state::back, subtitle = channel?.let {
-        if (!it.direct) "频道" else it.peer?.takeUnless { username -> username == title }?.let { username -> "@$username" } ?: "私聊"
+        if (!it.direct) platformCopy("频道", "Kênh") else it.peer?.takeUnless { username -> username == title }?.let { username -> "@$username" } ?: platformCopy("私聊", "Trò chuyện riêng")
     }, titleLeading = {
         if (dmPeer != null) {
             ChatPerson(
@@ -714,16 +715,16 @@ private fun ColumnScope.ChatHistory(
     }, onTitleClick = inspectDmPeer) {
         IconButton(enabled = enabled, onClick = { perform(ChatTask.REFRESH) }) {
             LinDoRefreshActionIcon(
-                isRefreshing = timeline.task == ChatTask.REFRESH, contentDescription = "刷新聊天",
+                isRefreshing = timeline.task == ChatTask.REFRESH, contentDescription = platformCopy("刷新聊天", "Làm mới trò chuyện"),
                 size = 18.dp, tint = p.inkSecondary, refreshingTint = p.brandGold, failed = timeline.lastFailure == ChatTask.REFRESH
             )
         }
         Box {
             IconButton(onClick = { menu = true }) {
-                Icon(LinDoIcons.MoreHoriz, "更多操作", Modifier.size(22.dp), p.inkPrimary)
+                Icon(LinDoIcons.MoreHoriz, platformCopy("更多操作", "Thêm thao tác"), Modifier.size(22.dp), p.inkPrimary)
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = p.elevatedCardSurface) {
-                DropdownMenuItem(text = { Text("标为已读") },
+                DropdownMenuItem(text = { Text(platformCopy("标为已读", "Đánh dấu đã đọc")) },
                     enabled = enabled && !state.paused && state.pendingReads[id] == null && latestLoadedId > 0L && (
                         latestLoadedId > maxOf(channel?.memberRead ?: 0L, state.serverConfirmedThrough[id] ?: 0L) ||
                             (channel != null && state.needsServerReadReceipt(channel))
@@ -741,16 +742,16 @@ private fun ColumnScope.ChatHistory(
             !timeline.ready && timeline.lastFailure != null -> {
                 val needsVerify = timeline.verifyRequired || NetworkPolicyEngine.verifyAttentionNeeded
                 ChatEmpty(
-                    title = "聊天记录加载失败",
+                    title = platformCopy("聊天记录加载失败", "Tải lịch sử trò chuyện thất bại"),
                     reason = timeline.notice,
-                    action = if (needsVerify) "去验证" else "重新加载",
+                    action = if (needsVerify) platformCopy("去验证", "để xác minh") else platformCopy("重新加载", "Tải lại"),
                     click = { if (needsVerify) openVerify() else perform(ChatTask.OPEN) },
-                    secondaryAction = if (needsVerify) "重新加载" else null,
+                    secondaryAction = if (needsVerify) platformCopy("重新加载", "Tải lại") else null,
                     secondaryClick = { perform(ChatTask.OPEN) }
                 )
             }
-            !timeline.ready -> ChatPlaceholder("正在加载聊天记录", true)
-            timeline.messages.isEmpty() -> ChatEmpty("还没有消息", "发一条消息开始聊天")
+            !timeline.ready -> ChatPlaceholder(platformCopy("正在加载聊天记录", "Đang tải lịch sử trò chuyện"), true)
+            timeline.messages.isEmpty() -> ChatEmpty(platformCopy("还没有消息", "Chưa có tin nhắn"), platformCopy("发一条消息开始聊天", "Gửi tin nhắn để bắt đầu trò chuyện"))
             else -> ChatMessages(timeline, list, channel, onInspectUser, web) { perform(ChatTask.EARLIER) }
         }
         if (incoming || scrolled && timeline.ready && timeline.messages.isNotEmpty()) {
@@ -762,7 +763,7 @@ private fun ColumnScope.ChatHistory(
                 enabled = enabled, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 12.dp).floatingGlass(p, CircleShape),
                 colors = ButtonDefaults.textButtonColors(contentColor = p.inkPrimary)
             ) {
-                Text(if (incoming) "有新消息" else "回到最新")
+                Text(if (incoming) platformCopy("有新消息", "Có tin nhắn mới") else platformCopy("回到最新", "Về tin mới nhất"))
                 Icon(LinDoIcons.ChevronDown, null, Modifier.size(16.dp))
             }
         }
@@ -773,7 +774,7 @@ private fun ColumnScope.ChatHistory(
         onRetry = { perform(if (timeline.lastFailure == ChatTask.EARLIER) ChatTask.EARLIER else ChatTask.REFRESH) }
     )
     if (state.paused && timeline.ready && timeline.notice.isBlank()) {
-        Text("正在等待站点连接，草稿会保留", color = p.inkSecondary, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+        Text(platformCopy("正在等待站点连接，草稿会保留", "Đang chờ kết nối trang, bản nháp sẽ được giữ"), color = p.inkSecondary, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
     }
     ChatComposer(timeline, openVerify) { perform(ChatTask.SEND) }
 }
@@ -834,26 +835,26 @@ private fun ChatNoticeBanner(
                 .semantics { liveRegion = LiveRegionMode.Polite }, color = p.inkSecondary, fontSize = 13.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
             if (timeline.verifyRequired || attentionNeeded) {
                 TextButton(onClick = onVerify) {
-                    Text("去验证", color = p.accent, fontWeight = FontWeight.SemiBold)
+                    Text(platformCopy("去验证", "để xác minh"), color = p.accent, fontWeight = FontWeight.SemiBold)
                 }
             }
             if (timeline.lastFailure != null) {
                 val earlier = timeline.lastFailure == ChatTask.EARLIER
                 TextButton(onClick = onRetry) {
-                    Text(if (earlier) "重试" else "刷新", color = p.accent)
+                    Text(if (earlier) platformCopy("重试", "Thử lại") else platformCopy("刷新", "Làm mới"), color = p.accent)
                 }
             }
             IconButton(onClick = {
                 timeline.notice = ""
                 timeline.verifyRequired = false
-            }) { Icon(LinDoIcons.Close, "关闭提示", Modifier.size(15.dp), p.inkSecondary) }
+            }) { Icon(LinDoIcons.Close, platformCopy("关闭提示", "Đóng lời nhắc"), Modifier.size(15.dp), p.inkSecondary) }
         }
     } else if (timeline.ready && attentionNeeded) {
         Row(Modifier.fillMaxWidth().background(p.subtleSurface).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("当前会话需要完成站点验证后才能发送消息", Modifier.weight(1f).padding(vertical = 9.dp)
+            Text(platformCopy("当前会话需要完成站点验证后才能发送消息", "Cần hoàn tất xác minh trang mới gửi được tin nhắn trong cuộc trò chuyện này"), Modifier.weight(1f).padding(vertical = 9.dp)
                 .semantics { liveRegion = LiveRegionMode.Polite }, color = p.inkSecondary, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             TextButton(onClick = onVerify) {
-                Text("去验证", color = p.accent, fontWeight = FontWeight.SemiBold)
+                Text(platformCopy("去验证", "để xác minh"), color = p.accent, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -991,7 +992,7 @@ private fun ChatMessages(
         if (hasEarlier) item(key = "older") {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 TextButton(older, enabled = timeline.task == null) {
-                    Text(if (timeline.task == ChatTask.EARLIER) "正在加载…" else "查看更早的消息", color = p.inkSecondary)
+                    Text(if (timeline.task == ChatTask.EARLIER) platformCopy("正在加载…", "Đang tải…") else platformCopy("查看更早的消息", "Xem tin nhắn cũ hơn"), color = p.inkSecondary)
                 }
             }
         }
@@ -1059,11 +1060,11 @@ private fun ChatMessageRow(
                         }
                     }
                     .combinedClickable(onClick = { focus.clearFocus() }, onDoubleClick = reply,
-                        onLongClick = { menu = true }, onLongClickLabel = "回复或复制")
+                        onLongClick = { menu = true }, onLongClickLabel = platformCopy("回复或复制", "Trả lời hoặc sao chép"))
                     .padding(horizontal = 12.dp, vertical = 8.dp)) {
                     if (!self && !grouped && room?.peer == null) {
                         val nameModifier = if (inspectAuthor != null) {
-                            Modifier.clickable(onClickLabel = "查看 @${msg.author}", onClick = inspectAuthor)
+                            Modifier.clickable(onClickLabel = platformCopy("查看 @${msg.author}", "Xem @${msg.author}"), onClick = inspectAuthor)
                         } else {
                             Modifier
                         }
@@ -1072,7 +1073,7 @@ private fun ChatMessageRow(
                         Spacer(Modifier.height(3.dp))
                     }
                     msg.quote?.let {
-                        ChatQuoteBlock(it, if (jump == null) Modifier else Modifier.clickable(onClickLabel = "定位原消息", onClick = jump))
+                        ChatQuoteBlock(it, if (jump == null) Modifier else Modifier.clickable(onClickLabel = platformCopy("定位原消息", "Đến tin nhắn gốc"), onClick = jump))
                         Spacer(Modifier.height(5.dp))
                     }
                     if (msg.attachments.isNotEmpty()) {
@@ -1094,9 +1095,9 @@ private fun ChatMessageRow(
                     }
                 }
                 if (menu) DropdownMenu(expanded = true, onDismissRequest = { menu = false }, containerColor = p.elevatedCardSurface) {
-                    DropdownMenuItem(text = { Text("回复") }, leadingIcon = { Icon(LinDoIcons.Reply, null, Modifier.size(18.dp)) },
+                    DropdownMenuItem(text = { Text(platformCopy("回复", "Trả lời")) }, leadingIcon = { Icon(LinDoIcons.Reply, null, Modifier.size(18.dp)) },
                         onClick = { menu = false; reply() })
-                    DropdownMenuItem(text = { Text("复制") }, leadingIcon = { Icon(LinDoIcons.Quote, null, Modifier.size(18.dp)) },
+                    DropdownMenuItem(text = { Text(platformCopy("复制", "Sao chép")) }, leadingIcon = { Icon(LinDoIcons.Quote, null, Modifier.size(18.dp)) },
                         onClick = { menu = false; clipboard.setText(AnnotatedString(msg.text)) })
                 }
             }
@@ -1137,7 +1138,7 @@ private fun ChatComposer(timeline: ChatTimeline, onVerify: () -> Unit, send: () 
     timeline.tool?.let { tool ->
         ChatToolSheet(timeline, tool, selected = value.text.substring(value.selection.min, value.selection.max), pick = { mimeFilter ->
             val picker = PlatformMediaPicker.launchPicker
-            if (picker == null) timeline.uploadError = "当前无法选择文件"
+            if (picker == null) timeline.uploadError = platformCopy("当前无法选择文件", "Hiện không chọn được tệp")
             else picker(mimeFilter) { name, mime, bytes -> scope.launch { timeline.attach(name, mime, bytes) } }
         }, insert = {
             edit(value.chatInsert(it))
@@ -1152,7 +1153,7 @@ private fun ChatComposer(timeline: ChatTimeline, onVerify: () -> Unit, send: () 
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             ChatQuoteBlock(quote, Modifier.weight(1f))
             IconButton(enabled = !busy, onClick = { timeline.state.replies.remove(timeline.id) }) {
-                Icon(LinDoIcons.Close, "取消回复", Modifier.size(17.dp), p.inkSecondary)
+                Icon(LinDoIcons.Close, platformCopy("取消回复", "Hủy trả lời"), Modifier.size(17.dp), p.inkSecondary)
             }
         }
     }
@@ -1161,20 +1162,20 @@ private fun ChatComposer(timeline: ChatTimeline, onVerify: () -> Unit, send: () 
     Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 10.dp, top = if (state.chatBar) 0.dp else 10.dp, bottom = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
         IconButton(onClick = { timeline.tool = ChatTool.MENU }, enabled = !busy, modifier = Modifier.size(42.dp)) {
-            Icon(LinDoIcons.Plus, "聊天工具", Modifier.size(22.dp), p.inkSecondary)
+            Icon(LinDoIcons.Plus, platformCopy("聊天工具", "Công cụ trò chuyện"), Modifier.size(22.dp), p.inkSecondary)
         }
         val field = Modifier.readerReplySurface(p, shape)
         BasicTextField(value, { edit(featurePaste(value, it)) },
             visualTransformation = if (state.chatRich) ChatRichText else VisualTransformation.None,
             modifier = Modifier.weight(1f).focusRequester(timeline.editor).then(field)
                 .heightIn(min = 42.dp).padding(horizontal = 14.dp, vertical = 9.dp)
-                .semantics { contentDescription = "输入消息" },
+                .semantics { contentDescription = platformCopy("输入消息", "Nhập tin nhắn") },
             readOnly = busy, maxLines = 5, textStyle = TextStyle(color = p.inkPrimary, fontSize = 16.sp, lineHeight = 23.sp),
             cursorBrush = SolidColor(p.accent), decorationBox = { inner ->
                 Box(contentAlignment = Alignment.CenterStart) {
                     if (draft.isEmpty()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(LinDoIcons.Edit, null, Modifier.size(15.dp), p.inkSecondary)
-                        Text("输入消息", color = p.inkSecondary, fontSize = 14.sp)
+                        Text(platformCopy("输入消息", "Nhập tin nhắn"), color = p.inkSecondary, fontSize = 14.sp)
                     }
                     inner()
                 }
@@ -1183,8 +1184,8 @@ private fun ChatComposer(timeline: ChatTimeline, onVerify: () -> Unit, send: () 
             onClick = send, enabled = enabled,
             modifier = Modifier.size(44.dp).then(if (lite) Modifier else Modifier.floatingGlass(p, CircleShape))
         ) {
-            if (busy) CircularProgressIndicator(Modifier.size(18.dp).semantics { contentDescription = "发送中" }, color = p.brandGold, strokeWidth = 2.dp)
-            else Icon(LinDoIcons.Send, "发送", Modifier.size(20.dp),
+            if (busy) CircularProgressIndicator(Modifier.size(18.dp).semantics { contentDescription = platformCopy("发送中", "Đang gửi") }, color = p.brandGold, strokeWidth = 2.dp)
+            else Icon(LinDoIcons.Send, platformCopy("发送", "Gửi"), Modifier.size(20.dp),
                 if (enabled) p.brandGold else p.inkTertiary.copy(alpha = .55f))
         }
     }

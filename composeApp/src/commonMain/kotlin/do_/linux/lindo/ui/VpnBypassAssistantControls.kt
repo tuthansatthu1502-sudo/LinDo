@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.theme.*
 import androidx.compose.animation.AnimatedVisibility
@@ -93,9 +94,9 @@ internal fun VpnBypassAssistantCard(
                 }
                 val latestState = resolveVpnBypassRouteState(EchRoutingPolicy.snapshot, updated ?: snapshot)
                 feedback = when (latestState) {
-                    VpnBypassRouteState.BYPASSED -> "直连已生效"
-                    VpnBypassRouteState.BLOCKED -> "仍被拦截，请放行并重连 VPN"
-                    else -> "状态已更新"
+                    VpnBypassRouteState.BYPASSED -> platformCopy("直连已生效", "Kết nối trực tiếp đã có hiệu lực")
+                    VpnBypassRouteState.BLOCKED -> platformCopy("仍被拦截，请放行并重连 VPN", "Vẫn bị chặn, vui lòng để nó đi và kết nối lại với VPN")
+                    else -> platformCopy("状态已更新", "Đã cập nhật trạng thái")
                 }
             } finally {
                 rechecking = false
@@ -149,7 +150,7 @@ internal fun VpnBypassAssistantCard(
             )
             Spacer(Modifier.width(6.dp))
             Text(
-                text = "VPN / 代理绕过助手",
+                text = platformCopy("VPN / 代理绕过助手", "Trợ lý bỏ qua VPN / proxy"),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 color = p.inkPrimary,
@@ -158,9 +159,9 @@ internal fun VpnBypassAssistantCard(
                 modifier = Modifier.weight(1f)
             )
             val badgeSpec = when (routeState) {
-                VpnBypassRouteState.BYPASSED -> Triple("已绕过", p.onSuccessContainer, p.successContainer)
-                VpnBypassRouteState.BLOCKED -> Triple("需放行", p.accent, p.accent.copy(alpha = 0.14f))
-                VpnBypassRouteState.PROXY_MODE -> Triple("走代理", p.inkTertiary, p.cardSurface)
+                VpnBypassRouteState.BYPASSED -> Triple(platformCopy("已绕过", "Đã bỏ qua"), p.onSuccessContainer, p.successContainer)
+                VpnBypassRouteState.BLOCKED -> Triple(platformCopy("需放行", "Cần được giải phóng"), p.accent, p.accent.copy(alpha = 0.14f))
+                VpnBypassRouteState.PROXY_MODE -> Triple(platformCopy("走代理", "Đi qua đại lý"), p.inkTertiary, p.cardSurface)
                 VpnBypassRouteState.NO_VPN -> null
             }
             if (badgeSpec != null) {
@@ -180,7 +181,7 @@ internal fun VpnBypassAssistantCard(
                 )
             }
             Text(
-                text = if (expanded) "收起" else "展开",
+                text = if (expanded) platformCopy("收起", "Thu gọn") else platformCopy("展开", "Mở rộng"),
                 fontSize = 11.sp,
                 color = p.inkTertiary
             )
@@ -206,10 +207,10 @@ internal fun VpnBypassAssistantCard(
                 ) {
                     val pkg = snap?.appPackageName ?: "do_.linux.lindo"
                     val statusLine = when (routeState) {
-                        VpnBypassRouteState.BYPASSED -> "直连已生效，无需配置"
-                        VpnBypassRouteState.BLOCKED -> "直连被拦截，按步骤放行后点「重新检测」"
-                        VpnBypassRouteState.PROXY_MODE -> "当前走代理优先（推荐） · 如需物理直连可手动切至「内置直连」"
-                        VpnBypassRouteState.NO_VPN -> "未开启 VPN · 包名 $pkg"
+                        VpnBypassRouteState.BYPASSED -> platformCopy("直连已生效，无需配置", "Kết nối trực tiếp đã có hiệu lực và không cần cấu hình")
+                        VpnBypassRouteState.BLOCKED -> platformCopy("直连被拦截，按步骤放行后点「重新检测」", "Kết nối trực tiếp bị chặn. Thực hiện theo các bước để giải phóng nó và nhấp vào \"Kiểm tra lại\".")
+                        VpnBypassRouteState.PROXY_MODE -> platformCopy("当前走代理优先（推荐） · 如需物理直连可手动切至「内置直连」", "Đang ưu tiên proxy (khuyên dùng) · Có thể chọn Kết nối trực tiếp tích hợp khi cần")
+                        VpnBypassRouteState.NO_VPN -> platformCopy("未开启 VPN · 包名 $pkg", "VPN chưa được bật · Tên gói $pkg")
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -228,7 +229,7 @@ internal fun VpnBypassAssistantCard(
                             modifier = Modifier.weight(1f)
                         )
                         Text(
-                            text = if (rechecking) "检测中…" else "重新检测",
+                            text = if (rechecking) platformCopy("检测中…", "Đang bị phát hiện…") else platformCopy("重新检测", "Kiểm tra lại"),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                             color = p.accent,
@@ -244,7 +245,7 @@ internal fun VpnBypassAssistantCard(
                     }
 
                     feedback?.let { msg ->
-                        val isWarn = msg.startsWith("仍被拦截")
+                        val isWarn = msg.startsWith(platformCopy("仍被拦截", "Vẫn bị chặn"))
                         Text(
                             text = msg,
                             fontSize = 11.sp,
@@ -265,27 +266,27 @@ internal fun VpnBypassAssistantCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         BoxButton(
-                            label = "复制包名",
+                            label = platformCopy("复制包名", "Sao chép tên gói"),
                             modifier = Modifier.weight(1f),
                             onClick = {
                                 clipboard.setText(AnnotatedString(pkg))
-                                feedback = "已复制包名：$pkg"
+                                feedback = platformCopy("已复制包名：$pkg", "Tên gói đã sao chép: $pkg")
                             }
                         )
                         BoxButton(
-                            label = "复制规则",
+                            label = platformCopy("复制规则", "Sao chép quy tắc"),
                             modifier = Modifier.weight(1f),
                             onClick = {
                                 val rule = "rules:\n  - PROCESS-NAME,$pkg,DIRECT"
                                 clipboard.setText(AnnotatedString(rule))
-                                feedback = "已复制分流规则"
+                                feedback = platformCopy("已复制分流规则", "Đã sao chép quy tắc chuyển hướng")
                             }
                         )
                     }
 
                     if (snap != null && snap.installedApps.isEmpty()) {
                         Text(
-                            text = "未检测到常见代理应用，可点击上方「复制包名」在代理软件的分应用代理（黑名单/绕过）中排除 Lindo。",
+                            text = platformCopy("未检测到常见代理应用，可点击上方「复制包名」在代理软件的分应用代理（黑名单/绕过）中排除 Lindo。", "Nếu không tìm thấy các ứng dụng proxy phổ biến, bạn có thể nhấp vào \"Sao chép tên gói\" ở trên để loại trừ Lindo khỏi proxy ứng dụng phụ (danh sách đen/bỏ qua) của phần mềm proxy."),
                             fontSize = 11.sp,
                             color = p.inkTertiary,
                             lineHeight = 16.sp
@@ -329,9 +330,9 @@ internal fun VpnBypassAssistantCard(
                                             awaitingReturnRecheck = true
                                         }
                                         feedback = if (opened) {
-                                            "已复制包名并打开 ${app.name}"
+                                            platformCopy("已复制包名并打开 ${app.name}", "Đã sao chép tên gói và mở ${app.name}")
                                         } else {
-                                            "已复制包名（请手动打开 ${app.name}）"
+                                            platformCopy("已复制包名（请手动打开 ${app.name}）", "Đã sao chép tên gói (vui lòng mở ${app.name} theo cách thủ công)")
                                         }
                                     }
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -346,7 +347,7 @@ internal fun VpnBypassAssistantCard(
                                 )
                                 Spacer(Modifier.width(5.dp))
                                 Text(
-                                    text = "复制包名并打开 ${app.name}",
+                                    text = platformCopy("复制包名并打开 ${app.name}", "Sao chép tên gói và mở ${app.name}"),
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = p.accent,

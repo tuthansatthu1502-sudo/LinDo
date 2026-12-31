@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.reader.*
 import do_.linux.lindo.ui.theme.*
@@ -554,7 +555,7 @@ internal fun TopicMiddleGapSlot(
             )
             Spacer(Modifier.width(7.dp))
             Text(
-                text = if (failure == null) LinDoCommonCopy.LOADING.text else "$failure · 点击重试",
+                text = if (failure == null) LinDoCommonCopy.LOADING.text else platformCopy("$failure · 点击重试", "$failure · Nhấn để thử lại"),
                 fontSize = 12.sp,
                 color = palette.inkSecondary
             )

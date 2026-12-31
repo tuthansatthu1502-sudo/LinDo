@@ -1,4 +1,5 @@
 package do_.linux.lindo.core.diagnostics
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.core.links.redactLegacyHost
 import androidx.compose.runtime.getValue
@@ -38,8 +39,8 @@ enum class DiagnosticCategory(val labelZh: String) {
 }
 
 enum class DiagnosticTimeRange(val hours: Int, val label: String) {
-    ALL(0, "全部时间"), HOUR(1, "近 1 小时"), SIX_HOURS(6, "近 6 小时"),
-    DAY(24, "近 24 小时"), WEEK(168, "近 7 天"), MONTH(720, "近 30 天");
+    ALL(0, platformCopy("全部时间", "Mọi thời điểm")), HOUR(1, platformCopy("近 1 小时", "1 giờ qua")), SIX_HOURS(6, platformCopy("近 6 小时", "6 giờ qua")),
+    DAY(24, platformCopy("近 24 小时", "24 giờ qua")), WEEK(168, platformCopy("近 7 天", "7 ngày qua")), MONTH(720, platformCopy("近 30 天", "30 ngày qua"));
 
     fun includes(timestampMs: Long, nowMs: Long): Boolean =
         this == ALL || timestampMs in (nowMs - hours * 3_600_000L)..nowMs

@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only
 
 package do_.linux.lindo.core.notify
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.core.NativeLindoCoreBridge
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -194,7 +195,7 @@ object LocalMessageNotificationBridge {
             )
         }
         if (decision.shouldNotify && decision.body.isNotBlank()) {
-            val safeTitle = decision.title.ifBlank { "Lindo 消息中心" }
+            val safeTitle = decision.title.ifBlank { platformCopy("Lindo 消息中心", "Trung tâm tin nhắn Lindo") }
             val safeRoute = normalizeRouteTab(decision.routeTab)
             val deliverWithBadge = onDeliverWithBadge
             if (deliverWithBadge != null) {

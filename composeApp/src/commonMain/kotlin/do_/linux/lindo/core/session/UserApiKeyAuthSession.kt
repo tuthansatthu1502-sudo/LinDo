@@ -6,6 +6,7 @@
 // Targeted test:  scripts/fast-verify.sh --compose-only --ui-tests CoreDomainBddContractTest
 
 package do_.linux.lindo.core.session
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.core.cf.*
 import do_.linux.lindo.core.network.*
@@ -674,7 +675,7 @@ object UserApiKeyAuthManager {
                 pendingAuthCreatedAt = 0L
                 onPersistPendingKey?.invoke(null, null)
             }
-            LinDoDiagnosticLogger.warn(DiagnosticCategory.AUTH, "BrowserAuth", "无法打开系统浏览器授权页")
+            LinDoDiagnosticLogger.warn(DiagnosticCategory.AUTH, "BrowserAuth", platformCopy("无法打开系统浏览器授权页", "Không thể mở trang ủy quyền trình duyệt hệ thống"))
             throw e
         }
         return url
@@ -756,7 +757,7 @@ object UserApiKeyAuthManager {
                 .map { it.trim().lowercase() }
                 .any { it == "read" || it == "write" }
             if (otp.isNullOrBlank() && (key == null || !keyHasApiRoutePermissions)) {
-                LinDoDiagnosticLogger.warn(DiagnosticCategory.AUTH, "BrowserAuth", "授权回调缺少有效的一次性登录码")
+                LinDoDiagnosticLogger.warn(DiagnosticCategory.AUTH, "BrowserAuth", platformCopy("授权回调缺少有效的一次性登录码", "Lệnh gọi lại ủy quyền thiếu mã đăng nhập một lần hợp lệ"))
                 onInvalidOtp?.invoke()
                 return false
             }

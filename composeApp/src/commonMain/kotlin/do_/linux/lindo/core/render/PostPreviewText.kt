@@ -1,4 +1,5 @@
 package do_.linux.lindo.core.render
+import do_.linux.lindo.core.copy.platformCopy
 
 import org.jsoup.Jsoup
 import org.jsoup.nodes.TextNode
@@ -9,10 +10,10 @@ private val closingQuote = Regex("\\[/quote]", RegexOption.IGNORE_CASE)
 internal fun postPreviewText(cookedHtml: String): String {
     val body = Jsoup.parseBodyFragment(cookedHtml).body()
     body.select("aside.quote, blockquote").remove()
-    body.select(".spoiler, .spoilered").forEach { it.text("［剧透内容］") }
-    body.select(".lightbox-wrapper, a.lightbox").forEach { it.replaceWith(TextNode(" 图片 ")) }
-    body.select("img:not(.emoji):not(.avatar)").forEach { it.replaceWith(TextNode(" 图片 ")) }
-    return body.text().replace(namedImagePlaceholder, "图片")
+    body.select(".spoiler, .spoilered").forEach { it.text(platformCopy("［剧透内容］", "［Nội dung ẩn］")) }
+    body.select(".lightbox-wrapper, a.lightbox").forEach { it.replaceWith(TextNode(platformCopy(" 图片 ", " Hình ảnh "))) }
+    body.select("img:not(.emoji):not(.avatar)").forEach { it.replaceWith(TextNode(platformCopy(" 图片 ", " Hình ảnh "))) }
+    return body.text().replace(namedImagePlaceholder, platformCopy("图片", "Hình ảnh"))
 }
 
 internal fun postQuoteMarkup(username: String, floor: Int, topicId: Int, selectedText: String): String {
@@ -53,7 +54,7 @@ private fun thumbnail(img: org.jsoup.nodes.Element): String? {
 internal fun inlineReplyPreview(cookedHtml: String): InlineReplyPreview {
     val body = Jsoup.parseBodyFragment(cookedHtml).body()
     body.select("aside.quote, blockquote, script, style, [hidden], .meta, .lightbox-wrapper .informations").remove()
-    body.select(".spoiler, .spoilered, [data-spoiler], details").forEach { it.text("［折叠内容］") }
+    body.select(".spoiler, .spoilered, [data-spoiler], details").forEach { it.text(platformCopy("［折叠内容］", "［Nội dung thu gọn］")) }
     body.select("img.emoji").forEach { it.replaceWith(TextNode(" " + it.attr("alt") + " ")) }
     body.select("img.avatar, img.site-icon, img.favicon, img.onebox-avatar, img[src*=/user_avatar/], img[src*=/images/emoji/]").remove()
     val items = mutableListOf<ReplyMedia>()
@@ -73,17 +74,17 @@ internal fun inlineReplyPreview(cookedHtml: String): InlineReplyPreview {
                 val poster = listOf(node.attr("poster"), node.attr("data-poster"), node.attr("data-thumbnail-src"),
                     parent?.attr("data-thumbnail-src").orEmpty(), parent?.attr("data-poster").orEmpty())
                     .firstNotNullOfOrNull(::trustedPoster)
-                add(ReplyMedia(ReplyMediaKind.VIDEO, "视频", poster))
+                add(ReplyMedia(ReplyMediaKind.VIDEO, platformCopy("视频", "Video"), poster))
             }
-            tag == "audio" -> add(ReplyMedia(ReplyMediaKind.AUDIO, "音频"))
+            tag == "audio" -> add(ReplyMedia(ReplyMediaKind.AUDIO, platformCopy("音频", "Âm thanh")))
             tag == "iframe" || tag == "embed" || tag == "object" -> {
                 val url = DiscourseAstParser.safeUrl(node.attr("src").ifBlank { node.attr("data") }, false)
-                add(ReplyMedia(ReplyMediaKind.EMBED, url?.let { runCatching { java.net.URI(it).host }.getOrNull() } ?: "嵌入内容"))
+                add(ReplyMedia(ReplyMediaKind.EMBED, url?.let { runCatching { java.net.URI(it).host }.getOrNull() } ?: platformCopy("嵌入内容", "Nội dung nhúng")))
             }
             node.hasClass("lightbox-wrapper") || node.hasClass("lightbox") || tag == "img" -> {
                 val images = if (tag == "img") listOf(node) else node.select("img")
-                if (images.isEmpty()) add(ReplyMedia(ReplyMediaKind.IMAGE, "查看原图"))
-                for (img in images) add(ReplyMedia(ReplyMediaKind.IMAGE, "查看原图", thumbnail(img)))
+                if (images.isEmpty()) add(ReplyMedia(ReplyMediaKind.IMAGE, platformCopy("查看原图", "Xem ảnh gốc")))
+                for (img in images) add(ReplyMedia(ReplyMediaKind.IMAGE, platformCopy("查看原图", "Xem ảnh gốc"), thumbnail(img)))
             }
             tag == "a" && (node.hasClass("attachment") || node.hasAttr("download") || attachmentPath.containsMatchIn(path)) -> {
                 val kind = when (path.substringAfterLast('.').lowercase()) {
@@ -92,7 +93,7 @@ internal fun inlineReplyPreview(cookedHtml: String): InlineReplyPreview {
                     else -> ReplyMediaKind.FILE
                 }
                 val name = node.text().takeUnless { it.isBlank() || it.contains("://") }
-                    ?: path.substringAfterLast('/').ifBlank { "附件" }
+                    ?: path.substringAfterLast('/').ifBlank { platformCopy("附件", "Tệp đính kèm") }
                 add(ReplyMedia(kind, name.take(72)))
             }
             else -> continue

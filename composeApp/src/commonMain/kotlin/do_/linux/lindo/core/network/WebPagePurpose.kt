@@ -1,4 +1,5 @@
 package do_.linux.lindo.core.network
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.core.render.DiscourseAstParser
 import java.net.URI
@@ -35,7 +36,7 @@ internal fun webPageToolbarLabel(initialUrl: String, currentUrl: String, pageTit
     // Preserve the actual origin on third-party auth pages; never duplicate their page heading.
     if (!host.equals("linux.do", true)) return host
     return when (purpose) {
-        WebPagePurpose.LOGIN -> "登录"
+        WebPagePurpose.LOGIN -> platformCopy("登录", "Đăng nhập")
         WebPagePurpose.VERIFICATION -> host
         WebPagePurpose.BROWSE -> host
     }

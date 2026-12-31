@@ -1,4 +1,5 @@
 package do_.linux.lindo.core.badge
+import do_.linux.lindo.core.copy.platformCopy
 
 import androidx.compose.ui.graphics.Color
 import do_.linux.lindo.core.model.BadgeType
@@ -24,14 +25,14 @@ object UniversalBadgeEngine {
     fun defaultIconUrl(badge: GrantedBadge): String {
         val n = badge.name
         val iconName = when {
-            badge.id in 45..47 || n.contains("全年不落") || n.contains("狂热") || n.contains("迷人") -> "far-eye"
-            n.contains("受欢迎") || n.contains("喜爱") || n.contains("感激") || n.contains("赞") || n.contains("秋波") || n.contains("博爱") -> "heart"
-            n.contains("善解人意") || n.contains("表情") -> "face-smile"
-            badge.id == 102 || n.contains("种子") -> "seedling"
-            n.contains("阅读") || n.contains("读者") -> "book-open-reader"
-            n.contains("编辑") -> "pen"
-            n.contains("链接") || n.contains("分享") -> "share-nodes"
-            n.contains("解决方案") || n.contains("解答") -> "square-check"
+            badge.id in 45..47 || n.contains(platformCopy("全年不落", "Quanh năm")) || n.contains(platformCopy("狂热", "sự cuồng tín")) || n.contains(platformCopy("迷人", "duyên dáng")) -> "far-eye"
+            n.contains(platformCopy("受欢迎", "phổ biến")) || n.contains(platformCopy("喜爱", "thích")) || n.contains(platformCopy("感激", "biết ơn")) || n.contains(platformCopy("赞", "Thích")) || n.contains(platformCopy("秋波", "Ánh mắt mùa thu")) || n.contains(platformCopy("博爱", "tình huynh đệ")) -> "heart"
+            n.contains(platformCopy("善解人意", "đồng cảm")) || n.contains(platformCopy("表情", "biểu hiện")) -> "face-smile"
+            badge.id == 102 || n.contains(platformCopy("种子", "hạt giống")) -> "seedling"
+            n.contains(platformCopy("阅读", "đọc")) || n.contains(platformCopy("读者", "người đọc")) -> "book-open-reader"
+            n.contains(platformCopy("编辑", "Chỉnh sửa")) -> "pen"
+            n.contains(platformCopy("链接", "Liên kết")) || n.contains(platformCopy("分享", "Chia sẻ")) -> "share-nodes"
+            n.contains(platformCopy("解决方案", "giải pháp")) || n.contains(platformCopy("解答", "Trả lời")) -> "square-check"
             else -> "certificate"
         }
         return OFFICIAL_ICON_BASE + iconName + ".svg"

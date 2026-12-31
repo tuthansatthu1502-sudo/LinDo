@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.components.*
 import do_.linux.lindo.ui.navigation.*
@@ -118,7 +119,7 @@ internal fun FeedToolbar(
                             if (active && hasSubMenu) {
                                 Icon(
                                     imageVector = if (menuExpanded) LinDoIcons.ChevronUp else LinDoIcons.ChevronDown,
-                                    contentDescription = if (menuExpanded) "收起排序筛选" else "展开排序筛选",
+                                    contentDescription = if (menuExpanded) platformCopy("收起排序筛选", "Thu gọn sắp xếp và lọc") else platformCopy("展开排序筛选", "Mở sắp xếp và lọc"),
                                     modifier = Modifier.size(12.dp),
                                     tint = if (menuExpanded || badgeSuffix != null) palette.activeChipText else palette.inkSecondary
                                 )
@@ -152,7 +153,7 @@ internal fun FeedToolbar(
                                         selectedSubFilter == opt
                                     }
                                     val optLabel = if (sort == FeedSortFilter.NEW && opt == LatestFeedSubFilter.ACTIVITY) {
-                                        "全部新帖"
+                                        platformCopy("全部新帖", "Tất cả bài mới")
                                     } else {
                                         opt.label
                                     }
@@ -222,9 +223,9 @@ internal fun FeedToolbar(
 }
 
 internal enum class LatestFeedSubFilter(val key: String, val label: String) {
-    ACTIVITY("activity", "按回复"),
-    CREATED("created", "按发帖时间"),
-    UNANSWERED("unanswered", "零回复新帖")
+    ACTIVITY("activity", platformCopy("按回复", "Theo trả lời")),
+    CREATED("created", platformCopy("按发帖时间", "Theo thời gian đăng")),
+    UNANSWERED("unanswered", platformCopy("零回复新帖", "Bài mới chưa trả lời"))
 }
 
 internal fun resolveFeedRequestOrderParam(sort: FeedSortFilter, subFilter: LatestFeedSubFilter): String? =
@@ -268,11 +269,11 @@ internal fun latestSubFilterBadgeSuffix(
 ): String? = when (sort) {
     FeedSortFilter.LATEST -> when (subFilter) {
         LatestFeedSubFilter.ACTIVITY -> null
-        LatestFeedSubFilter.CREATED -> "·发帖"
-        LatestFeedSubFilter.UNANSWERED -> "·零回复"
+        LatestFeedSubFilter.CREATED -> platformCopy("·发帖", "·bài mới")
+        LatestFeedSubFilter.UNANSWERED -> platformCopy("·零回复", "·chưa trả lời")
     }
     FeedSortFilter.NEW -> when (subFilter) {
-        LatestFeedSubFilter.UNANSWERED -> "·零回复"
+        LatestFeedSubFilter.UNANSWERED -> platformCopy("·零回复", "·chưa trả lời")
         else -> null
     }
     else -> null

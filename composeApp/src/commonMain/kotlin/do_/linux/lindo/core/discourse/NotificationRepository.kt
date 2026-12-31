@@ -7,6 +7,7 @@
 
 // DO NOT ADD LOGIC: LinuxDoRepository forwarding shell; models/session/cf split to core/{cf,session,discourse}/*.kt.
 package do_.linux.lindo.core.discourse
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.core.network.*
 import do_.linux.lindo.core.session.*
@@ -250,7 +251,7 @@ suspend fun LinuxDoRepository.markSingleNotificationReadImpl(notificationId: Int
         if (isPermanentDiscourseReadFailure(err)) {
             NotificationReadCoordinator.discardPendingId(notificationId)
         }
-        recordDiscourseBooleanFailure(err ?: Exception("标记通知已读失败"))
+        recordDiscourseBooleanFailure(err ?: Exception(platformCopy("标记通知已读失败", "Đánh dấu thông báo là đã đọc không thành công")))
         false
     }
 }

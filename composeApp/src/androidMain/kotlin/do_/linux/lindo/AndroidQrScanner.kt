@@ -1,4 +1,5 @@
 package do_.linux.lindo
+import do_.linux.lindo.core.copy.platformCopy
 
 import android.Manifest
 import android.content.Context
@@ -169,7 +170,7 @@ internal fun AndroidQrScannerPreview(
     ) { granted ->
         hasCameraPerm = granted
         if (!granted) {
-            latestOnError("未授予相机权限，可切换「从相册识图」或「口令登录」")
+            latestOnError(platformCopy("未授予相机权限，可切换「从相册识图」或「口令登录」", "Quyền của máy ảnh không được cấp, bạn có thể chuyển đổi giữa \"Nhận dạng ảnh từ album\" hoặc \"Đăng nhập bằng mật khẩu\""))
         }
     }
 
@@ -188,14 +189,14 @@ internal fun AndroidQrScannerPreview(
             Icon(LinDoIcons.QrCode, contentDescription = null, tint = palette.inkSecondary, modifier = Modifier.size(40.dp))
             Spacer(Modifier.height(10.dp))
             Text(
-                text = "需要相机权限以实时扫描二维码",
+                text = platformCopy("需要相机权限以实时扫描二维码", "Cần có sự cho phép của máy ảnh để quét mã QR trong thời gian thực"),
                 color = palette.inkSecondary,
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center
             )
             Spacer(Modifier.height(12.dp))
             OutlinedButton(onClick = { permLauncher.launch(Manifest.permission.CAMERA) }) {
-                Text("授予相机权限", fontSize = 13.sp)
+                Text(platformCopy("授予相机权限", "Cấp quyền cho máy ảnh"), fontSize = 13.sp)
             }
         }
         return
@@ -290,7 +291,7 @@ private class Camera2QrController(
                     .get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
             } ?: manager.cameraIdList.firstOrNull()
             if (cameraId == null) {
-                onFailure?.invoke("未检测到可用摄像头，可通过相册或口令登录")
+                onFailure?.invoke(platformCopy("未检测到可用摄像头，可通过相册或口令登录", "Không phát hiện thấy camera khả dụng, bạn có thể đăng nhập thông qua album hoặc mật khẩu"))
                 return
             }
 
@@ -354,13 +355,13 @@ private class Camera2QrController(
                                 }
 
                                 override fun onConfigureFailed(session: CameraCaptureSession) {
-                                    onFailure?.invoke("摄像头预览初始化失败，请使用相册或口令登录")
+                                    onFailure?.invoke(platformCopy("摄像头预览初始化失败，请使用相册或口令登录", "Khởi tạo xem trước máy ảnh không thành công, vui lòng sử dụng album ảnh hoặc mật khẩu để đăng nhập"))
                                 }
                             },
                             handler
                         )
                     }.onFailure {
-                        onFailure?.invoke("无法开启摄像头预览")
+                        onFailure?.invoke(platformCopy("无法开启摄像头预览", "Không thể mở bản xem trước của máy ảnh"))
                     }
                 }
 
@@ -372,11 +373,11 @@ private class Camera2QrController(
                 override fun onError(camera: CameraDevice, error: Int) {
                     camera.close()
                     if (cameraDevice === camera) cameraDevice = null
-                    onFailure?.invoke("摄像头打开失败 ($error)")
+                    onFailure?.invoke(platformCopy("摄像头打开失败 ($error)", "Mở camera không thành công ($lỗi)"))
                 }
             }, handler)
         }.onFailure {
-            onFailure?.invoke("未找到可用摄像头，请通过相册或口令登录")
+            onFailure?.invoke(platformCopy("未找到可用摄像头，请通过相册或口令登录", "Không tìm thấy camera, vui lòng đăng nhập bằng album hoặc mật khẩu"))
         }
     }
 

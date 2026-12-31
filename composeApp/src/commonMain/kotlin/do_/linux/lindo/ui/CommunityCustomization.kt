@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.components.*
 import do_.linux.lindo.ui.navigation.*
@@ -59,7 +60,7 @@ import kotlin.math.roundToInt
 internal enum class NavigationItem(val tab: MainTab?) {
     HOME(MainTab.HOME), DISCOVER(MainTab.DISCOVER), PUBLISH(null), MESSAGES(MainTab.MESSAGES), PROFILE(MainTab.PROFILE);
 
-    val label: String get() = tab?.title ?: "发布"
+    val label: String get() = tab?.title ?: platformCopy("发布", "Đăng bài")
 
     companion object {
         fun restore(raw: String?): List<NavigationItem> {
@@ -70,7 +71,7 @@ internal enum class NavigationItem(val tab: MainTab?) {
 }
 
 internal enum class DiscoverSection(val key: String, val label: String) {
-    HOT_TOPICS("hot-topics", "热门话题"),
+    HOT_TOPICS("hot-topics", platformCopy("热门话题", "Chủ đề nổi bật")),
     CATEGORIES("categories", LinDoFeedCopy.SECTION_COMMUNITY_CATEGORIES.text),
     TAGS("tags", LinDoFeedCopy.SECTION_POPULAR_TAGS.text),
     ECOSYSTEM("ecosystem", LinDoFeedCopy.SECTION_OFFICIAL_ECOSYSTEM.text);
@@ -126,22 +127,22 @@ enum class LinDoColorSchemePreset(
 ) {
     LINDO_DEFAULT(
         key = "lindo_default",
-        label = "Lindo 默认",
-        description = "温润白瓷浅色与沉静深蓝黑夜色（默认）",
+        label = platformCopy("Lindo 默认", "Mặc định Lindo"),
+        description = platformCopy("温润白瓷浅色与沉静深蓝黑夜色（默认）", "Trắng sứ dịu nhẹ ban ngày và xanh đêm sâu lắng (mặc định)"),
         lightSwatch = Color(0xFFF4F6F8),
         darkSwatch = Color(0xFF101217)
     ),
     LINUXDO_WEB(
         key = "linuxdo_web",
-        label = "官方网页版",
-        description = "严格对标 Linux.do 官网亮白与柔和炭灰阶（不死黑、不刺眼）",
+        label = platformCopy("官方网页版", "Bản web chính thức"),
+        description = platformCopy("严格对标 Linux.do 官网亮白与柔和炭灰阶（不死黑、不刺眼）", "Theo sát tông trắng sáng và xám than dịu của Linux.do (không đen gắt, không chói mắt)"),
         lightSwatch = Color(0xFFFFFFFF),
         darkSwatch = Color(0xFF222222)
     ),
     SOFT_CHARCOAL(
         key = "soft_charcoal",
-        label = "柔和深灰",
-        description = "低眩光温和蓝灰层级（对标 GitHub Dark Dimmed 长时间护眼阅读）",
+        label = platformCopy("柔和深灰", "Xám đậm dịu"),
+        description = platformCopy("低眩光温和蓝灰层级（对标 GitHub Dark Dimmed 长时间护眼阅读）", "Phân tầng xanh xám dịu, chống chói (theo GitHub Dark Dimmed, tốt cho đọc lâu)"),
         lightSwatch = Color(0xFFF2F4F7),
         darkSwatch = Color(0xFF1C2128)
     );
@@ -167,11 +168,11 @@ internal enum class DefaultFeedSortOption(
     val label: String,
     val requiresAuth: Boolean = false
 ) {
-    LATEST("latest", "动态"),
-    HOT("hot", "热门"),
-    NEW("new", "新帖", requiresAuth = true),
-    UNREAD("unread", "未读", requiresAuth = true),
-    FOLLOW("follow", "关注", requiresAuth = true);
+    LATEST("latest", platformCopy("动态", "năng động")),
+    HOT("hot", platformCopy("热门", "phổ biến")),
+    NEW("new", platformCopy("新帖", "bài đăng mới"), requiresAuth = true),
+    UNREAD("unread", platformCopy("未读", "Chưa đọc"), requiresAuth = true),
+    FOLLOW("follow", platformCopy("关注", "Theo dõi"), requiresAuth = true);
 
     companion object {
         fun fromKey(raw: String?): DefaultFeedSortOption {
@@ -307,7 +308,7 @@ internal object CommunityCustomization {
 internal fun PostTimeSetting(showDivider: Boolean = true) {
     SettingsToggleRow(
         icon = LinDoIcons.Calendar,
-        title = "显示具体发帖时间",
+        title = platformCopy("显示具体发帖时间", "Hiển thị thời gian đăng cụ thể"),
         checked = CommunityCustomization.preferences.showExactPostTime,
         showDivider = showDivider
     ) { enabled ->
@@ -326,10 +327,10 @@ internal fun AppearanceMotionSwitchesSection(
 
     SettingsToggleRow(
         icon = LinDoIcons.Sparkles,
-        title = "动态头像与高耗能特效",
+        title = platformCopy("动态头像与高耗能特效", "Hình đại diện động và các hiệu ứng đặc biệt tiêu tốn nhiều năng lượng"),
         checked = if (palette.isLightweight) false else enableAnimations,
-        statusNote = if (palette.isLightweight) "轻量主题下已关闭" else null,
-        info = "开启列表与个人页的动态头像（GIF/WebP）、图片加载扫光等高耗能特效（默认关闭以省电降耗）；基础界面过渡与加载动画默认保持开启。",
+        statusNote = if (palette.isLightweight) platformCopy("轻量主题下已关闭", "Đã tắt trong giao diện nhẹ") else null,
+        info = platformCopy("开启列表与个人页的动态头像（GIF/WebP）、图片加载扫光等高耗能特效（默认关闭以省电降耗）；基础界面过渡与加载动画默认保持开启。", "Kích hoạt các hiệu ứng đặc biệt tiêu tốn nhiều năng lượng như hình đại diện động (GIF/WebP) và quét tải hình ảnh cho danh sách và trang cá nhân (tắt theo mặc định để tiết kiệm năng lượng và mức tiêu thụ); chuyển đổi giao diện cơ bản và hoạt ảnh tải vẫn được bật theo mặc định."),
         enabled = !palette.isLightweight
     ) {
         if (it != enableAnimations) onToggleAnimations()
@@ -337,7 +338,7 @@ internal fun AppearanceMotionSwitchesSection(
 
     SettingsToggleRow(
         icon = LinDoIcons.Quote,
-        title = "首页顶部标语",
+        title = platformCopy("首页顶部标语", "Khẩu hiệu đầu trang chủ"),
         checked = prefs.showHomeMotto,
         showDivider = showBottomDivider
     ) {
@@ -356,24 +357,24 @@ internal fun ReadingPreferencesSwitchesSection() {
         else -> "classic_collapsed"
     }
     val replyModeLabel = when (replyModeKey) {
-        "flat" -> "按楼层平铺"
-        "classic_expanded" -> "楼中楼（展开）"
-        else -> "楼中楼（按需）"
+        "flat" -> platformCopy("按楼层平铺", "Ngói theo tầng")
+        "classic_expanded" -> platformCopy("楼中楼（展开）", "Tòa nhà bên trong tòa nhà (mở rộng)")
+        else -> platformCopy("楼中楼（按需）", "Xây dựng trong tòa nhà (theo yêu cầu)")
     }
     ExpandableSetting(
         icon = LinDoIcons.MessageCircle,
-        title = "回复展示方式",
+        title = platformCopy("回复展示方式", "Phương thức hiển thị trả lời"),
         value = replyModeLabel,
-        info = "楼中楼（按需/展开）保留全部主楼层完整不消失，并在父楼下方展示关联子回复串；按楼层平铺则严格按 #1 到末楼顺序展示。"
+        info = platformCopy("楼中楼（按需/展开）保留全部主楼层完整不消失，并在父楼下方展示关联子回复串；按楼层平铺则严格按 #1 到末楼顺序展示。", "Các tòa nhà trong tòa nhà (theo yêu cầu/mở rộng) giữ nguyên tất cả các tầng chính và hiển thị các chuỗi phản hồi phụ liên quan bên dưới tòa nhà chính; ốp lát theo từng tầng theo đúng thứ tự từ tầng 1 đến tầng cuối cùng.")
     ) {
         SettingsChoices(
             options = listOf("classic_collapsed", "classic_expanded", "flat"),
             selected = replyModeKey,
             label = {
                 when (it) {
-                    "flat" -> "按楼层平铺"
-                    "classic_expanded" -> "楼中楼（展开）"
-                    else -> "楼中楼（按需）"
+                    "flat" -> platformCopy("按楼层平铺", "Ngói theo tầng")
+                    "classic_expanded" -> platformCopy("楼中楼（展开）", "Tòa nhà bên trong tòa nhà (mở rộng)")
+                    else -> platformCopy("楼中楼（按需）", "Xây dựng trong tòa nhà (theo yêu cầu)")
                 }
             },
             fillRow = true,
@@ -394,24 +395,24 @@ internal fun ReadingPreferencesSwitchesSection() {
         else -> "menu_only"
     }
     val immersiveModeLabel = when (immersiveModeKey) {
-        "default_on" -> "默认开启"
-        "quick" -> "快捷按钮"
-        else -> "菜单开启"
+        "default_on" -> platformCopy("默认开启", "Được bật theo mặc định")
+        "quick" -> platformCopy("快捷按钮", "nút tắt")
+        else -> platformCopy("菜单开启", "Thực đơn đang mở")
     }
     ExpandableSetting(
         icon = LinDoIcons.BookOpen,
-        title = "沉浸阅读模式",
+        title = platformCopy("沉浸阅读模式", "Chế độ đọc nhập vai"),
         value = immersiveModeLabel,
-        info = "控制帖子详情页沉浸阅读的入口方式：默认开启将进帖自动沉浸；快捷按钮在右下角提供单手开关；菜单开启仅在顶栏更多菜单中使用。"
+        info = platformCopy("控制帖子详情页沉浸阅读的入口方式：默认开启将进帖自动沉浸；快捷按钮在右下角提供单手开关；菜单开启仅在顶栏更多菜单中使用。", "Kiểm soát phương thức truy cập đọc phong phú trên trang chi tiết bài đăng: được bật theo mặc định, bài đăng sẽ tự động được đắm chìm; nút tắt cung cấp công tắc bằng một tay ở góc dưới bên phải; việc mở menu chỉ khả dụng trong menu khác ở thanh trên cùng.")
     ) {
         SettingsChoices(
             options = listOf("menu_only", "quick", "default_on"),
             selected = immersiveModeKey,
             label = {
                 when (it) {
-                    "default_on" -> "默认开启"
-                    "quick" -> "快捷按钮"
-                    else -> "菜单开启"
+                    "default_on" -> platformCopy("默认开启", "Được bật theo mặc định")
+                    "quick" -> platformCopy("快捷按钮", "nút tắt")
+                    else -> platformCopy("菜单开启", "Thực đơn đang mở")
                 }
             },
             fillRow = true,
@@ -428,7 +429,7 @@ internal fun ReadingPreferencesSwitchesSection() {
 
     SettingsToggleRow(
         icon = LinDoIcons.Bookmark,
-        title = "记住上次查看楼层",
+        title = platformCopy("记住上次查看楼层", "Nhớ tầng cuối cùng đã xem"),
         checked = prefs.rememberReadingFloor
     ) {
         CommunityCustomization.update(prefs.copy(rememberReadingFloor = it))
@@ -443,16 +444,16 @@ internal fun ReadingPreferencesSwitchesSection() {
         else -> "animated"
     }
     val sigModeLabel = when (sigModeKey) {
-        "off" -> "关闭"
-        "static" -> "静态显示"
-        else -> "动态播放"
+        "off" -> platformCopy("关闭", "Đóng")
+        "static" -> platformCopy("静态显示", "hiển thị tĩnh")
+        else -> platformCopy("动态播放", "Phát lại động")
     }
     ExpandableSetting(
         icon = LinDoIcons.Edit,
-        title = "楼层个人签名",
+        title = platformCopy("楼层个人签名", "Chữ ký cá nhân tầng"),
         value = sigModeLabel,
         info = if (forceStaticSig) {
-            "轻量主题下自动以静态方式展示签名，减少电量与资源占用。"
+            platformCopy("轻量主题下自动以静态方式展示签名，减少电量与资源占用。", "Chữ ký được tự động hiển thị ở dạng tĩnh theo chủ đề nhẹ, giúp giảm mức sử dụng năng lượng và tài nguyên.")
         } else {
             null
         }
@@ -462,9 +463,9 @@ internal fun ReadingPreferencesSwitchesSection() {
             selected = sigModeKey,
             label = {
                 when (it) {
-                    "off" -> "关闭"
-                    "static" -> "静态显示"
-                    else -> "动态播放"
+                    "off" -> platformCopy("关闭", "Đóng")
+                    "static" -> platformCopy("静态显示", "hiển thị tĩnh")
+                    else -> platformCopy("动态播放", "Phát lại động")
                 }
             },
             fillRow = true,
@@ -481,9 +482,9 @@ internal fun ReadingPreferencesSwitchesSection() {
 
     SettingsToggleRow(
         icon = LinDoIcons.Bell,
-        title = "仅提醒新发布的话题",
+        title = platformCopy("仅提醒新发布的话题", "Chỉ nhắc chủ đề mới đăng"),
         checked = prefs.pendingFeedNewTopicsOnly,
-        info = "首页「动态」流顶部的新帖提示条只统计刚发布的新话题，忽略老帖子因为新增回复而被顶起的变动。",
+        info = platformCopy("首页「动态」流顶部的新帖提示条只统计刚发布的新话题，忽略老帖子因为新增回复而被顶起的变动。", "Thanh nhắc bài mới đầu luồng \\\"Mới nhất\\\" chỉ đếm chủ đề vừa đăng, bỏ qua bài cũ được đẩy lên do có trả lời mới."),
         showDivider = false
     ) {
         CommunityCustomization.update(prefs.copy(pendingFeedNewTopicsOnly = it))
@@ -497,7 +498,7 @@ internal fun NavigationInteractionSettingsSection() {
 
     SettingsToggleRow(
         icon = LinDoIcons.BookOpen,
-        title = "启动后自动打开首帖",
+        title = platformCopy("启动后自动打开首帖", "Tự mở bài đầu tiên sau khi khởi động"),
         checked = prefs.autoOpenFirstTopic
     ) {
         CommunityCustomization.update(prefs.copy(autoOpenFirstTopic = it))
@@ -506,14 +507,14 @@ internal fun NavigationInteractionSettingsSection() {
     val bookmarkModeKey = if (prefs.quickSilentBookmark) "silent" else "modal"
     ExpandableSetting(
         icon = LinDoIcons.Bookmark,
-        title = "收藏点击行为",
-        value = if (bookmarkModeKey == "silent") "直接收藏" else "备注与提醒",
-        info = "直接收藏点击图标后立即加入书签；备注与提醒会在收藏时弹窗设置备注与定时提醒。"
+        title = platformCopy("收藏点击行为", "Hành vi nhấp vào bộ sưu tập"),
+        value = if (bookmarkModeKey == "silent") platformCopy("直接收藏", "Thu thập trực tiếp") else platformCopy("备注与提醒", "Ghi chú và nhắc nhở"),
+        info = platformCopy("直接收藏点击图标后立即加入书签；备注与提醒会在收藏时弹窗设置备注与定时提醒。", "Thêm dấu trang trực tiếp sau khi nhấp vào biểu tượng; ghi chú và lời nhắc sẽ bật lên trong cửa sổ đánh dấu trang để đặt ghi chú và lời nhắc theo thời gian.")
     ) {
         SettingsChoices(
             options = listOf("modal", "silent"),
             selected = bookmarkModeKey,
-            label = { if (it == "silent") "直接收藏" else "备注与提醒" },
+            label = { if (it == "silent") platformCopy("直接收藏", "Thu thập trực tiếp") else platformCopy("备注与提醒", "Ghi chú và nhắc nhở") },
             fillRow = true,
             onSelect = { next ->
                 CommunityCustomization.update(prefs.copy(quickSilentBookmark = next == "silent"))
@@ -523,7 +524,7 @@ internal fun NavigationInteractionSettingsSection() {
 
     SettingsToggleRow(
         icon = LinDoIcons.Refresh,
-        title = "悬浮刷新按钮",
+        title = platformCopy("悬浮刷新按钮", "Nút làm mới nổi"),
         checked = prefs.floatingRefreshButton
     ) {
         CommunityCustomization.update(prefs.copy(floatingRefreshButton = it))
@@ -531,7 +532,7 @@ internal fun NavigationInteractionSettingsSection() {
 
     SettingsToggleRow(
         icon = LinDoIcons.Layers,
-        title = "右侧纵向楼层滑块",
+        title = platformCopy("右侧纵向楼层滑块", "Thanh trượt sàn dọc bên phải"),
         checked = prefs.verticalFloorScrubber
     ) {
         CommunityCustomization.update(prefs.copy(verticalFloorScrubber = it))
@@ -539,7 +540,7 @@ internal fun NavigationInteractionSettingsSection() {
 
     SettingsToggleRow(
         icon = LinDoIcons.Globe,
-        title = "内置浏览器打开外链",
+        title = platformCopy("内置浏览器打开外链", "Mở liên kết ngoài bằng trình duyệt tích hợp"),
         checked = prefs.openExternalLinksInAppTab,
         info = "开启后点击站外网页将在应用内置浏览器中打开，可复用 Linux.do 登录态（便于公益站/福利站授权）；关闭后直接调用系统默认浏览器。"
     ) {
@@ -547,7 +548,7 @@ internal fun NavigationInteractionSettingsSection() {
     }
     SettingsToggleRow(
         icon = LinDoIcons.Lock,
-        title = "锁定手机竖屏浏览",
+        title = platformCopy("锁定手机竖屏浏览", "Khóa xoay dọc trên điện thoại"),
         checked = prefs.lockPhonePortrait
     ) {
         CommunityCustomization.update(prefs.copy(lockPhonePortrait = it))
@@ -556,11 +557,11 @@ internal fun NavigationInteractionSettingsSection() {
         val defaultOpenEnabled = PlatformAndroidSystemSettings.isLinuxDoDefaultOpenEnabled
         LinDoSettingRow(
             icon = LinDoIcons.Link,
-            title = "默认打开站内链接",
-            value = if (defaultOpenEnabled) "已开启" else "去开启",
+            title = platformCopy("默认打开站内链接", "Mở liên kết trang mặc định"),
+            value = if (defaultOpenEnabled) platformCopy("已开启", "Đã bật") else platformCopy("去开启", "Mở cài đặt"),
             valueColor = if (defaultOpenEnabled) palette.brandGold else palette.activeChipText,
             valueFontWeight = if (defaultOpenEnabled) FontWeight.SemiBold else FontWeight.Medium,
-            info = "在系统设置中勾选关联 linux.do 域名后，点击外部聊天或浏览器里的分享链接即可直接拉起 Lindo。",
+            info = platformCopy("在系统设置中勾选关联 linux.do 域名后，点击外部聊天或浏览器里的分享链接即可直接拉起 Lindo。", "Sau khi liên kết tên miền linux.do trong cài đặt hệ thống, bấm liên kết chia sẻ từ ứng dụng chat hoặc trình duyệt sẽ mở thẳng Lindo."),
             modifier = Modifier.testTag("customization_default_open_links_row"),
             onClick = {
                 PlatformAndroidSystemSettings.openAppLinkDefaultSettings?.invoke()
@@ -571,9 +572,9 @@ internal fun NavigationInteractionSettingsSection() {
     val activeDefaultFeedSort = DefaultFeedSortOption.fromKey(prefs.defaultFeedSort)
     ExpandableSetting(
         icon = LinDoIcons.Flame,
-        title = "启动默认首页页签",
+        title = platformCopy("启动默认首页页签", "Thẻ trang chủ mặc định khi khởi động"),
         value = activeDefaultFeedSort.label,
-        info = "设置启动应用进入首页时默认打开的页签；未登录时选择「新帖 / 未读 / 关注」会自动回退到「动态」。",
+        info = platformCopy("设置启动应用进入首页时默认打开的页签；未登录时选择「新帖 / 未读 / 关注」会自动回退到「动态」。", "Đặt tab mặc định để mở khi khởi chạy ứng dụng và vào trang chủ; khi chưa đăng nhập, chọn “Bài viết mới/Chưa đọc/Đang theo dõi” sẽ tự động quay về “Tin tức”."),
         rowModifier = Modifier.testTag("customization_default_feed_sort_toggle")
     ) {
         SettingsChoices(
@@ -590,9 +591,9 @@ internal fun NavigationInteractionSettingsSection() {
 
     ExpandableSetting(
         icon = LinDoIcons.Layers,
-        title = "主导航栏排序",
+        title = platformCopy("主导航栏排序", "Sắp xếp thanh điều hướng chính"),
         value = prefs.navOrder.joinToString(" · ") { it.label },
-        expandedValue = "拖动排序",
+        expandedValue = platformCopy("拖动排序", "Kéo để sắp xếp"),
         valueMaxWidth = 164.dp,
         fullWidth = true
     ) {
@@ -610,9 +611,9 @@ internal fun NavigationInteractionSettingsSection() {
 
     ExpandableSetting(
         icon = LinDoIcons.Compass,
-        title = "发现页板块排序",
+        title = platformCopy("发现页板块排序", "Sắp xếp mục ở trang Khám phá"),
         value = prefs.discoverSectionOrder.joinToString(" · ") { it.label },
-        expandedValue = "拖动排序",
+        expandedValue = platformCopy("拖动排序", "Kéo để sắp xếp"),
         valueMaxWidth = 164.dp,
         fullWidth = true,
         showDivider = false,
@@ -693,8 +694,8 @@ private fun <T : Any> ReorderableListEditor(
                         .then(if (dragging) Modifier.border(1.dp, palette.brandGold.copy(alpha = .65f), shape) else Modifier)
                         .semantics {
                             customActions = buildList {
-                                if (index > 0) add(CustomAccessibilityAction("上移") { move(index, index - 1) })
-                                if (index < order.lastIndex) add(CustomAccessibilityAction("下移") { move(index, index + 1) })
+                                if (index > 0) add(CustomAccessibilityAction(platformCopy("上移", "Di chuyển lên")) { move(index, index - 1) })
+                                if (index < order.lastIndex) add(CustomAccessibilityAction(platformCopy("下移", "Di chuyển xuống")) { move(index, index + 1) })
                             }
                         }.padding(start = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -702,7 +703,7 @@ private fun <T : Any> ReorderableListEditor(
                     Icon(iconOf(item), null, Modifier.size(16.dp), tint = palette.inkSecondary)
                     Spacer(Modifier.width(10.dp))
                     Text(itemLabel, Modifier.weight(1f), color = palette.inkPrimary, fontSize = 14.sp)
-                    Box(Modifier.size(rowHeight).semantics { contentDescription = "拖动排序：" + itemLabel }.pointerInput(order) {
+                    Box(Modifier.size(rowHeight).semantics { contentDescription = platformCopy("拖动排序：", "Kéo để sắp xếp: ") + itemLabel }.pointerInput(order) {
                         detectVerticalDragGestures(
                             onDragStart = { held = item; dy = 0f },
                             onDragCancel = { held = null; dy = 0f },
@@ -745,7 +746,7 @@ private fun <T : Any> ReorderableListEditor(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(LinDoIcons.Refresh, null, Modifier.size(13.dp), tint = palette.inkSecondary)
-                    Text("恢复默认", fontSize = 12.5.sp, color = palette.inkSecondary)
+                    Text(platformCopy("恢复默认", "Khôi phục mặc định"), fontSize = 12.5.sp, color = palette.inkSecondary)
                 }
             }
         }
@@ -879,7 +880,7 @@ internal fun OpenTopicBar(
                         fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 IconButton(onClick = { close(topic.id) }, modifier = Modifier.size(48.dp)) {
-                    Icon(LinDoIcons.Close, "关闭帖子：" + topic.title, Modifier.size(17.dp), tint = palette.inkSecondary)
+                    Icon(LinDoIcons.Close, platformCopy("关闭帖子：", "Đóng bài viết: ") + topic.title, Modifier.size(17.dp), tint = palette.inkSecondary)
                 }
             }
         }
@@ -896,7 +897,7 @@ internal fun OpenTopicBar(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "关闭全部",
+                        text = platformCopy("关闭全部", "Đóng tất cả"),
                         color = palette.inkSecondary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,

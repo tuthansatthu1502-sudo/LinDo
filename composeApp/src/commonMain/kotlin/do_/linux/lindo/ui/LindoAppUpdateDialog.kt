@@ -1,4 +1,5 @@
 package do_.linux.lindo.ui
+import do_.linux.lindo.core.copy.platformCopy
 
 import do_.linux.lindo.ui.components.*
 import do_.linux.lindo.ui.theme.*
@@ -64,15 +65,15 @@ internal fun LindoAppUpdateNotice(info: MobileUpdateInfo, modifier: Modifier = M
             Icon(LinDoIcons.Download, null, Modifier.size(17.dp), tint = palette.activeChipText)
             Spacer(Modifier.width(8.dp))
             Text(
-                "发现新版本 v${info.latestVersionName}",
+                platformCopy("发现新版本 v${info.latestVersionName}", "Có phiên bản mới v${info.latestVersionName}"),
                 modifier = Modifier.weight(1f, fill = false).semantics { liveRegion = LiveRegionMode.Polite },
                 color = palette.inkPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold
             )
             TextButton(onClick = { AppUpdateManager.openDialog() }, contentPadding = PaddingValues(8.dp)) {
-                Text("查看", color = palette.activeChipText)
+                Text(platformCopy("查看", "Xem"), color = palette.activeChipText)
             }
             TextButton(onClick = { AppUpdateManager.acknowledgeNotice(info) }, contentPadding = PaddingValues(8.dp)) {
-                Text("稍后", color = palette.inkSecondary)
+                Text(platformCopy("稍后", "Để sau"), color = palette.inkSecondary)
             }
         }
     }
@@ -133,9 +134,9 @@ internal fun LindoAppUpdateDialog(
                     ) {
                         Text(
                             text = if (info.isPrerelease) {
-                                "Beta 测试版 v${info.latestVersionName}"
+                                platformCopy("Beta 测试版 v${info.latestVersionName}", "Bản thử nghiệm Beta v${info.latestVersionName}")
                             } else {
-                                "发现新版本 v${info.latestVersionName}"
+                                platformCopy("发现新版本 v${info.latestVersionName}", "Có phiên bản mới v${info.latestVersionName}")
                             },
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -164,7 +165,7 @@ internal fun LindoAppUpdateDialog(
                     ) {
                         Icon(
                             imageVector = LinDoIcons.ExternalLink,
-                            contentDescription = "在浏览器查看发布页",
+                            contentDescription = platformCopy("在浏览器查看发布页", "Xem trang phát hành trên trình duyệt"),
                             modifier = Modifier.size(15.dp),
                             tint = palette.inkSecondary
                         )
@@ -176,7 +177,7 @@ internal fun LindoAppUpdateDialog(
                     ) {
                         Icon(
                             imageVector = LinDoIcons.Close,
-                            contentDescription = "关闭",
+                            contentDescription = platformCopy("关闭", "Đóng"),
                             modifier = Modifier.size(16.dp),
                             tint = palette.inkSecondary
                         )
@@ -187,9 +188,9 @@ internal fun LindoAppUpdateDialog(
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                     Text(
                         text = buildString {
-                            append("当前版本 v${info.currentVersionName}")
+                            append(platformCopy("当前版本 v${info.currentVersionName}", "Phiên bản hiện tại v${info.currentVersionName}"))
                             if (readyToInstall) {
-                                append(" · 安装包已就绪")
+                                append(platformCopy(" · 安装包已就绪", " · Gói cài đã sẵn sàng"))
                             } else if (info.sizeBytes > 0L) {
                                 append(" · ${formatMb(info.sizeBytes)}")
                             }
@@ -241,7 +242,7 @@ internal fun LindoAppUpdateDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = if (pct >= 97) "正在校验安装包…" else "正在下载更新…",
+                                text = if (pct >= 97) platformCopy("正在校验安装包…", "Đang kiểm tra gói cài đặt…") else platformCopy("正在下载更新…", "Đang tải bản cập nhật…"),
                                 fontSize = 12.sp,
                                 color = palette.inkSecondary,
                                 maxLines = 1,
@@ -291,7 +292,7 @@ internal fun LindoAppUpdateDialog(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "使用浏览器下载安装包",
+                                    text = platformCopy("使用浏览器下载安装包", "Tải bộ cài bằng trình duyệt"),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = palette.brandGold,
@@ -300,7 +301,7 @@ internal fun LindoAppUpdateDialog(
                                     }
                                 )
                                 Text(
-                                    text = if (linkCopied) "已复制下载链接" else "复制下载链接",
+                                    text = if (linkCopied) platformCopy("已复制下载链接", "Đã sao chép liên kết tải") else platformCopy("复制下载链接", "Sao chép liên kết tải"),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = palette.inkSecondary,
@@ -320,7 +321,7 @@ internal fun LindoAppUpdateDialog(
                             horizontalArrangement = Arrangement.End
                         ) {
                             SettingsAction(
-                                label = "更新中...",
+                                label = platformCopy("更新中...", "Đang cập nhật…"),
                                 onClick = {},
                                 enabled = false
                             )
@@ -332,14 +333,14 @@ internal fun LindoAppUpdateDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             SettingsAction(
-                                label = "稍后",
+                                label = platformCopy("稍后", "Để sau"),
                                 onClick = { AppUpdateManager.dismissDialog() }
                             )
                             SettingsAction(
                                 label = when {
-                                    readyToInstall -> "立即安装"
-                                    info.isPrerelease && !error.isNullOrBlank() -> "重试下载"
-                                    else -> "下载更新"
+                                    readyToInstall -> platformCopy("立即安装", "Cài đặt ngay")
+                                    info.isPrerelease && !error.isNullOrBlank() -> platformCopy("重试下载", "Thử tải lại")
+                                    else -> platformCopy("下载更新", "Tải bản cập nhật")
                                 },
                                 primary = true,
                                 onClick = {
