@@ -348,6 +348,7 @@ internal fun CommunityTopicReaderPane(
     val currentReaderWindow by rememberUpdatedState(readerWindow)
     var appliedGapBatch by remember(readerWindow, detail?.posts, detail?.streamIds) { mutableStateOf<List<Int>?>(null) }
     val failedGaps = remember(readerWindow) { mutableStateMapOf<Int, String>() }
+    val translatedHtmlByPost = remember(summary.id) { mutableStateMapOf<Int, String>() }
     val inlineReplyCache = remember(summary.id) { mutableStateMapOf<Int, InlineReplyResult>() }
     var isRefreshingTail by remember(summary.id) { mutableStateOf(false) }
     var tailRefreshFeedback by remember(summary.id) { mutableStateOf<String?>(null) }
@@ -2157,6 +2158,7 @@ internal fun CommunityTopicReaderPane(
                 ) {
                 CommunityPostFloor(
                     post = post,
+                    translatedHtml = translatedHtmlByPost[post.id],
                     repliedPost = repliedPost,
                     streamIds = streamIds,
                     childReplies = childReplies,
@@ -2676,6 +2678,19 @@ internal fun CommunityTopicReaderPane(
             )
         }
     }
+    val visibleReaderKeys = rememberSettledVisibleKeys(readerListState)
+    val translationPageHtml = remember(posts, visibleReaderKeys) {
+        posts.filter { it.id in visibleReaderKeys }.map { it.id to it.cookedHtml }
+    }
+    ReaderTranslateButton(
+        modifier = Modifier.align(Alignment.TopStart),
+        pageHtml = translationPageHtml,
+        onTranslated = { translations ->
+            translatedHtmlByPost.clear()
+            translatedHtmlByPost.putAll(translations)
+        }
+    )
+
 
         if (showImmersiveTypographySheet) {
             LindoImmersiveTypographySheet(

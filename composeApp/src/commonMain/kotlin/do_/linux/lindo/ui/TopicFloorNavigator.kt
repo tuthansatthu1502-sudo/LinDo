@@ -191,7 +191,7 @@ internal fun TopicVerticalGlassFloorRail(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = platformCopy("#$previewFloor 楼", "#$previewTầng sàn"),
+                                text = platformCopy("#$previewFloor 楼", "Bài #$previewFloor"),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = palette.brandGold,

@@ -19,7 +19,7 @@ object LinuxDoSiteRules {
     const val LETTER_AVATAR_CDN_BASE_URL = "https://avatars.discourse-cdn.com"
     const val MIN_TOPIC_TITLE_LENGTH = 5
     const val MIN_POST_RAW_LENGTH = 5
-    const val LOTTERY_TAG = platformCopy("抽奖", "Xổ số")
+    const val LOTTERY_TAG = "抽奖"
     const val LOTTERY_TOPIC_COST_POINTS = 20
 
     private val squareAvatarUsernames = setOf("neo")

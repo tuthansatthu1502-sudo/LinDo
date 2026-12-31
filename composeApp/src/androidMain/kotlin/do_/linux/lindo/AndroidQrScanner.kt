@@ -373,7 +373,7 @@ private class Camera2QrController(
                 override fun onError(camera: CameraDevice, error: Int) {
                     camera.close()
                     if (cameraDevice === camera) cameraDevice = null
-                    onFailure?.invoke(platformCopy("摄像头打开失败 ($error)", "Mở camera không thành công ($lỗi)"))
+                    onFailure?.invoke(platformCopy("摄像头打开失败 ($error)", "Mở camera không thành công ($error)"))
                 }
             }, handler)
         }.onFailure {

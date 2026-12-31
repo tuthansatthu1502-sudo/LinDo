@@ -253,6 +253,7 @@ internal fun CommunityProfileScreen(
             modifier = modifier,
             transparentBackground = transparentBackground
         ) {
+            TranslationLanguagePicker()
             Box(
                 modifier = Modifier
                     .size(34.dp)

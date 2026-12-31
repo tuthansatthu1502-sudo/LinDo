@@ -283,7 +283,7 @@ object DiscourseAstParser {
     }
 
     private val redEnvelopeHintRegex = Regex(
-        ""platformCopy("(?:红包|red[-_]?envelope|red[-_]?packet|hongbao|\bldc\b)", "(?:红包|đỏ[-_]? phong bì|đỏ[-_]? gói|hongbao|\\bldc\\b)")"",
+        """(?:红包|red[-_]?envelope|red[-_]?packet|hongbao|\bldc\b)""",
         RegexOption.IGNORE_CASE
     )
     private val creditRedEnvelopePathRegex = Regex("""^/red-?envelopes?(?:/|$)""", RegexOption.IGNORE_CASE)
@@ -396,7 +396,7 @@ object DiscourseAstParser {
             host.contains("codepen.io") -> platformCopy("CodePen 演示", "Bản demo CodePen")
             host.contains("codesandbox.io") -> platformCopy("CodeSandbox 演示", "Bản demo CodeSandbox")
             host.contains("music.163.com") -> platformCopy("网易云音乐", "NetEase Cloud Music")
-            host.isNotBlank() && mediaKind == MediaBlockKind.IFRAME -> platformCopy("嵌入内容 · ${host.removePrefix(", "Nội dung được nhúng · ${host.removePrefix(")www.")}"
+            host.isNotBlank() && mediaKind == MediaBlockKind.IFRAME -> platformCopy("嵌入内容 · ", "Nội dung nhúng · ") + host.removePrefix("www.")
             else -> LinDoReaderCopy.AST_VIDEO_OR_EMBED.text
         }
     }

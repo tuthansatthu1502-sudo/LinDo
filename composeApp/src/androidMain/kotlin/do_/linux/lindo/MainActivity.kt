@@ -1000,7 +1000,7 @@ class MainActivity : ComponentActivity() {
                 if (writeResult.isSuccess) {
                     cb(true, platformCopy("已导出 Markdown 文档", "Đã xuất tài liệu Markdown"))
                 } else {
-                    cb(false, platformCopy("导出失败：${writeResult.exceptionOrNull()?.message ?: ", "Xuất không thành công: ${writeResult.ExceptionOrNull()?.message?:")写入异常"}")
+                    cb(false, platformCopy("导出失败：${writeResult.exceptionOrNull()?.message ?: "写入异常"}", "Xuất thất bại: ${writeResult.exceptionOrNull()?.message ?: "Lỗi ghi tệp"}"))
                 }
             }
         }
@@ -1744,7 +1744,7 @@ class MainActivity : ComponentActivity() {
                 runCatching { topicMarkdownExportLauncher.launch(createIntent) }.onFailure { err ->
                     pendingTopicMarkdownExportContent = null
                     pendingTopicMarkdownExportCallback = null
-                    onResult(false, platformCopy("无法打开系统保存对话框：${err.message ?: ", "Không thể mở hộp thoại lưu hệ thống: ${err.message ?:")未知错误"}")
+                    onResult(false, platformCopy("无法打开系统保存对话框：${err.message ?: "未知错误"}", "Không mở được hộp thoại lưu tệp: ${err.message ?: "Lỗi không xác định"}"))
                 }
             }
         }
@@ -4177,14 +4177,14 @@ class MainActivity : ComponentActivity() {
                             )
                             onResult(true, platformCopy("已调起系统打印预览（可另存为 PDF）", "Bản xem trước bản in hệ thống đã được khởi chạy (có thể lưu dưới dạng PDF)"))
                         }.onFailure { err ->
-                            onResult(false, platformCopy("调起系统打印失败：${err.message ?: ", "Không thể gọi tính năng in hệ thống: ${err.message?:")未知错误"}")
+                            onResult(false, platformCopy("调起系统打印失败：${err.message ?: "未知错误"}", "Không mở được chức năng in: ${err.message ?: "Lỗi không xác định"}"))
                         }
                     }
                 }
                 printWebView.loadDataWithBaseURL("about:blank", printHtml, "text/html", "UTF-8", null)
             }.onFailure { err ->
                 destroyIsolatedTopicPrintWebView()
-                onResult(false, platformCopy("创建打印预览失败：${err.message ?: ", "Không tạo được bản xem trước bản in: ${err.message ?:")未知错误"}")
+                onResult(false, platformCopy("创建打印预览失败：${err.message ?: "未知错误"}", "Không tạo được bản xem trước khi in: ${err.message ?: "Lỗi không xác định"}"))
             }
         }
     }

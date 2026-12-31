@@ -5829,7 +5829,7 @@ object LinuxDoRepository {
     }
 
     internal val consolidatedCountExtractRegex = Regex(
-        ""platformCopy("^(\d+)\s*(?:个|条|位|次)?\s*(?:新)?(?:回复|消息|用户|人|发言|赞|replies|users|messages|notifications).*$", "^(\\d+)\\s*(?: Piece|article|bit|time)?\\s*(?:new)?(?:reply|message|user|person|speak|like|replies|users|messages|thông báo).*$")"",
+        """^(\d+)\s*(?:个|条|位|次)?\s*(?:新)?(?:回复|消息|用户|人|发言|赞|replies|users|messages|notifications).*$""",
         RegexOption.IGNORE_CASE
     )
 

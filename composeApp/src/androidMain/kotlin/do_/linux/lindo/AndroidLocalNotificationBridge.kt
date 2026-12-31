@@ -30,8 +30,8 @@ import java.lang.ref.WeakReference
 internal object AndroidLocalNotificationBridge {
     private const val LEGACY_CHANNEL_ID = "lindo_messages"
     private const val CHANNEL_ID = "lindo_messages_v2"
-    private const val CHANNEL_NAME = platformCopy("消息中心提醒", "Lời nhắc của trung tâm tin nhắn")
-    private const val CHANNEL_DESC = platformCopy("社区通知、站内私信与聊天有新消息时的横幅与角标提醒", "Biểu ngữ và lời nhắc huy hiệu cho tin nhắn mới trong thông báo cộng đồng, tin nhắn riêng tư trên trang web và cuộc trò chuyện")
+    private val CHANNEL_NAME = platformCopy("消息中心提醒", "Lời nhắc của trung tâm tin nhắn")
+    private val CHANNEL_DESC = platformCopy("社区通知、站内私信与聊天有新消息时的横幅与角标提醒", "Biểu ngữ và lời nhắc huy hiệu cho tin nhắn mới trong thông báo cộng đồng, tin nhắn riêng tư trên trang web và cuộc trò chuyện")
     private const val NOTIF_ID_NOTIFICATIONS = 0x4C440101
     private const val NOTIF_ID_PM = 0x4C440102
     private const val NOTIF_ID_CHAT = 0x4C440103

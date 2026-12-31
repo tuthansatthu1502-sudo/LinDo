@@ -726,6 +726,8 @@ internal fun CommunityHomeFeedPane(
     val palette = LocalPalette.current
     val density = LocalDensity.current
     val isCompact = isCompactFeed
+    val translatedTopicTitles = remember { androidx.compose.runtime.mutableStateMapOf<Int, String>() }
+    val translatedTopicExcerpts = remember { androidx.compose.runtime.mutableStateMapOf<Int, String>() }
     val pinnedTopics = remember(topics, selectedCategoryId, selectedTag, searchQuery, currentSort, latestSubFilter) {
         if (selectedCategoryId == null && selectedTag == null && searchQuery.isBlank() &&
             currentSort == FeedSortFilter.LATEST && latestSubFilter == LatestFeedSubFilter.ACTIVITY
@@ -1491,7 +1493,7 @@ internal fun CommunityHomeFeedPane(
                                 message = when {
                                     loadMoreError -> loadMoreErrorMessage
                                     isMutedCategoryNewOrUnread ->
-                                        platformCopy("该版块可能未纳入「${if (currentSort == FeedSortFilter.NEW) ", "Phần này có thể không bao gồm '${if (currentSort == FeedSortFilter.NEW)")新帖" else "未读platformCopy("}」提醒，暂无符合条件的话题", "}\" Nhắc nhở, hiện tại không có chủ đề nào đáp ứng tiêu chí.")
+                                        platformCopy("该版块可能未纳入「${if (currentSort == FeedSortFilter.NEW) "新帖" else "未读"}」提醒，暂无符合条件的话题", "Chuyên mục này có thể chưa bật thông báo ${if (currentSort == FeedSortFilter.NEW) "bài mới" else "bài chưa đọc"}. Hiện chưa có chủ đề phù hợp.")
                                     else -> LinDoFeedCopy.EMPTY_TOPICS.text
                                 },
                                 actionLabel = when {
@@ -1742,7 +1744,7 @@ internal fun CommunityHomeFeedPane(
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 Text(
-                                                    text = firstPinned.title,
+                                                    text = translatedTopicTitles[firstPinned.id] ?: firstPinned.title,
                                                     fontSize = if (isCompact) 13.sp else 13.6.sp,
                                                     fontWeight = FontWeight.Medium,
                                                     color = if (selectedTopicId == firstPinned.id) {
@@ -1879,7 +1881,7 @@ internal fun CommunityHomeFeedPane(
                                                         verticalAlignment = Alignment.CenterVertically
                                                     ) {
                                                         Text(
-                                                            text = pinned.title,
+                                                            text = translatedTopicTitles[pinned.id] ?: pinned.title,
                                                             fontSize = if (isCompact) 13.2.sp else 13.8.sp,
                                                             fontWeight = FontWeight.Medium,
                                                             color = palette.inkPrimary,
@@ -1952,6 +1954,8 @@ internal fun CommunityHomeFeedPane(
                         itemsIndexed(regularTopics, key = { _, item -> item.id }, contentType = { _, _ -> isCompact }) { idx, topic ->
                             CommunityTopicItem(
                                 topic = topic,
+                                translatedTitle = translatedTopicTitles[topic.id],
+                                translatedExcerpt = translatedTopicExcerpts[topic.id],
                                 isSelected = topic.id == selectedTopicId,
                                 isCompact = isCompact,
                                 showExcerpt = currentSort == FeedSortFilter.FOLLOW && searchQuery.isBlank(),
@@ -2111,6 +2115,24 @@ internal fun CommunityHomeFeedPane(
                     .background(palette.hairline.copy(alpha = if (palette.isDark) 0.78f else 0.85f))
             )
         }
+        val feedShowExcerpt = currentSort == FeedSortFilter.FOLLOW && searchQuery.isBlank()
+        val visibleFeedKeys = rememberSettledVisibleKeys(listState)
+        val feedTranslationItems = remember(topics, feedShowExcerpt, visibleFeedKeys, pinnedTopics) {
+            val pinnedVisible = "pinned_banner_group" in visibleFeedKeys
+            topics.filter { it.id in visibleFeedKeys || (pinnedVisible && it in pinnedTopics) }.map { topic ->
+                Triple(topic.id, topic.title, if (feedShowExcerpt) topic.excerpt.orEmpty() else "")
+            }
+        }
+        FeedTranslateButton(
+            modifier = Modifier.align(Alignment.TopStart),
+            topics = feedTranslationItems,
+            onTranslated = { titles, excerpts ->
+                translatedTopicTitles.clear()
+                translatedTopicTitles.putAll(titles)
+                translatedTopicExcerpts.clear()
+                translatedTopicExcerpts.putAll(excerpts)
+            }
+        )
     }
 }
 
@@ -2561,6 +2583,8 @@ internal fun GoogleM3FilterPill(
 internal fun CommunityTopicItem(
     topic: TopicSummary,
     isSelected: Boolean,
+    translatedTitle: String? = null,
+    translatedExcerpt: String? = null,
     isCompact: Boolean = false,
     showExcerpt: Boolean = false,
     enableAnimations: Boolean,
@@ -2700,7 +2724,7 @@ internal fun CommunityTopicItem(
                         TopicStatusLeadingBadges(topPadding = 0.dp)
                     }
                     TopicTitleText(
-                        title = topic.title,
+                        title = translatedTitle ?: topic.title,
                         fancyTitle = topic.fancyTitle,
                         fontSize = LinDoTokens.CompactHeadline,
                         lineHeight = 21.sp,
@@ -2810,7 +2834,7 @@ internal fun CommunityTopicItem(
     } else {
         // 模式 A：宽松列表模式（Web 端左头像 46dp 独立左列 + 右侧四层：标题+未读蓝点 -> 版块图标+锁+版块名+带图标标签胶囊 -> 2行摘要 -> 作者·时间 | 互动指标）
         val (titleAnnotated, titleEmojiInline) = rememberTopicTitleInlineParts(
-            title = topic.title,
+            title = translatedTitle ?: topic.title,
             fancyTitle = topic.fancyTitle,
             extraKey = topic.hasAcceptedAnswer to showUnreadDotSlot
         ) {
@@ -2938,7 +2962,7 @@ internal fun CommunityTopicItem(
                         )
                     } else {
                         TopicTitleText(
-                            title = topic.title,
+                            title = translatedTitle ?: topic.title,
                             fancyTitle = topic.fancyTitle,
                             fontSize = LinDoTokens.Headline,
                             fontWeight = FontWeight.SemiBold,
@@ -2990,9 +3014,9 @@ internal fun CommunityTopicItem(
                     }
                 }
 
-                val cleanExcerpt = remember(topic.id, topic.excerpt, showExcerpt) {
+                val cleanExcerpt = remember(topic.id, topic.excerpt, translatedExcerpt, showExcerpt) {
                     if (showExcerpt) {
-                        topic.excerpt?.trim()?.takeIf { it.isNotEmpty() }
+                        (translatedExcerpt ?: topic.excerpt)?.trim()?.takeIf { it.isNotEmpty() }
                     } else {
                         null
                     }

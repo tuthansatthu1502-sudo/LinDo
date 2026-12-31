@@ -115,6 +115,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun CommunityPostFloor(
     post: PostItemModel,
+    translatedHtml: String? = null,
     repliedPost: PostItemModel? = null,
     streamIds: List<Int> = emptyList(),
     childReplies: List<PostItemModel> = emptyList(),
@@ -893,7 +894,7 @@ internal fun CommunityPostFloor(
                 postId = post.id,
                 topicId = post.topicId,
                 postNumber = post.postNumber,
-                cookedHtml = post.cookedHtml,
+                cookedHtml = translatedHtml ?: post.cookedHtml,
                 originalUrl = originalUrl,
                 targetReplyFloorNum = targetReplyFloorNum,
                 targetReplyDisplayName = targetReplyDisplayName,

@@ -96,7 +96,7 @@ internal fun SettingsGroupEntryRow(
                 .heightIn(min = 56.dp)
                 .testTag("settings_group_$groupKey")
                 .pointerHoverIcon(PointerIcon.Hand)
-                .rowClickable(role = Role.Button, onClickLabel = platformCopy("进入$title", "Nhập $tiêu đề")) { onClick() }
+                .rowClickable(role = Role.Button, onClickLabel = platformCopy("进入$title", "Mở $title")) { onClick() }
                 .padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
