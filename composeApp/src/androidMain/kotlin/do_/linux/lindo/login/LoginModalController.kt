@@ -327,7 +327,7 @@ internal fun AndroidWebLoginModal(
 
     fun completeTier2ChallengeAndReturnToStartUrl(v: WebView) {
         if (!returningFromChallenge.compareAndSet(false, true)) return
-        transitionMaskMessage = platformCopy("正在确认验证结果…", "Không thể khởi tạo trình duyệt tích hợp. Nhấn góc trên bên phải để mở bằng trình duyệt mặc định hoặc tải lại.")
+        transitionMaskMessage = platformCopy("正在确认验证结果…", "Đang kiểm tra kết quả xác minh…")
         sawChallenge = false
         challengeResponses = 0
         firstChallengeAtMs = 0L
@@ -661,7 +661,7 @@ internal fun AndroidWebLoginModal(
                     if (view == null) {
                         isLoading = false
                         progress = 100
-                        pageError = platformCopy("内置浏览器组件初始化异常，请点击右上角在默认浏览器中打开，或点击重新加载。", "Không tải được trang. Kiểm tra mạng và tải lại hoặc nhấn góc trên bên phải để mở bằng trình duyệt mặc định.")
+                        pageError = platformCopy("内置浏览器组件初始化异常，请点击右上角在默认浏览器中打开，或点击重新加载。", "Không thể khởi tạo trình duyệt tích hợp. Nhấn góc trên bên phải để mở bằng trình duyệt mặc định hoặc tải lại.")
                     } else {
                         view.layoutParams = FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1017,7 +1017,7 @@ internal fun AndroidWebLoginModal(
                                         alreadyPivotedToChallenge.compareAndSet(false, true)
                                     ) {
                                         returningFromChallenge.set(false)
-                                        transitionMaskMessage = platformCopy("正在准备安全确认…", "Xác minh chuyển hướng liên tục. Hãy cố định một nút proxy, tắt tự động đổi IP rồi thử lại.")
+                                        transitionMaskMessage = platformCopy("正在准备安全确认…", "Đang chuẩn bị xác minh bảo mật…")
                                         challengeResponses = 0
                                         firstChallengeAtMs = 0L
                                         challengeLooping = false
@@ -1118,7 +1118,7 @@ internal fun AndroidWebLoginModal(
                                 pageError = if (code == ERROR_HOST_LOOKUP || code == ERROR_CONNECT || code == ERROR_TIMEOUT) {
                                     LinDoNetworkCopy.CONNECTION_FAILED.text
                                 } else {
-                                    platformCopy("页面加载失败，请检查网络后重新加载，或点击右上角在默认浏览器中打开。", "@{0} · Lv.{1} · Phiên đăng nhập hoạt động bình thường")
+                                    platformCopy("页面加载失败，请检查网络后重新加载，或点击右上角在默认浏览器中打开。", "Không tải được trang. Kiểm tra mạng và tải lại hoặc nhấn góc trên bên phải để mở bằng trình duyệt mặc định.")
                                 }
                                 LinDoDiagnosticLogger.warn(
                                     DiagnosticCategory.NETWORK,
