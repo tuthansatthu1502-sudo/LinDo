@@ -694,7 +694,9 @@ private fun FloatingTranslateOverlay(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = platformCopy("文A", "Văn bản A"),
+                    text = "\u6587A", // Translation glyph; keep out of localization.
+                    maxLines = 1,
+                    softWrap = false,
                     fontSize = 18.sp,
                     fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
                     color = if (isActive) palette.brandGold else palette.inkPrimary
