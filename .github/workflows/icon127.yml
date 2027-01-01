@@ -1,0 +1,23 @@
+name: Restore translation glyph
+on:
+  push:
+    branches: [ci/prepare-icon127]
+permissions:
+  contents: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9ebf0845c64011b581936697afa9a78773e6ee4f
+      - run: |
+          file=composeApp/src/androidMain/kotlin/do_/linux/lindo/ui/ReaderTranslation.kt
+          grep -F 'text = platformCopy("文A", "Văn bản A"),' "$file"
+          sed -i 's/text = platformCopy("文A", "Văn bản A"),/text = "\\u6587A", \/\/ Translation glyph; keep out of localization.\n                    maxLines = 1,\n                    softWrap = false,/' "$file"
+          grep -F 'text = "\u6587A",' "$file"
+          git diff --check
+          git config user.name github-actions[bot]
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -am 'Keep floating translation glyph out of Vietnamese localization'
+          git push origin HEAD:refs/heads/ci/android-vi-127-icon
